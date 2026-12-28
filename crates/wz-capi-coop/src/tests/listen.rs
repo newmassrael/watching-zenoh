@@ -1082,7 +1082,7 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
 /// link that said it ends, in one turn with the others or after them. Where the other link says
 /// nothing, or says another key, the end of the one link that said it tells it gone. The CONTROLs
 /// are the faces the listener holds and what was heard before the first end. Turned red by a
-/// retraction that asks no other face (`another_link_says`), one that asks whether the far end is
+/// retraction that asks no other face (`still_said`), one that asks whether the far end is
 /// the same node, one that asks whether another link stands and not for its key, one that compares
 /// what the wire named and not the key's text, and one that passes over a lost face whose
 /// retractions are owed. Run under each seed of `SEEDS`, the clock standing still: no link ends by

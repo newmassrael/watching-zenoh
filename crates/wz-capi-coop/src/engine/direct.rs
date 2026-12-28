@@ -1109,6 +1109,10 @@ struct DirectSink<
 #[cfg(feature = "group")]
 struct GroupHold<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     notes: super::group::GroupNotes<SinkOf<L>, C, GroupOf<L>, Abi>,
+    /// Whether the records handed are the retractions of a member that left
+    /// (`DirectSink::retract_member`), and not what a member said.
+    #[cfg(feature = "liveliness")]
+    left: bool,
     /// Whether the engine's router holds the group (`Session::routes_groups`): its members'
     /// Pushes are the router's to route, not the session's to hand.
     #[cfg(feature = "router")]
@@ -1255,6 +1259,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             turned: face,
             group: Some(GroupHold {
                 notes: super::group::GroupNotes::of(records.actions),
+                #[cfg(feature = "liveliness")]
+                left: false,
                 #[cfg(feature = "router")]
                 routes: engine.routes_groups(),
                 #[cfg(feature = "router")]
@@ -1901,13 +1907,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Hand out the retraction of every declaration the group's member tagged `sender`, which
-    /// left, still held, each as a record the member sent.
+    /// left, still held, each as a record the member sent. A token it takes back itself is told
+    /// gone whoever else says its key; one retracted here is not while another says it
+    /// (`Self::said_beside`).
     // Out of line: a departure is never a record's path.
     #[cfg(feature = "group")]
     #[inline(never)]
     fn retract_member(&mut self, sender: u64) {
         let face = self.records.face;
         let mut rows = wz_session_core::multicast_member_scope::MemberRows::of(sender);
+        #[cfg(feature = "liveliness")]
+        self.retracts_member(true);
         while let Some(retraction) = self
             .engine
             .live()
@@ -1915,6 +1925,28 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         {
             retraction.lend(|record| self.hand_record(RecordKind::Declare, record));
         }
+        #[cfg(feature = "liveliness")]
+        self.retracts_member(false);
+    }
+
+    /// Note whether the records handed from here on are the retractions of a member that left.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    fn retracts_member(&mut self, left: bool) {
+        if let Some(group) = &mut self.group {
+            group.left = left;
+        }
+    }
+
+    /// Whether the token `news` tells of, just taken out of the rows of this sink's face, went
+    /// with a member that left while another node says its key (`super::pinned::still_said`).
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    fn said_beside(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        news: &wz_session_core::declare::liveliness_subscriber::TokenNews,
+    ) -> bool {
+        self.group.as_ref().is_some_and(|group| group.left)
+            && super::pinned::still_said(core, self.records.face.at(), news.sample().keyexpr)
     }
 
     /// Hand `record`, a record of a frame lent where it lies, by its kind `kind`
@@ -2850,6 +2882,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         room.news.heard(tables.hears_tokens());
         let moved = self.declare(&mut core.0, declare, Some(&mut room));
         if matches!(room.lent, TokenLent::Nothing) {
+            return moved;
+        }
+        // Asked under the hold that unbound the token, which its caller ends as one that lent
+        // nothing.
+        #[cfg(feature = "group")]
+        if self.said_beside(&core.0, &room.news) {
             return moved;
         }
         let Some(held) = held.take() else {

@@ -2907,6 +2907,14 @@
 "wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 query" = ""
 "wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 queryable" = ""
 
+# A key a member of a group and a link's peer both say (`tests::group::alive::`), told gone as the
+# last of the two ends, in the form whose session holds a link beside its group.
+"wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a" = "wz-capi-coop|hook|tests::group::alive::a_key_a_member_and_a_link_say|"
+"wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a app-transport" = ""
+"wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a group" = ""
+"wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a liveliness" = ""
+"wz-capi-coop:tests::group::alive::a_key_a_member_and_a_link_say:c707084a multicast-beside-unicast" = ""
+
 # A member's token the session has no row for (`tests::group::alive::`), which an advanced
 # subscriber (`advanced`) asks its publisher's cache for by a get over the group.
 "wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for|"

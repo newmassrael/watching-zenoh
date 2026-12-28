@@ -5233,10 +5233,10 @@ mod alive {
 
     /// Subscribe to the tokens on `keyexpr` of `engine`, with `history`.
     pub(super) fn subscribe<
-        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        L: crate::CoopLinks + 'static,
         C: wz_runtime_coop::ClockSource + Clone + 'static,
     >(
-        engine: &crate::Session<crate::tests::AppLinks<E>, C>,
+        engine: &crate::Session<L, C>,
         keyexpr: &str,
         history: bool,
     ) -> (EntityRow, Heard) {
@@ -5496,6 +5496,207 @@ mod alive {
                 assert!(told.is_empty(), "and no other token, nor the one twice");
             }
             SessionDrive::close(&*session);
+        });
+    }
+
+    /// The key every node of the tests below says a token on, beside a key of its own.
+    const SHARED: &str = "demo/alive/shared";
+
+    /// Member `member`'s beacon, its lease `lease_ms`, with its tokens on [`SHARED`] and on
+    /// `own` behind it, the ids and the frame numbers of every member alike.
+    fn says_two(member: u8, lease_ms: u64, own: &str) -> Vec<u8> {
+        use wz_session_core::multicast_params::MulticastParams;
+        use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
+        let params = MulticastParams {
+            lease_ms,
+            ..crate::tests::group_said::params(member)
+        };
+        let mut datagram = wz_session_core::multicast_join::encode_join(
+            &params,
+            &MulticastTxConduits::new(mask_from_res(params.seq_num_res)),
+        );
+        for (number, id, key) in [(0, 4, SHARED), (1, 5, own)] {
+            let token = fx::stamped(fx::declare(fx::decl_token(id, 0, Some(key))));
+            datagram.extend_from_slice(&encode_frame_with_declare(number, token, true));
+        }
+        datagram
+    }
+
+    /// What `heard` holds, taken, each kind with its key.
+    fn taken(heard: &Heard) -> Vec<(LivelinessSampleKind, String)> {
+        core::mem::take(&mut *heard.lock().unwrap())
+    }
+
+    /// The key every node says is told gone once, as the last node of the group that says it is
+    /// lost: the first to go, at its lease or by its Close, takes its own key alone, though the
+    /// one that stays is another node, as a program started again is. A group whose link goes
+    /// takes both nodes at once, and the key is told gone once too. The CONTROLs are the four
+    /// tokens told alive and each lost node's own key, which its retraction hands after the
+    /// shared one. Turned red by a member's retraction told without a look at the other members'
+    /// rows (`DirectSink::said_beside`), or by a lost face whose own rows left are passed over
+    /// (`still_said`). Run under each seed of `SEEDS`.
+    #[test]
+    fn a_key_two_members_say_is_told_gone_once_as_the_last_of_them_is_lost() {
+        use LivelinessSampleKind::Delete;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Lost {
+            AtTheLease,
+            ByTheClose,
+            WithTheLink,
+        }
+        const FIRST: &str = "demo/alive/first";
+        const SECOND: &str = "demo/alive/second";
+        // The lease of the second is past the first's by more than either is found late by.
+        const MEMBERS: [(u8, u64, &str); 2] = [(9, 600, FIRST), (8, 5_000, SECOND)];
+        let gone = |keys: &[&str]| -> Vec<_> {
+            keys.iter().map(|key| (Delete, (*key).to_owned())).collect()
+        };
+        each_seed(|seed| {
+            for lost in [Lost::AtTheLease, Lost::ByTheClose, Lost::WithTheLink] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                for (member, lease_ms, own) in MEMBERS {
+                    hand_in(&network, 1, member, &says_two(member, lease_ms, own));
+                }
+                turns.until("CONTROL: each member's tokens to be told alive", || {
+                    heard.lock().unwrap().len() == 4
+                });
+                taken(&heard);
+                let told_of = |own: &str| {
+                    turns.until("the lost member's own key to go", || {
+                        heard.lock().unwrap().iter().any(|(_, key)| key == own)
+                    });
+                    taken(&heard)
+                };
+                if lost == Lost::WithTheLink {
+                    network.cut_off(1);
+                    assert_eq!(told_of(SECOND), gone(&[FIRST, SHARED, SECOND]), "{lost:?}");
+                } else {
+                    let mut close = [0u8; 8];
+                    let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+                    let expected = [gone(&[FIRST]), gone(&[SHARED, SECOND])];
+                    for ((member, _, own), expected) in MEMBERS.into_iter().zip(expected) {
+                        if lost == Lost::ByTheClose {
+                            hand_in(&network, 1, member, &close[..len]);
+                        }
+                        assert_eq!(told_of(own), expected, "{lost:?}: member {member}");
+                    }
+                }
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
+    /// A token a member takes back itself is told gone though another member says its key, as
+    /// zenoh-pico tells each retraction it reads. The CONTROL is the tokens told alive. Turned red
+    /// by a retraction the member said judged as its loss is (`GroupHold::left`). Run under each
+    /// seed of `SEEDS`.
+    #[test]
+    fn a_token_a_member_takes_back_is_told_gone_beside_another_members() {
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+            for (member, own) in [(9, "demo/alive/first"), (8, "demo/alive/second")] {
+                hand_in(&network, 1, member, &says_two(member, 10_000, own));
+            }
+            turns.until("CONTROL: each member's tokens to be told alive", || {
+                heard.lock().unwrap().len() == 4
+            });
+            taken(&heard);
+            let retraction = fx::stamped(fx::declare(fx::undecl_token(4)));
+            hand_in(
+                &network,
+                1,
+                9,
+                &encode_frame_with_declare(2, retraction, true),
+            );
+            turns.until("the retraction", || !heard.lock().unwrap().is_empty());
+            assert_eq!(
+                taken(&heard),
+                [(LivelinessSampleKind::Delete, SHARED.to_owned())]
+            );
+            SessionDrive::close(&*session);
+        });
+    }
+
+    /// A key a member of the group says and a router at the end of a link says is told gone once,
+    /// as the last of the two ends, whichever goes first: the first takes its own key alone. The
+    /// CONTROLs are both nodes' own keys, alive before and gone with each. Turned red by a
+    /// member's loss that asks the group's rows alone, or a link's that asks no group's
+    /// (`still_said`). Run under each seed of `SEEDS`, the clock standing still.
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[test]
+    fn a_key_a_member_and_a_link_say_is_told_gone_once_as_the_last_of_them_ends() {
+        use crate::tests::sim::{Sim, SESSION_HOST, STAND_IN_AT};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::{CatchAll, Command};
+        use std::net::{IpAddr, Ipv4Addr};
+        use LivelinessSampleKind::Delete;
+        const OF_LINK: &str = "demo/alive/link";
+        const OF_MEMBER: &str = "demo/alive/member";
+        let gone = |keys: &[&str]| -> Vec<_> {
+            keys.iter().map(|key| (Delete, (*key).to_owned())).collect()
+        };
+        each_seed(|seed| {
+            for link_first in [true, false] {
+                let sim = Sim::new(seed);
+                let router = sim.stand_in(CatchAll::None);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| config.set_dial([format!("udp/{STAND_IN_AT}")]),
+                    |_| {},
+                );
+                let _turned = sim.beside(&session);
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", false);
+                let at = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+                let member = open_member_under(&sim, at, 0xc5, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                for key in [SHARED, OF_MEMBER] {
+                    member
+                        .declare_entity_on_wire(
+                            key,
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::token(()),
+                        )
+                        .expect("the engine has liveliness");
+                }
+                router.send(Command::DeclareToken(4, SHARED));
+                router.send(Command::DeclareToken(5, OF_LINK));
+                let has = |own: &str| heard.lock().unwrap().iter().any(|(_, key)| key == own);
+                sim.turns_until("CONTROL: both nodes' tokens", || {
+                    has(OF_LINK) && has(OF_MEMBER)
+                });
+                sim.turns_to_rest();
+                taken(&heard);
+                let ends = |of_link: bool| {
+                    let own = if of_link {
+                        router.send(Command::Close);
+                        OF_LINK
+                    } else {
+                        SessionDrive::close(&*member);
+                        OF_MEMBER
+                    };
+                    sim.turns_until("the ended node's own key to go", || has(own));
+                    sim.turns_to_rest();
+                    (own, taken(&heard))
+                };
+                let (own, told) = ends(link_first);
+                assert_eq!(told, gone(&[own]), "link first: {link_first}");
+                let (own, told) = ends(!link_first);
+                assert_eq!(told, gone(&[SHARED, own]), "link first: {link_first}");
+                SessionDrive::close(&*session);
+            }
         });
     }
 
