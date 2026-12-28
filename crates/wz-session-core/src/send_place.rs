@@ -53,6 +53,14 @@ use crate::transport_tx::GroupTxLimits;
 use crate::transport_tx::Outbound;
 #[cfg(wz_data_send)]
 use crate::tx_buf::{Layout, WireWriter};
+#[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+use crate::tx_deadline::same_sender;
+#[cfg(all(
+    feature = "tx-kept-chain",
+    feature = "transport-fragmentation",
+    wz_data_send
+))]
+use crate::tx_deadline::MANY_MESSAGES;
 #[cfg(wz_data_send)]
 use crate::tx_deadline::{PushDeadline, PushOutcome, SenderDeadline};
 use crate::tx_ring::{Reservation, TxRing};
@@ -758,6 +766,14 @@ struct PlaceState {
     /// other message is written on the place until that sender goes on with it or lets it go.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     kept: Option<KeptChain>,
+    /// The digest of the message the kept chain was cut from, where only its bytes tell it
+    /// (`tx_deadline::MANY_MESSAGES`): read of a chain kept under such a name alone.
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        wz_data_send
+    ))]
+    digest: u64,
     /// The stop fragment owed for a chain cut behind the kept datagram, sent once that leaves.
     #[cfg(all(
         feature = "tx-fragment-credit",
@@ -970,23 +986,26 @@ impl BatchLoss {
 /// (`FragmentPlan::back_to`), which is written first when the sender comes back. Its number is
 /// not taken, so the lane's next number is that fragment's.
 ///
-/// The chain goes on only with the message it was cut from: the digest of that message's bytes
-/// is kept with it and asked of the message its sender comes back with. A sender may come back
-/// with other bytes under the same name, as one that names its message afresh on each pass does
-/// once the way it names a key moved (a plan taken or forgotten, an advanced publisher's next
-/// number); the kept chain is then cut and the message sent as a chain of its own.
+/// The chain goes on only with the message it was cut from. The sender's name is that message's
+/// own, so nothing of it is read again to know it: a sender that waits comes back at every look
+/// at its link. What its sender may write otherwise on a later pass is the way the message names
+/// its key, and one of another length is another message, whose bytes do not go on where the kept
+/// ones ended: the kept chain is then cut and the message sent as a chain of its own. One of the
+/// same length names the same key by another id, which lies before every byte still to leave.
+///
+/// A sender that sends more than one message under its name says so
+/// (`tx_deadline::MANY_MESSAGES`), and the digest of the message's bytes (`message_digest`) is
+/// kept beside the chain and asked of each message it comes back with.
 #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
 #[derive(Debug, Clone, Copy)]
 struct KeptChain {
     /// [`NO_SENDER`] for a chain no one comes back for.
     sender: u64,
-    // The lane and the digest are asked only by the sender that comes back with a message
-    // (`PlaceState::resume_chain`), which a build without a body codec has none of.
+    // Asked only by the sender that comes back with a message (`PlaceState::resume_chain`), which
+    // a build without a body codec has none of.
     #[cfg(wz_data_send)]
     lane: Lane,
     plan: crate::frame_encode::FragmentPlan,
-    #[cfg(wz_data_send)]
-    digest: u64,
     /// Whether no other sender cuts it (`PushDeadline::to_the_end`).
     #[cfg(wz_chain_to_end)]
     to_end: bool,
@@ -998,8 +1017,8 @@ struct KeptChain {
 const NO_SENDER: u64 = 0;
 
 /// The digest of the bytes `body` writes (FNV-1a, 64 bits), zero for a body that refuses its
-/// message: what a kept chain tells its message by (`KeptChain`), taken once as it is kept and
-/// once as its sender comes back.
+/// message: what a kept chain of a sender of many messages tells its message by (`KeptChain`),
+/// taken once as it is kept and once as its sender comes back.
 #[cfg(all(
     feature = "tx-kept-chain",
     feature = "transport-fragmentation",
@@ -1011,6 +1030,8 @@ const NO_SENDER: u64 = 0;
 fn message_digest(body: WireWriter<'_>) -> u64 {
     let mut digest = DIGEST_START;
     let mut on = |bytes: &[u8]| {
+        #[cfg(test)]
+        DIGESTED.with(|read| read.set(read.get() + bytes.len()));
         digest = digest_on(digest, bytes);
         Ok(())
     };
@@ -1018,6 +1039,17 @@ fn message_digest(body: WireWriter<'_>) -> u64 {
         Ok(()) => digest,
         Err(_) => 0,
     }
+}
+
+// How many bytes this thread's digests read (`message_digest`).
+#[cfg(all(
+    test,
+    feature = "tx-kept-chain",
+    feature = "transport-fragmentation",
+    wz_data_send
+))]
+std::thread_local! {
+    static DIGESTED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// The digest of no bytes (`message_digest`).
@@ -1109,6 +1141,12 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
                 broken: 0,
                 #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
                 kept: None,
+                #[cfg(all(
+                    feature = "tx-kept-chain",
+                    feature = "transport-fragmentation",
+                    wz_data_send
+                ))]
+                digest: 0,
                 #[cfg(any(feature = "transport-batching", wz_place_loss))]
                 messages: 0,
                 #[cfg(wz_place_loss)]
@@ -1200,7 +1238,9 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     /// it until that sender comes back.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
-        self.state.kept.is_some_and(|kept| kept.sender == sender)
+        self.state
+            .kept
+            .is_some_and(|kept| same_sender(kept.sender, sender))
     }
 
     /// Whether the link's next room is owed to what the place keeps: a chain that goes to its end
@@ -1232,7 +1272,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
         self.state
             .kept
-            .filter(|kept| kept.sender == sender)
+            .filter(|kept| same_sender(kept.sender, sender))
             .map(|kept| kept.plan.yielded())
     }
 
@@ -1961,6 +2001,14 @@ impl PlaceState {
                     return io.lend.fell_short(io.wire);
                 }
                 let chained = self.chain::<KEEPS, _, _, _>(io, sns, lane, deadline.made(), body);
+                #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+                if KEEPS
+                    && self
+                        .kept
+                        .is_some_and(|kept| kept.sender & MANY_MESSAGES != 0)
+                {
+                    self.digest = message_digest(body);
+                }
                 #[cfg(wz_bands_share_ring)]
                 if ride.in_window {
                     io.wire.filled(lane.priority);
@@ -2481,7 +2529,6 @@ impl PlaceState {
                         sender: deadline.sender(),
                         lane,
                         plan,
-                        digest: message_digest(body),
                         #[cfg(wz_chain_to_end)]
                         to_end: deadline.goes_to_end(),
                     });
@@ -2650,9 +2697,12 @@ impl PlaceState {
         body: WireWriter<'_>,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         let kept = self.kept?;
-        let its_sender =
-            (kept.sender == deadline.sender() || kept.sender == NO_SENDER) && kept.lane == lane;
-        if its_sender && kept.digest == message_digest(body) {
+        let its_sender = same_sender(kept.sender, deadline.sender()) && kept.lane == lane;
+        if its_sender
+            && kept.sender == deadline.sender()
+            && kept.plan.cuts(crate::tx_buf::encoded_len(body))
+            && (kept.sender & MANY_MESSAGES == 0 || self.digest == message_digest(body))
+        {
             return Some(self.chain::<true, _, _, _>(io, sns, lane, deadline, body));
         }
         #[cfg(wz_chain_to_end)]
@@ -5216,6 +5266,43 @@ mod tests {
         );
     }
 
+    /// A sender that waits for its link's room comes back with its message at every look at the
+    /// link, and none of them reads the message again to tell it: over one wait the bytes read for
+    /// that are no more than the message holds, however many looks found no room, and the chain
+    /// goes on to its end then. Turned red by a message digested as it is kept and as its sender
+    /// comes back, at every look.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_wait_for_room_reads_its_message_no_more_than_once() {
+        const LOOKS: usize = 50;
+        let conf = waits(0);
+        let socket = Socket::with_room(64);
+        let mut place = place(24, false);
+        super::DIGESTED.set(0);
+        keep_a_chain(&mut place, &socket, &conf);
+        let back = || PushDeadline::probe(false, &conf).of_sender(7);
+        for look in 0..LOOKS {
+            socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
+            assert_eq!(
+                push_by(&mut place, &socket, message(true, false), LONG, back()),
+                Ok(PushOutcome::Congested),
+                "look {look} finds no room"
+            );
+        }
+        assert_eq!(socket.seen().len(), 1, "CONTROL: no look wrote a fragment");
+        assert_eq!(
+            push_by(&mut place, &socket, message(true, false), LONG, back()),
+            Ok(PushOutcome::Pushed),
+            "the chain goes on once there is room"
+        );
+        let read = super::DIGESTED.get();
+        assert!(
+            read <= LONG.len(),
+            "{read} bytes read to tell a message of {} over {LOOKS} looks",
+            LONG.len()
+        );
+    }
+
     /// A message's digest is that of the bytes it writes, however the encoder hands them over
     /// (several pieces, single bytes), so the same message digests the same on each pass; other
     /// bytes, here one byte changed, digest otherwise, and a body that refuses its message
@@ -5243,57 +5330,95 @@ mod tests {
         assert_eq!(message_digest(WireWriter::new(&refused)), 0);
     }
 
-    /// The sender of a kept chain that comes back with another message, here one of the same
-    /// length, does not finish the kept chain with its bytes: the kept chain is cut, with its stop
-    /// fragment where the build carries one, and the message leaves as a chain of its own, begun
-    /// behind the number the cut left out, as many fragments as it makes alone. Turned red by a return
-    /// told by its length alone, or not told at all (`KeptChain::digest` in `resume_chain`).
+    /// The sender of a kept chain that comes back with another message does not finish the kept
+    /// chain with its bytes: the kept chain is cut, with its stop fragment where the build carries
+    /// one, and the message leaves as a chain of its own, begun behind the number the cut left out,
+    /// as many fragments as it makes alone. Another message is one of the same length under a name
+    /// of many messages, told by its bytes; one of another length under the name of one message; and
+    /// that sender's own, of the same length, behind a chain kept of a message sent ahead of it.
+    /// Turned red by a return that asks no digest under a name of many (`PlaceState::digest`), or no
+    /// length, or that reads the two names as one message's (`PlaceState::resume_chain`).
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     #[test]
     fn a_kept_chains_sender_back_with_another_message_sends_it_as_its_own_chain() {
         const OTHER: &[u8] = b"ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihg";
+        const LONGER: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJK";
         assert_eq!(
-            OTHER.len(),
-            LONG.len(),
-            "CONTROL: a message of the same length"
+            (OTHER.len(), LONGER.len()),
+            (LONG.len(), LONG.len() + 1),
+            "CONTROL: a message of the same length, and one a byte longer"
         );
-        let conf = waits(0);
-        let socket = Socket::with_room(64);
-        let mut place = place(24, false);
-        keep_a_chain(&mut place, &socket, &conf);
-        assert_eq!(
+        let many = crate::tx_deadline::of_many_messages(7);
+        for (kept, back, other) in [(many, many, OTHER), (7, 7, LONGER), (many, 7, OTHER)] {
+            let conf = waits(0);
+            let socket = Socket::with_room(64);
+            let mut place = place(24, false);
+            let named = |sender| PushDeadline::probe(false, &conf).of_sender(sender);
+            keep_a_chain_within(&mut place, &socket, named(kept));
+            assert!(
+                place.keeps_chain_for(back),
+                "the chain is the sender's whatever its name says ({kept:#x}, {back:#x})"
+            );
+            assert_eq!(
+                push_by(
+                    &mut place,
+                    &socket,
+                    message(true, false),
+                    other,
+                    named(back)
+                ),
+                Ok(PushOutcome::Pushed)
+            );
+            let unbroken = Socket::with_room(64);
+            let mut reference = self::place(24, false);
             push_by(
-                &mut place,
-                &socket,
+                &mut reference,
+                &unbroken,
                 message(true, false),
-                OTHER,
-                PushDeadline::probe(false, &conf).of_sender(7)
-            ),
-            Ok(PushOutcome::Pushed)
-        );
-        let unbroken = Socket::with_room(64);
-        let mut reference = self::place(24, false);
-        push_by(
-            &mut reference,
-            &unbroken,
-            message(true, false),
-            OTHER,
-            PushDeadline::new(false, &conf),
-        )
-        .expect("CONTROL: the message's own chain");
-        let seen = socket.seen();
-        // The stop of the cut, or the First that carries nothing and leads the chain in its place.
-        assert_eq!(seen.len(), 2 + unbroken.seen().len());
-        assert_eq!(
-            (seen[1][1], seen[2][1]),
-            (2, 3),
-            "begun behind the number the cut left out"
-        );
-        assert!(
-            seen.last()
-                .is_some_and(|last| last.ends_with(&OTHER[OTHER.len() - 4..])),
-            "the other message's bytes end it"
-        );
+                other,
+                PushDeadline::new(false, &conf),
+            )
+            .expect("CONTROL: the message's own chain");
+            let seen = socket.seen();
+            // The stop of the cut, or the First that carries nothing and leads the chain in its place.
+            assert_eq!(seen.len(), 2 + unbroken.seen().len());
+            assert_eq!(
+                (seen[1][1], seen[2][1]),
+                (2, 3),
+                "begun behind the number the cut left out"
+            );
+            assert!(
+                seen.last()
+                    .is_some_and(|last| last.ends_with(&other[other.len() - 4..])),
+                "the other message's bytes end it"
+            );
+        }
+    }
+
+    /// A sender of many messages has the message it comes back with read once for each time it
+    /// comes back, beside the once its chain was kept, and its chain goes on with the message it
+    /// was cut from. The CONTROL is a name of one message, read not at all. Turned red by a digest
+    /// taken again as the chain is kept again, or by one taken for a name of one message.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_name_of_many_messages_has_each_return_read_once() {
+        let conf = waits(0);
+        for (sender, reads) in [(crate::tx_deadline::of_many_messages(7), 1), (7, 0)] {
+            let named = || PushDeadline::probe(false, &conf).of_sender(sender);
+            let socket = Socket::with_room(64);
+            let mut place = place(24, false);
+            super::DIGESTED.set(0);
+            keep_a_chain_within(&mut place, &socket, named());
+            assert_eq!(super::DIGESTED.take(), reads * LONG.len(), "as it is kept");
+            socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
+            for want in [PushOutcome::Congested, PushOutcome::Pushed] {
+                assert_eq!(
+                    push_by(&mut place, &socket, message(true, false), LONG, named()),
+                    Ok(want)
+                );
+                assert_eq!(super::DIGESTED.take(), reads * LONG.len(), "{want:?}");
+            }
+        }
     }
 
     /// The sender of a kept chain back with another message its link has no room for either, as a
@@ -5311,10 +5436,11 @@ mod tests {
     fn a_kept_chain_stays_behind_another_message_of_its_sender_with_no_room() {
         const OTHER: &[u8] = b"ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihg";
         let conf = waits(0);
-        let program = || PushDeadline::probe(false, &conf).of_sender(7);
+        let many = crate::tx_deadline::of_many_messages(7);
+        let program = || PushDeadline::probe(false, &conf).of_sender(many);
         let socket = Socket::with_room(64);
         let mut place = place(24, false);
-        keep_a_chain(&mut place, &socket, &conf);
+        keep_a_chain_within(&mut place, &socket, program());
         socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
         assert_eq!(
             push_by(&mut place, &socket, message(true, false), OTHER, program()),

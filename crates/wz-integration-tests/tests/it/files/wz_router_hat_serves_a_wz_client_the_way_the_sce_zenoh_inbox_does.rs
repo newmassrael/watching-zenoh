@@ -222,19 +222,12 @@ fn start_router(demo: &Path) -> (Node, u16) {
 
 /// A router, joined to the router listening on `connect_to` when one is named.
 fn start_router_federated(demo: &Path, connect_to: Option<u16>) -> (Node, u16) {
-    try_start_router(demo, connect_to, None)
-        .unwrap_or_else(|why| panic!("the router did not start: {why}"))
+    start_router_on(demo, connect_to, None)
 }
 
 /// [`start_router_federated`], listening on `listen` when a port is named and on one the system
-/// picks when not. It fails, and does not panic, when the process ends or says nothing before the
-/// deadline: that is what a port still held by the router that was just killed gives, and the
-/// caller that restarts a router asks again.
-fn try_start_router(
-    demo: &Path,
-    connect_to: Option<u16>,
-    listen: Option<u16>,
-) -> Result<(Node, u16), String> {
+/// picks when not.
+fn start_router_on(demo: &Path, connect_to: Option<u16>, listen: Option<u16>) -> (Node, u16) {
     let connect = connect_to.map(|port| format!("127.0.0.1:{port}"));
     let address = format!("127.0.0.1:{}", listen.unwrap_or(0));
     let mut args = vec!["--router-hat", address.as_str()];
@@ -256,17 +249,16 @@ fn try_start_router(
                         "the demo was not built with `{needed}`: {banner}"
                     );
                 }
-                return Ok((node, port));
+                return (node, port);
             }
         }
         if let Ok(Some(status)) = node.guard.child_mut().try_wait() {
-            return Err(format!(
-                "the router ended ({status}) before it said which port it listens on"
-            ));
+            panic!("the router ended ({status}) before it said which port it listens on");
         }
-        if Instant::now() >= deadline {
-            return Err("the router did not say which port it listens on".to_string());
-        }
+        assert!(
+            Instant::now() < deadline,
+            "the router did not say which port it listens on"
+        );
         thread::sleep(Duration::from_millis(50));
     }
 }
@@ -725,23 +717,11 @@ impl Disruptable for RestartingWzHarness {
         if let Some(mut gone) = node.take() {
             gone.kill();
         }
-        // The port can be held for a moment after the process is gone: ask again until it is free.
-        let mut last = String::new();
-        for _ in 0..40 {
-            match try_start_router(&self.router.demo, None, Some(self.router.port)) {
-                Ok((restarted, port)) => {
-                    assert_eq!(port, self.router.port, "the same address");
-                    *node = Some(restarted);
-                    return;
-                }
-                Err(why) => last = why,
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
-        panic!(
-            "the router did not start again on port {}: {last}",
-            self.router.port
-        );
+        // Its listener went with the process, which was waited for, and the port's old connections
+        // do not hold it: the router's listener sets `SO_REUSEADDR`.
+        let (restarted, port) = start_router_on(&self.router.demo, None, Some(self.router.port));
+        assert_eq!(port, self.router.port, "the same address");
+        *node = Some(restarted);
     }
 
     fn try_connect(&self) -> Result<WzClient, ClientError> {

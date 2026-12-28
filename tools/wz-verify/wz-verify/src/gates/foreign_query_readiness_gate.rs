@@ -31,7 +31,7 @@
 //! count names nothing (`for _ in 0..N`), and every `loop` and `while`. A loop over things that
 //! differ by its count, left at none, is no retry. A program is started, or a session opened, by a
 //! call of [`STARTS_RE`], one of the harness's `spawn_` functions, or a function of the file that
-//! makes one. [`WATCHED`] names the loops that read a state again until it shows, each with why no
+//! makes one; a thread is none (`thread::spawn`). [`WATCHED`] names the loops that read a state again until it shows, each with why no
 //! event of the program under test says it; a row that names no such loop fails.
 //!
 //! # Differences from the script
@@ -339,7 +339,12 @@ fn repeated_starts(text: &str) -> Vec<(usize, String)> {
                 .iter()
                 .any(|m| !TASKS.contains(&m.g(1)))
             || starters.iter().any(|name| {
-                Re::new(&format!(r"\b{}\s*\(", pyre::escape(name)), pyre::NONE).is_match(body)
+                // A file's own `spawn` is not the standard library's, which starts a thread.
+                Re::new(
+                    &format!(r"(?<!\bthread::)\b{}\s*\(", pyre::escape(name)),
+                    pyre::NONE,
+                )
+                .is_match(body)
             })
     };
     loop {
@@ -373,7 +378,7 @@ fn repeated_starts(text: &str) -> Vec<(usize, String)> {
 }
 
 /// The fixtures of [`repeated_starts`]: name, whether a finding is wanted, the source.
-const REPEATS: [(&str, bool, &str); 9] = [
+const REPEATS: [(&str, bool, &str); 10] = [
     (
         "started again until ready",
         true,
@@ -463,6 +468,20 @@ fn t() {
         if said(&child) {
             break;
         }
+    }
+}
+"#,
+    ),
+    (
+        "a thread for each dial is no start, beside a `spawn` of the file's own",
+        false,
+        r#"
+fn spawn(program: &Path) -> ChildGuard {
+    ChildGuard::wrap(Command::new(program).spawn().expect("spawn"))
+}
+fn t() {
+    while let Ok((dial, _)) = listener.accept() {
+        thread::spawn(move || serve(dial));
     }
 }
 "#,

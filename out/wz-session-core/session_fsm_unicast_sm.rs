@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 06d0850713cfba9b7121b43f83dbc4e6546c06c5a2f003c994c74ed20ffe15b1
+// source-hash: 1f2b97a4f2fb7f0cca985bb83e712843744685a15bf049c3c1195c7b568fcc46
 // source: session_fsm_unicast.scxml
 
 
@@ -83,7 +83,7 @@
 // bytes). A machine of `ap` keeps its collections on the heap and stays held
 // to the lint.
 
-// SCE-MAP: session_fsm_unicast.scxml:118 :: _machine
+// SCE-MAP: session_fsm_unicast.scxml:123 :: _machine
 
 use core::time::Duration;
 use sce_rust_runtime::{Engine, StatePolicy};
@@ -156,26 +156,27 @@ impl SessionFsmUnicastState {
 #[repr(u8)]
 pub enum SessionFsmUnicastEvent {
     #[cfg(feature = "session-unicast-accept")] AcceptingInactivityTimeout = 0,
-    ClosingTimeout = const { if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } },
-    EstablishmentExtRejected = const { 1 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } },
-    FramingError = const { 2 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } },
-    #[cfg(feature = "session-unicast-accept")] InboundStart = 4,
-    InitAckReceived = const { 3 + if cfg!(feature = "session-unicast-accept") { 2 } else { 0 } },
-    InitAckTimeout = const { 4 + if cfg!(feature = "session-unicast-accept") { 2 } else { 0 } },
-    #[cfg(feature = "session-unicast-accept")] InitSynReceived = 7,
-    LinkFailing = const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
-    LinkLost = const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
-    LinkOpenTimeout = const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
-    LinkOpened = const { 8 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
-    OpenAckReceived = const { 9 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
-    OpenAckTimeout = const { 10 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
-    #[cfg(feature = "session-unicast-accept")] OpenSynReceived = 14,
-    OutboundStart = const { 11 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
-    PeerClose = const { 12 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
-    SessionClose = const { 13 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
-    TxCongestionExhaust = const { 14 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
+    AdmissionToSelf = const { if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } },
+    ClosingTimeout = const { 1 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } },
+    EstablishmentExtRejected = const { 2 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } },
+    FramingError = const { 3 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } },
+    #[cfg(feature = "session-unicast-accept")] InboundStart = 5,
+    InitAckReceived = const { 4 + if cfg!(feature = "session-unicast-accept") { 2 } else { 0 } },
+    InitAckTimeout = const { 5 + if cfg!(feature = "session-unicast-accept") { 2 } else { 0 } },
+    #[cfg(feature = "session-unicast-accept")] InitSynReceived = 8,
+    LinkFailing = const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
+    LinkLost = const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
+    LinkOpenTimeout = const { 8 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
+    LinkOpened = const { 9 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
+    OpenAckReceived = const { 10 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
+    OpenAckTimeout = const { 11 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } },
+    #[cfg(feature = "session-unicast-accept")] OpenSynReceived = 15,
+    OutboundStart = const { 12 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
+    PeerClose = const { 13 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
+    SessionClose = const { 14 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
+    TxCongestionExhaust = const { 15 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
     /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = const { 15 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
+    Null = const { 16 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } },
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -186,6 +187,7 @@ pub enum SessionFsmUnicastEvent {
 #[allow(non_upper_case_globals)]
 impl SessionFsmUnicastEvent {
     #[cfg(feature = "session-unicast-accept")] pub const ID_AcceptingInactivityTimeout: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::AcceptingInactivityTimeout as u16);
+    pub const ID_AdmissionToSelf: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::AdmissionToSelf as u16);
     pub const ID_ClosingTimeout: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::ClosingTimeout as u16);
     pub const ID_EstablishmentExtRejected: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::EstablishmentExtRejected as u16);
     pub const ID_FramingError: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::FramingError as u16);
@@ -283,13 +285,13 @@ pub const SESSION_FSM_UNICAST_TABLES: ::sce_rust_runtime::DocumentTables<'static
             // LinkOpening
             StateRow::new(None, StateKind::Atomic, StateId(1), None),
             // Opening
-            StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(const { 20 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } }))),
+            StateRow::new(None, StateKind::Compound, StateId(4), Some(TransitionId(const { 21 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } }))),
             // SentInitSyn
             StateRow::new(Some(StateId(2)), StateKind::Atomic, StateId(3), None),
             // GotInitAck
             StateRow::new(Some(StateId(2)), StateKind::Atomic, StateId(4), None),
             // Accepting
-            #[cfg(feature = "session-unicast-accept")] StateRow::new(None, StateKind::Compound, StateId(7), Some(TransitionId(const { 29 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } }))),
+            #[cfg(feature = "session-unicast-accept")] StateRow::new(None, StateKind::Compound, StateId(7), Some(TransitionId(const { 31 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } }))),
             // AwaitingInitSyn
             #[cfg(feature = "session-unicast-accept")] StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(6), None),
             // SentInitAck
@@ -304,63 +306,67 @@ pub const SESSION_FSM_UNICAST_TABLES: ::sce_rust_runtime::DocumentTables<'static
         histories: &[
         ],
         transitions: &[
-            // Init, transition at 132:5
+            // Init, transition at 137:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // Init, transition at 133:5
+            // Init, transition at 138:5
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(0)), Target::state(StateId(5)), false, false),
-            // LinkOpening, transition at 140:5
+            // LinkOpening, transition at 145:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // LinkOpening, transition at 141:5
+            // LinkOpening, transition at 146:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
-            // LinkOpening, transition at 144:5
+            // LinkOpening, transition at 149:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
-            // Opening, transition at 173:5
+            // Opening, transition at 178:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
-            // Opening, transition at 176:5
+            // Opening, transition at 181:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
-            // Opening, transition at 179:5
+            // Opening, transition at 184:5
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
+            // Opening, transition at 187:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
-            // Opening, transition at 180:5
+            // Opening, transition at 188:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
-            // SentInitSyn, transition at 159:7
+            // SentInitSyn, transition at 164:7
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
-            // SentInitSyn, transition at 160:7
+            // SentInitSyn, transition at 165:7
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
-            // GotInitAck, transition at 168:7
+            // GotInitAck, transition at 173:7
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
-            // GotInitAck, transition at 169:7
+            // GotInitAck, transition at 174:7
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
-            // Accepting, transition at 212:5
-            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(10)), false, false),
-            // Accepting, transition at 213:5
-            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(9)), false, true),
-            // Accepting, transition at 216:5
-            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(9)), false, true),
-            // Accepting, transition at 219:5
-            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(10)), false, false),
             // Accepting, transition at 220:5
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(10)), false, false),
-            // AwaitingInitSyn, transition at 202:7
+            // Accepting, transition at 221:5
+            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(9)), false, true),
+            // Accepting, transition at 224:5
+            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(9)), false, true),
+            // Accepting, transition at 227:5
+            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(9)), false, true),
+            // Accepting, transition at 230:5
+            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(10)), false, false),
+            // Accepting, transition at 231:5
+            #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(10)), false, false),
+            // AwaitingInitSyn, transition at 210:7
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
-            // SentInitAck, transition at 208:7
+            // SentInitAck, transition at 216:7
             #[cfg(feature = "session-unicast-accept")] TransitionRow::new(Some(StateId(7)), Target::state(StateId(8)), false, true),
-            // Established, transition at 234:5
+            // Established, transition at 245:5
             TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
-            // Established, transition at 251:5
+            // Established, transition at 262:5
             #[cfg(feature = "lease-expiry-close")] TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
-            // Established, transition at 254:5
-            TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
-            // Established, transition at 255:5
-            TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
-            // Established, transition at 264:5
-            TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
             // Established, transition at 265:5
             TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
             // Established, transition at 266:5
+            TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, true),
+            // Established, transition at 275:5
             TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
-            // Closing, transition at 273:5
+            // Established, transition at 276:5
+            TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
+            // Established, transition at 277:5
+            TransitionRow::new(Some(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
+            // Closing, transition at 284:5
             TransitionRow::new(Some(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
-            // Closing, transition at 274:5
+            // Closing, transition at 285:5
             TransitionRow::new(Some(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), Target::state(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } })), false, false),
             // Opening, initial
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
@@ -370,38 +376,40 @@ pub const SESSION_FSM_UNICAST_TABLES: ::sce_rust_runtime::DocumentTables<'static
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        initial: TransitionId(const { 21 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } }),
+        initial: TransitionId(const { 22 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 10 } else { 0 } }),
         default_state: ::sce_rust_runtime::StateId(SessionFsmUnicastState::Init as u16),
-        null_event: ::sce_rust_runtime::EventId(const { 15 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } }),
+        null_event: ::sce_rust_runtime::EventId(const { 16 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } }),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[/* Init, transition at 132:5 */ EntryRow::at(0), /* Init, transition at 133:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(2), /* LinkOpening, transition at 140:5 */ EntryRow::at(const { 2 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* LinkOpening, transition at 141:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* LinkOpening, transition at 144:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, transition at 173:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, transition at 176:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, transition at 179:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, transition at 180:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* SentInitSyn, transition at 159:7 */ EntryRow::at(const { 9 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* SentInitSyn, transition at 160:7 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* GotInitAck, transition at 168:7 */ EntryRow::at(const { 11 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* GotInitAck, transition at 169:7 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Accepting, transition at 212:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), /* Accepting, transition at 213:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(8), /* Accepting, transition at 216:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(8), /* Accepting, transition at 219:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), /* Accepting, transition at 220:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), /* AwaitingInitSyn, transition at 202:7 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(16), /* SentInitAck, transition at 208:7 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(14), /* Established, transition at 234:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 251:5 */ #[cfg(feature = "lease-expiry-close")] EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 254:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 255:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 264:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 265:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 266:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Closing, transition at 273:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Closing, transition at 274:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, initial */ EntryRow::NONE, /* Accepting, initial */ #[cfg(feature = "session-unicast-accept")] EntryRow::NONE, /* the document's initial transition */ EntryRow::at(const { 13 + if cfg!(feature = "session-unicast-accept") { 5 } else { 0 } }),],
+        entry_rows: &[/* Init, transition at 137:5 */ EntryRow::at(0), /* Init, transition at 138:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(2), /* LinkOpening, transition at 145:5 */ EntryRow::at(const { 2 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* LinkOpening, transition at 146:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* LinkOpening, transition at 149:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, transition at 178:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, transition at 181:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, transition at 184:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, transition at 187:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, transition at 188:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* SentInitSyn, transition at 164:7 */ EntryRow::at(const { 9 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* SentInitSyn, transition at 165:7 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* GotInitAck, transition at 173:7 */ EntryRow::at(const { 11 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* GotInitAck, transition at 174:7 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Accepting, transition at 220:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), /* Accepting, transition at 221:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(8), /* Accepting, transition at 224:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(8), /* Accepting, transition at 227:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(8), /* Accepting, transition at 230:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), /* Accepting, transition at 231:5 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(10), /* AwaitingInitSyn, transition at 210:7 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(16), /* SentInitAck, transition at 216:7 */ #[cfg(feature = "session-unicast-accept")] EntryRow::at(14), /* Established, transition at 245:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 262:5 */ #[cfg(feature = "lease-expiry-close")] EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 265:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 266:5 */ EntryRow::at(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 275:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 276:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Established, transition at 277:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Closing, transition at 284:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Closing, transition at 285:5 */ EntryRow::at(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), /* Opening, initial */ EntryRow::NONE, /* Accepting, initial */ #[cfg(feature = "session-unicast-accept")] EntryRow::NONE, /* the document's initial transition */ EntryRow::at(const { 13 + if cfg!(feature = "session-unicast-accept") { 5 } else { 0 } }),],
         entry_paths: &[/* entering LinkOpening */ EntryStep::count(1), /* LinkOpening */ EntryStep::new(StateId(1), false), /* entering Accepting, AwaitingInitSyn */ #[cfg(feature = "session-unicast-accept")] EntryStep::count(2), /* Accepting */ #[cfg(feature = "session-unicast-accept")] EntryStep::new(StateId(5), true), /* AwaitingInitSyn */ #[cfg(feature = "session-unicast-accept")] EntryStep::new(StateId(6), false), /* entering Opening, SentInitSyn */ EntryStep::count(2), /* Opening */ EntryStep::new(StateId(2), true), /* SentInitSyn */ EntryStep::new(StateId(3), false), /* entering Closing */ EntryStep::count(1), /* Closing */ EntryStep::new(StateId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), false), /* entering Closed */ EntryStep::count(1), /* Closed */ EntryStep::new(StateId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), false), /* entering GotInitAck */ EntryStep::count(1), /* GotInitAck */ EntryStep::new(StateId(4), false), /* entering Established */ EntryStep::count(1), /* Established */ EntryStep::new(StateId(const { 5 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), false), /* entering SentInitAck */ #[cfg(feature = "session-unicast-accept")] EntryStep::count(1), /* SentInitAck */ #[cfg(feature = "session-unicast-accept")] EntryStep::new(StateId(7), false), /* entering Init */ EntryStep::count(1), /* Init */ EntryStep::new(StateId(0), false),],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[/* Init */ 0, /* LinkOpening */ const { 1 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }, /* Opening */ const { 4 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }, /* SentInitSyn */ const { 4 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }, /* GotInitAck */ const { 10 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }, /* Accepting */ #[cfg(feature = "session-unicast-accept")] 17, /* AwaitingInitSyn */ #[cfg(feature = "session-unicast-accept")] 17, /* SentInitAck */ #[cfg(feature = "session-unicast-accept")] 23, /* Established */ const { 16 + if cfg!(feature = "session-unicast-accept") { 13 } else { 0 } }, /* Closing */ const { 22 + if cfg!(feature = "session-unicast-accept") { 13 } else { 0 } }, /* Closed */ const { 24 + if cfg!(feature = "session-unicast-accept") { 13 } else { 0 } }, /* end */ const { 24 + if cfg!(feature = "session-unicast-accept") { 13 } else { 0 } },],
-            cells: &[/* Init on inbound.start */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(4), 0), /* Init on outbound.start */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(15), 2),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(11), 0), /* LinkOpening on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 4),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(6), 2), /* LinkOpening on link.open_timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 6),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(7), 4), /* LinkOpening on link.opened */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(11), 8),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(8), 6), /* SentInitSyn on establishment.ext_rejected */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(2), 10),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 8), /* SentInitSyn on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 12),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(2), 10), /* SentInitSyn on init_ack.received */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(5), 14),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(3), 12), /* SentInitSyn on init_ack.timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(6), 16),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(4), 14), /* SentInitSyn on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 18),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(6), 16), /* SentInitSyn on peer.close */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 20),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(12), 18), /* GotInitAck on establishment.ext_rejected */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(2), 10),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 8), /* GotInitAck on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 12),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(2), 10), /* GotInitAck on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 18),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(6), 16), /* GotInitAck on open_ack.received */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(12), 22),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(9), 20), /* GotInitAck on open_ack.timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(13), 24),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(10), 22), /* GotInitAck on peer.close */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 20),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(12), 18), /* AwaitingInitSyn on accepting.inactivity_timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(0), 26), /* AwaitingInitSyn on establishment.ext_rejected */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(2), 28), /* AwaitingInitSyn on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 30), /* AwaitingInitSyn on init_syn.received */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(7), 32), /* AwaitingInitSyn on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 34), /* AwaitingInitSyn on peer.close */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 36), /* SentInitAck on accepting.inactivity_timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(0), 26), /* SentInitAck on establishment.ext_rejected */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(2), 28), /* SentInitAck on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 30), /* SentInitAck on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 34), /* SentInitAck on open_syn.received */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(14), 38), /* SentInitAck on peer.close */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 36), /* Established on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 40),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(2), 24), /* Established on link.failing */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(8), 42),
-#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(5), 26), /* Established on link.lost */ CandidateCell::new(EventId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), const { 28 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 16 } else { 0 } }), /* Established on peer.close */ CandidateCell::new(EventId(const { 12 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } }), const { 30 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 16 } else { 0 } }), /* Established on session.close */ CandidateCell::new(EventId(const { 13 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } }), const { 32 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 16 } else { 0 } }), /* Established on tx.congestion.exhaust */ CandidateCell::new(EventId(const { 14 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } }), const { 34 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 16 } else { 0 } }), /* Closing on closing.timeout */ CandidateCell::new(EventId(const { if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }), const { 36 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 16 } else { 0 } }), /* Closing on link.lost */ CandidateCell::new(EventId(const { 6 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), const { 38 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 16 } else { 0 } }),],
-            candidates: &[/* Init, transition at 133:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Init, transition at 133:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(1)), /* Init, transition at 132:5 */ Candidate::count(1), /* Init, transition at 132:5 */ Candidate::new(TransitionId(0)), /* LinkOpening, transition at 144:5 */ Candidate::count(1), /* LinkOpening, transition at 144:5 */ Candidate::new(TransitionId(const { 3 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* LinkOpening, transition at 141:5 */ Candidate::count(1), /* LinkOpening, transition at 141:5 */ Candidate::new(TransitionId(const { 2 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* LinkOpening, transition at 140:5 */ Candidate::count(1), /* LinkOpening, transition at 140:5 */ Candidate::new(TransitionId(const { 1 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Opening, transition at 176:5 */ Candidate::count(1), /* Opening, transition at 176:5 */ Candidate::new(TransitionId(const { 5 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Opening, transition at 173:5 */ Candidate::count(1), /* Opening, transition at 173:5 */ Candidate::new(TransitionId(const { 4 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* SentInitSyn, transition at 159:7 */ Candidate::count(1), /* SentInitSyn, transition at 159:7 */ Candidate::new(TransitionId(const { 8 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* SentInitSyn, transition at 160:7 */ Candidate::count(1), /* SentInitSyn, transition at 160:7 */ Candidate::new(TransitionId(const { 9 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Opening, transition at 180:5 */ Candidate::count(1), /* Opening, transition at 180:5 */ Candidate::new(TransitionId(const { 7 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Opening, transition at 179:5 */ Candidate::count(1), /* Opening, transition at 179:5 */ Candidate::new(TransitionId(const { 6 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* GotInitAck, transition at 168:7 */ Candidate::count(1), /* GotInitAck, transition at 168:7 */ Candidate::new(TransitionId(const { 10 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* GotInitAck, transition at 169:7 */ Candidate::count(1), /* GotInitAck, transition at 169:7 */ Candidate::new(TransitionId(const { 11 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Accepting, transition at 212:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 212:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(13)), /* Accepting, transition at 216:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 216:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(15)), /* Accepting, transition at 213:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 213:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(14)), /* AwaitingInitSyn, transition at 202:7 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* AwaitingInitSyn, transition at 202:7 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(18)), /* Accepting, transition at 220:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 220:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(17)), /* Accepting, transition at 219:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 219:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(16)), /* SentInitAck, transition at 208:7 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* SentInitAck, transition at 208:7 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(19)), /* Established, transition at 255:5 */ Candidate::count(1), /* Established, transition at 255:5 */ Candidate::new(TransitionId(const { 14 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } })), /* Established, transition at 251:5; Established, transition at 254:5 */ #[cfg(feature = "lease-expiry-close")] Candidate::count(2), /* Established, transition at 251:5 */ #[cfg(feature = "lease-expiry-close")] Candidate::new(TransitionId(const { 13 + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } })), /* Established, transition at 254:5 */ #[cfg(not(feature = "lease-expiry-close"))] Candidate::count(1), /* Established, transition at 254:5 */ Candidate::new(TransitionId(const { 13 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } })), /* Established, transition at 266:5 */ Candidate::count(1), /* Established, transition at 266:5 */ Candidate::new(TransitionId(const { 17 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } })), /* Established, transition at 265:5 */ Candidate::count(1), /* Established, transition at 265:5 */ Candidate::new(TransitionId(const { 16 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } })), /* Established, transition at 234:5 */ Candidate::count(1), /* Established, transition at 234:5 */ Candidate::new(TransitionId(const { 12 + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } })), /* Established, transition at 264:5 */ Candidate::count(1), /* Established, transition at 264:5 */ Candidate::new(TransitionId(const { 15 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } })), /* Closing, transition at 273:5 */ Candidate::count(1), /* Closing, transition at 273:5 */ Candidate::new(TransitionId(const { 18 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } })), /* Closing, transition at 274:5 */ Candidate::count(1), /* Closing, transition at 274:5 */ Candidate::new(TransitionId(const { 19 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 8 } else { 0 } })),],
+            first_cell: &[/* Init */ 0, /* LinkOpening */ const { 1 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }, /* Opening */ const { 4 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }, /* SentInitSyn */ const { 4 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }, /* GotInitAck */ const { 11 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }, /* Accepting */ #[cfg(feature = "session-unicast-accept")] 19, /* AwaitingInitSyn */ #[cfg(feature = "session-unicast-accept")] 19, /* SentInitAck */ #[cfg(feature = "session-unicast-accept")] 26, /* Established */ const { 18 + if cfg!(feature = "session-unicast-accept") { 15 } else { 0 } }, /* Closing */ const { 24 + if cfg!(feature = "session-unicast-accept") { 15 } else { 0 } }, /* Closed */ const { 26 + if cfg!(feature = "session-unicast-accept") { 15 } else { 0 } }, /* end */ const { 26 + if cfg!(feature = "session-unicast-accept") { 15 } else { 0 } },],
+            cells: &[/* Init on inbound.start */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(5), 0), /* Init on outbound.start */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(16), 2),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(12), 0), /* LinkOpening on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 4),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(7), 2), /* LinkOpening on link.open_timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(11), 6),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(8), 4), /* LinkOpening on link.opened */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(12), 8),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(9), 6), /* SentInitSyn on admission.to_self */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(1), 10),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(0), 8), /* SentInitSyn on establishment.ext_rejected */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 12),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(2), 10), /* SentInitSyn on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(4), 14),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(3), 12), /* SentInitSyn on init_ack.received */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(6), 16),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(4), 14), /* SentInitSyn on init_ack.timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(7), 18),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(5), 16), /* SentInitSyn on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 20),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(7), 18), /* SentInitSyn on peer.close */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(17), 22),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(13), 20), /* GotInitAck on admission.to_self */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(1), 10),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(0), 8), /* GotInitAck on establishment.ext_rejected */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 12),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(2), 10), /* GotInitAck on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(4), 14),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(3), 12), /* GotInitAck on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 20),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(7), 18), /* GotInitAck on open_ack.received */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(13), 24),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(10), 22), /* GotInitAck on open_ack.timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(14), 26),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(11), 24), /* GotInitAck on peer.close */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(17), 22),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(13), 20), /* AwaitingInitSyn on accepting.inactivity_timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(0), 28), /* AwaitingInitSyn on admission.to_self */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(1), 30), /* AwaitingInitSyn on establishment.ext_rejected */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 32), /* AwaitingInitSyn on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(4), 34), /* AwaitingInitSyn on init_syn.received */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(8), 36), /* AwaitingInitSyn on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 38), /* AwaitingInitSyn on peer.close */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(17), 40), /* SentInitAck on accepting.inactivity_timeout */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(0), 28), /* SentInitAck on admission.to_self */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(1), 30), /* SentInitAck on establishment.ext_rejected */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(3), 32), /* SentInitAck on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(4), 34), /* SentInitAck on link.lost */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(10), 38), /* SentInitAck on open_syn.received */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(15), 42), /* SentInitAck on peer.close */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(17), 40), /* Established on framing.error */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(4), 44),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(3), 26), /* Established on link.failing */ #[cfg(feature = "session-unicast-accept")] CandidateCell::new(EventId(9), 46),
+#[cfg(not(feature = "session-unicast-accept"))] CandidateCell::new(EventId(6), 28), /* Established on link.lost */ CandidateCell::new(EventId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), const { 30 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 18 } else { 0 } }), /* Established on peer.close */ CandidateCell::new(EventId(const { 13 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } }), const { 32 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 18 } else { 0 } }), /* Established on session.close */ CandidateCell::new(EventId(const { 14 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } }), const { 34 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 18 } else { 0 } }), /* Established on tx.congestion.exhaust */ CandidateCell::new(EventId(const { 15 + if cfg!(feature = "session-unicast-accept") { 4 } else { 0 } }), const { 36 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 18 } else { 0 } }), /* Closing on closing.timeout */ CandidateCell::new(EventId(const { 1 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } }), const { 38 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 18 } else { 0 } }), /* Closing on link.lost */ CandidateCell::new(EventId(const { 7 + if cfg!(feature = "session-unicast-accept") { 3 } else { 0 } }), const { 40 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 18 } else { 0 } }),],
+            candidates: &[/* Init, transition at 138:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Init, transition at 138:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(1)), /* Init, transition at 137:5 */ Candidate::count(1), /* Init, transition at 137:5 */ Candidate::new(TransitionId(0)), /* LinkOpening, transition at 149:5 */ Candidate::count(1), /* LinkOpening, transition at 149:5 */ Candidate::new(TransitionId(const { 3 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* LinkOpening, transition at 146:5 */ Candidate::count(1), /* LinkOpening, transition at 146:5 */ Candidate::new(TransitionId(const { 2 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* LinkOpening, transition at 145:5 */ Candidate::count(1), /* LinkOpening, transition at 145:5 */ Candidate::new(TransitionId(const { 1 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Opening, transition at 184:5 */ Candidate::count(1), /* Opening, transition at 184:5 */ Candidate::new(TransitionId(const { 6 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Opening, transition at 181:5 */ Candidate::count(1), /* Opening, transition at 181:5 */ Candidate::new(TransitionId(const { 5 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Opening, transition at 178:5 */ Candidate::count(1), /* Opening, transition at 178:5 */ Candidate::new(TransitionId(const { 4 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* SentInitSyn, transition at 164:7 */ Candidate::count(1), /* SentInitSyn, transition at 164:7 */ Candidate::new(TransitionId(const { 9 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* SentInitSyn, transition at 165:7 */ Candidate::count(1), /* SentInitSyn, transition at 165:7 */ Candidate::new(TransitionId(const { 10 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Opening, transition at 188:5 */ Candidate::count(1), /* Opening, transition at 188:5 */ Candidate::new(TransitionId(const { 8 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Opening, transition at 187:5 */ Candidate::count(1), /* Opening, transition at 187:5 */ Candidate::new(TransitionId(const { 7 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* GotInitAck, transition at 173:7 */ Candidate::count(1), /* GotInitAck, transition at 173:7 */ Candidate::new(TransitionId(const { 11 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* GotInitAck, transition at 174:7 */ Candidate::count(1), /* GotInitAck, transition at 174:7 */ Candidate::new(TransitionId(const { 12 + if cfg!(feature = "session-unicast-accept") { 1 } else { 0 } })), /* Accepting, transition at 220:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 220:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(14)), /* Accepting, transition at 227:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 227:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(17)), /* Accepting, transition at 224:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 224:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(16)), /* Accepting, transition at 221:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 221:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(15)), /* AwaitingInitSyn, transition at 210:7 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* AwaitingInitSyn, transition at 210:7 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(20)), /* Accepting, transition at 231:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 231:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(19)), /* Accepting, transition at 230:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* Accepting, transition at 230:5 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(18)), /* SentInitAck, transition at 216:7 */ #[cfg(feature = "session-unicast-accept")] Candidate::count(1), /* SentInitAck, transition at 216:7 */ #[cfg(feature = "session-unicast-accept")] Candidate::new(TransitionId(21)), /* Established, transition at 266:5 */ Candidate::count(1), /* Established, transition at 266:5 */ Candidate::new(TransitionId(const { 15 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } })), /* Established, transition at 262:5; Established, transition at 265:5 */ #[cfg(feature = "lease-expiry-close")] Candidate::count(2), /* Established, transition at 262:5 */ #[cfg(feature = "lease-expiry-close")] Candidate::new(TransitionId(const { 14 + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } })), /* Established, transition at 265:5 */ #[cfg(not(feature = "lease-expiry-close"))] Candidate::count(1), /* Established, transition at 265:5 */ Candidate::new(TransitionId(const { 14 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } })), /* Established, transition at 277:5 */ Candidate::count(1), /* Established, transition at 277:5 */ Candidate::new(TransitionId(const { 18 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } })), /* Established, transition at 276:5 */ Candidate::count(1), /* Established, transition at 276:5 */ Candidate::new(TransitionId(const { 17 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } })), /* Established, transition at 245:5 */ Candidate::count(1), /* Established, transition at 245:5 */ Candidate::new(TransitionId(const { 13 + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } })), /* Established, transition at 275:5 */ Candidate::count(1), /* Established, transition at 275:5 */ Candidate::new(TransitionId(const { 16 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } })), /* Closing, transition at 284:5 */ Candidate::count(1), /* Closing, transition at 284:5 */ Candidate::new(TransitionId(const { 19 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } })), /* Closing, transition at 285:5 */ Candidate::count(1), /* Closing, transition at 285:5 */ Candidate::new(TransitionId(const { 20 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } + if cfg!(feature = "session-unicast-accept") { 9 } else { 0 } })),],
         }),
     }
 };
@@ -424,6 +432,7 @@ impl SessionFsmUnicastEvent {
     /// on the name.
     pub const EXTERNALLY_DRIVABLE_EVENTS: &'static [SessionFsmUnicastEvent] = &[
         #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastEvent::AcceptingInactivityTimeout,
+        SessionFsmUnicastEvent::AdmissionToSelf,
         SessionFsmUnicastEvent::ClosingTimeout,
         SessionFsmUnicastEvent::EstablishmentExtRejected,
         SessionFsmUnicastEvent::FramingError,
@@ -476,6 +485,7 @@ pub trait SessionFsmUnicastActions {
     #[cfg(feature = "lease-expiry-close")] fn set_close_reason_expired(&mut self);
     fn set_close_reason_generic(&mut self);
     fn set_close_reason_invalid(&mut self);
+    fn set_close_reason_to_self(&mut self);
     fn start_keepalive_worker(&mut self);
     fn start_lease_monitor(&mut self);
     fn stop_keepalive_worker(&mut self);
@@ -773,6 +783,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
     const HISTORIES: &'static [Self::History] = &[];
     const EVENTS: &'static [Self::Event] = &[
         #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastEvent::AcceptingInactivityTimeout,
+        SessionFsmUnicastEvent::AdmissionToSelf,
         SessionFsmUnicastEvent::ClosingTimeout,
         SessionFsmUnicastEvent::EstablishmentExtRejected,
         SessionFsmUnicastEvent::FramingError,
@@ -840,6 +851,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
     fn event_of(id: ::sce_rust_runtime::EventId) -> Self::Event {
         match id {
             #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastEvent::ID_AcceptingInactivityTimeout => SessionFsmUnicastEvent::AcceptingInactivityTimeout,
+            SessionFsmUnicastEvent::ID_AdmissionToSelf => SessionFsmUnicastEvent::AdmissionToSelf,
             SessionFsmUnicastEvent::ID_ClosingTimeout => SessionFsmUnicastEvent::ClosingTimeout,
             SessionFsmUnicastEvent::ID_EstablishmentExtRejected => SessionFsmUnicastEvent::EstablishmentExtRejected,
             SessionFsmUnicastEvent::ID_FramingError => SessionFsmUnicastEvent::FramingError,
@@ -919,6 +931,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
     fn get_event_name(event: Self::Event) -> &'static str {
         match event {
             #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastEvent::AcceptingInactivityTimeout => "accepting.inactivity_timeout",
+            SessionFsmUnicastEvent::AdmissionToSelf => "admission.to_self",
             SessionFsmUnicastEvent::ClosingTimeout => "closing.timeout",
             SessionFsmUnicastEvent::EstablishmentExtRejected => "establishment.ext_rejected",
             SessionFsmUnicastEvent::FramingError => "framing.error",
@@ -944,6 +957,7 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
     fn get_event_from_name(name: &str) -> Option<Self::Event> {
         match name {
             #[cfg(feature = "session-unicast-accept")] "accepting.inactivity_timeout" => Some(SessionFsmUnicastEvent::AcceptingInactivityTimeout),
+            "admission.to_self" => Some(SessionFsmUnicastEvent::AdmissionToSelf),
             "closing.timeout" => Some(SessionFsmUnicastEvent::ClosingTimeout),
             "establishment.ext_rejected" => Some(SessionFsmUnicastEvent::EstablishmentExtRejected),
             "framing.error" => Some(SessionFsmUnicastEvent::FramingError),
@@ -1016,8 +1030,8 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
 
 
     // W3C SCXML 3.7: Execute <onentry> actions for a state
-    #[doc = "SCE-MAP: session_fsm_unicast.scxml:118 :: _machine"]
-// SCE-MAP: session_fsm_unicast.scxml:118 :: _machine
+    #[doc = "SCE-MAP: session_fsm_unicast.scxml:123 :: _machine"]
+// SCE-MAP: session_fsm_unicast.scxml:123 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: (), engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             SessionFsmUnicastState::ID_Closed => self.sce_on_entry_Closed(sce_event_data, engine, is_default_entry),
@@ -1037,8 +1051,8 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
     // W3C SCXML 3.8: Execute <onexit> actions for a state
-    #[doc = "SCE-MAP: session_fsm_unicast.scxml:118 :: _machine"]
-// SCE-MAP: session_fsm_unicast.scxml:118 :: _machine
+    #[doc = "SCE-MAP: session_fsm_unicast.scxml:123 :: _machine"]
+// SCE-MAP: session_fsm_unicast.scxml:123 :: _machine
     fn execute_exit_actions(
         &mut self,
         state: ::sce_rust_runtime::StateId,
@@ -1062,8 +1076,8 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
     // W3C SCXML 3.13: a transition's executable content, run by the engine
     // between the microstep's exits and its entries. `transition` is a
     // written transition's row, one whose row says it has content.
-    #[doc = "SCE-MAP: session_fsm_unicast.scxml:118 :: _machine"]
-// SCE-MAP: session_fsm_unicast.scxml:118 :: _machine
+    #[doc = "SCE-MAP: session_fsm_unicast.scxml:123 :: _machine"]
+// SCE-MAP: session_fsm_unicast.scxml:123 :: _machine
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
@@ -1072,29 +1086,31 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
     ) {
         match transition.0 {
             // Accepting, transition 1
-            #[cfg(feature = "session-unicast-accept")] 14 => self.sce_transition_content_14(sce_event_data, engine),
-            // Accepting, transition 2
             #[cfg(feature = "session-unicast-accept")] 15 => self.sce_transition_content_15(sce_event_data, engine),
+            // Accepting, transition 2
+            #[cfg(feature = "session-unicast-accept")] 16 => self.sce_transition_content_16(sce_event_data, engine),
+            // Accepting, transition 3
+            #[cfg(feature = "session-unicast-accept")] 17 => self.sce_transition_content_17(sce_event_data, engine),
             // Established, transition 0
-            #[cfg(feature = "session-unicast-accept")] 20 => self.sce_transition_content_20(sce_event_data, engine),
+            #[cfg(feature = "session-unicast-accept")] 22 => self.sce_transition_content_22(sce_event_data, engine),
             // Established, transition 2
-            #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] 22 => self.sce_transition_content_22(sce_event_data, engine),
+            #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] 24 => self.sce_transition_content_24(sce_event_data, engine),
             // Established, transition 1
-            #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] 21 => self.sce_transition_content_21(sce_event_data, engine),
-            // Established, transition 3
             #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] 23 => self.sce_transition_content_23(sce_event_data, engine),
+            // Established, transition 3
+            #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] 25 => self.sce_transition_content_25(sce_event_data, engine),
             // GotInitAck, transition 1
-            12 => self.sce_transition_content_12(sce_event_data, engine),
+            13 => self.sce_transition_content_13(sce_event_data, engine),
             // LinkOpening, transition 1
             #[cfg(feature = "session-unicast-accept")] 3 => self.sce_transition_content_3(sce_event_data, engine),
             // Established, transition 2
-            #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] 14 => self.sce_transition_content_14(sce_event_data, engine),
+            #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] 15 => self.sce_transition_content_15(sce_event_data, engine),
             // Established, transition 1
-            #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] 13 => self.sce_transition_content_13(sce_event_data, engine),
+            #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] 14 => self.sce_transition_content_14(sce_event_data, engine),
             // Established, transition 3
-            #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] 15 => self.sce_transition_content_15(sce_event_data, engine),
+            #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] 16 => self.sce_transition_content_16(sce_event_data, engine),
             // GotInitAck, transition 1
-            #[cfg(not(feature = "session-unicast-accept"))] 11 => self.sce_transition_content_11(sce_event_data, engine),
+            #[cfg(not(feature = "session-unicast-accept"))] 12 => self.sce_transition_content_12(sce_event_data, engine),
             // LinkOpening, transition 1
             #[cfg(not(feature = "session-unicast-accept"))] 2 => self.sce_transition_content_2(sce_event_data, engine),
             // Opening, transition 0
@@ -1102,13 +1118,15 @@ impl<A: SessionFsmUnicastActions + 'static> StatePolicy for SessionFsmUnicastPol
             // Opening, transition 1
             5 => self.sce_transition_content_5(sce_event_data, engine),
             // Opening, transition 1
-            #[cfg(feature = "session-unicast-accept")] 6 => self.sce_transition_content_6(sce_event_data, engine),
+            6 => self.sce_transition_content_6(sce_event_data, engine),
+            // Opening, transition 2
+            #[cfg(feature = "session-unicast-accept")] 7 => self.sce_transition_content_7(sce_event_data, engine),
             // SentInitAck, transition 0
-            #[cfg(feature = "session-unicast-accept")] 19 => self.sce_transition_content_19(sce_event_data, engine),
+            #[cfg(feature = "session-unicast-accept")] 21 => self.sce_transition_content_21(sce_event_data, engine),
             // SentInitSyn, transition 1
-            #[cfg(feature = "session-unicast-accept")] 10 => self.sce_transition_content_10(sce_event_data, engine),
+            #[cfg(feature = "session-unicast-accept")] 11 => self.sce_transition_content_11(sce_event_data, engine),
             // SentInitSyn, transition 1
-            #[cfg(not(feature = "session-unicast-accept"))] 9 => self.sce_transition_content_9(sce_event_data, engine),
+            #[cfg(not(feature = "session-unicast-accept"))] 10 => self.sce_transition_content_10(sce_event_data, engine),
             _ => {},
         }
     }
@@ -1131,7 +1149,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // W3C SCXML 3.7: what entering `Closed` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Closed(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: session_fsm_unicast.scxml:277 :: Closed :: _state_body
+                // SCE-MAP: session_fsm_unicast.scxml:288 :: Closed :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1149,7 +1167,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // W3C SCXML 3.7: what entering `Closing` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Closing(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: session_fsm_unicast.scxml:269 :: Closing :: _state_body
+                // SCE-MAP: session_fsm_unicast.scxml:280 :: Closing :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1163,7 +1181,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // W3C SCXML 3.7: what entering `Established` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Established(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: session_fsm_unicast.scxml:223 :: Established :: _state_body
+                // SCE-MAP: session_fsm_unicast.scxml:234 :: Established :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1189,7 +1207,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // W3C SCXML 3.7: what entering `GotInitAck` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_GotInitAck(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: session_fsm_unicast.scxml:164 :: GotInitAck :: _state_body
+                // SCE-MAP: session_fsm_unicast.scxml:169 :: GotInitAck :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1203,7 +1221,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // W3C SCXML 3.7: what entering `LinkOpening` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_LinkOpening(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: session_fsm_unicast.scxml:136 :: LinkOpening :: _state_body
+                // SCE-MAP: session_fsm_unicast.scxml:141 :: LinkOpening :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1217,7 +1235,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // W3C SCXML 3.7: what entering `SentInitAck` runs, a function of its own (docs/adr/0175, D8).
     #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_SentInitAck(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: session_fsm_unicast.scxml:204 :: SentInitAck :: _state_body
+                // SCE-MAP: session_fsm_unicast.scxml:212 :: SentInitAck :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1231,7 +1249,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // W3C SCXML 3.7: what entering `SentInitSyn` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_SentInitSyn(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: session_fsm_unicast.scxml:155 :: SentInitSyn :: _state_body
+                // SCE-MAP: session_fsm_unicast.scxml:160 :: SentInitSyn :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1246,7 +1264,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // W3C SCXML 3.8: the <onexit> blocks of `Established`, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_exit_Established(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:223 :: Established :: _state_body
+                // SCE-MAP: session_fsm_unicast.scxml:234 :: Established :: _state_body
                 // W3C SCXML 3.9: onexit block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.9: error stops block)
                 'action_block: {
@@ -1267,8 +1285,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // Accepting, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_14(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:213 :: Accepting :: _transition_1
+    fn sce_transition_content_15(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:221 :: Accepting :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1282,8 +1300,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // Accepting, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_15(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:216 :: Accepting :: _transition_2
+    fn sce_transition_content_16(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:224 :: Accepting :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1294,11 +1312,26 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
                 }
     }
 
+    // Accepting, transition 3: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_17(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:227 :: Accepting :: _transition_3
+                // W3C SCXML 3.13: Transition 3 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_to_self">
+            self.actions.set_close_reason_to_self();
+
+                }
+    }
+
     // Established, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_20(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:234 :: Established :: _transition_0
+    fn sce_transition_content_22(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:245 :: Established :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1312,8 +1345,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // Established, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_22(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_3
+    fn sce_transition_content_24(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:266 :: Established :: _transition_3
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1327,8 +1360,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // Established, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_21(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:251 :: Established :: _transition_1
+    fn sce_transition_content_23(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:262 :: Established :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1342,8 +1375,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // Established, transition 3: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_23(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_3
+    fn sce_transition_content_25(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:266 :: Established :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1357,8 +1390,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // GotInitAck, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_12(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:169 :: GotInitAck :: _transition_1
+    fn sce_transition_content_13(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:174 :: GotInitAck :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1373,7 +1406,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_3(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:141 :: LinkOpening :: _transition_1
+                // SCE-MAP: session_fsm_unicast.scxml:146 :: LinkOpening :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1387,8 +1420,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // Established, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_14(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_3
+    fn sce_transition_content_15(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:266 :: Established :: _transition_3
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1402,8 +1435,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // Established, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_13(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:251 :: Established :: _transition_1
+    fn sce_transition_content_14(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:262 :: Established :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1417,8 +1450,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // Established, transition 3: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_15(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:255 :: Established :: _transition_3
+    fn sce_transition_content_16(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:266 :: Established :: _transition_3
                 // W3C SCXML 3.13: Transition 3 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1432,8 +1465,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // GotInitAck, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_11(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:169 :: GotInitAck :: _transition_1
+    fn sce_transition_content_12(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:174 :: GotInitAck :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1448,7 +1481,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_2(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:141 :: LinkOpening :: _transition_1
+                // SCE-MAP: session_fsm_unicast.scxml:146 :: LinkOpening :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1463,7 +1496,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_4(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:173 :: Opening :: _transition_0
+                // SCE-MAP: session_fsm_unicast.scxml:178 :: Opening :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1478,7 +1511,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_5(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:176 :: Opening :: _transition_1
+                // SCE-MAP: session_fsm_unicast.scxml:181 :: Opening :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1492,17 +1525,35 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
                 }
     }
 
-    // Opening, transition 1: its content, a
+    // Opening, transition 2: its content, a
     // function of its own (docs/adr/0175, D8).
-    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_6(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:176 :: Opening :: _transition_1
-                // W3C SCXML 3.13: Transition 1 actions
+                // SCE-MAP: session_fsm_unicast.scxml:184 :: Opening :: _transition_2
+                // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
-            self.actions.set_close_reason_generic();
+            #[cfg(feature = "session-unicast-accept")] self.actions.set_close_reason_generic();
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_to_self">
+            #[cfg(not(feature = "session-unicast-accept"))] self.actions.set_close_reason_to_self();
+
+                }
+    }
+
+    // Opening, transition 2: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_7(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:184 :: Opening :: _transition_2
+                // W3C SCXML 3.13: Transition 2 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_to_self">
+            self.actions.set_close_reason_to_self();
 
                 }
     }
@@ -1510,8 +1561,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // SentInitAck, transition 0: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_19(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:208 :: SentInitAck :: _transition_0
+    fn sce_transition_content_21(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:216 :: SentInitAck :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1525,8 +1576,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // SentInitSyn, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(feature = "session-unicast-accept")] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_10(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:160 :: SentInitSyn :: _transition_1
+    fn sce_transition_content_11(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:165 :: SentInitSyn :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1540,8 +1591,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
     // SentInitSyn, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg(not(feature = "session-unicast-accept"))] #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_9(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: session_fsm_unicast.scxml:160 :: SentInitSyn :: _transition_1
+    fn sce_transition_content_10(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: session_fsm_unicast.scxml:165 :: SentInitSyn :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1760,7 +1811,28 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(feature = "session-unicast-accept")] fn sce_content_6(&mut self) {
+    fn sce_content_6(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
+            #[cfg(feature = "session-unicast-accept")] self.actions.set_close_reason_generic();
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_to_self">
+            #[cfg(not(feature = "session-unicast-accept"))] self.actions.set_close_reason_to_self();
+
+        }
+    }
+
+    #[cfg(feature = "session-unicast-accept")] fn sce_content_7(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_to_self">
+            self.actions.set_close_reason_to_self();
+
+        }
+    }
+
+    #[cfg(feature = "session-unicast-accept")] fn sce_content_11(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
@@ -1769,7 +1841,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(feature = "session-unicast-accept")] fn sce_content_10(&mut self) {
+    #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_10(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
@@ -1778,7 +1850,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_9(&mut self) {
+    #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_12(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
@@ -1787,7 +1859,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(not(feature = "session-unicast-accept"))] fn sce_content_11(&mut self) {
+    fn sce_content_13(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
@@ -1796,16 +1868,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    fn sce_content_12(&mut self) {
-        'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
-            self.actions.set_close_reason_generic();
-
-        }
-    }
-
-    #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] fn sce_content_14(&mut self) {
+    #[cfg(any(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] fn sce_content_15(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
@@ -1814,7 +1877,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] fn sce_content_13(&mut self) {
+    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] fn sce_content_14(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
@@ -1823,7 +1886,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] fn sce_content_15(&mut self) {
+    #[cfg(any(feature = "lease-expiry-close", feature = "session-unicast-accept"))] fn sce_content_16(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
@@ -1835,7 +1898,16 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(feature = "session-unicast-accept")] fn sce_content_19(&mut self) {
+    #[cfg(feature = "session-unicast-accept")] fn sce_content_17(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="set_close_reason_to_self">
+            self.actions.set_close_reason_to_self();
+
+        }
+    }
+
+    #[cfg(feature = "session-unicast-accept")] fn sce_content_21(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_open_ack">
@@ -1844,7 +1916,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(feature = "session-unicast-accept")] fn sce_content_20(&mut self) {
+    #[cfg(feature = "session-unicast-accept")] fn sce_content_22(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_generic">
@@ -1853,7 +1925,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] fn sce_content_22(&mut self) {
+    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] fn sce_content_24(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
@@ -1862,7 +1934,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] fn sce_content_21(&mut self) {
+    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] fn sce_content_23(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_expired">
@@ -1871,7 +1943,7 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastPolicy<A> {
         }
     }
 
-    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] fn sce_content_23(&mut self) {
+    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] fn sce_content_25(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="set_close_reason_invalid">
@@ -1899,58 +1971,61 @@ pub struct SessionFsmUnicastCompiled<A: SessionFsmUnicastActions + 'static> {
     run: ::sce_rust_runtime::CompiledRun<SessionFsmUnicastState, SessionFsmUnicastEvent>,
 }
 
-#[cfg(not(feature = "lease-expiry-close"))] /// The contents `sce_effect_55681edc29a39670` runs one of, between its exits
+#[cfg(feature = "lease-expiry-close")] /// The contents `sce_effect_51cb59e87a280e80` runs one of, between its exits
 /// and its entries: one for each effect it takes, which its caller selects
 /// (docs/adr/0168, the amendment of 2026-12-19).
-enum SessionFsmUnicastContent55681edc29a39670 {
-    #[cfg(feature = "session-unicast-accept")] T20,
+enum SessionFsmUnicastContent51cb59e87a280e80 {
     #[cfg(feature = "session-unicast-accept")] T22,
-    #[cfg(not(feature = "session-unicast-accept"))] T12,
-    #[cfg(not(feature = "session-unicast-accept"))] T14,
-}
-
-#[cfg(feature = "lease-expiry-close")] /// The contents `sce_effect_388f81ca37f1eb7b` runs one of, between its exits
-/// and its entries: one for each effect it takes, which its caller selects
-/// (docs/adr/0168, the amendment of 2026-12-19).
-enum SessionFsmUnicastContent388f81ca37f1eb7b {
-    #[cfg(feature = "session-unicast-accept")] T20,
-    #[cfg(feature = "session-unicast-accept")] T21,
     #[cfg(feature = "session-unicast-accept")] T23,
-    #[cfg(not(feature = "session-unicast-accept"))] T12,
+    #[cfg(feature = "session-unicast-accept")] T25,
     #[cfg(not(feature = "session-unicast-accept"))] T13,
-    #[cfg(not(feature = "session-unicast-accept"))] T15,
+    #[cfg(not(feature = "session-unicast-accept"))] T14,
+    #[cfg(not(feature = "session-unicast-accept"))] T16,
 }
 
-#[cfg(feature = "session-unicast-accept")] /// The contents `sce_effect_9d16bfc63ca9396a` runs one of, between its exits
+#[cfg(feature = "session-unicast-accept")] /// The contents `sce_effect_9fd06eb79261f63c` runs one of, between its exits
 /// and its entries: one for each effect it takes, which its caller selects
 /// (docs/adr/0168, the amendment of 2026-12-19).
-enum SessionFsmUnicastContent9d16bfc63ca9396a {
+enum SessionFsmUnicastContent9fd06eb79261f63c {
+    T11,
+    T13,
+    T15,
+    T16,
+    T17,
+    T3,
+    T5,
+    T6,
+    T7,
+}
+
+#[cfg(feature = "session-unicast-accept")] /// The contents `sce_effect_d6252b400485db1d` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum SessionFsmUnicastContentd6252b400485db1d {
+    Nothing,
+    T21,
+}
+
+#[cfg(not(feature = "session-unicast-accept"))] /// The contents `sce_effect_d5bb0d76e8a6ee29` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum SessionFsmUnicastContentd5bb0d76e8a6ee29 {
     T10,
     T12,
-    T14,
-    T15,
-    T3,
+    T2,
+    T4,
     T5,
     T6,
 }
 
-#[cfg(feature = "session-unicast-accept")] /// The contents `sce_effect_a42f9b4719db9186` runs one of, between its exits
+#[cfg(not(feature = "lease-expiry-close"))] /// The contents `sce_effect_ee73edff40e57d7d` runs one of, between its exits
 /// and its entries: one for each effect it takes, which its caller selects
 /// (docs/adr/0168, the amendment of 2026-12-19).
-enum SessionFsmUnicastContenta42f9b4719db9186 {
-    Nothing,
-    T19,
-}
-
-#[cfg(not(feature = "session-unicast-accept"))] /// The contents `sce_effect_570719281a2dc14b` runs one of, between its exits
-/// and its entries: one for each effect it takes, which its caller selects
-/// (docs/adr/0168, the amendment of 2026-12-19).
-enum SessionFsmUnicastContent570719281a2dc14b {
-    T11,
-    T2,
-    T4,
-    T5,
-    T9,
+enum SessionFsmUnicastContentee73edff40e57d7d {
+    #[cfg(feature = "session-unicast-accept")] T22,
+    #[cfg(feature = "session-unicast-accept")] T24,
+    #[cfg(not(feature = "session-unicast-accept"))] T13,
+    #[cfg(not(feature = "session-unicast-accept"))] T15,
 }
 
 impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
@@ -2072,8 +2147,8 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
                 }
                 SessionFsmUnicastEvent::LinkOpenTimeout => {
                     self.run.observe(SessionFsmUnicastState::LinkOpening, 1);
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T3);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_570719281a2dc14b(SessionFsmUnicastContent570719281a2dc14b::T2);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T3);
+                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d5bb0d76e8a6ee29(SessionFsmUnicastContentd5bb0d76e8a6ee29::T2);
                     return;
                 }
                 SessionFsmUnicastEvent::LinkOpened => {
@@ -2084,16 +2159,22 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
                 _ => {}
             },
             SessionFsmUnicastState::SentInitSyn => match event {
+                SessionFsmUnicastEvent::AdmissionToSelf => {
+                    self.run.observe(SessionFsmUnicastState::Opening, 2);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T7);
+                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d5bb0d76e8a6ee29(SessionFsmUnicastContentd5bb0d76e8a6ee29::T6);
+                    return;
+                },
                 SessionFsmUnicastEvent::EstablishmentExtRejected => {
                     self.run.observe(SessionFsmUnicastState::Opening, 1);
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T6);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_570719281a2dc14b(SessionFsmUnicastContent570719281a2dc14b::T5);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T6);
+                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d5bb0d76e8a6ee29(SessionFsmUnicastContentd5bb0d76e8a6ee29::T5);
                     return;
                 },
                 SessionFsmUnicastEvent::FramingError => {
                     self.run.observe(SessionFsmUnicastState::Opening, 0);
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T5);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_570719281a2dc14b(SessionFsmUnicastContent570719281a2dc14b::T4);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T5);
+                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d5bb0d76e8a6ee29(SessionFsmUnicastContentd5bb0d76e8a6ee29::T4);
                     return;
                 },
                 SessionFsmUnicastEvent::InitAckReceived => {
@@ -2103,54 +2184,60 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
                 },
                 SessionFsmUnicastEvent::InitAckTimeout => {
                     self.run.observe(SessionFsmUnicastState::SentInitSyn, 1);
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T10);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_570719281a2dc14b(SessionFsmUnicastContent570719281a2dc14b::T9);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T11);
+                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d5bb0d76e8a6ee29(SessionFsmUnicastContentd5bb0d76e8a6ee29::T10);
                     return;
                 },
                 SessionFsmUnicastEvent::LinkLost => {
-                    self.run.observe(SessionFsmUnicastState::Opening, 3);
+                    self.run.observe(SessionFsmUnicastState::Opening, 4);
                     self.sce_effect_def557f66379bcb6();
                     return;
                 },
                 SessionFsmUnicastEvent::PeerClose => {
-                    self.run.observe(SessionFsmUnicastState::Opening, 2);
+                    self.run.observe(SessionFsmUnicastState::Opening, 3);
                     self.sce_effect_def557f66379bcb6();
                     return;
                 },
                 _ => {},
             },
             SessionFsmUnicastState::GotInitAck => match event {
+                SessionFsmUnicastEvent::AdmissionToSelf => {
+                    self.run.observe(SessionFsmUnicastState::Opening, 2);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T7);
+                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d5bb0d76e8a6ee29(SessionFsmUnicastContentd5bb0d76e8a6ee29::T6);
+                    return;
+                },
                 SessionFsmUnicastEvent::EstablishmentExtRejected => {
                     self.run.observe(SessionFsmUnicastState::Opening, 1);
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T6);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_570719281a2dc14b(SessionFsmUnicastContent570719281a2dc14b::T5);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T6);
+                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d5bb0d76e8a6ee29(SessionFsmUnicastContentd5bb0d76e8a6ee29::T5);
                     return;
                 },
                 SessionFsmUnicastEvent::FramingError => {
                     self.run.observe(SessionFsmUnicastState::Opening, 0);
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T5);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_570719281a2dc14b(SessionFsmUnicastContent570719281a2dc14b::T4);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T5);
+                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d5bb0d76e8a6ee29(SessionFsmUnicastContentd5bb0d76e8a6ee29::T4);
                     return;
                 },
                 SessionFsmUnicastEvent::LinkLost => {
-                    self.run.observe(SessionFsmUnicastState::Opening, 3);
+                    self.run.observe(SessionFsmUnicastState::Opening, 4);
                     self.sce_effect_def557f66379bcb6();
                     return;
                 },
                 SessionFsmUnicastEvent::OpenAckReceived => {
                     self.run.observe(SessionFsmUnicastState::GotInitAck, 0);
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_a42f9b4719db9186(SessionFsmUnicastContenta42f9b4719db9186::Nothing);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_d6252b400485db1d(SessionFsmUnicastContentd6252b400485db1d::Nothing);
                     #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d2bae0f6d128aeb5();
                     return;
                 },
                 SessionFsmUnicastEvent::OpenAckTimeout => {
                     self.run.observe(SessionFsmUnicastState::GotInitAck, 1);
-                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T12);
-                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_570719281a2dc14b(SessionFsmUnicastContent570719281a2dc14b::T11);
+                    #[cfg(feature = "session-unicast-accept")] self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T13);
+                    #[cfg(not(feature = "session-unicast-accept"))] self.sce_effect_d5bb0d76e8a6ee29(SessionFsmUnicastContentd5bb0d76e8a6ee29::T12);
                     return;
                 },
                 SessionFsmUnicastEvent::PeerClose => {
-                    self.run.observe(SessionFsmUnicastState::Opening, 2);
+                    self.run.observe(SessionFsmUnicastState::Opening, 3);
                     self.sce_effect_def557f66379bcb6();
                     return;
                 },
@@ -2162,14 +2249,19 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
                     self.sce_effect_def557f66379bcb6();
                     return;
                 }
+                SessionFsmUnicastEvent::AdmissionToSelf => {
+                    self.run.observe(SessionFsmUnicastState::Accepting, 3);
+                    self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T17);
+                    return;
+                }
                 SessionFsmUnicastEvent::EstablishmentExtRejected => {
                     self.run.observe(SessionFsmUnicastState::Accepting, 2);
-                    self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T15);
+                    self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T16);
                     return;
                 }
                 SessionFsmUnicastEvent::FramingError => {
                     self.run.observe(SessionFsmUnicastState::Accepting, 1);
-                    self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T14);
+                    self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T15);
                     return;
                 }
                 SessionFsmUnicastEvent::InitSynReceived => {
@@ -2178,12 +2270,12 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
                     return;
                 }
                 SessionFsmUnicastEvent::LinkLost => {
-                    self.run.observe(SessionFsmUnicastState::Accepting, 4);
+                    self.run.observe(SessionFsmUnicastState::Accepting, 5);
                     self.sce_effect_def557f66379bcb6();
                     return;
                 }
                 SessionFsmUnicastEvent::PeerClose => {
-                    self.run.observe(SessionFsmUnicastState::Accepting, 3);
+                    self.run.observe(SessionFsmUnicastState::Accepting, 4);
                     self.sce_effect_def557f66379bcb6();
                     return;
                 }
@@ -2195,28 +2287,33 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
                     self.sce_effect_def557f66379bcb6();
                     return;
                 }
+                SessionFsmUnicastEvent::AdmissionToSelf => {
+                    self.run.observe(SessionFsmUnicastState::Accepting, 3);
+                    self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T17);
+                    return;
+                }
                 SessionFsmUnicastEvent::EstablishmentExtRejected => {
                     self.run.observe(SessionFsmUnicastState::Accepting, 2);
-                    self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T15);
+                    self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T16);
                     return;
                 }
                 SessionFsmUnicastEvent::FramingError => {
                     self.run.observe(SessionFsmUnicastState::Accepting, 1);
-                    self.sce_effect_9d16bfc63ca9396a(SessionFsmUnicastContent9d16bfc63ca9396a::T14);
+                    self.sce_effect_9fd06eb79261f63c(SessionFsmUnicastContent9fd06eb79261f63c::T15);
                     return;
                 }
                 SessionFsmUnicastEvent::LinkLost => {
-                    self.run.observe(SessionFsmUnicastState::Accepting, 4);
+                    self.run.observe(SessionFsmUnicastState::Accepting, 5);
                     self.sce_effect_def557f66379bcb6();
                     return;
                 }
                 SessionFsmUnicastEvent::OpenSynReceived => {
                     self.run.observe(SessionFsmUnicastState::SentInitAck, 0);
-                    self.sce_effect_a42f9b4719db9186(SessionFsmUnicastContenta42f9b4719db9186::T19);
+                    self.sce_effect_d6252b400485db1d(SessionFsmUnicastContentd6252b400485db1d::T21);
                     return;
                 }
                 SessionFsmUnicastEvent::PeerClose => {
-                    self.run.observe(SessionFsmUnicastState::Accepting, 3);
+                    self.run.observe(SessionFsmUnicastState::Accepting, 4);
                     self.sce_effect_def557f66379bcb6();
                     return;
                 }
@@ -2225,17 +2322,17 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
             SessionFsmUnicastState::Established => match event {
                 SessionFsmUnicastEvent::FramingError => {
                     self.run.observe(SessionFsmUnicastState::Established, const { 2 + if cfg!(feature = "lease-expiry-close") { 1 } else { 0 } });
-                    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] self.sce_effect_55681edc29a39670(SessionFsmUnicastContent55681edc29a39670::T22);
-                    #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.sce_effect_55681edc29a39670(SessionFsmUnicastContent55681edc29a39670::T14);
-                    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_effect_388f81ca37f1eb7b(SessionFsmUnicastContent388f81ca37f1eb7b::T23);
-                    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_effect_388f81ca37f1eb7b(SessionFsmUnicastContent388f81ca37f1eb7b::T15);
+                    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] self.sce_effect_ee73edff40e57d7d(SessionFsmUnicastContentee73edff40e57d7d::T24);
+                    #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.sce_effect_ee73edff40e57d7d(SessionFsmUnicastContentee73edff40e57d7d::T15);
+                    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_effect_51cb59e87a280e80(SessionFsmUnicastContent51cb59e87a280e80::T25);
+                    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_effect_51cb59e87a280e80(SessionFsmUnicastContent51cb59e87a280e80::T16);
                     return;
                 },
                 SessionFsmUnicastEvent::LinkFailing => {
                     self.run.observe(SessionFsmUnicastState::Established, 1);
                     #[cfg(not(feature = "lease-expiry-close"))] self.sce_effect_6c432e0eee340c96();
-                    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_effect_388f81ca37f1eb7b(SessionFsmUnicastContent388f81ca37f1eb7b::T21);
-                    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_effect_388f81ca37f1eb7b(SessionFsmUnicastContent388f81ca37f1eb7b::T13);
+                    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_effect_51cb59e87a280e80(SessionFsmUnicastContent51cb59e87a280e80::T23);
+                    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_effect_51cb59e87a280e80(SessionFsmUnicastContent51cb59e87a280e80::T14);
                     return;
                 },
                 SessionFsmUnicastEvent::LinkLost => {
@@ -2250,10 +2347,10 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
                 },
                 SessionFsmUnicastEvent::SessionClose => {
                     self.run.observe(SessionFsmUnicastState::Established, 0);
-                    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] self.sce_effect_55681edc29a39670(SessionFsmUnicastContent55681edc29a39670::T20);
-                    #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.sce_effect_55681edc29a39670(SessionFsmUnicastContent55681edc29a39670::T12);
-                    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_effect_388f81ca37f1eb7b(SessionFsmUnicastContent388f81ca37f1eb7b::T20);
-                    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_effect_388f81ca37f1eb7b(SessionFsmUnicastContent388f81ca37f1eb7b::T12);
+                    #[cfg(all(feature = "session-unicast-accept", not(feature = "lease-expiry-close")))] self.sce_effect_ee73edff40e57d7d(SessionFsmUnicastContentee73edff40e57d7d::T22);
+                    #[cfg(all(not(feature = "lease-expiry-close"), not(feature = "session-unicast-accept")))] self.sce_effect_ee73edff40e57d7d(SessionFsmUnicastContentee73edff40e57d7d::T13);
+                    #[cfg(all(feature = "lease-expiry-close", feature = "session-unicast-accept"))] self.sce_effect_51cb59e87a280e80(SessionFsmUnicastContent51cb59e87a280e80::T22);
+                    #[cfg(all(feature = "lease-expiry-close", not(feature = "session-unicast-accept")))] self.sce_effect_51cb59e87a280e80(SessionFsmUnicastContent51cb59e87a280e80::T13);
                     return;
                 },
                 SessionFsmUnicastEvent::TxCongestionExhaust => {
@@ -2306,48 +2403,20 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
         self.run.enter(SessionFsmUnicastState::AwaitingInitSyn);
     }
 
-    // exits [Established], runs one of [Established, transition at 234:5; Established, transition at 255:5], enters [Closing (enter true, initial false, invokes false)], is in Closing
-    #[cfg(not(feature = "lease-expiry-close"))] fn sce_effect_55681edc29a39670(&mut self, sce_content: SessionFsmUnicastContent55681edc29a39670) {
+    // exits [Established], runs one of [Established, transition at 245:5; Established, transition at 262:5; Established, transition at 266:5], enters [Closing (enter true, initial false, invokes false)], is in Closing
+    #[cfg(feature = "lease-expiry-close")] fn sce_effect_51cb59e87a280e80(&mut self, sce_content: SessionFsmUnicastContent51cb59e87a280e80) {
         #[cfg(feature = "session-unicast-accept")] self.policy.sce_exit_8();
         #[cfg(not(feature = "session-unicast-accept"))] self.policy.sce_exit_5();
         match sce_content {
-            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContent55681edc29a39670::T20 => self.policy.sce_content_20(),
-            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContent55681edc29a39670::T22 => self.policy.sce_content_22(),
-            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContent55681edc29a39670::T12 => self.policy.sce_content_12(),
-            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContent55681edc29a39670::T14 => self.policy.sce_content_14(),
+            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContent51cb59e87a280e80::T22 => self.policy.sce_content_22(),
+            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContent51cb59e87a280e80::T23 => self.policy.sce_content_23(),
+            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContent51cb59e87a280e80::T25 => self.policy.sce_content_25(),
+            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContent51cb59e87a280e80::T13 => self.policy.sce_content_13(),
+            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContent51cb59e87a280e80::T14 => self.policy.sce_content_14(),
+            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContent51cb59e87a280e80::T16 => self.policy.sce_content_16(),
         }
         #[cfg(feature = "session-unicast-accept")] self.policy.sce_enter_9();
         #[cfg(not(feature = "session-unicast-accept"))] self.policy.sce_enter_6();
-        self.run.enter(SessionFsmUnicastState::Closing);
-    }
-
-    // exits [Established], runs one of [Established, transition at 234:5; Established, transition at 251:5; Established, transition at 255:5], enters [Closing (enter true, initial false, invokes false)], is in Closing
-    #[cfg(feature = "lease-expiry-close")] fn sce_effect_388f81ca37f1eb7b(&mut self, sce_content: SessionFsmUnicastContent388f81ca37f1eb7b) {
-        #[cfg(feature = "session-unicast-accept")] self.policy.sce_exit_8();
-        #[cfg(not(feature = "session-unicast-accept"))] self.policy.sce_exit_5();
-        match sce_content {
-            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContent388f81ca37f1eb7b::T20 => self.policy.sce_content_20(),
-            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContent388f81ca37f1eb7b::T21 => self.policy.sce_content_21(),
-            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContent388f81ca37f1eb7b::T23 => self.policy.sce_content_23(),
-            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContent388f81ca37f1eb7b::T12 => self.policy.sce_content_12(),
-            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContent388f81ca37f1eb7b::T13 => self.policy.sce_content_13(),
-            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContent388f81ca37f1eb7b::T15 => self.policy.sce_content_15(),
-        }
-        #[cfg(feature = "session-unicast-accept")] self.policy.sce_enter_9();
-        #[cfg(not(feature = "session-unicast-accept"))] self.policy.sce_enter_6();
-        self.run.enter(SessionFsmUnicastState::Closing);
-    }
-
-    // exits [], runs one of [GotInitAck, transition at 169:7; LinkOpening, transition at 141:5; Opening, transition at 173:5; Opening, transition at 176:5; SentInitSyn, transition at 160:7], enters [Closing (enter true, initial false, invokes false)], is in Closing
-    #[cfg(not(feature = "session-unicast-accept"))] fn sce_effect_570719281a2dc14b(&mut self, sce_content: SessionFsmUnicastContent570719281a2dc14b) {
-        match sce_content {
-            SessionFsmUnicastContent570719281a2dc14b::T11 => self.policy.sce_content_11(),
-            SessionFsmUnicastContent570719281a2dc14b::T2 => self.policy.sce_content_2(),
-            SessionFsmUnicastContent570719281a2dc14b::T4 => self.policy.sce_content_4(),
-            SessionFsmUnicastContent570719281a2dc14b::T5 => self.policy.sce_content_5(),
-            SessionFsmUnicastContent570719281a2dc14b::T9 => self.policy.sce_content_9(),
-        }
-        self.policy.sce_enter_6();
         self.run.enter(SessionFsmUnicastState::Closing);
     }
 
@@ -2374,26 +2443,28 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
         self.run.enter(SessionFsmUnicastState::LinkOpening);
     }
 
-    // exits [], runs one of [SentInitSyn, transition at 160:7; GotInitAck, transition at 169:7; Accepting, transition at 213:5; Accepting, transition at 216:5; LinkOpening, transition at 141:5; Opening, transition at 173:5; Opening, transition at 176:5], enters [Closing (enter true, initial false, invokes false)], is in Closing
-    #[cfg(feature = "session-unicast-accept")] fn sce_effect_9d16bfc63ca9396a(&mut self, sce_content: SessionFsmUnicastContent9d16bfc63ca9396a) {
+    // exits [], runs one of [SentInitSyn, transition at 165:7; GotInitAck, transition at 174:7; Accepting, transition at 221:5; Accepting, transition at 224:5; Accepting, transition at 227:5; LinkOpening, transition at 146:5; Opening, transition at 178:5; Opening, transition at 181:5; Opening, transition at 184:5], enters [Closing (enter true, initial false, invokes false)], is in Closing
+    #[cfg(feature = "session-unicast-accept")] fn sce_effect_9fd06eb79261f63c(&mut self, sce_content: SessionFsmUnicastContent9fd06eb79261f63c) {
         match sce_content {
-            SessionFsmUnicastContent9d16bfc63ca9396a::T10 => self.policy.sce_content_10(),
-            SessionFsmUnicastContent9d16bfc63ca9396a::T12 => self.policy.sce_content_12(),
-            SessionFsmUnicastContent9d16bfc63ca9396a::T14 => self.policy.sce_content_14(),
-            SessionFsmUnicastContent9d16bfc63ca9396a::T15 => self.policy.sce_content_15(),
-            SessionFsmUnicastContent9d16bfc63ca9396a::T3 => self.policy.sce_content_3(),
-            SessionFsmUnicastContent9d16bfc63ca9396a::T5 => self.policy.sce_content_5(),
-            SessionFsmUnicastContent9d16bfc63ca9396a::T6 => self.policy.sce_content_6(),
+            SessionFsmUnicastContent9fd06eb79261f63c::T11 => self.policy.sce_content_11(),
+            SessionFsmUnicastContent9fd06eb79261f63c::T13 => self.policy.sce_content_13(),
+            SessionFsmUnicastContent9fd06eb79261f63c::T15 => self.policy.sce_content_15(),
+            SessionFsmUnicastContent9fd06eb79261f63c::T16 => self.policy.sce_content_16(),
+            SessionFsmUnicastContent9fd06eb79261f63c::T17 => self.policy.sce_content_17(),
+            SessionFsmUnicastContent9fd06eb79261f63c::T3 => self.policy.sce_content_3(),
+            SessionFsmUnicastContent9fd06eb79261f63c::T5 => self.policy.sce_content_5(),
+            SessionFsmUnicastContent9fd06eb79261f63c::T6 => self.policy.sce_content_6(),
+            SessionFsmUnicastContent9fd06eb79261f63c::T7 => self.policy.sce_content_7(),
         }
         self.policy.sce_enter_9();
         self.run.enter(SessionFsmUnicastState::Closing);
     }
 
-    // exits [], runs one of [nothing; SentInitAck, transition at 208:7], enters [Established (enter true, initial false, invokes false)], is in Established
-    #[cfg(feature = "session-unicast-accept")] fn sce_effect_a42f9b4719db9186(&mut self, sce_content: SessionFsmUnicastContenta42f9b4719db9186) {
+    // exits [], runs one of [nothing; SentInitAck, transition at 216:7], enters [Established (enter true, initial false, invokes false)], is in Established
+    #[cfg(feature = "session-unicast-accept")] fn sce_effect_d6252b400485db1d(&mut self, sce_content: SessionFsmUnicastContentd6252b400485db1d) {
         match sce_content {
-            SessionFsmUnicastContenta42f9b4719db9186::Nothing => {},
-            SessionFsmUnicastContenta42f9b4719db9186::T19 => self.policy.sce_content_19(),
+            SessionFsmUnicastContentd6252b400485db1d::Nothing => {},
+            SessionFsmUnicastContentd6252b400485db1d::T21 => self.policy.sce_content_21(),
         }
         self.policy.sce_enter_8();
         self.run.enter(SessionFsmUnicastState::Established);
@@ -2403,6 +2474,20 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
     #[cfg(not(feature = "session-unicast-accept"))] fn sce_effect_d2bae0f6d128aeb5(&mut self) {
         self.policy.sce_enter_5();
         self.run.enter(SessionFsmUnicastState::Established);
+    }
+
+    // exits [], runs one of [SentInitSyn, transition at 165:7; GotInitAck, transition at 174:7; LinkOpening, transition at 146:5; Opening, transition at 178:5; Opening, transition at 181:5; Opening, transition at 184:5], enters [Closing (enter true, initial false, invokes false)], is in Closing
+    #[cfg(not(feature = "session-unicast-accept"))] fn sce_effect_d5bb0d76e8a6ee29(&mut self, sce_content: SessionFsmUnicastContentd5bb0d76e8a6ee29) {
+        match sce_content {
+            SessionFsmUnicastContentd5bb0d76e8a6ee29::T10 => self.policy.sce_content_10(),
+            SessionFsmUnicastContentd5bb0d76e8a6ee29::T12 => self.policy.sce_content_12(),
+            SessionFsmUnicastContentd5bb0d76e8a6ee29::T2 => self.policy.sce_content_2(),
+            SessionFsmUnicastContentd5bb0d76e8a6ee29::T4 => self.policy.sce_content_4(),
+            SessionFsmUnicastContentd5bb0d76e8a6ee29::T5 => self.policy.sce_content_5(),
+            SessionFsmUnicastContentd5bb0d76e8a6ee29::T6 => self.policy.sce_content_6(),
+        }
+        self.policy.sce_enter_6();
+        self.run.enter(SessionFsmUnicastState::Closing);
     }
 
     // exits [], runs [], enters [Closed (enter true, initial false, invokes false)], is in Closed, ends, exits []
@@ -2423,6 +2508,21 @@ impl<A: SessionFsmUnicastActions + 'static> SessionFsmUnicastCompiled<A> {
     // exits [], runs [], enters [], is in Init
     fn sce_effect_ecf5e0cc04b39e7a(&mut self) {
         self.run.enter(SessionFsmUnicastState::Init);
+    }
+
+    // exits [Established], runs one of [Established, transition at 245:5; Established, transition at 266:5], enters [Closing (enter true, initial false, invokes false)], is in Closing
+    #[cfg(not(feature = "lease-expiry-close"))] fn sce_effect_ee73edff40e57d7d(&mut self, sce_content: SessionFsmUnicastContentee73edff40e57d7d) {
+        #[cfg(feature = "session-unicast-accept")] self.policy.sce_exit_8();
+        #[cfg(not(feature = "session-unicast-accept"))] self.policy.sce_exit_5();
+        match sce_content {
+            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContentee73edff40e57d7d::T22 => self.policy.sce_content_22(),
+            #[cfg(feature = "session-unicast-accept")] SessionFsmUnicastContentee73edff40e57d7d::T24 => self.policy.sce_content_24(),
+            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContentee73edff40e57d7d::T13 => self.policy.sce_content_13(),
+            #[cfg(not(feature = "session-unicast-accept"))] SessionFsmUnicastContentee73edff40e57d7d::T15 => self.policy.sce_content_15(),
+        }
+        #[cfg(feature = "session-unicast-accept")] self.policy.sce_enter_9();
+        #[cfg(not(feature = "session-unicast-accept"))] self.policy.sce_enter_6();
+        self.run.enter(SessionFsmUnicastState::Closing);
     }
 }
 

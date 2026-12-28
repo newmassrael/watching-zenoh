@@ -3,24 +3,11 @@ format_version = 1
 
 [libraries]
 zenoh-pico = "pass"
-wz-pico = "fail"
+wz-pico = "pass"
 zenoh = "pass"
-wz-zenoh = "fail"
+wz-zenoh = "pass"
 zenoh-c = "pass"
-wz-zenoh-c = "fail"
-
-[[why]]
-libraries = ["wz-pico", "wz-zenoh", "wz-zenoh-c"]
-text = '''
-wz's library holds 16 key expressions of one peer (`MAX_PEER_KEYEXPR_ALIASES`): it counts a 17th as
-refused, tells its peer nothing, and drops the Push that names it as one of an id nobody declared.
-The base states no limit but that of the id, and zenoh and zenoh-pico hold each one in a table that
-grows.
-'''
-sources = [
-    '`zenoh/src/net/routing/dispatcher/face.rs` @ `remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`',
-    '`vendor/zenoh-pico/src/session/resource.c` @ `_z_resource_slist_t **resources = (peer == NULL) ? &zn->_local_resources : &peer->_remote_resources;`',
-]
+wz-zenoh-c = "pass"
 
 [faults]
 HoldsFewKeys = "fail"

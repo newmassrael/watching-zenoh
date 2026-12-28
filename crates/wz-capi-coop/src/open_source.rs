@@ -94,7 +94,8 @@ impl<'a> RowText<'a> {
         } else {
             Self {
                 text: read,
-                ..whole
+                #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+                stated: whole.stated,
             }
         }
     }

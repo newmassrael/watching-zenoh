@@ -88,7 +88,7 @@ fn tempfile() -> std::fs::File {
 /// (`runner.rs:1108-1209`). The barrier below is valid for all three because both
 /// functions return before the `"driving session FSM"` line, but this is exactly
 /// the doc a future reader would use to reason about that validity.
-fn run_default_demo_with((run, installed): &(DemoRun, &str), extra_args: &[&str]) -> String {
+fn run_default_demo_with(run: &DemoRun, installed: &str, extra_args: &[&str]) -> String {
     let demo = (run.demo)();
     let (_acceptor, mut acc_out) = spawn_listen_acceptor(
         run,
@@ -184,13 +184,13 @@ fn assert_inert(captured: &str, flag: &str, feature: &str, activation_marker: &s
 #[test]
 #[ignore = "binary-dep e2e (DEFAULT wz-ap-demo build); run-ci Layer E4i"]
 fn advanced_subscribe_is_inert_without_the_advanced_feature() {
-    for run in &RUNS {
-        advanced_subscribe_is_inert(run);
+    for (run, installed) in &RUNS {
+        advanced_subscribe_is_inert(run, installed);
     }
 }
 
-fn advanced_subscribe_is_inert(run: &(DemoRun, &str)) {
-    let captured = run_default_demo_with(run, &["--advanced-subscribe", "demo/inert/x"]);
+fn advanced_subscribe_is_inert(run: &DemoRun, installed: &str) {
+    let captured = run_default_demo_with(run, installed, &["--advanced-subscribe", "demo/inert/x"]);
     assert_inert(
         &captured,
         "--advanced-subscribe",
@@ -220,14 +220,15 @@ fn advanced_subscribe_is_inert(run: &(DemoRun, &str)) {
 #[test]
 #[ignore = "binary-dep e2e (DEFAULT wz-ap-demo build); run-ci Layer E4i"]
 fn advanced_publish_is_inert_without_the_advanced_feature() {
-    for run in &RUNS {
-        advanced_publish_is_inert(run);
+    for (run, installed) in &RUNS {
+        advanced_publish_is_inert(run, installed);
     }
 }
 
-fn advanced_publish_is_inert(run: &(DemoRun, &str)) {
+fn advanced_publish_is_inert(run: &DemoRun, installed: &str) {
     let captured = run_default_demo_with(
         run,
+        installed,
         &["--advanced-publish", "demo/inert/y", "--value", "INERTVAL"],
     );
     assert_inert(
@@ -248,13 +249,13 @@ fn advanced_publish_is_inert(run: &(DemoRun, &str)) {
 #[test]
 #[ignore = "binary-dep e2e (DEFAULT wz-ap-demo build); run-ci Layer E4i"]
 fn group_join_is_inert_without_the_group_feature() {
-    for run in &RUNS {
-        group_join_is_inert(run);
+    for (run, installed) in &RUNS {
+        group_join_is_inert(run, installed);
     }
 }
 
-fn group_join_is_inert(run: &(DemoRun, &str)) {
-    let captured = run_default_demo_with(run, &["--group-join", "inertgroup"]);
+fn group_join_is_inert(run: &DemoRun, installed: &str) {
+    let captured = run_default_demo_with(run, installed, &["--group-join", "inertgroup"]);
     assert_inert(&captured, "--group-join", "group", "JOINED GROUP");
     assert!(
         captured.contains("member_id="),

@@ -640,7 +640,7 @@ pub mod publication {
     pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
     /// Held back by its publisher's filter.
     pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
-    /// Addressed to a node no established link reached: nothing was sent.
+    /// No established link reached who the write was for: nothing was sent.
     pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
     /// Dropped for congestion.
     pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
