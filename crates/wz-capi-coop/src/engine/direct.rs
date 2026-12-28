@@ -5075,7 +5075,8 @@ const _: () = assert!(crate::arena::MAX_FACE_SETS <= wz_runtime_coop::session_dr
 
 /// What a read's pass read with nothing of the session held (`Session::pass_at`), the
 /// rows its wait found ready aside, which the wait's end marked in the pump's set (`ReadyRows`).
-#[cfg(any(feature = "listen", feature = "group"))]
+/// Where the dial role's face is the only face, the reading the pass's own entry made
+/// (`Session::pass_books`).
 #[derive(Clone, Copy)]
 struct PassReading {
     /// The session's clock, in microseconds.
@@ -5083,9 +5084,11 @@ struct PassReading {
     /// The same reading on the epoch the links' sessions measure on.
     now_ms: u64,
     /// Whether every face is to be read as ready: the read made no wait on its entries.
+    #[cfg(any(feature = "listen", feature = "group"))]
     every: bool,
     /// Whether the step's door read of the rows this pass turns that input came and nothing else
-    /// (`Session::rows_named`).
+    /// (`Session::rows_named`): each is owed its step and has nothing due, read already.
+    #[cfg(any(feature = "listen", feature = "group"))]
     marked: bool,
 }
 
@@ -5094,11 +5097,8 @@ impl PassReading {
     /// The pass at this reading, whose wait found the rows `ready` ready.
     fn with(self, ready: &ReadyRows) -> QuietPass<'_> {
         QuietPass {
-            now_us: core::cell::Cell::new(self.now_us),
-            now_ms: core::cell::Cell::new(self.now_ms),
+            reading: core::cell::Cell::new(self),
             ready,
-            every: self.every,
-            marked: self.marked,
         }
     }
 }
@@ -5131,29 +5131,33 @@ impl StepRead {
     }
 }
 
-/// What a read's pass read once its wait was over (`PassReading`): the reading of the clock its
-/// faces' steps are made at, and, where the session takes faces past the dial role's (`listen` or
-/// `group`), what the read's wait found ready, lent from the pump's set. Where the dial role's face
-/// is the only face, the reading the pass's own entry made (`Session::pass_books`).
+/// What a read's pass turns the faces by once its wait was over: its reading, and, where the session
+/// takes faces past the dial role's (`listen` or `group`), what the read's wait found ready, lent
+/// from the pump's set.
 struct QuietPass<'r> {
-    /// The session's clock, in microseconds: read anew where the pass goes on to a face behind one
-    /// that took input (`Session::step_on`).
-    now_us: core::cell::Cell<u64>,
-    /// The same reading on the epoch the links' sessions measure on.
-    now_ms: core::cell::Cell<u64>,
+    /// The reading the faces' steps are made at: made anew where the pass goes on to a face behind
+    /// one that took input (`Session::step_on`).
+    reading: core::cell::Cell<PassReading>,
     /// The rows of the faces the wait found ready.
     #[cfg(any(feature = "listen", feature = "group"))]
     ready: &'r ReadyRows,
-    /// Whether every face is to be read as ready: the read made no wait on its entries.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    every: bool,
-    /// Whether the rows this pass turns are owed their step and have nothing due, read already
-    /// (`PassReading::marked`).
-    #[cfg(any(feature = "listen", feature = "group"))]
-    marked: bool,
     /// A pass that keeps no waits lends nothing of the pump's set.
     #[cfg(not(any(feature = "listen", feature = "group")))]
     lent: PhantomData<&'r ()>,
+}
+
+impl QuietPass<'_> {
+    /// The session's clock at the pass's reading ([`PassReading::now_us`]).
+    #[inline(always)]
+    fn now_us(&self) -> u64 {
+        self.reading.get().now_us
+    }
+
+    /// The same reading on the epoch the links' sessions measure on.
+    #[inline(always)]
+    fn now_ms(&self) -> u64 {
+        self.reading.get().now_ms
+    }
 }
 
 /// What the session's one reader owns while it sits in the reader's seat (`Session::seat`),
@@ -11715,7 +11719,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(test)]
                 self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
                 let mut held = face.hold_slot();
-                let turned = self.group_turn(face, &mut held.0, &mut walk, pass.now_us.get());
+                let turned = self.group_turn(face, &mut held.0, &mut walk, pass.now_us());
                 #[cfg(wz_owners)]
                 if core::mem::take(&mut walk.gave) {
                     own.lent.lend(face.at());
@@ -11792,10 +11796,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let quiet = true;
         ControlFlow::Continue((
             PassReading {
-                now_us: pass.now_us.get(),
-                now_ms: pass.now_ms.get(),
-                every: pass.every,
                 marked: false,
+                ..pass.reading.get()
             },
             quiet && !looked,
         ))
@@ -11915,7 +11917,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     #[inline(always)]
     fn claim_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> bool {
-        pass.now_us.get() >= face.words.read.due.life_us()
+        pass.now_us() >= face.words.read.due.life_us()
             || Self::look_unwaited(face)
             || self.step_owed(face, pass).1
     }
@@ -11976,7 +11978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         read?;
         #[cfg(any(feature = "listen", feature = "group"))]
         {
-            let now_us = walk.looked_us.unwrap_or(pass.now_us.get());
+            let now_us = walk.looked_us.unwrap_or(pass.now_us());
             if !claims.is_empty() && self.session_due_us() <= now_us {
                 self.session_turn(None, now_us, None)?;
             }
@@ -13118,8 +13120,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn step_on(&self, pass: &QuietPass<'_>) {
         let now_us = self.due.now_us();
-        pass.now_us.set(now_us);
-        pass.now_ms.set(self.pass_at(now_us, false, false).now_ms);
+        let PassReading { every, marked, .. } = pass.reading.get();
+        pass.reading.set(self.pass_at(now_us, every, marked));
         self.keep_links_at(now_us);
     }
 
@@ -13942,14 +13944,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if tells {
             *stands = session_us.min(*stands);
         }
-        if found || session_us <= pass.now_us.get() {
+        if found || session_us <= pass.now_us() {
             *stands = 0;
             self.session_turn(
                 #[cfg(wz_leaders)]
                 Some(own),
                 #[cfg(not(wz_leaders))]
                 own,
-                read_us.unwrap_or(pass.now_us.get()),
+                read_us.unwrap_or(pass.now_us()),
                 #[cfg(wz_leaders)]
                 left,
             )?;
@@ -14341,8 +14343,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         Some((
             QuietPass {
-                now_us: core::cell::Cell::new(now_us),
-                now_ms: core::cell::Cell::new(now_ms),
+                reading: core::cell::Cell::new(PassReading { now_us, now_ms }),
                 lent: PhantomData,
             },
             jobs_due_ms,
@@ -15942,7 +15943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if walk.took.read() == super::ReadTook::Input {
                 self.step_on(pass);
             }
-            let heard = self.group_turn(face, slot, walk, pass.now_us.get())?;
+            let heard = self.group_turn(face, slot, walk, pass.now_us())?;
             #[cfg(wz_pump_heard)]
             {
                 walk.heard |= heard;
@@ -15980,11 +15981,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         cold_path();
         if super::replay::Replay::TIMED
             && owes == TurnOwes::ItsTime
-            && self.take_replay_turn(face, pass.now_us.get())
+            && self.take_replay_turn(face, pass.now_us())
         {
             #[cfg(any(feature = "listen", feature = "group"))]
             {
-                walk.looked_us = Some(pass.now_us.get());
+                walk.looked_us = Some(pass.now_us());
             }
             return Ok(());
         }
@@ -16056,7 +16057,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> TurnOwes {
         // Judged once for the turn: whether the step is owed, and whether it serves what came.
         #[cfg(any(feature = "listen", feature = "group"))]
-        let (due, owed) = if pass.marked {
+        let (due, owed) = if pass.reading.get().marked {
             (false, true)
         } else {
             cold_path();
@@ -16099,7 +16100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // decides every pass after the open.
         let owes = if moved || !self.dial_opened.load(Ordering::Relaxed) {
             TurnOwes::Look
-        } else if pass.now_us.get() >= face.words.read.due.life_us() {
+        } else if pass.now_us() >= face.words.read.due.life_us() {
             TurnOwes::ItsTime
         } else {
             TurnOwes::Nothing
@@ -16201,12 +16202,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn step_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> (bool, bool) {
         #[cfg(any(feature = "listen", feature = "group"))]
         let read = face.site.facts().read();
-        let due = pass.now_us.get() >= face.words.read.due.pump_us();
+        let due = pass.now_us() >= face.words.read.due.pump_us();
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let owed = true;
         #[cfg(any(feature = "listen", feature = "group"))]
-        let due =
-            due || wz_session_core::due_word::is_due(&face.words.due_word.0, pass.now_ms.get());
+        let due = due || wz_session_core::due_word::is_due(&face.words.due_word.0, pass.now_ms());
         #[cfg(any(feature = "listen", feature = "group"))]
         let owed = {
             let facts = face.site.facts();
@@ -16219,7 +16219,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "router"))]
             let reads = || true;
             let input = || {
-                pass.every
+                pass.reading.get().every
                     || pass.ready.contains(face.words.row)
                     || read.holds_input
                     || read.waits_for_buffer
@@ -17350,7 +17350,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         face,
                         records,
                         #[cfg(feature = "query")]
-                        pass.now_us.get(),
+                        pass.now_us(),
                         #[cfg(feature = "queryable")]
                         Some(&mut asked),
                     )
@@ -17369,11 +17369,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 *stop = None;
             }
             #[cfg(not(feature = "router"))]
-            let walked = walk.step(input, pass.now_ms.get());
+            let walked = walk.step(input, pass.now_ms());
             #[cfg(feature = "router")]
             let walked = match router {
-                None => walk.step(input, pass.now_ms.get()),
-                Some(router) => walk.step_through(input, pass.now_ms.get(), |hand, step| {
+                None => walk.step(input, pass.now_ms()),
+                Some(router) => walk.step_through(input, pass.now_ms(), |hand, step| {
                     wz_router_core::router_inbound::RouterInbound::read_unit(
                         router,
                         Self::router_face_id(face),
@@ -17436,7 +17436,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 face,
                 read.beside_mut(),
                 #[cfg(feature = "query")]
-                pass.now_us.get(),
+                pass.now_us(),
                 Some(&mut asked),
             ) else {
                 cold_path();
@@ -17574,7 +17574,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             },
         };
-        let now_ms = pass.now_ms.get();
+        let now_ms = pass.now_ms();
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(wz_owes_answers)]
         if front.hands_kept {
@@ -17679,15 +17679,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_us = if due_ms == u64::MAX {
             u64::MAX
         } else {
-            pass.now_us
-                .get()
+            pass.now_us()
                 .saturating_add(due_ms.saturating_sub(now_ms).saturating_mul(1000))
         };
         // A send made in the walk past its wait may have asked the session for its close, which the
         // walk's next service raises: the link's due says so, and where links are several a
         // transport deleted on another link is told by the session alone.
         let due_us = if cfg!(feature = "transport-multilink") && pump.owes_out_of_band() {
-            pass.now_us.get()
+            pass.now_us()
         } else {
             due_us
         };
@@ -17706,8 +17705,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due_us = if firsts_wait {
             cold_path();
             due_us.min(
-                pass.now_us
-                    .get()
+                pass.now_us()
                     .saturating_add(wz_runtime_coop::session_drive::LOOK_US),
             )
         } else {
@@ -17836,7 +17834,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // read have no other end.
         if matches!(input, ReadInput::Due) && !served.stopped {
             if let Some(pump) = pump_of(slot) {
-                pump.hear_unread(pass.now_ms.get());
+                pump.hear_unread(pass.now_ms());
             }
         }
         // A served link reads nothing, so a stack that learns its room only as it is polled (lwIP's)
@@ -17862,7 +17860,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             any(feature = "listen", feature = "group")
         ))]
         let room = slot.rx().chain_room();
-        slot.rx_mut().sweep_chains(pass.now_ms.get());
+        slot.rx_mut().sweep_chains(pass.now_ms());
         Some(StepFront {
             #[cfg(wz_runtime_link_owes)]
             mark,
@@ -17909,7 +17907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_owes_answers)]
         let owes = debts.owes() && {
-            let _ = self.owed_until(face, slot, pass.now_us.get());
+            let _ = self.owed_until(face, slot, pass.now_us());
             self.send_answers_owed();
             face.words.owes.owes()
         };
@@ -17991,9 +17989,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_holds_chains)]
             waits_end,
             due_us: if owes {
-                self.owed_until(face, read, pass.now_us.get())
+                self.owed_until(face, read, pass.now_us())
             } else if debts.keeps_requests() && !waits_end {
-                pass.now_us.get()
+                pass.now_us()
             } else {
                 u64::MAX
             },
