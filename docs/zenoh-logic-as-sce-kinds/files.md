@@ -652,6 +652,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/history_queryables.rs` | S7 | |
 | `crates/wz-capi-pico/src/history_storage.rs` | S7 | |
 | `crates/wz-capi-pico/src/instance_key.rs` | S12 | |
+| `crates/wz-capi-pico/src/interface_version.rs` | S12 | |
 | `crates/wz-capi-pico/src/key_ids.rs` | S12 | |
 | `crates/wz-capi-pico/src/key_set.rs` | S7 | |
 | `crates/wz-capi-pico/src/keyexpr.rs` | S7 | |

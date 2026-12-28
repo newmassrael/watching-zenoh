@@ -885,6 +885,16 @@ fn every_constant_the_view_states_is_the_core_s() {
     use view::ext_interface as view_ext;
 
     assert_eq!(
+        (
+            view_ext::ZEXT_INTERFACE_MAJOR,
+            view_ext::ZEXT_INTERFACE_MINOR
+        ),
+        (
+            core_ext::ZEXT_INTERFACE_MAJOR,
+            core_ext::ZEXT_INTERFACE_MINOR
+        )
+    );
+    assert_eq!(
         view_ext::ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
         core_ext::ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE
     );
