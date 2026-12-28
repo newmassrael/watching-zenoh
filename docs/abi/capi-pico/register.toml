@@ -3072,6 +3072,19 @@ profiles `standard` and `extended` state `empty-final` too.
 A change of meaning, approved by the owner, 2026-12-24: the owner ruled that a defect of zenoh-pico is not to be followed, and none is one: the protocol ends each query with a Final, zenoh sends it for such a query, and zenoh-pico drops the query and says nothing. The approval is of what a session does where its program states no value, and of nothing else.
 '''
 
+[[revision]]
+revision = 165
+major = 1
+records = ["replay-whole-answer"]
+summary = '''
+A replay publisher's answer that is longer than its link takes at once is sent whole: it goes on
+past the query's callback each time the session has room again, where it was cut at the first reply
+refused and its final sent behind the part that went. An answer that cannot be finished ends with an
+error reply before its final, or, where none can be sent, with no final. A library of the additional
+features built apart asks this of the core through zext_interface_after_answer, whose
+zext_after_answer_t says what it waits for in awaits, bytes that were reserved.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
