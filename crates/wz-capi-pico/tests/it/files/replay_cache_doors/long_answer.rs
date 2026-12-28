@@ -1254,11 +1254,14 @@ mod held {
                 std::ptr::null(),
             );
             assert_eq!(declared, Z_OK);
+            world.for_ms(100);
             let gets = nodes.each_ref().map(|(at, node)| {
                 streams.stop_reading(answers, *at, true);
                 ask(node)
             });
             world.for_ms(100);
+            let over = gets.iter().filter(|asked| asked.lock().unwrap().done);
+            assert_eq!(over.count(), 0, "CONTROL: each link is answered");
             let put = zext_replay_publisher_put(
                 cache,
                 0,
@@ -1270,7 +1273,7 @@ mod held {
             );
             assert_eq!((put, own.heard.get()), (Z_OK, 0), "CONTROL: it is held");
             zext_replay_publisher_drop(zext_replay_publisher_move(own.cache));
-            assert_eq!(own.heard.get(), 1);
+            assert_eq!(own.heard.get(), 1, "handed it by the drop");
             for (at, _) in &nodes {
                 streams.stop_reading(answers, *at, false);
             }
