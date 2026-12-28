@@ -7,7 +7,7 @@
 //! is asked. Every test runs under each seed of its list.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use wz_capi_port::WireKey;
 use wz_session_core::limit_binding::Quota;
@@ -15,7 +15,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::QueryTarget;
 use wz_session_core::query_sink::AnswerParts;
 
-use super::get::{ask, remote_get};
+use super::get::{ask, errors_after, remote_get, Leg};
 use super::listen::{world_client, world_listening};
 use super::sim::{each_seed, HandedSession, SetClock, Sim};
 use super::south_interest::{dialled_by, CLIENT, ROUTER};
@@ -29,6 +29,18 @@ const COVERS: &str = "demo/t/**";
 
 /// A key that meets [`ASKED`] and does not cover it.
 const MEETS: &str = "demo/t/a";
+
+/// How many replies `leg` was handed before its first error, and what each error said.
+fn told(leg: &Mutex<Leg>) -> (usize, Vec<Vec<u8>>) {
+    let seen = leg.lock().unwrap();
+    let (before, said) = errors_after(&seen.replies);
+    assert_eq!(
+        seen.replies.len(),
+        before + said.len(),
+        "a reply after an error"
+    );
+    (before, said.into_iter().map(<[u8]>::to_vec).collect())
+}
 
 /// Declare on `session` a queryable on `key`, `complete` or not, which answers each query on
 /// [`MEETS`]: how many queries it was asked.
@@ -176,11 +188,12 @@ fn a_query_with_no_target_asks_the_one_peer_that_covers_its_key() {
 }
 
 /// The peer chosen for a query is the only one asked, though its link goes before it answers: the
-/// get ends with that link, the clock standing still, with no reply, and the peers that hold an answer are not asked in its
-/// place, as upstream ends the query of a face that closes
-/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`). The CONTROL
-/// is the same query asked again, which the peer left answers. Turned red by a lost leg asked of
-/// another face.
+/// get ends with that link, the clock standing still, and the peers that hold an answer are not
+/// asked in its place, as upstream ends the query of a face that closes
+/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`). Its one reply
+/// is the error that says the link was lost, which upstream leaves unsaid. The CONTROL is the same
+/// query asked again, which the peer left answers whole. Turned red by a lost leg asked of another
+/// face, or by a get that ends with it untold or told twice.
 #[test]
 fn a_query_whose_chosen_peer_goes_ends_with_it() {
     each_seed(|seed| {
@@ -195,22 +208,28 @@ fn a_query_whose_chosen_peer_goes_ends_with_it() {
         assert_eq!(issued, Ok(1), "the chosen peer alone");
         wz_capi_port::SessionDrive::close(&**chosen.holder());
         sim.turns_until("the get to end with the link", || leg.lock().unwrap().ended);
-        assert!(leg.lock().unwrap().replies.is_empty(), "nobody answered");
+        assert_eq!(
+            told(&leg),
+            (0, vec![b"Link lost".to_vec()]),
+            "nobody answered"
+        );
         assert_eq!(counts(&asked), [0, 0], "nobody was asked in its place");
 
         sim.turns_until("the face to go", || listener.faces_up() == 1);
         let (issued, leg) = ask(&listener, ASKED, &remote_get(), None);
         assert_eq!(issued, Ok(1), "CONTROL: the peer left");
         sim.turns_until("the get to end", || leg.lock().unwrap().ended);
+        assert_eq!(told(&leg), (1, Vec::new()), "CONTROL: an answer, whole");
         assert_eq!(counts(&asked), [0, 1], "CONTROL");
     });
 }
 
 /// A get asked of two peers, one of which leaves with the query unanswered, ends once the other
-/// answered it, the clock standing still, and hands out the reply its consolidation held: what the
-/// lost face owed goes with it, whichever of the loss and the answer the session reads first. The
-/// CONTROL is both peers asked. Turned red by a loss that leaves the lost face's Final owed, which
-/// keeps the reply the session holds until the get's deadline.
+/// answered it, the clock standing still, and hands out the reply its consolidation held, then once
+/// that a link was lost: what the lost face owed goes with it, whichever of the loss and the answer
+/// the session reads first. The CONTROL is both peers asked. Turned red by a loss that leaves the
+/// lost face's Final owed, which keeps the reply the session holds until the get's deadline, or by
+/// an error handed before the held reply, in its place, or again.
 #[test]
 fn a_get_hands_out_the_reply_it_holds_when_the_other_peer_it_asked_leaves() {
     use wz_session_core::query_mode::ConsolidationMode;
@@ -229,9 +248,9 @@ fn a_get_hands_out_the_reply_it_holds_when_the_other_peer_it_asked_leaves() {
         sim.turns_until("the get to end", || leg.lock().unwrap().ended);
         assert_eq!(counts(&asked), [0, 1], "seed {seed:#x}: one peer answered");
         assert_eq!(
-            leg.lock().unwrap().replies.len(),
-            1,
-            "seed {seed:#x}: its reply is handed out"
+            told(&leg),
+            (1, vec![b"Link lost".to_vec()]),
+            "seed {seed:#x}: its reply is handed out, then that the other's link was lost"
         );
     });
 }

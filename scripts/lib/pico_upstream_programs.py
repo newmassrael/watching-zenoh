@@ -609,6 +609,12 @@ CLIENT_TEST_CORRECTIONS = "CLIENT_TEST_PUBLIC_API"
 # the case no public call can state (`OPEN_TEST_PUBLIC_API` there), and the program carries the same
 # replacements here.
 OPEN_TEST_CORRECTIONS = "OPEN_TEST_PUBLIC_API"
+# `z_api_advanced_pubsub_test` drops a link's bytes for longer than the lease and expects the link to
+# hold, which zenoh-pico's once-a-lease look alone does; the integration lane shortens the waits of those
+# cases (`ADVANCED_PUBSUB_WITHIN_THE_LEASE` there, with the reason), and the program carries the same here.
+ADVANCED_PUBSUB_CORRECTIONS = "ADVANCED_PUBSUB_WITHIN_THE_LEASE"
+ROUTED_CORRECTIONS = {"z_client_test": CLIENT_TEST_CORRECTIONS,
+                      "z_api_advanced_pubsub_test": ADVANCED_PUBSUB_CORRECTIONS}
 TEST_BOUND_OF = {"z_client_test": 900.0}
 PROXIED_TESTS = ("z_api_advanced_pubsub_test", "z_api_callback_drop_on_undeclare_test")
 # The loopback ports the test programs listen on by their own text (`Scenario.listens`), which another
@@ -770,7 +776,7 @@ def group_source(group: tuple[str, int] = PICO_GROUP) -> str | None:
 
 PROGRAM_LIST = (
     [test(n, body=None, arms=BOTH_ARMS) for n in ALONE_TESTS]
-    + [test(n, proxy=n in PROXIED_TESTS, lane_corrections=CLIENT_TEST_CORRECTIONS if n == "z_client_test" else None)
+    + [test(n, proxy=n in PROXIED_TESTS, lane_corrections=ROUTED_CORRECTIONS.get(n))
        for n in ROUTED_TESTS]
     + [test(n, needs_on=on) for n, on in LOCAL_TESTS.items()]
     + [test("z_wildcard_subscription_test"),
@@ -9117,6 +9123,14 @@ def selftest() -> int:
                                              "z_open_test"))
            and re.search(r"\b_z_\w+|->_\w+", corrected(opener_src.read_text(encoding="utf-8"),
                                                        corrections_of(opener), "z_open_test")) is None)
+    proxied = PROGRAMS["tests/z_api_advanced_pubsub_test.c"]
+    proxied_src = PICO / "tests" / "z_api_advanced_pubsub_test.c"
+    expect("the advanced pubsub test carries the integration lane's waits, each found once",
+           proxied.proxy and proxied.lane_corrections == ADVANCED_PUBSUB_CORRECTIONS and proxied_src.is_file()
+           and not refused(lambda: corrections_of(proxied))
+           and len(corrections_of(proxied)) == 2
+           and not refused(lambda: corrected(proxied_src.read_text(encoding="utf-8"), corrections_of(proxied),
+                                             "z_api_advanced_pubsub_test")))
     lane = ('const X: Build = Build {\n    extra_sources: &[],\n    corrections: &[\n        (\n'
             '            r#"a"#,\n            r#"b"#,\n        ),\n    ],\n};\n')
     expect("a Build of the integration lane is read as its pairs", lane_corrections(lane, "X") == (("a", "b"),))

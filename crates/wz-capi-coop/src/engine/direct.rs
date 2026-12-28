@@ -1695,16 +1695,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         true
     }
 
-    /// Say in the log that the walk passed over `undecoded`, a message of a kind the build does not
-    /// read: under the hold the step is made under where it has one, else a take of its own. A
-    /// closed session says nothing.
+    /// Say in the log that the session dropped `what`, which `sender` sent where a member of a group
+    /// is known to have: under the hold the step is made under where it has one, else a take of its
+    /// own. A closed session says nothing.
     #[cold]
     #[inline(never)]
-    fn tell_undecoded(&mut self, undecoded: wz_session_core::dropped::Undecoded) {
-        let what = wz_session_core::dropped::Dropped::Undecoded(undecoded);
+    fn tell_dropped(
+        &mut self,
+        #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
+        what: wz_session_core::dropped::Dropped,
+    ) {
         let face = self.records.face;
-        #[cfg(wz_group_senders)]
-        let sender = self.sender();
         // A group's walk reaches what the lock keeps after an event, so its hold stands after it.
         #[cfg(all(feature = "group", feature = "threads"))]
         self.hold();
@@ -2856,8 +2857,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // No plane reads one, and the program is called with nothing of it.
         if let Some(undecoded) = event.undecoded() {
-            self.tell_undecoded(undecoded);
+            #[cfg(wz_group_senders)]
+            let sender = self.sender();
+            self.tell_dropped(
+                #[cfg(wz_group_senders)]
+                sender,
+                wz_session_core::dropped::Dropped::Undecoded(undecoded),
+            );
             return;
+        }
+        if wz_session_core::dropped::DroppedLog::WRITES {
+            match event {
+                // What the log says is all there is of it: the node is no member.
+                #[cfg(feature = "group")]
+                IterationEvent::MulticastPeerRefused { zid, so_far } => {
+                    self.tell_dropped(
+                        // It is no member, so the drop names it and not the sender.
+                        #[cfg(wz_group_senders)]
+                        None,
+                        wz_session_core::dropped::Dropped::Member { zid, so_far },
+                    );
+                    return;
+                }
+                IterationEvent::ReassemblyDropped(
+                    wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted,
+                ) => self.tell_dropped(
+                    // The fragment's member is not named ahead of it, as a record's is.
+                    #[cfg(wz_group_senders)]
+                    None,
+                    wz_session_core::dropped::Dropped::Fragments,
+                ),
+                _ => {}
+            }
         }
         // A group's event is noted against the group under the lock its step is made under, and
         // dispatched with that lock let go of, as every record's dispatch takes it itself.
@@ -23297,9 +23328,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Run `held` while this thread holds the send place of the face at row `at` of the face
     /// table, as a send holds it, after the session's send lock where the faces share it: what a
-    /// test of a publish that finds one face's place held runs beside one. `None`, with `held` not run, past the table or while the place holds no link.
-    /// Compiled where its tests run (`tests::listen`, `tests::multilink_join`): a debug build on
-    /// `std`'s locks, which keeps the bar `held` runs under.
+    /// test of a publish that finds one face's place held runs beside one, and one of a listing of
+    /// the faces. `None`, with `held` not run, past the table or while the place holds no link.
+    /// Compiled where its tests run (`tests::listen`, `tests::multilink_join`, `tests::faces`): a
+    /// debug build on `std`'s locks, which keeps the bar `held` runs under.
     #[cfg(all(
         test,
         feature = "std",
@@ -23307,7 +23339,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "listen",
         any(
             all(feature = "query", feature = "queryable"),
-            all(wz_joins_apart, feature = "connectivity")
+            all(wz_joins_apart, feature = "connectivity"),
+            all(feature = "told-link-facts", feature = "session-extqos")
         ),
         debug_assertions,
         any(wz_face_places, all(feature = "interest-answer", wz_place_waits))

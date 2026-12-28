@@ -412,9 +412,11 @@ impl Order {
                 .read()
                 .assume_init()
         };
-        self.front = self.ahead(1);
         // Above zero, so it does not wrap.
         self.held = self.held.wrapping_sub(1);
+        // An empty ring begins at its first cell again: a queue that is told as it is held stays in
+        // the first pages of its cells, however many changes pass through it.
+        self.front = if self.held == 0 { 0 } else { self.ahead(1) };
         self.taken = self.taken.wrapping_add(1);
         Some(seat)
     }

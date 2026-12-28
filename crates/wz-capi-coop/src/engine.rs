@@ -2298,7 +2298,7 @@ fn outer_layer_of(
 ) -> wz_session_core::link_settings::OuterLayer {
     use wz_session_core::link_settings::OuterLayer;
     use wz_session_core::table_growth::TableGrowth;
-    let rows = (!<crate::PeerGrowth as TableGrowth>::GROWS).then_some(caps::MAX_GROUP_MEMBERS);
+    let rows = (!<crate::PeerGrowth as TableGrowth>::GROWS).then_some(crate::arena::GROUP_MEMBERS);
     let group = match at {
         Some(EndpointAt::Group(row)) => groups.get(row),
         _ => None,
@@ -24422,7 +24422,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if closed {
                 let answer = issued_so_far(issued, send.passes_ended.get());
                 if let Some(mut guard) = self.unreleased() {
+                    #[cfg(any(feature = "group", feature = "local-queryable", wz_issue_waits))]
                     let mut back = given_back;
+                    #[cfg(not(any(
+                        feature = "group",
+                        feature = "local-queryable",
+                        wz_issue_waits
+                    )))]
+                    let back = given_back;
                     #[cfg(any(feature = "group", wz_issue_waits))]
                     let _ = back.owe(
                         registry::ISSUE_PLACE,
