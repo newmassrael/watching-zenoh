@@ -2359,7 +2359,8 @@ impl PlaceState {
     }
 
     /// Send `body`, past the whole batch, as a chain of fragments on `lane`, each written into
-    /// the batch and sent in turn, numbered in a row from the lane's next number. A fragment after
+    /// the batch and sent in turn, numbered in a row from the lane's next number, each number taken
+    /// as its fragment leaves. A fragment after
     /// the first waits for room within the message's wait as a message does; one that finds none,
     /// or no slot, cuts the chain there with the stop fragment at its number where the build
     /// carries it (`tx-fragment-credit`), whatever the queue's policy, so its peer lets go of
@@ -2400,7 +2401,7 @@ impl PlaceState {
         deadline: &mut PushDeadline,
         body: WireWriter<'_>,
     ) -> Result<PushOutcome, SendWireError> {
-        use crate::frame_encode::{FragmentBody, FragmentPlan};
+        use crate::frame_encode::FragmentBody;
 
         let covered = KEEPS && deadline.is_covered();
         let probing = KEEPS && deadline.is_probe();
@@ -2408,22 +2409,9 @@ impl PlaceState {
         #[cfg(feature = "tx-kept-chain")]
         let kept = if KEEPS { self.kept.take() } else { None };
         #[cfg(feature = "tx-kept-chain")]
-        let kept = kept.map(|kept| kept.plan);
+        let mut plan = kept.map_or_else(|| self.planned(io, sns, lane), |kept| kept.plan);
         #[cfg(not(feature = "tx-kept-chain"))]
-        let kept: Option<FragmentPlan> = None;
-        let mut plan = kept.unwrap_or_else(|| {
-            let led = self.broken & sns.channel(lane.priority, lane.reliable) != 0;
-            if led {
-                let _ = sns.mint(lane.priority, lane.reliable);
-            }
-            FragmentPlan::measured_by_first(
-                self.batch(io),
-                sns.next(lane.priority, lane.reliable),
-                sns.ring(),
-                ext_qos(lane.priority),
-            )
-            .led(led)
-        });
+        let mut plan = self.planned(io, sns, lane);
         while let Some(span) = plan.next_span() {
             // A fragment after the first waits for room within the message's wait as a message
             // does: behind a kept datagram, and on its link unless the sender holds that room (a
@@ -2524,7 +2512,6 @@ impl PlaceState {
             }
             #[cfg(any(not(wz_ring_place), test))]
             io.lend.began();
-            let _ = sns.mint(lane.priority, lane.reliable);
             self.len = written;
             self.head = Some(FrameHead { lane, sn: span.sn });
             self.open = false;
@@ -2537,8 +2524,9 @@ impl PlaceState {
             // (`vendor/zenoh-pico/src/transport/common/tx.c` @
             // `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). One given up
             // ends it as a chain cut for want of room does, its message its sender's drop, but
-            // with no stop: its number was taken, and the gap tells a member to let go. A chain
-            // none of which left is the caller's, as one that found no room for its first is.
+            // with no stop, which the socket that refused it would refuse: the next chain tells
+            // the peer. A chain none of which left is the caller's, as one that found no room for
+            // its first is.
             let given_up = self.send_batch(io, may_wait, 1);
             if given_up {
                 #[cfg(feature = "link-loss-detail")]
@@ -2551,6 +2539,10 @@ impl PlaceState {
                     PushOutcome::ChainExpired
                 });
             }
+            // The one place a chain takes numbers: the fragment's, and with a lead's the one left
+            // out before it. A way out before a fragment left has none to give back, and what the
+            // peer reads next is the number the fragment was planned on.
+            sns.take(lane.priority, lane.reliable, span.sn);
             // From its first fragment that left until its last does, so no way out of the chain
             // between the two has it to say, and one out before the first owes the peer nothing.
             self.broken |= sns.channel(lane.priority, lane.reliable);
@@ -2573,6 +2565,32 @@ impl PlaceState {
             self.broken &= !sns.channel(lane.priority, lane.reliable);
         }
         Ok(self.pushed(io, false))
+    }
+
+    /// The plan of a chain begun on `lane` now, led where the channel's last one was cut
+    /// (`Self::broken`). It takes no number: the chain's fragments take theirs as they leave.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    #[inline(always)]
+    fn planned<
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
+        &self,
+        io: &IoOf<'_, L, W>,
+        sns: &PlaceSn<S>,
+        lane: Lane,
+    ) -> crate::frame_encode::FragmentPlan {
+        crate::frame_encode::FragmentPlan::measured_by_first(
+            self.batch(io),
+            sns.next(lane.priority, lane.reliable),
+            sns.ring(),
+            ext_qos(lane.priority),
+        )
+        .led(self.broken & sns.channel(lane.priority, lane.reliable) != 0)
     }
 
     /// The chain kept on the place for its sender (`KeptChain`), gone on with where that sender
@@ -2709,8 +2727,11 @@ impl PlaceState {
         if lost {
             self.tell_cut(io, lane);
         }
+        // A chain none of which left has nothing to stop.
         #[cfg(feature = "tx-fragment-credit")]
-        if self.owe_stop(io, sns, lane) {
+        if self.broken & sns.channel(lane.priority, lane.reliable) != 0
+            && self.owe_stop(io, sns, lane)
+        {
             self.broken &= !sns.channel(lane.priority, lane.reliable);
         }
         #[cfg(not(feature = "tx-fragment-credit"))]
@@ -2774,20 +2795,19 @@ impl PlaceState {
         if owed {
             self.stop = Some(stop);
         }
-        // A stop no slot is lent for takes no number, so the channel's next frame follows the
-        // fragment that left with no gap in its sequence.
+        // A stop that did not leave takes no number, so the channel's next frame follows the
+        // fragment that left with no gap in its sequence, and the next chain tells the peer.
         let told = owed || self.send_stop(io, stop);
         if told {
-            let _ = sns.mint(lane.priority, lane.reliable);
-            let _ = sns.mint(lane.priority, lane.reliable);
+            sns.take(lane.priority, lane.reliable, stop.sn);
         }
         told
     }
 
     /// Write the stop fragment `stop` names into the empty batch and send it without waiting:
     /// kept where the socket refuses it and the place keeps, as a fragment is. One that does not
-    /// encode is lost, as one a link lends no slot for; whether it was handed to the link is the
-    /// answer.
+    /// encode is lost, as one a link lends no slot for and one given up for want of room; whether
+    /// the link was handed it, or the place keeps it, is the answer.
     #[cfg(all(
         feature = "tx-fragment-credit",
         all(
@@ -2827,8 +2847,7 @@ impl PlaceState {
                 self.open = false;
                 #[cfg(any(not(wz_ring_place), test))]
                 io.lend.began();
-                let _ = self.send_batch(io, false, 0);
-                true
+                !self.send_batch(io, false, 0)
             }
             Err(_) => {
                 self.release(io);
@@ -4281,8 +4300,8 @@ mod tests {
     }
 
     /// A chain whose lender has no bytes for its next fragment, and none for its stop, shows its
-    /// peer no loss, nor does the one behind it cut the same way. Turned red as
-    /// [`two_chains_cut_in_turn_show_their_peer_no_loss`].
+    /// peer no loss, nor does the one behind it cut the same way. Turned red by a number taken for
+    /// a stop that was lent no bytes, or by a chain counted as told of by it.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn two_chains_lent_no_bytes_in_turn_show_their_peer_no_loss() {
