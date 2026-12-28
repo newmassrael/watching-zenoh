@@ -710,7 +710,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// answer once a reply of it was refused for want of it, or for the end of an answer it leaves
     /// short, which is sent no Final ([`Awaited`](crate::Awaited)): one told
     /// [`AfterRefused::Over`](crate::AfterRefused::Over) of the first is told of no room any more: the
-    /// answer is over, or its link's wait for room is spent. Refused, it runs nothing for that query
+    /// answer is over, or its link's wait for room is spent. A node that puts what its program held
+    /// back for the answer ([`AfterAnswer::putting`](crate::AfterAnswer::putting)) runs again for a put
+    /// a link had no room for, once it has. Refused, it runs nothing for that query
     /// ([`AfterRefused`](crate::AfterRefused)); an engine that keeps no such table answers each as
     /// over, the provided answer.
     ///

@@ -8,4 +8,4 @@
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 12;
+pub const ZEXT_INTERFACE_MINOR: u16 = 13;

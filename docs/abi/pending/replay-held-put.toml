@@ -1,0 +1,8 @@
+summary = '''
+A frame a replay publisher held while it answered is not lost for want of room on a link when the
+answer ends: it stays first and goes out once the link has room, in its order, and one that can go no
+more, its link lost or its session closed, is counted in the publisher's counts, whose
+deferred_overwritten and periodic_replaced say so. A library of the additional features built apart
+asks this of the core by adding ZEXT_AFTER_ANSWER_PUTS to the awaits of zext_after_answer_t.
+'''
+change = "addition"

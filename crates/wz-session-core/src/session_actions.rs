@@ -7559,6 +7559,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Have the chain a send place of this session keeps for `sender`
+    /// ([`Self::keeps_chain_for`]) be no one's: a sender that will not come back with its message
+    /// says so, and the next message its link has room for cuts it.
+    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    pub fn disown_chain(&self, sender: u64) {
+        #[cfg(feature = "tx-kept-chain")]
+        if !R::SENDS_END_IN_CALL && sender != 0 {
+            self.tx.conduits.disown_chain(sender);
+        }
+        #[cfg(not(feature = "tx-kept-chain"))]
+        let _ = sender;
+    }
+
     /// How many fragments left of the chain a send place of this session keeps for `sender`
     /// ([`Self::keeps_chain_for`]), `None` where none is kept for it: what a droppable message's
     /// wait for room is extended by, as upstream extends it for each fragment that went out
