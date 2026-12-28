@@ -39,6 +39,12 @@ pub(super) fn tell<
     #[cfg(wz_group_senders)] sender: Option<SessionZid>,
     what: Dropped,
 ) {
+    // The Router a face's fragments rejoin in says the first message past its bound itself
+    // (`ReassemblyDispatcher::capacity_refusals`).
+    #[cfg(feature = "reassembly-router")]
+    if what == Dropped::Overlong && core.engine.policy.reassembly_router() {
+        return;
+    }
     // A message whose id names no kind is told as an error, every other drop as a warning.
     let error = what.is_error();
     let at = face.at();
