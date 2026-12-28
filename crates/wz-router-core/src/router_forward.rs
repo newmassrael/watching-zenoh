@@ -15340,7 +15340,17 @@ impl<
         out_face: FaceId,
         fan: &OpenQuery,
     ) -> Option<wz_session_core::wire_id::RequestId> {
-        L::with(&self.pending, |pending| pending.allocate(out_face, fan))
+        // The node's own session, which no link carries, is sent the whole of it.
+        let bits = self
+            .tables
+            .faces
+            .get(&out_face)
+            .map_or(wz_session_core::wire_id::RequestIdBits::Wide, |face| {
+                face.runtime.actions.request_id_bits()
+            });
+        L::with(&self.pending, |pending| {
+            pending.allocate(out_face, fan, bits)
+        })
     }
 
     /// Send the asker `to` names the end of its query. R2906 — built from the query, not copied

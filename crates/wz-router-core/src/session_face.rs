@@ -70,6 +70,10 @@ where
         self.0.verified_peer_zid()
     }
 
+    fn request_id_bits(&self) -> wz_session_core::wire_id::RequestIdBits {
+        self.0.request_id_bits()
+    }
+
     fn peer_remote_bound(&self) -> Option<Bound> {
         self.0.peer_remote_bound()
     }

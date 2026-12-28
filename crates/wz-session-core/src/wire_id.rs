@@ -143,10 +143,8 @@ impl NarrowRequests {
 
     /// Keep to the size `bits` a link agreed on, as an INIT states it.
     pub fn keep_to(&mut self, bits: RequestIdBits) {
-        let mask = match bits {
-            RequestIdBits::Eight => u8::MAX as u16,
-            RequestIdBits::Sixteen => u16::MAX,
-            RequestIdBits::Wide => return,
+        let Ok(mask) = u16::try_from(bits.highest()) else {
+            return;
         };
         if self.mask == 0 || mask < self.mask {
             self.mask = mask;
@@ -187,6 +185,15 @@ impl RequestIdBits {
             0 => Self::Eight,
             1 => Self::Sixteen,
             _ => Self::Wide,
+        }
+    }
+
+    /// The highest id of the size a session gives: its ids are of 32 bits at most.
+    pub const fn highest(self) -> RequestId {
+        match self {
+            Self::Eight => u8::MAX as RequestId,
+            Self::Sixteen => u16::MAX as RequestId,
+            Self::Wide => RequestId::MAX,
         }
     }
 }

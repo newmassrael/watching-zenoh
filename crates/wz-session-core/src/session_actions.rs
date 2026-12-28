@@ -15755,9 +15755,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// under every ordering. The counter is a `RequestId` and wraps,
     /// as upstream's is and does
     /// (`zenoh/src/api/session.rs` @ `let qid = state.qid_counter.fetch_add(1, Ordering::SeqCst);`).
+    ///
+    /// Within the size of a request id the link's two ends agreed on ([`Self::request_id_bits`]).
     pub fn alloc_next_request_id(&self) -> crate::wire_id::RequestId {
         self.next_outbound_request_id
             .fetch_add(1, Ordering::Relaxed)
+            & self.request_id_bits().highest()
     }
 
     /// Tell the drive loop the earliest moment the application layer needs it awake, in this

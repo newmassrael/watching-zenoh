@@ -21155,6 +21155,27 @@ mod handshake_axes {
         assert_eq!(after.negotiated_patch(), crate::extpatch::NO_PATCH);
         assert_eq!(after.is_qos(), actions.negotiated_qos());
     }
+
+    /// The ids the link's own count gives come round again at the size its ends agreed on.
+    /// CONTROL: before an Init the count passes that size. Turned red by a count that is not cut.
+    #[test]
+    fn a_links_request_ids_keep_to_the_size_its_ends_agreed_on() {
+        let (actions, _link) = bundle();
+        for _ in 0..=u8::MAX {
+            actions.alloc_next_request_id();
+        }
+        assert_eq!(actions.alloc_next_request_id(), 256, "CONTROL");
+        actions.fact_inbound_peer_init_caps(|slot| {
+            *slot = Some(crate::peer_init_caps::PeerInitCaps {
+                seq_num_res: 2,
+                req_id_res: 0,
+                batch_size: 512,
+            })
+        });
+        let given: Vec<_> = (0..256).map(|_| actions.alloc_next_request_id()).collect();
+        assert!(given.iter().all(|rid| *rid <= 255), "{given:?}");
+        assert_eq!(given[..2], [1, 2]);
+    }
 }
 
 /// A frame sent whole through one call of a link's lender (`LinkLend`'s `send_whole`): written in
