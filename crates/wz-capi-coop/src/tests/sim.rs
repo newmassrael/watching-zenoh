@@ -5849,9 +5849,11 @@ impl Sim {
     /// room either way.
     #[cfg(all(
         feature = "queryable",
-        feature = "listen",
         feature = "query",
-        any(wz_owes_answers, feature = "push")
+        any(
+            all(feature = "listen", any(wz_owes_answers, feature = "push")),
+            all(feature = "replay-cache", wz_owes_answers)
+        )
     ))]
     pub(super) fn bound_streams(&self, bytes: usize) {
         self.net.state().window = Some(bytes);

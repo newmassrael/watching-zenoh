@@ -931,7 +931,9 @@ mod tests {
         assert!(run_one(&mut waits, &[5], &[], quiet), "while it waits");
         assert_eq!(ran.each_ref().map(Cell::get), [2, 1]);
         while let Some(run) = waits.close() {
+            let turn = run.puts();
             run.run();
+            waits.end_run(turn.expect("it puts"), false);
         }
         assert!(run_one(&mut waits, &[], &[], quiet));
         assert!(waits.is_empty());
