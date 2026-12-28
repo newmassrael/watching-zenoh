@@ -13109,6 +13109,9 @@ under either value.
 # `_Z_INFO("Dropping query because of timeout");`).
 zenoh-pico = "off"
 
+[policy.basis]
+on = "upstream: zenoh calls a get's callback with the error reply Timeout before it ends the get its deadline cut (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`)."
+
 [[policy]]
 id = "initial-final-every-peer-link"
 kind = "bool"
