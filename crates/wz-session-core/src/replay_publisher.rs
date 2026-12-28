@@ -1137,7 +1137,7 @@ mod tests {
     fn a_held_frame_given_up_is_counted_as_its_kind() {
         let s = shape(4, 1, 4);
         let mut bytes = storage(s);
-        let mut cache = ReplayPublisher::new(&mut bytes, s, None, true).unwrap();
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
         let mut order = [0usize; 4];
         cache.begin_answer(&mut order);
         cache.send(0, 1, b"e1", SendKind::Event).unwrap();

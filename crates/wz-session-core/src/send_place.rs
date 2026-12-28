@@ -4562,7 +4562,7 @@ mod tests {
         let socket = Socket::with_room(64);
         let mut place = place(24, false);
         keep_a_chain(&mut place, &socket, &conf);
-        let mut other = |place: &mut Place| {
+        let other = |place: &mut Place| {
             push_by(
                 place,
                 &socket,
