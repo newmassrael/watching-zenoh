@@ -1968,6 +1968,10 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
         );
         if code == Z_OK {
             *queryable = Some(declared);
+        } else {
+            // Given before the declaration, whose callback may run at once: a cache that does not
+            // serve puts nothing ([`Shared::can_send`]).
+            *locked(&shared.live_segments) = None;
         }
         code
     })

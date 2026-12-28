@@ -1038,6 +1038,48 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
     }
 }
 
+/// Under `segmented` a cache whose serving the session refused puts nothing, as one that was never told
+/// to serve: `Z_EINVAL`, with nothing recorded. Turned red by a refusal that leaves the cache the pieces
+/// it was to serve in.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[test]
+fn a_cache_refused_to_serve_puts_nothing() {
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: one session of this library, closed under its cache and released at the end.
+    unsafe {
+        // A build that sends no segments has no such cache.
+        let Some(mut cfg) = config_under(&[(c"replay-reply-shape", c"segmented")]) else {
+            return;
+        };
+        let mut peer = Peer::on(streams.open_listening(&world, &mut cfg));
+        world.close_keeping(&mut peer.session);
+        assert_ne!(peer.serve_on(SUFFIX), Z_OK, "the session is closed");
+        let one = frame(1);
+        let cache = zext_replay_publisher_loan(&peer.cache);
+        assert_eq!(
+            zext_replay_publisher_put(
+                cache,
+                0,
+                1,
+                one.as_ptr(),
+                one.len(),
+                ZEXT_REPLAY_SEND_EVENT,
+                std::ptr::null_mut(),
+            ),
+            Z_EINVAL
+        );
+        let mut counts: zext_replay_publisher_counts_t = std::mem::zeroed();
+        counts.struct_size = std::mem::size_of::<zext_replay_publisher_counts_t>();
+        assert_eq!(zext_replay_publisher_get_counts(cache, &mut counts), Z_OK);
+        assert_eq!(counts.recorded, 0);
+        zext_replay_publisher_drop(zext_replay_publisher_move(&mut peer.cache));
+        z_undeclare_publisher(z_publisher_move(&mut peer.publisher));
+        World::release(peer.session);
+    }
+}
+
 /// The publisher's door makes the key it serves on of the caller's key and suffix, and judges it
 /// there: one a zenoh-pico peer's canonizer stops on is in canon form and is served, as zenoh-pico
 /// declares it, and one not in canon form is refused with `Z_EINVAL`. Turned red by a door, or a
