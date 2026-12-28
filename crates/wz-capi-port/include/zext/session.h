@@ -50,8 +50,10 @@ typedef uint8_t zext_declaration_kind_t;
  *                options say not to.
  *   2 tasks      zp_start_read_task if the open did not; a program may open
  *                without it, declare, then start it.
- *                zp_start_lease_task / zp_stop_lease_task answer Z_OK and do
- *                nothing, as in zenoh-pico 1.10.
+ *                zp_start_lease_task / zp_stop_lease_task start and stop the
+ *                session's own lease task where its lease-beside-read policy
+ *                is on; elsewhere they answer Z_OK and do nothing, as in
+ *                zenoh-pico 1.10.
  * @arm-end
  * @arm(single-threaded)
  *   2 tasks      None.
@@ -439,7 +441,7 @@ typedef struct zext_task_attributes_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  uint64_t stack_bytes; /* 0: the host's default */
+  uint64_t stack_bytes; /* 0: the host's default; of "lease", the library's */
   uint64_t affinity;    /* 0: the starting thread's CPUs */
   int32_t priority;
   zext_task_policy_t policy; /* ZEXT_TASK_POLICY_* */

@@ -5014,8 +5014,9 @@ config WZ_POLICY_LEASE_BESIDE_READ
 	  so a callback that runs longer than its peers' lease of the session has them end
 	  their links. On, a thread of the session's own sends them, one a session however
 	  many links it has: it starts with the read task and ends with it, at its own stop
-	  (zp_stop_lease_task) and at the close. It runs no callback, ends no get and holds
-	  no put back; the peers' leases are judged by the read as before, which reads what
+	  (zp_stop_lease_task) and at the close. A program that runs the read task on a
+	  thread of its own (zext_session_task_run) arms and runs this one likewise. It
+	  runs no callback, ends no get and holds no put back; the peers' leases are judged by the read as before, which reads what
 	  arrived while a callback ran before it judges them. A session with no read task
 	  of the library's or the program's making, one the application drives
 	  (zext_config_set_drive) and one of a single-threaded build among them, has no
