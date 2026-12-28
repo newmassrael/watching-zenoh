@@ -630,7 +630,8 @@ fn a_long_blocking_put_waits_for_a_peer_that_takes_the_declarations_slowly() {
         );
         world.sim.rest(&world.engine);
         world.judged();
-        assert!(world.heard(&[long.clone()], &[long]), "seed {seed:#x}");
+        let puts = [long];
+        assert!(world.heard(&puts, &puts), "seed {seed:#x}");
     });
 }
 
@@ -723,6 +724,7 @@ fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
         assert!(alive * LEASE_MS / 2 > took_ms, "seed {seed:#x}: {alive}");
         world.sim.rest(&world.engine);
         world.judged();
-        assert!(world.heard(&[long.clone()], &[long]), "seed {seed:#x}");
+        let puts = [long];
+        assert!(world.heard(&puts, &puts), "seed {seed:#x}");
     });
 }
