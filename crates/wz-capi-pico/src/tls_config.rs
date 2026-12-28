@@ -1392,7 +1392,11 @@ mod tests {
     #[cfg(feature = "device-requires")]
     fn files_named(cfg: &ConfigState) -> Vec<String> {
         let open = crate::session::open_config(cfg).unwrap();
-        tls_files_named(cfg, &open, &crate::session::ReadEndpoints::of(&open, false))
+        tls_files_named(
+            cfg,
+            &open,
+            &crate::session::ReadEndpoints::of(&open, None, false),
+        )
     }
 
     /// The session's keys of [`OWN_KEYS`], each naming what cannot be read: files that do not
