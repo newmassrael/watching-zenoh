@@ -1,0 +1,16 @@
+title = "one read, step 5i6: the faces of a wait are read in one walk"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-pay-1228"
+change = "I3194e284b91b925923f75a1a1f2ac9343b37ca6d"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement one-read, judged where that is complete (note 6.1). It pays toward the 2,400 bytes of pdef
+# that one-read-5i and one-read-5i4 owe.
+# Session::seat_wait read the rows by two walks: a look, 707 bytes in pdef at 6d1f0925f4e, and the walk that puts the
+# entries, 1,378, which read again what the look does. Estimated of this step: 400 to 500 bytes fewer. Not measured.
+deletes = ["Session::look_rows", "Session::face_entries"]
+adds = ["Session::walk_faces", "FacesPut"]
+after = ["one-read-5i5"]
