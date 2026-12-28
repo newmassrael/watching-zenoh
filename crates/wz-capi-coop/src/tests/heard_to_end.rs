@@ -237,7 +237,8 @@ fn sources_that_fill_a_port_end_the_silent_peers_link_alone() {
         );
         let [silent, living] = [(3, 0xc1), (4, 0xc2)].map(|(last, zid)| {
             let peer = sim.udp_stand_in_dialling(host(last), listener, zid, WhatAmI::Client);
-            sim.reads_until(&engine, "the peer's link", || peer.established());
+            let what = format!("the link of the peer {zid:#x}");
+            sim.reads_until(&engine, &what, || peer.established());
             peer
         });
         sim.reads_until(&engine, "both links", || engine.faces_up() == 2);
