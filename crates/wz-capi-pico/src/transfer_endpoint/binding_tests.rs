@@ -574,8 +574,8 @@ fn a_bound_receiver_whose_link_never_has_room_ends_stalled() {
 }
 
 /// What a put came to, as its report and its links' say: taken or held back is sent, no room on a
-/// link that is up is put later, and no link, or a refusal no wait ends, is unreachable. Turned
-/// red by a refused put read off its outcome alone, which is one for a full link and for none.
+/// link that is up is put later, and no link, or a refusal no wait ends, is unreachable. A refused
+/// put's outcome is one for a full link and for none: its links' reports tell the two apart.
 #[test]
 fn a_put_is_settled_by_what_its_reports_say() {
     use super::port::came_of;
@@ -599,7 +599,7 @@ fn a_put_is_settled_by_what_its_reports_say() {
 }
 
 /// A receiver no link reaches is given up as gone at the drive that finds none, with no time
-/// passed. Turned red by every refused put read as one its link had no room for.
+/// passed.
 #[test]
 fn a_bound_receiver_no_link_is_up_for_ends_gone_at_once() {
     let world = Sim::new();
