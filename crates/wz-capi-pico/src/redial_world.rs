@@ -1760,7 +1760,7 @@ fn a_session_whose_first_handshake_goes_unanswered_dials_again() {
                     // Taken whole by the program's stack, and carried nowhere.
                     world.answer_next_send(
                         &dialling,
-                        crate::transport::ZEXT_LINK_OK,
+                        crate::app_transport::ZEXT_LINK_OK,
                         crate::sim_world::Taken::All,
                     );
                 }
