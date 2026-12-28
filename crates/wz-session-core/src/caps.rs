@@ -384,9 +384,10 @@ pub const HELD_ENCODINGS: usize = generated::HELD_ENCODINGS;
 /// short; one a peer sends is read where it lies.
 pub const MAX_ENCODING_SCHEMA_BYTES: usize = generated::MAX_ENCODING_SCHEMA_BYTES;
 
-/// The bytes of a session's ring of cached samples, which the caches of its advanced publishers
-/// keep their records in together, each as long as its sample. A put whose record is longer than
-/// the ring is refused; one that finds no room lets the oldest records go.
+/// The bytes of the arena a session's advanced publishers keep their caches' samples in together,
+/// each in a block as long as it is. A sample that finds no block free lets the oldest of its own
+/// cache go, and one no block holds is sent and not kept
+/// ([`crate::cache_arena::CacheTable::count_lost`]).
 pub const ADVANCED_CACHE_BYTES: usize = generated::ADVANCED_CACHE_BYTES;
 
 /// The advanced publishers a session holds at once, each in a place of the session's own. A

@@ -13712,6 +13712,70 @@
         "The registry path of reconcile and answer_kept, which the retiring engine and the lwIP session read, keeps its bound as it was.",
         "A real zenoh-pico client over a link against this listener was not run in this landing."
       ]
+    },
+    "Round 8430": {
+      "decision_summary": "The samples the advanced publishers of a session keep lay in one arena of 1,632 bytes in every build, so a cache declared for a hundred samples of two kilobytes kept three between two caches, and a put said nothing of it. A host's arena is now of 4,194,304 bytes, as the arena of a session's keys is: its addresses are reserved as the session opens, and its pages are taken as samples first reach them, by the system on a POSIX host and through the block's late commit where pages are committed in parts (Windows, or the commit-rows capability). A build for no operating system keeps 1,632 bytes. The size of a sample is known only as it is put, so a depth cannot be laid out as it is declared: a sample a cache loses below its max_samples, let go of early or never kept, is counted and told to the log at the first and at each doubling, and the put goes out and answers as zenoh-pico's does.",
+      "changes_bullets": [
+        "ADVANCED_CACHE_BYTES is 4,194,304 by default and 1,632 for a build for no operating system.",
+        "The caches' arena has a type of its own over the allocator it shares with the far keys and the TLS library, which commits the pages a block reaches and counts the samples lost.",
+        "The arena's plan names the caches' memory past what its first cache writes, and the open leaves it waiting by an account of its own, as a cache grows under the caches' lock and not the session's.",
+        "The help of the limit and the documents of the constant and of the refusal say what a put past the room does, where they said it is refused."
+      ],
+      "verification_bullets": [
+        "On the code before, the new test of the pico library kept 3 of 100 samples and failed; on this commit it passes for two caches of 100 samples of 2,048 bytes, one of 100 of 1,000, eight of 10 of 1,000 and one of 10 of 100,000.",
+        "The tests named cache_arena of wz-session-core with commit-rows ran 4, those of advanced_cache of wz-ext-pubsub ran 53 and those named advanced of wz-capi-pico ran 48, all passing.",
+        "In wz-capi-coop with commit-rows, host-pages, listen, memory-rows and advanced, the 2 new tests of the plan and of the block and the 5 of late_rows passed.",
+        "The 4 tests of the memory report of wz-capi-pico with commit-rows and advanced passed, and the page count test of two joined sessions with advanced passed.",
+        "Right after the open and the join a listener holds 28,672 bytes of its block resident, 7 pages, and a dialler 20,480, 5 pages, the same as a build of this tree with the limit at 1,632; the reserved addresses grow from 9,416,704 to 13,611,008 and from 9,244,672 to 13,438,976.",
+        "Default clippy of the seven crates touched passed, and the tip preflight answered 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The session's commit on Windows was not measured on a Windows host; the pages left waiting there are read by the tests of the late commit on a POSIX host alone.",
+        "The images' sizes were not measured before this was handed over.",
+        "A build with no operating system layer on a system that has one takes the host's value, as it does for the key arena.",
+        "Where a program lends the session its memory, the block it is asked for grows by the arena.",
+        "The rows of an advanced subscriber's sources (MAX_ADVANCED_SOURCES) are the next step."
+      ]
+    },
+    "Round 8431": {
+      "decision_summary": "- the two tests of best-matching stated the end of a get cut short as it was before get-tells-cut-short; they now hold the order and the count: a held reply first, then one Link lost\n- a get answered whole, its peer's Close right behind the answer and neither read yet, is told no error, held by a new test\n- the 27 cells of z_querier_get and its form with a length whose peer never told what it declared are zenoh-pico's defect of the scene scene-untold-peer: wz asks the peer, zenoh-pico lets the closure go in the call; the reason stands once, above that scene's row\n- at the close of a queryable's session upstream's get ends in silence and wz's is told Link lost; the edges test holds each to its own, and the parity table has a row for zenoh and zenoh-c\n- two records, both by the owner's delegate: the zenoh-c family's of a lost link, and the zenoh-pico family's of a filtered write made before its peer told",
+      "changes_bullets": [
+        "Three reds of main, none of them a fault of what the library does: two tests and 27 rows stated answers that landed changes had moved, and one test asked a get cut by a lost link to end as upstream's does, in silence, which its program reads as a whole answer."
+      ],
+      "verification_bullets": [
+        "69 tests of wz-capi-coop's best_matching and get, in the form with listen, liveliness, liveliness-get, query and queryable",
+        "the named-functions cell test against the real libzenohpico, and the edges test of a get across a close against upstream's crate",
+        "cargo clippy -D warnings of wz-capi-coop in its default form",
+        "not run: clippy of the integration and conformance tests, the other edges tests, whose shared door gained an argument, and the citation gate of upstream",
+        "the new test of an answer read whole was not shown red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8432": {
+      "decision_summary": "The library of the additional doors compiles the core library's door files again. The transfer endpoint's file came to read a feature that library does not declare, the destination field of a put's options, so the library did not compile in any build with the endpoint.\n\nThe library declares the feature, and its view of the core lays out a put's options as the core does, so an endpoint of the two-library form states that its puts are for other nodes wherever the options have a word for it.",
+      "changes_bullets": [
+        "wz-capi-pico-ext: declares locality-options-sub; the view lays out z_put_options_t in place of the opaque type, and imports z_put_options_default",
+        "wz-capi-pico: the view's put options are held to the core's, with and without the destination field, by a second leg of that test"
+      ],
+      "verification_bullets": [
+        "cargo check of wz-capi-pico-ext with the shipped endpoint profile's features is red on main (three unexpected cfg values) and green on the first commit of this item",
+        "wz-capi-pico, the endpoint's features with locality-options-sub: 16 tests of the view and the binding pass; without it, the import test passes",
+        "clippy of wz-capi-pico-ext with that profile's features, with and without locality-options-sub, and of wz-capi-pico in its default form: no warning"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

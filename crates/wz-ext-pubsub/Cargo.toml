@@ -236,9 +236,11 @@ wz-capi-port = { path = "../wz-capi-port", default-features = false, features = 
 # The responder a test drives the cache's answer through (`QueryResponder`, which stages replies
 # the way a queryable's does) is the request codec's. `rx-shared-bytes` is what makes a range of a
 # lent frame a second reference to it and not a copy, which the recovered-sample test measures.
+# `log` counts the samples a cache loses, which the cache's tests read.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "alloc",
     "codec-request",
+    "log",
     "request-put-del",
     "request-query",
     "rx-shared-bytes",
