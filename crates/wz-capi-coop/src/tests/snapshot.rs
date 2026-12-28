@@ -422,11 +422,14 @@ fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
 }
 
 /// A snapshot on a link with no room to the end of the send's wait is refused as a query on it is,
-/// by the same code and handed no error, so its program never reads "nobody asked" as "no token":
-/// in a client and in a peer, whether or not the session answers its own snapshots, and whether or
-/// not it holds a token of its own. The CONTROL is the snapshot asked once the link has room, taken.
-/// Turned red by a snapshot that counts the session itself as one it asked where no link took it,
-/// or one that waits for its link's room by another rule than a query's.
+/// by the same code after the same wait and handed no error, so its program never reads "nobody
+/// asked" as "no token": in a client and in a peer, whether or not the session answers its own
+/// snapshots, and whether or not it holds a token of its own. Each is asked of a session of its own,
+/// since a link that refused a request may be ended for it (`declaration-refusal-excludes`). The
+/// link is a stream: a datagram link has room whatever its peer reads. The CONTROL is the snapshot
+/// asked while the link has room, taken. Turned red by a snapshot that counts the session itself as
+/// one it asked where no link took it, or one that waits for its link's room by another rule than a
+/// query's.
 #[cfg(feature = "push")]
 #[test]
 fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
@@ -449,75 +452,96 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
         #[cfg(all(feature = "liveliness-to-self", feature = "liveliness-by-key"))]
         (Some(crate::LivelinessToSelf::EachKey), true),
     ];
+    // What a request on the full link answered, and how long after it was asked, in microseconds.
+    let refused = |seed: u64,
+                   whatami: WhatAmI,
+                   (to_self, holds): (Option<crate::LivelinessToSelf>, bool),
+                   snapshot: bool| {
+        let case = format!("seed {seed:#x}, {whatami:?}, {to_self:?}, holds {holds}");
+        let sim = Sim::new(seed);
+        let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+        let config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);
+        let engine = sim.open_ip(config.with(|config| CoopConfig {
+            whatami,
+            liveliness_to_self: to_self,
+            tx_queue: TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                wait_before_drop_us: WAIT_US,
+                no_progress_us: None,
+                expiry_keeps_session: true,
+                ..config.tx_queue
+            },
+            ..config
+        }));
+        let _own = holds.then(|| {
+            engine
+                .declare_entity_on_wire(
+                    "demo/snap/own",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .map(|declared| declared.id)
+                .expect("the engine has liveliness")
+        });
+        sim.rest(&engine);
+        let (issued, _) = ask(&engine, "demo/snap/**", 0, None);
+        assert_eq!(
+            issued,
+            Ok(1 + usize::from(to_self.is_some())),
+            "CONTROL: {case}: the link has room"
+        );
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        let full = (0..FILLS).any(|_| {
+            engine
+                .publish_on_wire_all(
+                    "demo/fill",
+                    &WireKey::literal(),
+                    &[b'f'; 512],
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block),
+                )
+                .is_err()
+        });
+        assert!(full, "CONTROL: {case}: a put is refused by the full link");
+
+        let asked_us = sim.clock().now_us();
+        let (issued, ended, replies) = if snapshot {
+            let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+            let leg = leg.lock().unwrap();
+            (issued, leg.ended, leg.replies.clone())
+        } else {
+            let options = super::get::remote_get();
+            let (issued, leg) = super::get::ask(&engine, "demo/snap/**", &options, None);
+            let leg = leg.lock().unwrap();
+            (issued, leg.ended, leg.replies.clone())
+        };
+        assert!(
+            ended,
+            "{case}: over as the call returns, snapshot {snapshot}"
+        );
+        assert_eq!(
+            super::get::errors_after(&replies).1,
+            Vec::<&[u8]>::new(),
+            "{case}: told by the call alone, snapshot {snapshot}"
+        );
+        (issued, sim.clock().now_us() - asked_us)
+    };
     each_seed(|seed| {
         for whatami in [WhatAmI::Client, WhatAmI::Peer] {
-            for &(to_self, holds) in OWN {
-                let case = format!("seed {seed:#x}, {whatami:?}, {to_self:?}, holds {holds}");
-                let sim = Sim::new(seed);
-                let _router = sim.stand_in(CatchAll::None);
-                let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
-                    whatami,
-                    liveliness_to_self: to_self,
-                    tx_queue: TxQueueConf {
-                        wait_before_close_us: WAIT_US,
-                        wait_before_drop_us: WAIT_US,
-                        no_progress_us: None,
-                        expiry_keeps_session: true,
-                        ..config.tx_queue
-                    },
-                    ..config
-                }));
-                let _own = holds.then(|| {
-                    engine
-                        .declare_entity_on_wire(
-                            "demo/snap/own",
-                            WireKey::literal(),
-                            None,
-                            wz_capi_port::ListenerAsk::token(()),
-                        )
-                        .map(|declared| declared.id)
-                        .expect("the engine has liveliness")
-                });
-                sim.rest(&engine);
-                sim.withhold_room(STAND_IN_AT);
-                let refused = (0..FILLS).any(|_| {
-                    engine
-                        .publish_on_wire_all(
-                            "demo/fill",
-                            &WireKey::literal(),
-                            &[b'f'; 512],
-                            &PublishOptions::put()
-                                .with_locality(Locality::Remote)
-                                .with_congestion_control(CongestionControl::Block),
-                        )
-                        .is_err()
-                });
-                assert!(
-                    refused,
-                    "CONTROL: {case}: a put is refused by the full link"
-                );
-
-                let (query, _) =
-                    super::get::ask(&engine, "demo/snap/**", &super::get::remote_get(), None);
-                assert_eq!(query, Err(Refusal::Unavailable), "{case}: a query");
-                let (snapshot, leg) = ask(&engine, "demo/snap/**", 0, None);
-                assert_eq!(snapshot, query, "{case}: a snapshot answers as a query");
-                let leg = leg.lock().unwrap();
-                assert!(leg.ended, "{case}: over as the call returns");
+            for &own in OWN {
+                let query = refused(seed, whatami, own, false);
                 assert_eq!(
-                    super::get::errors_after(&leg.replies).1,
-                    Vec::<&[u8]>::new(),
-                    "{case}: told by the call alone"
+                    query,
+                    (Err(Refusal::Unavailable), WAIT_US),
+                    "seed {seed:#x}, {whatami:?}, {own:?}: a query"
                 );
-                drop(leg);
-
-                sim.give_room(STAND_IN_AT);
-                sim.rest(&engine);
-                let (issued, _) = ask(&engine, "demo/snap/**", 0, None);
                 assert_eq!(
-                    issued,
-                    Ok(1 + usize::from(to_self.is_some())),
-                    "CONTROL: {case}: the link has room"
+                    refused(seed, whatami, own, true),
+                    query,
+                    "seed {seed:#x}, {whatami:?}, {own:?}: a snapshot answers as a query"
                 );
             }
         }

@@ -7,7 +7,8 @@
 //! a kind the build reads nothing of, or whose id names no kind at all, whose end is unknown, so
 //! what follows it in its frame goes with it; and a reply, or the end of the replies, to a request
 //! no query of the session waits for. A third is read and not kept: a declaration the rows of the
-//! face have no place for. And a query past those a session keeps unanswered is handed to no
+//! face have no place for. So is an Interest past those a session keeps of a peer, which is told
+//! every subscriber from then on. And a query past those a session keeps unanswered is handed to no
 //! queryable, its requester answered with an error. A node past the members a session holds of a
 //! group is heard no further, and a message sent in fragments that finds no buffer to rejoin in is
 //! lost. Nothing else tells a program of any, so the library's log
@@ -54,6 +55,10 @@ pub enum Dropped {
     /// A key the peer declared by an id, which found no room: the peer's rows or those its session's
     /// peers share are full, the keys' arena is, or the key is longer than one a session keeps.
     KeyId,
+    /// The first Interest of the peer's link in the session's later subscribers that found no room:
+    /// the peer's rows or those its session's peers share are full, the keys' arena is, or its key
+    /// is longer than one a session keeps.
+    Interest,
     /// A query that found every row of the queries a session keeps unanswered taken, by its
     /// request.
     Query(RequestId),
@@ -71,8 +76,8 @@ pub enum Dropped {
 impl Dropped {
     /// Whether the log is told of it as an error rather than a warning: a message whose id names
     /// no kind, which no peer that keeps the protocol sends. A kind this build does not read, an
-    /// answer nobody waits for, a declaration past the rows and a query past those kept are a
-    /// peer's right and a warning.
+    /// answer nobody waits for, a declaration or an Interest past the rows and a query past those
+    /// kept are a peer's right and a warning.
     pub const fn is_error(&self) -> bool {
         matches!(self, Self::Undecoded(undecoded) if !undecoded.names_a_kind())
     }
@@ -134,6 +139,13 @@ impl core::fmt::Display for Dropped {
                  the bytes of its keys (KEY_ARENA_BYTES) or the longest key: a message that names \
                  the id is dropped",
             ),
+            Self::Interest => f.write_str(
+                "kept no row of an Interest of the peer in later subscribers, past the Interests a \
+                 session holds of a peer (MAX_INBOUND_SUB_INTERESTS) or of all \
+                 (SESSION_MAX_INBOUND_SUB_INTERESTS), the bytes of its keys (KEY_ARENA_BYTES) or the \
+                 longest key: until its link is lost the peer is told every subscriber by the \
+                 subscriber's own key, which opens no zenoh-pico client's publisher on another key",
+            ),
             Self::Query(request) => write!(
                 f,
                 "refused the query of request {request}, past the queries a session keeps \
@@ -184,6 +196,9 @@ impl DroppedLog {
     /// Count `what`, and how many of its kind of drop were counted, itself included, where the
     /// log is told of it: `None` for a repeat between two doublings, and always in a build
     /// without the `log` feature.
+    ///
+    /// An Interest past the rows is counted by what it leaves with the peer, told every subscriber
+    /// from the first one on: its caller says that one, and no more.
     pub fn count(&mut self, what: &Dropped) -> Option<u32> {
         #[cfg(feature = "log")]
         {
@@ -201,6 +216,7 @@ impl DroppedLog {
                 Dropped::Declaration(DeclKind::Token) => (5, false),
                 Dropped::KeyId => (6, false),
                 Dropped::Query(_) => (7, false),
+                Dropped::Interest => return Some(1),
                 Dropped::Fragments => (8, false),
                 // The group's member table counts these.
                 Dropped::Member { so_far, .. } => {
@@ -299,6 +315,7 @@ mod tests {
         assert!(!Dropped::RepliesEnd(999).is_error());
         assert!(REFUSED.iter().all(|refused| !refused.is_error()));
         assert!(!Dropped::KeyId.is_error());
+        assert!(!Dropped::Interest.is_error());
         assert!(!Dropped::Query(999).is_error());
         assert!(!turned_away(1).is_error());
         assert!(!Dropped::Fragments.is_error());
@@ -370,6 +387,21 @@ mod tests {
             assert!(text.contains(limit), "{text}");
         }
         assert!(text.ends_with("names the id is dropped"), "{text}");
+    }
+
+    /// An Interest refused a row names each limit that bounds them and what its peer is told instead.
+    #[test]
+    fn a_refused_interest_names_the_limits_it_was_past() {
+        let text = alloc::format!("{}", Dropped::Interest);
+        assert!(text.starts_with("kept no row of an Interest "), "{text}");
+        for limit in [
+            "(MAX_INBOUND_SUB_INTERESTS)",
+            "(SESSION_MAX_INBOUND_SUB_INTERESTS)",
+            "(KEY_ARENA_BYTES)",
+        ] {
+            assert!(text.contains(limit), "{text}");
+        }
+        assert!(text.contains("told every subscriber"), "{text}");
     }
 
     /// A node a group has no row for names the limit it was past and what follows, and a message with

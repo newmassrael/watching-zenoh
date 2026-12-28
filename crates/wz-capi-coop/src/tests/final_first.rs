@@ -8,14 +8,17 @@
 //!
 //! The declarations are told at a pace (`declaration-sync-pacing`), so there is a time between the
 //! first of them and the end. A put that fits a frame goes on meanwhile; a longer one waits as one
-//! its link has no room for, on that link alone, and is answered as it ends: sent once it left,
-//! dropped or refused where its wait ran out first. A question asked meanwhile is handed to its
+//! its link has no room for, on that link alone, and goes once the end left. Its own wait counts
+//! from there, or from when the link took no more of the declarations. A question asked meanwhile is handed to its
 //! queryable once the end left, as the length of an answer is not known before it is made.
 //!
 //! The tests run in the simulated world (`tests::sim`) under each seed of its list, on the test's
 //! one thread, in the forms with threads and without them: a send that waits has no reader beside it.
 
+use std::cell::Cell;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU64;
+use std::rc::Rc;
 
 use wz_capi_port::{FanoutError, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
@@ -25,12 +28,15 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::replay_pacing::ReplayPacing;
-use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::session_init_params::{HeldDrop, TxQueueConf};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::queryable::{declare, reply_own};
-use super::sim::{each_seed, SetClock, Sim, SimIpLinks, StandIn, SESSION_HOST, STAND_IN_AT};
+use super::sim::{
+    beside_a_later_idle_wait, each_seed, room_for_one_write, SetClock, Sim, SimIpLinks, StandIn,
+    SESSION_HOST, STAND_IN_AT,
+};
 use super::{client_config, config_zid, CatchAll, Command, Stated, ROUTER_ZID};
 use crate::{CoopConfig, CoopLinks, EngineHold, InitialFinal, Session};
 
@@ -38,9 +44,10 @@ use crate::{CoopConfig, CoopLinks, EngineHold, InitialFinal, Session};
 const LATE_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
 /// The interval between two declarations told to a new link.
 const INTERVAL_MS: u64 = 10;
-/// How long a blocking message waits for its link's room in all.
-const CLOSE_WAIT_US: u64 = 2_000_000;
-/// How long a droppable one does: less than fifteen subscribers take to be told.
+/// How long a blocking message waits for its link's room in all: less than a hundred subscribers
+/// take to be told.
+const CLOSE_WAIT_US: u64 = 500_000;
+/// How long a droppable one does: less than three subscribers take to be told.
 const DROP_WAIT_US: u64 = 20_000;
 /// The queryable whose answer is longer than a batch.
 const HISTORY: &str = "demo/history";
@@ -49,6 +56,11 @@ const LIVE: &str = "demo/live";
 /// holds of an answer its link has no room for.
 const LONG: usize = 3_000;
 
+/// A payload of `len` bytes, each told from its neighbours.
+fn payload(len: usize) -> Vec<u8> {
+    (0..len).map(|at| (at % 251) as u8).collect()
+}
+
 /// What a session declared and who listens as the late peer's link comes up.
 struct Scene {
     subscribers: usize,
@@ -56,8 +68,8 @@ struct Scene {
     interval_ms: u64,
     /// The late peer is the session's only one: no link takes what its link does not.
     alone: bool,
-    /// How long a droppable message waits for its link's room.
-    drop_wait_us: u64,
+    /// Whether the caller of a message dropped for want of room is told.
+    held_drop: HeldDrop,
 }
 
 /// [`Scene`] of `subscribers` subscribers at the pace of the tests, beside a peer told whole.
@@ -66,7 +78,7 @@ fn scene(subscribers: usize) -> Scene {
         subscribers,
         interval_ms: INTERVAL_MS,
         alone: false,
-        drop_wait_us: DROP_WAIT_US,
+        held_drop: HeldDrop::WaitThenTell,
     }
 }
 
@@ -74,8 +86,11 @@ fn scene(subscribers: usize) -> Scene {
 /// second at one declaration a turn, the first of them told.
 struct Late<L: CoopLinks + 'static> {
     sim: Sim,
-    told: Option<StandIn>,
-    late: StandIn,
+    told: Option<Rc<StandIn>>,
+    late: Rc<StandIn>,
+    /// The place of the late peer's face among the session's.
+    #[cfg(feature = "link-facts")]
+    late_place: usize,
     engine: EngineHold<Session<L, SetClock>>,
     /// How many declarations the late peer is told before the end.
     declared: usize,
@@ -98,7 +113,7 @@ impl<L: CoopLinks + 'static> Late<L> {
             subscribers,
             interval_ms,
             alone,
-            drop_wait_us,
+            held_drop,
         } = scene;
         let sim = Sim::new(seed);
         let peer = |at, zid| {
@@ -109,18 +124,20 @@ impl<L: CoopLinks + 'static> Late<L> {
                 sim.tcp_stand_in_announcing(at, zid, peer, CatchAll::Held)
             }
         };
-        let told = (!alone).then(|| peer(STAND_IN_AT, ROUTER_ZID));
-        let late = peer(LATE_AT, 0xc9);
+        let told = (!alone).then(|| Rc::new(peer(STAND_IN_AT, ROUTER_ZID)));
+        let late = Rc::new(peer(LATE_AT, 0xc9));
         let config = {
             let config = client_config().with(|config| CoopConfig {
                 zid: config_zid(0xbd),
                 whatami: WhatAmI::Peer,
                 initial_final: InitialFinal::EVERY_PEER_LINK,
+                redial_ms: NonZeroU64::new(50),
                 tx_queue: TxQueueConf {
-                    wait_before_drop_us: drop_wait_us,
+                    wait_before_drop_us: DROP_WAIT_US,
                     wait_before_close_us: CLOSE_WAIT_US,
                     expiry_keeps_session: true,
                     batching: false,
+                    held_drop,
                     ..TxQueueConf::pico_of_snapshot(
                         &SessionPolicy::defaults(),
                         &wz_session_core::limits::SessionLimits::BUILD,
@@ -169,6 +186,8 @@ impl<L: CoopLinks + 'static> Late<L> {
             sim,
             told,
             late,
+            #[cfg(feature = "link-facts")]
+            late_place: usize::from(!alone),
             engine,
             declared: subscribers + 1,
         }
@@ -188,9 +207,66 @@ impl<L: CoopLinks + 'static> Late<L> {
         )
     }
 
+    /// The world's clock at the first wait of the session's in which the peer told whole had heard
+    /// `samples` puts, once there was one.
+    fn told_at(&self, samples: usize) -> Rc<Cell<Option<u64>>> {
+        let at = Rc::new(Cell::new(None));
+        if let Some(told) = &self.told {
+            let (told, clock, heard_at) = (told.clone(), self.sim.clock(), at.clone());
+            self.sim.beside_idle_wait(
+                move || told.seen(|seen| seen.samples.len()) >= samples,
+                move || heard_at.set(Some(clock.now_us())),
+            );
+        }
+        at
+    }
+
+    /// How many messages the session counts lost on the late link.
+    #[cfg(feature = "link-facts")]
+    fn lost(&self) -> Option<u64> {
+        let (_, _, facts) = self.engine.face_link_facts_at(self.late_place)?;
+        facts.messages_lost_this_life
+    }
+
     /// Whether the late peer was told the end.
     fn ended(&self) -> bool {
         self.late.seen(|seen| seen.initial_finals.len()) == 1
+    }
+
+    /// The scene once the late peer was told whole and the link of the other, the one the session
+    /// dials again, was lost and came back: that peer is the late one now, `declared` declarations
+    /// told over its new link before the end, the first of them told.
+    fn returned(self, seed: u64, declared: usize) -> Self {
+        let Self {
+            sim,
+            told,
+            late,
+            engine,
+            ..
+        } = self;
+        sim.end_stream_at(STAND_IN_AT);
+        drop(told);
+        sim.steps_with_time(&engine, 1, "the dialled link to be lost", || {
+            engine.faces_up() == 1
+        });
+        let back =
+            sim.tcp_stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Peer, CatchAll::Held);
+        sim.steps_with_time(&engine, 1, "the first declaration again", || {
+            back.seen(|seen| seen.declares) == 1
+        });
+        assert!(
+            back.seen(|seen| seen.initial_finals.is_empty()),
+            "CONTROL: seed {seed:#x}"
+        );
+        Self {
+            sim,
+            told: Some(late),
+            late: Rc::new(back),
+            #[cfg(feature = "link-facts")]
+            late_place: 0,
+            engine,
+            declared,
+        }
     }
 
     /// Step the session until the late peer was told the end, the clock moving.
@@ -205,20 +281,17 @@ impl<L: CoopLinks + 'static> Late<L> {
     /// whether the end of the declarations closes it.
     fn batches(&self) -> Vec<Batch> {
         let streams = self.sim.recorded_writes();
-        let mut left = streams.last().expect("the late link's stream").as_slice();
-        let mut batches = Vec::new();
-        while let [low, high, rest @ ..] = left {
-            let (batch, rest) = rest.split_at(usize::from(u16::from_le_bytes([*low, *high])));
-            batches.push(if is_fragment(batch) {
+        let late = streams.last().expect("the late link's stream");
+        let kind = |batch: &[u8]| {
+            if is_fragment(batch) {
                 Batch::Fragment
             } else if batch.last() == Some(&D_FINAL) {
                 Batch::End
             } else {
                 Batch::Frame
-            });
-            left = rest;
-        }
-        batches
+            }
+        };
+        framed(late).into_iter().map(kind).collect()
     }
 
     /// The late peer ends its link on a fragment that came before the end of the declarations, as a
@@ -258,6 +331,46 @@ impl<L: CoopLinks + 'static> Late<L> {
         };
         heard(&self.late, late) && self.told.as_ref().is_none_or(|peer| heard(peer, told))
     }
+}
+
+/// The batches a stream carried, each behind its length.
+fn framed(mut left: &[u8]) -> Vec<&[u8]> {
+    let mut batches = Vec::new();
+    while let [low, high, rest @ ..] = left {
+        let (batch, rest) = rest.split_at(usize::from(u16::from_le_bytes([*low, *high])));
+        batches.push(batch);
+        left = rest;
+    }
+    batches
+}
+
+/// How much of `payload`, from its first byte on and in its order, the fragments a stream carried
+/// hold.
+fn carried(stream: &[u8], payload: &[u8]) -> usize {
+    let mut at = 0;
+    for batch in framed(stream)
+        .into_iter()
+        .filter(|batch| is_fragment(batch))
+    {
+        let part = (1..batch.len()).find(|&from| payload[at..].starts_with(&batch[from..]));
+        at += part.map_or(0, |from| batch.len() - from);
+    }
+    at
+}
+
+/// Give the streams to the late peer, whose room is withheld, room for one write at each look of the
+/// session's until `late` was told the end, and keep in `given_at` when it was last given.
+fn room_until_the_end(late: Rc<StandIn>, clock: SetClock, given_at: Rc<Cell<u64>>) {
+    beside_a_later_idle_wait(
+        || true,
+        move || {
+            if late.seen(|seen| seen.initial_finals.is_empty()) {
+                room_for_one_write(LATE_AT);
+                given_at.set(clock.now_us());
+                room_until_the_end(late, clock, given_at);
+            }
+        },
+    );
 }
 
 /// The header of a `DeclareFinal`, the last byte of the message, which nothing follows.
@@ -378,95 +491,224 @@ fn a_question_over_datagrams_waits_in_its_datagram_for_the_end() {
     });
 }
 
-/// A blocking put longer than a batch, made with no read beside it, waits until the declarations
-/// ended, telling them itself in their turns, and then goes whole to the late peer; the other
-/// peer's link, told long since, takes it with no wait, and the next put of the same key goes behind
-/// it. So it does behind many declarations, and with a question asked before it, which is answered
-/// after the end too. Turned red by a put answered as sent and lost, by one that sleeps with no one
-/// to end what it waits for (`Session::passes_until_room`), by one that waits on both links, or by a
-/// fragment before the end.
+/// A put longer than a batch, made with no read beside it, waits until the declarations ended,
+/// telling them itself in their turns, and then goes whole to the late peer, whichever its
+/// congestion control and however long past its own wait the declarations take; the other peer's
+/// link, told long since, takes it at once, and the next put of the same key goes behind it. So it
+/// does with a question asked before it, which is answered after the end too. No link counts it lost.
+/// The CONTROL is that most of the scenes take longer to tell than the put's own wait. Turned red by
+/// a put whose wait counts the time the declarations take (`Session::tells_on`), by one answered as
+/// sent and lost, by one that sleeps with no one to end what it waits for
+/// (`Session::passes_until_room`), by one that waits on both links, or by a fragment before the end.
 #[test]
-fn a_long_blocking_put_goes_whole_behind_the_end() {
+fn a_long_put_goes_whole_behind_the_end_however_long_it_takes() {
     each_seed(|seed| {
-        for (subscribers, asks) in [(2, false), (100, false), (15, true)] {
-            let world = late(seed, scene(subscribers));
+        // The last two take as long as three hundred subscribers do, which a build's table may not hold.
+        for (subscribers, interval_ms, asks, len, congestion) in [
+            (2, INTERVAL_MS, false, LONG, CongestionControl::Block),
+            (15, INTERVAL_MS, true, LONG, CongestionControl::Block),
+            (16, INTERVAL_MS, false, LONG, CongestionControl::Block),
+            (30, INTERVAL_MS, false, LONG, CongestionControl::Drop),
+            (40, INTERVAL_MS, false, LONG, CongestionControl::Drop),
+            (30, INTERVAL_MS, false, 100_000, CongestionControl::Block),
+            (100, 3 * INTERVAL_MS, false, LONG, CongestionControl::Block),
+            (
+                100,
+                3 * INTERVAL_MS,
+                false,
+                100_000,
+                CongestionControl::Block,
+            ),
+        ] {
+            let case = format!("seed {seed:#x}: {subscribers}, {len} B, {congestion:?}");
+            let world = late(
+                seed,
+                Scene {
+                    interval_ms,
+                    ..scene(subscribers)
+                },
+            );
             if asks {
                 world.late.send(Command::Query(7, HISTORY));
                 world.sim.rest(&world.engine);
             }
             let started = world.sim.clock().now_us();
-            let long = vec![b'p'; LONG];
-            let block = CongestionControl::Block;
-            assert_eq!(world.put(&long, block), Ok(0), "seed {seed:#x}");
+            let told_at = world.told_at(1);
+            let long = payload(len);
+            assert_eq!(world.put(&long, congestion), Ok(0), "{case}");
             let took_us = world.sim.clock().now_us() - started;
-            let paced_us = (world.declared as u64 - 1) * INTERVAL_MS * 1_000;
+            let paced_us = (world.declared as u64 - 1) * interval_ms * 1_000;
             assert!(
-                (paced_us - INTERVAL_MS * 1_000..paced_us + CLOSE_WAIT_US / 4).contains(&took_us),
-                "seed {seed:#x}: {took_us} us of {paced_us}"
+                (paced_us - interval_ms * 1_000..paced_us + 2 * interval_ms * 1_000)
+                    .contains(&took_us),
+                "{case}: {took_us} us of {paced_us}"
             );
-            assert_eq!(world.put(b"next", block), Ok(0), "seed {seed:#x}");
+            let told_us = told_at.get().map(|at| at - started);
+            assert!(
+                len > LONG || told_us.is_some_and(|us| us <= INTERVAL_MS * 1_000),
+                "{case}: the peer told whole hears it at once: {told_us:?}"
+            );
+            assert_eq!(world.put(b"next", congestion), Ok(0), "{case}");
             world.sim.rest(&world.engine);
             world.judged();
-            let puts = [long, b"next".to_vec()];
-            assert!(world.heard(&puts, &puts), "seed {seed:#x}");
+            for stream in &world.sim.recorded_writes() {
+                assert_eq!(carried(stream, &long), len, "{case}: whole");
+            }
+            // A stand-in rejoins no message past its build's bound.
+            let mut puts = vec![b"next".to_vec()];
+            if len == LONG {
+                puts.insert(0, long);
+            }
+            assert!(world.heard(&puts, &puts), "{case}");
             let answers: &[&str] = if asks {
                 &["reply", "reply", "final"]
             } else {
                 &[]
             };
-            assert_eq!(world.answers(), answers, "seed {seed:#x}");
+            assert_eq!(world.answers(), answers, "{case}");
+            #[cfg(feature = "link-facts")]
+            assert_eq!(world.lost(), Some(0), "{case}");
         }
     });
 }
 
-/// A droppable put longer than a batch waits its own wait for the end and no longer: past it the
-/// link that owes the end drops it, counted, and told to its caller where no other link took it, as
-/// a drop is (`SendWait::answer`); one whose wait outlasts the declarations goes whole behind their
-/// end. The other peer hears it either way. Turned red by one answered as sent that no peer hears,
-/// or by one dropped with time left.
+/// Past the end a long put waits its own wait for the link's room and no longer, counted from the
+/// end: a blocking one is answered and a droppable one dropped then, as told where no other link
+/// took it and its caller is one that is told, and counted lost to the link, once, whatever the
+/// answer says. The late peer hears nothing of it and the links stand. The CONTROL is that the end left. Turned red by a wait that
+/// begins before the end, by one with no end past it, or by a loss no link counts.
 #[test]
-fn a_long_droppable_put_amid_the_declarations_waits_its_own_wait() {
+fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
     each_seed(|seed| {
-        for (alone, outlasts) in [(false, false), (true, false), (false, true), (true, true)] {
-            let drop_wait_us = if outlasts {
-                CLOSE_WAIT_US
-            } else {
-                DROP_WAIT_US
-            };
-            let world = late(
-                seed,
-                Scene {
-                    alone,
-                    drop_wait_us,
-                    ..scene(15)
-                },
-            );
-            let case = format!("seed {seed:#x}: alone {alone}, outlasts {outlasts}");
-            let long = vec![b'd'; LONG];
-            #[cfg(feature = "transport-stats")]
-            let before = world.engine.transport_stats().tx.n_dropped;
-            let told = if alone && !outlasts {
-                Err(FanoutError::HeldConduit)
-            } else {
-                Ok(0)
-            };
-            let put = world.put(&long, CongestionControl::Drop);
-            assert_eq!(put, told, "{case}");
-            #[cfg(feature = "transport-stats")]
-            assert_eq!(
-                world.engine.transport_stats().tx.n_dropped - before,
-                usize::from(!outlasts),
-                "{case}"
-            );
-            if !outlasts {
-                world.to_the_end();
+        for (congestion, held_drop, wait_us) in [
+            (
+                CongestionControl::Block,
+                HeldDrop::WaitThenTell,
+                CLOSE_WAIT_US,
+            ),
+            (
+                CongestionControl::Drop,
+                HeldDrop::WaitThenTell,
+                DROP_WAIT_US,
+            ),
+            (CongestionControl::Drop, HeldDrop::WaitForRoom, DROP_WAIT_US),
+        ] {
+            for alone in [false, true] {
+                let case = format!("seed {seed:#x}: {congestion:?}, {held_drop:?}, alone {alone}");
+                let world = late(
+                    seed,
+                    Scene {
+                        alone,
+                        held_drop,
+                        ..scene(80)
+                    },
+                );
+                let given_at = Rc::new(Cell::new(0));
+                world.sim.withhold_room(LATE_AT);
+                room_until_the_end(world.late.clone(), world.sim.clock(), given_at.clone());
+                // The end is handed to the link in the last declaration's turn, whose room that
+                // declaration takes: a write more carries it.
+                let ends_us = (world.declared as u64 - 1) * INTERVAL_MS * 1_000;
+                let started = world.sim.clock().now_us();
+                let after_us = INTERVAL_MS * 1_000 / 2;
+                world
+                    .sim
+                    .room_for_one_write_at(LATE_AT, started + ends_us + after_us);
+                let long = payload(LONG);
+                let answer = world.put(&long, congestion);
+                let now_us = world.sim.clock().now_us();
+                // One that may not be dropped is owed to the late peer whatever the other took.
+                let told = congestion == CongestionControl::Block
+                    || (alone && held_drop == HeldDrop::WaitThenTell);
+                assert_eq!(answer.is_err(), told, "{case}: {answer:?}");
+                assert!(
+                    world.batches().contains(&Batch::End),
+                    "CONTROL: {case}: {} batches at {now_us}, given {}",
+                    world.batches().len(),
+                    given_at.get()
+                );
+                // The end left within a turn of the last room given.
+                let past_us = now_us - given_at.get();
+                assert!(
+                    (wait_us - 2_000..=wait_us + INTERVAL_MS * 1_000 + 2_000).contains(&past_us),
+                    "{case}: {past_us} us past the end"
+                );
+                #[cfg(feature = "link-facts")]
+                assert_eq!(world.lost(), Some(1), "{case}");
+                world.sim.give_room(LATE_AT);
+                world.sim.rest(&world.engine);
+                world.judged();
+                assert!(world.heard(&[], &[long]), "{case}");
             }
+        }
+    });
+}
+
+/// So it goes to a peer whose link was lost and came back, told again what it heard before and what
+/// was declared since, queryables as subscribers: whole behind the end of the new link, however
+/// long past the put's own wait, whichever its congestion control. The CONTROL is that length.
+/// Turned red by a wait that reads the first coming up of a link alone.
+#[test]
+fn a_long_put_goes_whole_behind_the_end_of_a_link_that_came_back() {
+    const QUERYABLES: usize = 90;
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let case = format!("seed {seed:#x}: {congestion:?}");
+            let world = late(seed, scene(2));
+            world.to_the_end();
+            for n in 0..QUERYABLES {
+                declare(&world.engine, &format!("demo/q/{n}"), |_, _, _| {});
+            }
+            world.sim.rest(&world.engine);
+            let declared = world.declared + QUERYABLES;
+            let world = world.returned(seed, declared);
+            let started = world.sim.clock().now_us();
+            let long = payload(LONG);
+            assert_eq!(world.put(&long, congestion), Ok(0), "{case}");
+            let took_us = world.sim.clock().now_us() - started;
+            assert!(took_us > CLOSE_WAIT_US, "CONTROL: {case}: {took_us} us");
             world.sim.rest(&world.engine);
             world.judged();
             let puts = [long];
-            let late = if outlasts { &puts[..] } else { &[] };
-            assert!(world.heard(late, &puts), "{case}");
+            assert!(world.heard(&puts, &puts), "{case}");
+            #[cfg(feature = "link-facts")]
+            assert_eq!(world.lost(), Some(0), "{case}");
         }
+    });
+}
+
+/// A blocking put goes whole behind the end to a peer that takes the declarations slower than they
+/// are told, a write at a time, for longer than the put's own wait in all and less between two. The
+/// CONTROL is that length. Turned red by a wait that goes on from before the last one taken
+/// (`Session::tells_on`).
+#[test]
+fn a_long_blocking_put_waits_for_a_peer_that_takes_the_declarations_slowly() {
+    /// Four turns of the replay: three find no room.
+    const TAKES_EVERY_US: u64 = 4 * INTERVAL_MS * 1_000;
+    each_seed(|seed| {
+        let world = late(seed, scene(20));
+        let started = world.sim.clock().now_us();
+        world.sim.withhold_room(LATE_AT);
+        let writes = world.declared as u64;
+        for write in 1..=writes {
+            let at_us = started + write * TAKES_EVERY_US;
+            world.sim.room_for_one_write_at(LATE_AT, at_us);
+        }
+        world
+            .sim
+            .room_again_at(LATE_AT, started + (writes + 1) * TAKES_EVERY_US);
+        let long = payload(LONG);
+        let answer = world.put(&long, CongestionControl::Block);
+        assert_eq!(answer, Ok(0), "seed {seed:#x}");
+        let took_us = world.sim.clock().now_us() - started;
+        assert!(
+            took_us > CLOSE_WAIT_US,
+            "CONTROL: seed {seed:#x}: {took_us}"
+        );
+        world.sim.rest(&world.engine);
+        world.judged();
+        let puts = [long];
+        assert!(world.heard(&puts, &puts), "seed {seed:#x}");
     });
 }
 
@@ -493,34 +735,78 @@ fn a_put_of_one_frame_goes_amid_the_declarations() {
     });
 }
 
-/// Where the end never comes a long blocking put waits its own wait and no longer. It is answered
-/// as one its link had no room for where no other link took it: the late peer hears nothing of it,
-/// and the links stand. Turned red by a hold that outlasts the put's deadline.
+/// A long blocking put to a peer that takes no more of the declarations waits its own wait from
+/// there and no longer, and is answered as one its link had no room for, or as one taken in part
+/// where another link took it: the late peer hears nothing of it, and the links stand. Turned red by a wait that never ends where
+/// the end does not leave (`Replay::stalled_since_ms`).
 #[test]
-fn a_long_blocking_put_is_answered_at_its_deadline_where_the_end_never_leaves() {
+fn a_long_blocking_put_ends_at_its_own_wait_where_the_declarations_stop() {
     each_seed(|seed| {
         for alone in [false, true] {
             let world = late(
                 seed,
                 Scene {
                     alone,
-                    interval_ms: 3_600_000,
-                    ..scene(2)
+                    ..scene(100)
                 },
             );
-            let long = vec![b'n'; LONG];
+            let long = payload(LONG);
             let started = world.sim.clock().now_us();
+            world.sim.withhold_room(LATE_AT);
             let answer = world.put(&long, CongestionControl::Block);
             let took_us = world.sim.clock().now_us() - started;
-            assert_eq!(answer.is_err(), alone, "seed {seed:#x}: {answer:?}");
+            assert_eq!(
+                answer == Err(FanoutError::TookInPart),
+                !alone,
+                "seed {seed:#x}, alone {alone}: {answer:?}"
+            );
+            assert!(answer.is_err(), "seed {seed:#x}, alone {alone}: {answer:?}");
             assert!(
-                (CLOSE_WAIT_US / 2..=CLOSE_WAIT_US + 10_000).contains(&took_us),
+                (CLOSE_WAIT_US..=CLOSE_WAIT_US + 3 * INTERVAL_MS * 1_000).contains(&took_us),
                 "seed {seed:#x}: {took_us} us"
             );
-            world.sim.rest(&world.engine);
             assert!(!world.ended(), "CONTROL: seed {seed:#x}");
+            world.sim.give_room(LATE_AT);
+            world.to_the_end();
             world.judged();
             assert!(world.heard(&[], &[long]), "seed {seed:#x}");
         }
+    });
+}
+
+/// With no thread to read beside it, a put that waits longer for the end than a peer's lease sends
+/// the other peers their KeepAlives, one an interval, and they keep their links. The CONTROL is that
+/// the wait outlasts the lease. Turned red by a wait that says nothing to them
+/// (`Session::speak_in_wait`).
+#[cfg(not(feature = "threads"))]
+#[test]
+fn a_put_that_waits_for_the_end_keeps_the_other_links_alive() {
+    /// The header of a `KeepAlive`, its flags left out.
+    const KEEP_ALIVE: u8 = 0x04;
+    /// The lease of the test's sessions (`client_config`).
+    const LEASE_MS: u64 = 10_000;
+    each_seed(|seed| {
+        let world = late(
+            seed,
+            Scene {
+                interval_ms: 150,
+                ..scene(100)
+            },
+        );
+        let started = world.sim.clock().now_us();
+        let long = payload(LONG);
+        assert_eq!(world.put(&long, CongestionControl::Block), Ok(0));
+        let took_ms = (world.sim.clock().now_us() - started) / 1_000;
+        assert!(took_ms > LEASE_MS, "CONTROL: {took_ms} ms");
+        let streams = world.sim.recorded_writes();
+        let alive = framed(streams.first().expect("the told link's stream"))
+            .into_iter()
+            .filter(|batch| batch.first().is_some_and(|head| head & 0x1f == KEEP_ALIVE))
+            .count() as u64;
+        assert!(alive * LEASE_MS / 2 > took_ms, "seed {seed:#x}: {alive}");
+        world.sim.rest(&world.engine);
+        world.judged();
+        let puts = [long];
+        assert!(world.heard(&puts, &puts), "seed {seed:#x}");
     });
 }

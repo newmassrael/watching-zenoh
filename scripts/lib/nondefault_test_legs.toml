@@ -3369,6 +3369,7 @@
 "wz-capi-coop:tests::late_rows:::64f22dc4" = "wz-capi-coop|hook|tests::late_rows::|"
 "wz-capi-coop:tests::late_rows:::64f22dc4 commit-rows" = ""
 "wz-capi-coop:tests::late_rows:::64f22dc4 host-pages" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 interest-answer" = ""
 "wz-capi-coop:tests::late_rows:::64f22dc4 listen" = ""
 "wz-capi-coop:tests::late_rows:::64f22dc4 memory-rows" = ""
 "wz-capi-coop:tests::late_rows:::64f22dc4 push" = ""
@@ -3434,6 +3435,16 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts_host::|"
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
+
+# A client's many publishers against a listener whose block is the host's pages (`host-pages`), as
+# the C library's is: only there does a session keep more of a peer's Interests than the sixteen
+# rows each peer is kept.
+"wz-capi-coop:tests::link_interest:::17e9a500" = "wz-capi-coop|hook|tests::link_interest::|"
+"wz-capi-coop:tests::link_interest:::17e9a500 host-pages" = ""
+"wz-capi-coop:tests::link_interest:::17e9a500 interest-answer" = ""
+"wz-capi-coop:tests::link_interest:::17e9a500 listen" = ""
+"wz-capi-coop:tests::link_interest:::17e9a500 query" = ""
+"wz-capi-coop:tests::link_interest:::17e9a500 queryable" = ""
 
 # A peer's Interests in the send-lock form (`wz_send_lock`). No other leg answers a link's
 # Interest in a build with threads and without each face's own send place.
@@ -4955,6 +4966,41 @@
 "wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e reader-never-waits" = ""
 "wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e std" = ""
 
+# A get of two peers one of whose links takes no request, where one thread steps the faces a
+# listener takes and its sends wait in their call.
+"wz-capi-coop:tests::unasked:::32102a5e" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::32102a5e -default" = ""
+"wz-capi-coop:tests::unasked:::32102a5e connectivity" = ""
+"wz-capi-coop:tests::unasked:::32102a5e listen" = ""
+"wz-capi-coop:tests::unasked:::32102a5e liveliness" = ""
+"wz-capi-coop:tests::unasked:::32102a5e liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::32102a5e push" = ""
+"wz-capi-coop:tests::unasked:::32102a5e query" = ""
+"wz-capi-coop:tests::unasked:::32102a5e queryable" = ""
+"wz-capi-coop:tests::unasked:::32102a5e std" = ""
+
+# The same beside a read task, the faces under the session's send lock.
+"wz-capi-coop:tests::unasked:::954c16eb" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::954c16eb -default" = ""
+"wz-capi-coop:tests::unasked:::954c16eb connectivity" = ""
+"wz-capi-coop:tests::unasked:::954c16eb listen" = ""
+"wz-capi-coop:tests::unasked:::954c16eb liveliness" = ""
+"wz-capi-coop:tests::unasked:::954c16eb liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::954c16eb push" = ""
+"wz-capi-coop:tests::unasked:::954c16eb query" = ""
+"wz-capi-coop:tests::unasked:::954c16eb query-replies-with-final" = ""
+"wz-capi-coop:tests::unasked:::954c16eb queryable" = ""
+"wz-capi-coop:tests::unasked:::954c16eb std" = ""
+"wz-capi-coop:tests::unasked:::954c16eb threads" = ""
+
+# The same where each face has a send place of its own.
+"wz-capi-coop:tests::unasked:::ffc859e8" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::ffc859e8 listen" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 liveliness" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 query" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
+
 # The walk that looks its node up over the simulated network's scouting group, its node's
 # answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node
 # that answered and no other, looked up again after a loss under the policy, with no allocation.
@@ -5503,6 +5549,14 @@
 "wz-capi-pico:--test=e2e_doors:9c88c362 e2e-sender" = ""
 "wz-capi-pico:--test=e2e_doors:9c88c362 e2e-sender-demux" = ""
 "wz-capi-pico:--test=e2e_doors:9c88c362 object-pool" = ""
+
+# What a program holds at once in the build's own pools: a thousand samples and a thousand replies
+# kept past their callbacks (`held_at_once`).
+"wz-capi-pico:--test=held_at_once:3cde16fa" = "wz-capi-pico|hook|--test=held_at_once|"
+"wz-capi-pico:--test=held_at_once:3cde16fa app-transport" = ""
+"wz-capi-pico:--test=held_at_once:3cde16fa config-drive" = ""
+"wz-capi-pico:--test=held_at_once:3cde16fa session-step" = ""
+"wz-capi-pico:--test=held_at_once:3cde16fa time-base" = ""
 "wz-capi-pico:--test=instance_key_doors:06a6809a" = "wz-capi-pico|hook|--test=instance_key_doors|"
 "wz-capi-pico:--test=instance_key_doors:06a6809a instance-key" = ""
 "wz-capi-pico:--test=instance_key_doors:06a6809a object-pool" = ""
@@ -5628,7 +5682,7 @@
 "wz-capi-pico:--test=object_pool_region_pages:a031b592" = "wz-capi-pico|hook|--test=object_pool_region_pages|"
 "wz-capi-pico:--test=object_pool_region_pages:a031b592 object-pool" = ""
 
-# The pools of a build that does not read the limits key: an open asks the build's held values
+# The pools of a build that does not read the limits key: an open asks a full channel's values
 # and is refused by pools reserved below them (`object_pool_unread_limits`).
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592" = "wz-capi-pico|hook|--test=object_pool_unread_limits|"
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592 app-transport" = ""
@@ -7297,6 +7351,11 @@
 "wz-capi-pico:process_pool::tests:::a6e132d1" = "wz-capi-pico|hook|process_pool::tests::|"
 "wz-capi-pico:process_pool::tests:::a6e132d1 config-document" = ""
 "wz-capi-pico:process_pool::tests:::a6e132d1 shared-key-ids" = ""
+
+# Two threads that wait for the pools' room and one that gives some back (`process_pool::tests::`),
+# under the model checker's every schedule (`wz-host-sync`'s `model`).
+"wz-capi-pico:process_pool::tests::two_waiting_threads:e3927ecf" = "wz-capi-pico|hook|process_pool::tests::two_waiting_threads|"
+"wz-capi-pico:process_pool::tests::two_waiting_threads:e3927ecf model" = ""
 
 # One write to a set of nodes (`publication-targets`): the set read and admitted, the base of each
 # options struct, and a hub's writes to sets of the nodes that dialled it (`publication::sessions::`).

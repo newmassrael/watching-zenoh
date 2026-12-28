@@ -167,12 +167,14 @@ fn a_plan_states_what_its_open_takes_and_takes_nothing() {
         let mut cfg = listening(&streams, &endpoint, none, 0);
         let short = planned(&cfg);
         let past = violations(&short);
-        let bytes = (
-            "HELD_PAYLOAD_BYTES".to_owned(),
-            caps::HELD_PAYLOAD_BYTES,
-            counts.payload_bytes,
+        assert!(
+            past.iter().any(|(id, stated, bound)| {
+                id == "HELD_PAYLOAD_BYTES"
+                    && *bound == counts.payload_bytes
+                    && (counts.payload_bytes + 1..=caps::HELD_PAYLOAD_BYTES).contains(stated)
+            }),
+            "{past:?}"
         );
-        assert!(past.contains(&bytes), "{past:?}");
         assert!(short.session_bytes > 0);
         assert!(short.object_pool_bytes > 0);
         z_config_drop(z_config_move(&mut cfg));

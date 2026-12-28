@@ -8673,6 +8673,9 @@ mod close_tells;
 mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
+// How long a session's close listens to a peer whose stack throws away at a reset what it had.
+#[cfg(all(feature = "listen", feature = "push"))]
+mod close_quiet;
 #[cfg(all(
     feature = "listen",
     feature = "push",
@@ -8802,6 +8805,14 @@ mod lost_in_a_wait;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
+// A get of two peers whose link to one takes no request.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+mod unasked;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;
@@ -8979,6 +8990,15 @@ mod transmit_hold;
 // nothing of the session held.
 #[cfg(all(feature = "push", feature = "listen", wz_runtime_link_owes))]
 mod tx_pool;
+// A write some of its links took and another that stands did not.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[cfg(feature = "push")]
+mod took_in_part;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "push")]
 mod tx_expiry;

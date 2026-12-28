@@ -1112,12 +1112,13 @@ impl ChainSlots {
     /// Leave the slots to be committed as one is first made, as `late` says.
     ///
     /// # Safety
-    /// The table made no slot, its slots lie down from their first, and `late` is what the walk that
-    /// committed their block handed back of the column they lie in, down from its end.
+    /// The table made no slot, and `late` is what the walk that committed their block handed back of
+    /// the column they lie in: down from its end where they lie down from their first, and else up
+    /// from its start, theirs alone.
     #[cfg(all(wz_rows_late, feature = "peer-row-pools"))]
     pub(crate) unsafe fn leave(self, late: LateRows) {
         self.with(|head| {
-            debug_assert!(head.cols.step < 0 && head.cols.slots == 0);
+            debug_assert!(head.cols.slots == 0);
             head.cols.late = late;
         });
     }
@@ -1164,6 +1165,14 @@ impl ChainSlots {
                     None
                 }
             }
+        })
+    }
+
+    /// Whether [`Self::take`] of `shared` finds a slot now, the memory of one never made aside.
+    pub fn has_room(self, shared: bool) -> bool {
+        self.with(|head| {
+            (!shared || head.shared != 0)
+                && (head.core.free != NIL || head.cols.slots < head.cols.room)
         })
     }
 

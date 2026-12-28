@@ -2968,9 +2968,10 @@ pub enum UnsentShared {
 /// lane where that is what it met (`$lane_held`), told as no room where a group's
 /// (`$of_group`), told its sender where the queue profile tells a drop (`HeldDrop::tells`), and
 /// settled as the expiry of its wait where it is a blocking one. One whose sender is always told of
-/// its loss (`$told`) is refused as that expiry, and one answered as sent is
-/// `$messages` lost. The body of the send's own arm, written once for it and for a send held
-/// back, and not a function: one inlined there grows the send of every build that holds none back.
+/// its loss (`$told`) is refused as that expiry. It is `$messages` lost on its link, a group's
+/// left to its sender to count. The body of the send's own arm, written once for it and for a send
+/// held back, and not a function: one inlined there grows the send of every build that holds none
+/// back.
 #[cfg(wz_data_send)]
 macro_rules! answer_no_room {
     (
@@ -2980,12 +2981,24 @@ macro_rules! answer_no_room {
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        let of_group = $of_group;
+        // Lost on the link it was for, whatever its sender is told: it may have left on another. A
+        // group's is its sender's to count.
+        #[cfg(feature = "link-loss-count")]
+        {
+            #[cfg(not(all(feature = "session-multicast", feature = "alloc")))]
+            let of_group = false;
+            if !of_group {
+                Self::count_lost($actions, $messages, &$route, $reliability, $priority);
+            }
+        }
         #[cfg(feature = "alloc")]
         if $lane_held {
             return Err(SendWireError::HeldConduit);
         }
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        if $of_group {
+        if of_group {
             return Ok(Dispatched::NoRoom);
         }
         if $droppable {
@@ -2998,10 +3011,6 @@ macro_rules! answer_no_room {
         if $told == crate::transport_tx::LossAnswer::Always {
             return Err(SendWireError::Expired);
         }
-        // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
-        // above holds no message the session accepted.
-        #[cfg(feature = "link-loss-count")]
-        Self::count_lost($actions, $messages, &$route, $reliability, $priority);
         Ok(Dispatched::Sent)
     }};
 }
@@ -7131,7 +7140,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let Some(link) = self.link.tx.hold() {
             link.shape_tx_queue(shape);
             link.shape_rx_pool(self.params.link_rx.pool_shape(shape.batch_bytes));
-            link.set_lease(self.adopted_lease_ms());
+            link.set_lease(self.adopted_lease_ms(), self.peer_may_stay_open());
             // The link paces only under the policy, and only a link that keeps frames by the time
             // it is told says it does.
             #[cfg(feature = "fragment-pacing")]
@@ -7141,6 +7150,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })),
             );
         }
+    }
+
+    /// Whether the peer may read this node's Close and then neither end its stream nor speak again:
+    /// a peer that dialled this node. zenoh-pico's lets go of its record of this node and keeps the
+    /// socket, which its session's link owns and not that record
+    /// (`vendor/zenoh-pico/src/transport/peer.c` @ `if (src->_owns_socket) {`). A build that keeps
+    /// no side of its link takes each peer for one that dialled where it accepts any.
+    fn peer_may_stay_open(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        let accepted = self.link_accepted();
+        #[cfg(not(feature = "alloc"))]
+        let accepted = cfg!(feature = "session-unicast-accept");
+        accepted && self.peer_whatami_wire() == Some(crate::WhatAmI::Peer.to_wire())
     }
 
     /// The shape this session's link takes at Established: the configured queue at what the

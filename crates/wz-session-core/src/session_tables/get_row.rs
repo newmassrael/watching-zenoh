@@ -90,16 +90,24 @@ pub enum GetFate {
     /// No leg is left to send a Final, and a face it was asked of ended owing its own: its callback
     /// is owed the word that its link ended after what it held.
     Lost = 6,
+    /// No leg is left to send a Final, and a face it was to be asked of was not: its link had no
+    /// room for the request, or refused it. Its callback is owed the word of that after what it
+    /// held.
+    Unasked = 7,
+    /// A reply that came while a call of its callback ran had no room to wait for that call's end:
+    /// its callback is owed that word after what it held, where nothing cut it before.
+    Short = 8,
 }
 
 /// Beside the fate it will end with, the byte of a standing get some peer of which will send no
-/// Final ([`GetFate::Lost`]): read as standing, so the get
+/// Final ([`GetFate::Lost`], [`GetFate::Unasked`]), or that lost a reply ([`GetFate::Short`]): read as
+/// standing, so the get
 /// goes on for the others, and as that fate once none is left.
 const CUT: u8 = 0x10;
 
 /// Whether a get of this build may tell its caller that it ended short of a Final
 /// (`get-tells-cut-short`): what a build that never does keeps nothing for.
-pub(super) const MAY_TELL_CUT: bool = {
+pub const MAY_TELL_CUT: bool = {
     use crate::policy::GetTellsCutShort;
     use crate::policy_binding::PolicyValue;
     <GetTellsCutShort as PolicyValue>::DOMAIN.contains_index(GetTellsCutShort::On as usize)
@@ -115,6 +123,8 @@ impl GetFate {
             4 => Self::Refused,
             5 => Self::Closed,
             6 => Self::Lost,
+            7 => Self::Unasked,
+            8 => Self::Short,
             _ => Self::Standing,
         }
     }
@@ -124,14 +134,22 @@ impl GetFate {
     pub const fn hands(self) -> bool {
         matches!(
             self,
-            Self::Standing | Self::Answered | Self::TimedOut | Self::Lost
+            Self::Standing
+                | Self::Answered
+                | Self::TimedOut
+                | Self::Lost
+                | Self::Unasked
+                | Self::Short
         )
     }
 
     /// Whether a get of this fate ended with no stop of its caller's and short of a Final of a face
-    /// it was asked of: its replies may not be all there are.
+    /// it was asked of, or was to be, or of a reply: its replies may not be all there are.
     pub const fn cut_short(self) -> bool {
-        matches!(self, Self::TimedOut | Self::Lost)
+        matches!(
+            self,
+            Self::TimedOut | Self::Lost | Self::Unasked | Self::Short
+        )
     }
 
     /// Whether a get of this fate may be given `next`: an answer, a deadline, a face's end or the
@@ -141,7 +159,12 @@ impl GetFate {
     const fn takes(self, next: Self) -> bool {
         match next {
             Self::Standing => false,
-            Self::Answered | Self::TimedOut | Self::Lost | Self::Closed => {
+            Self::Answered
+            | Self::TimedOut
+            | Self::Lost
+            | Self::Unasked
+            | Self::Short
+            | Self::Closed => {
                 matches!(self, Self::Standing)
             }
             Self::Cancelled | Self::Refused => self.hands(),
@@ -358,8 +381,9 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         took
     }
 
-    /// A peer of the standing get will send it no Final, for `why`, with the session held: what the
-    /// get reads of its end once its last leg is gone ([`Self::over`]), the first such peer's word.
+    /// A peer of the standing get will send it no Final, or a reply of one was lost, for `why`, with
+    /// the session held: what the get reads of its end once its last leg is gone ([`Self::over`]),
+    /// the first such word.
     pub(super) fn cut(&self, why: GetFate) {
         let fate = &self.fate.0;
         if MAY_TELL_CUT && fate.load(Ordering::Relaxed) == GetFate::Standing as u8 {
@@ -527,7 +551,13 @@ mod tests {
         assert!(standing.give_fate(GetFate::Closed));
         assert_eq!(standing.fate(), GetFate::Closed);
         assert!(!standing.fate().hands());
-        for ended in [GetFate::Answered, GetFate::TimedOut, GetFate::Lost] {
+        for ended in [
+            GetFate::Answered,
+            GetFate::TimedOut,
+            GetFate::Lost,
+            GetFate::Unasked,
+            GetFate::Short,
+        ] {
             let row = row(None);
             assert!(row.give_fate(ended));
             assert!(!row.give_fate(GetFate::Closed), "{ended:?}");
@@ -555,6 +585,8 @@ mod tests {
             GetFate::Refused,
             GetFate::Closed,
             GetFate::Lost,
+            GetFate::Unasked,
+            GetFate::Short,
         ] {
             assert_eq!(GetFate::of(fate as u8), fate);
             assert_eq!(GetFate::of(CUT | fate as u8), GetFate::Standing);
@@ -563,9 +595,10 @@ mod tests {
     }
 
     /// A get a face left owing its Final stands on for its other faces and ends lost, not answered;
-    /// a deadline that passes first ends it timed out, and a stop is written over either. The
-    /// CONTROL is the get no face left. Turned red by a cut that ends the get where others still
-    /// owe, or by an end that does not read it.
+    /// a deadline that passes first ends it timed out, and a stop is written over either. One cut
+    /// twice ends as the first cut says. The CONTROL is the get no face left. Turned red by a cut
+    /// that ends the get where others still owe, by an end that does not read it, or by a later cut
+    /// written over the first.
     #[test]
     fn a_get_a_face_left_owing_its_final_ends_lost() {
         let whole = row(None);
@@ -583,6 +616,18 @@ mod tests {
         assert!(!left.give_fate(GetFate::TimedOut));
         assert!(left.give_fate(GetFate::Cancelled));
         assert!(!left.fate().cut_short());
+        for (first, then) in [
+            (GetFate::Lost, GetFate::Unasked),
+            (GetFate::Unasked, GetFate::Lost),
+            (GetFate::Short, GetFate::Lost),
+        ] {
+            let both = row(None);
+            both.cut(first);
+            both.cut(then);
+            assert_eq!(both.over(), first, "what cut it first");
+            assert!(both.give_fate(first));
+            assert!(both.fate().hands() && both.fate().cut_short());
+        }
         let due = row(None);
         due.cut(GetFate::Lost);
         assert!(due.give_fate(GetFate::TimedOut));

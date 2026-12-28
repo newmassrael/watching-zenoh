@@ -1502,6 +1502,7 @@
 "z_entity_global_id_zid 1 zero" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_free 1 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico"
 "z_free 1 sentinel" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_system_functions_hold_their_rows_against_real_libzenohpico"
+"z_get 0 scene-closed-session" = "compared crates/wz-integration-tests/tests/system/files/pico_closed_session_get_twice_and_diff.rs::a_get_of_a_closed_session_says_so_on_both_libraries"
 
 # The Request of a get numbers its consolidation as the protocol does on wz, and as its API's enum, one
 # lower, on zenoh-pico, so a zenoh node reads another mode than the program asked for.
@@ -1513,7 +1514,7 @@
 "z_get 0 scene-deadline-holding-a-reply" = "pico-defect `vendor/zenoh-pico/src/session/query.c` @ `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);` against `zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.` by crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico"
 
 # A get ends when its deadline passes, or when a link it was asked on does, with the end of an answer still
-# owed. zenoh-pico ends it as it ends one whose answer is whole, so a program that got part of it takes the
+# owed, or with a peer not asked whose link had no room. zenoh-pico ends it as it ends one whose answer is whole, so a program that got part of it takes the
 # part for the whole; no header, document or test of zenoh-pico's promises that. zenoh tells the deadline.
 "z_get 0 scene-ended-before-every-final" = "pico-defect `vendor/zenoh-pico/src/session/query.c` @ `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);` against `zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.` by crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico switched by `get-tells-cut-short` = `on`"
 
@@ -2559,6 +2560,7 @@
 "z_liveliness_declare_token 4 member-out-of-range" = "exempt no member of a z_liveliness_token_options_t has a range"
 "z_liveliness_declare_token 4 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_liveliness_declare_token 4 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+"z_liveliness_get 0 scene-closed-session" = "compared crates/wz-integration-tests/tests/system/files/pico_closed_session_get_twice_and_diff.rs::a_get_of_a_closed_session_says_so_on_both_libraries"
 "z_liveliness_get 0 scene-own-token" = "pico-defect `vendor/zenoh-pico/src/net/liveliness.c` @ `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);` against `vendor/zenoh-pico/include/zenoh-pico/api/liveliness.h` @ `Queries liveliness tokens currently on the network with a key expression intersecting with` by crates/wz-integration-tests/tests/system/files/pico_dropped_facts_twice_and_diff.rs::a_sessions_own_liveliness_tokens_are_told_to_it_by_wz_alone"
 "z_liveliness_get 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_liveliness_get 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"

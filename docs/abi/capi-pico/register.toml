@@ -3223,6 +3223,52 @@ written is refused with nothing said to whoever asked, as before.
 A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rules: an existing public contract is put right (2026-12-26 12:02, «배포 안내 없이 항상 올바르게 개선해»), and no defect of the reference is copied (2026-12-24). The delegate's judgement: a get that ends by its final is one answered whole, and a part of an answer ended so was not that.
 '''
 
+[[revision]]
+revision = 175
+major = 1
+records = ["get-tells-link-full"]
+summary = '''
+A get, a querier's and a liveliness get too, that asks some of its peers and leaves one out, whose link
+has no room for the request to the end of the send's wait or refuses it, calls its reply closure once
+more, after its last reply and before the drop, with an error reply: `Link full`, of the form of
+`Timeout` and `Link lost`. Before, the closure was dropped alone, as after a whole answer. Of more
+than one cause one is told: the deadline's where it ended the get, else the first. A get no link took is as it was: its call answers -100 and
+its closure is told nothing. The session policy `get-tells-cut-short` stated `off` tells none.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rules: no defect of the reference is copied (2026-12-24), and an existing public contract is put right (2026-12-26). The delegate's judgement: get-tells-cut-short tells a get that a peer's answer is not whole, and a peer a full link kept from being asked is the same silence.
+'''
+
+[[revision]]
+revision = 176
+major = 1
+records = ["blocking-miss-told"]
+summary = '''
+A put, a publisher's put and a delete that may not be dropped answer -100
+(`_Z_ERR_TRANSPORT_TX_FAILED`) where a link that stands had not taken them as their wait ended,
+though another link did, and their report says `ZEXT_SEND_PARTIAL`; before, they answered 0 and
+reported sent. The peers of the links that took the message have it, and so have the session's own
+subscribers: not to send it to them again is the caller's part. A link with no room for a message
+counts it once in `messages_lost_this_life`, whatever the call that sent it answered; before, one
+whose sender was told was left out. What a message that may be dropped answers, what one answers
+whose other link was lost under it, and the length of the wait are as before.
+A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-24, is that a defect of zenoh-pico is not to be followed; that a success answered of a message that may not be dropped and that a chosen peer never reads is such a defect is the judgment of the owner's delegate, not of the owner: neither end is told of the loss.
+'''
+
+[[revision]]
+revision = 177
+major = 1
+records = ["get-calls-in-turn"]
+summary = '''
+A get, a querier's and a liveliness get too, whose reply closure one thread runs while another thread takes a further reply
+of it: that reply waits whole, in the order the replies came, and the thread the running call is of hands
+it once the call returned, so the closure is called for one reply of a get at a time and its end follows
+the last. Before, a session whose policy lets its links be read at once called the closure for both at
+once. A reply the session has no room to keep that long is let go of, and the closure is called once more,
+before the drop, with an error reply: `Reply lost`, of the form of `Timeout`, `Link lost` and
+`Link full`. Of more than one cause one is told: the deadline's where it ended the get, else the first.
+The session policy `get-tells-cut-short` stated `off` tells none.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: the calls of one get come one at a time, and a reply let go of for want of room is told as every other cut answer is.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -4061,6 +4107,29 @@ reason = '''
 the owner, 2026-12-04: no core name in the product; a package's release notes read these words
 '''
 approved_by = "the owner's delegate, 2026-12-15"
+
+[[correction]]
+revision = 176
+records = ["correct-rev-176-send-again"]
+summary = '''
+A put, a publisher's put and a delete that may not be dropped answer -100
+(`_Z_ERR_TRANSPORT_TX_FAILED`) where a link that stands had not taken them as their wait ended,
+though another link did, and their report says `ZEXT_SEND_PARTIAL`; before, they answered 0 and
+reported sent. The peers of the links that took the message have it, and so have the session's own
+subscribers: one who sends it again to all sends it to them twice. `link_report` names the node at
+the end of each link that did not take it (an entry that reads `ZEXT_SEND_DROPPED`), and a put or
+a delete with those nodes as `targets` goes to them alone, under the session's targeted-publication
+policy, off by default. A link with no room for a message counts it once in
+`messages_lost_this_life`, whatever the call that sent it answered; before, one whose sender was
+told was left out. What a message that may be dropped answers, what one answers whose other link
+was lost under it, and the length of the wait are as before.
+A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-24, is that a defect of zenoh-pico is not to be followed; that a success answered of a message that may not be dropped and that a chosen peer never reads is such a defect is the judgment of the owner's delegate, not of the owner: neither end is told of the loss.
+'''
+reason = '''
+Its words left sending the message again to the caller and did not say how: the report names the
+nodes that missed it, and a write to those nodes reaches them alone.
+'''
+approved_by = "the owner's delegate, 2026-12-28"
 
 [[capability]]
 id = 1

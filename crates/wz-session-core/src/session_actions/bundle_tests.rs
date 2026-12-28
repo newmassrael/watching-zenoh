@@ -451,6 +451,9 @@ struct CountingLink {
     rx_pools: std::sync::Mutex<alloc::vec::Vec<crate::link::RxPoolShape>>,
     /// Each outbound queue's shape the session told the link to take, in order.
     tx_shapes: std::sync::Mutex<alloc::vec::Vec<crate::link::TxQueueShape>>,
+    /// The lease the session told the link last, and whether it said that the peer may stay open.
+    lease_ms: core::sync::atomic::AtomicU64,
+    stays_open: AtomicBool,
     /// The longest best-effort frame the link carries apart from its reliable ones; none for a
     /// link that carries both alike. Read once, where the session is made over the link.
     apart: Option<usize>,
@@ -548,6 +551,11 @@ impl BoxedLinkDriver for CountingLink {
             .lock()
             .expect("no shape panicked")
             .push(shape);
+    }
+
+    fn set_lease(&self, lease_ms: u64, stays_open: bool) {
+        self.lease_ms.store(lease_ms, Ordering::SeqCst);
+        self.stays_open.store(stays_open, Ordering::SeqCst);
     }
 
     fn batch_length_prefixed(&self) -> bool {
@@ -2672,6 +2680,39 @@ fn an_established_links_queue_is_shaped_over_its_reliable_batch() {
     let shapes = told();
     assert_eq!(shapes, vec![actions.tx_queue_shape()]);
     assert_eq!(shapes[0].batch_bytes, 1024);
+}
+
+/// An established link is told the lease and, of a peer that dialled this node and of no other, that
+/// it may stay open past the Close: a client, a router and a peer this node dialled each end the
+/// stream of a Close they read. Turned red by a peer named one that may stay open by its role alone
+/// or by its side alone (`SessionLinkActions::peer_may_stay_open`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-init-body",
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
+))]
+#[test]
+fn only_a_peer_that_dialled_is_told_as_one_that_may_stay_open() {
+    use crate::WhatAmI;
+    for (accepted, role, stays_open) in [
+        (true, WhatAmI::Peer, true),
+        (true, WhatAmI::Client, false),
+        (true, WhatAmI::Router, false),
+        (false, WhatAmI::Peer, false),
+    ] {
+        let (actions, link) = bundle();
+        actions.note_link_role(accepted);
+        actions.fact_peer_whatami(|slot| *slot = Some(role.to_wire()));
+        actions.enter_established();
+        assert_eq!(
+            (
+                link.lease_ms.load(Ordering::SeqCst),
+                link.stays_open.load(Ordering::SeqCst),
+            ),
+            (actions.adopted_lease_ms(), stays_open),
+            "accepted {accepted}, the peer said {role:?}"
+        );
+    }
 }
 
 /// An established link is told the receive pool upstream's receive task keeps: the configured
@@ -22436,7 +22477,7 @@ mod retraction_naming {
     fn a_pair_a_session_holds_back_is_two_messages_lost() {
         let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
         for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six", None), 2)] {
-            // An expiry that keeps the session tells the sender instead, and loses nothing.
+            // An expiry that keeps the session tells the sender of it.
             let mut params = params();
             params.tx_queue.expiry_keeps_session = false;
             let link = Arc::new(KeptLink::default());

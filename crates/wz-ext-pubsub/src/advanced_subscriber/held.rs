@@ -9,6 +9,7 @@
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
 
+use wz_heap::tlsf::GRANULE;
 use wz_session_core::sink::SampleRef;
 
 use super::state::sn_follows;
@@ -135,10 +136,12 @@ impl Held {
     }
 
     /// `bytes` bytes of the arena on a granule, its taker's for as long as the arena stands and gone
-    /// with it: none where it has no block free that long.
+    /// with it: none where it has no block free that long. They lie past the head of their block,
+    /// whose words the arena reads as it gives back the blocks beside it.
     pub(crate) fn take_room(&mut self, bytes: usize) -> Option<NonNull<u8>> {
-        let (id, _) = take(self.table(), bytes)?;
-        Some(at(self.area, id).cast())
+        let (id, _) = take(self.table(), bytes.checked_add(GRANULE)?)?;
+        // SAFETY: the block just taken is longer than its head.
+        Some(unsafe { at(self.area, id).cast::<u8>().add(GRANULE) })
     }
 
     /// The number `order` reads off the record `id`.
@@ -462,6 +465,39 @@ mod tests {
         assert_eq!(handed(&mut held, &mut a), [3, 4, 5]);
         assert_eq!(handed(&mut held, &mut b), [1, 2, 9]);
         assert_eq!(held.free(), 8 * block(), "every record was let go");
+    }
+
+    /// Room taken among held records is its taker's to its last byte, whatever is written there: the
+    /// records beside it are let go of, before it and after it, and their blocks join and are taken
+    /// again. Turned red by room that starts at its block's head, whose size the arena reads of what
+    /// the taker wrote.
+    #[test]
+    fn room_taken_among_held_records_leaves_the_blocks_beside_it_whole() {
+        const ROOM: usize = 5 * GRANULE;
+        let mut span = Span::of(8 * block() + ROOM + GRANULE);
+        let mut held = span.held();
+        let whole = held.free();
+        for fill in [0u8, 0xA5, 0xFF] {
+            let mut chain = Chain::default();
+            for sn in 1..=3 {
+                assert!(hold(&mut held, &mut chain, &numbered(sn)));
+            }
+            let room = held.take_room(ROOM).expect("room of the arena");
+            assert!((room.as_ptr() as usize).is_multiple_of(GRANULE));
+            // SAFETY: so many bytes, the test's alone.
+            unsafe { room.write_bytes(fill, ROOM) };
+            for sn in 4..=6 {
+                assert!(hold(&mut held, &mut chain, &numbered(sn)));
+            }
+            assert_eq!(handed(&mut held, &mut chain), [1, 2, 3, 4, 5, 6]);
+            assert_eq!(held.free(), whole - ROOM - GRANULE, "all but the room");
+            // SAFETY: as above.
+            let bytes = unsafe { core::slice::from_raw_parts(room.as_ptr(), ROOM) };
+            assert!(bytes.iter().all(|&byte| byte == fill), "the taker's alone");
+            // SAFETY: the room's block, taken once and read no more.
+            unsafe { held.table().give(room.sub(GRANULE)) };
+            assert_eq!(held.free(), whole);
+        }
     }
 
     /// A source let go of frees its chain's records once, and the other source's chain stands.
