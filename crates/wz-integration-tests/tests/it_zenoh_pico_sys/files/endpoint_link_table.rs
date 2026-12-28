@@ -32,6 +32,7 @@
 
 use std::ffi::CString;
 
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 use wz_session_core::endpoint::{read_endpoint, AddressText, ConfigText, EndpointText, Scheme};
 use wz_session_core::group_locator::{udp_link, OpenSide, UdpLink};
 use wz_session_core::locator_grammar::{
@@ -328,13 +329,16 @@ fn every_endpoint_keeps_the_text_zenoh_pico_keeps() {
         );
     }
     let behind = "udp/127.0.0.1:7447#n=x;iface=lo";
-    assert_eq!(
-        (pico_kept(behind).as_deref(), wz_kept(behind).as_deref()),
-        (
-            Some("udp/127.0.0.1:7447"),
-            Some("udp/127.0.0.1:7447iface=lo")
-        ),
-        "pico loses the interface behind a key its link does not know and says nothing"
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-unread-key")],
+        Answer {
+            said: pico_kept(behind).as_deref(),
+            own: Some("udp/127.0.0.1:7447"),
+        },
+        Answer {
+            said: wz_kept(behind).as_deref(),
+            own: Some("udp/127.0.0.1:7447iface=lo"),
+        },
     );
     assert_eq!(
         pico_kept("udp/127.0.0.1:7447?rel=1#tout=5;iface=lo;ttl=1").as_deref(),
@@ -488,18 +492,25 @@ fn every_tls_endpoint_keeps_the_config_zenoh_picos_tls_link_reads() {
         assert_eq!(wz_tls_kept(row), pico, "{row}");
         kept += usize::from(pico.as_deref().is_some_and(|text| text.contains('=')));
     }
+    // The text a link is opened with, where the endpoint's open takes its keys: pico's listener
+    // loses the check of its clients it was told to make.
     let behind = "tls/127.0.0.1:7447#iface=lo;enable_mtls=1";
-    assert_eq!(
-        (
-            pico_tls_kept(behind).as_deref(),
-            wz_tls_kept(behind).as_deref()
-        ),
-        (
-            Some("tls/127.0.0.1:7447"),
-            Some("tls/127.0.0.1:7447enable_mtls=1")
-        ),
-        "pico's listener loses the check it was told to make"
+    let admitted = |endpoint: &str| {
+        let link = LinkKeys::of(&TLS_MATERIAL);
+        read_endpoint(endpoint).admits_keys(&|pair: &str| link.reads(pair))
+    };
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-sealed-unread-key")],
+        Answer {
+            said: pico_tls_kept(behind),
+            own: Some("tls/127.0.0.1:7447".to_owned()),
+        },
+        Answer {
+            said: wz_tls_kept(behind).filter(|_| admitted(behind)),
+            own: None,
+        },
     );
+    assert!(admitted("tls/127.0.0.1:7447#enable_mtls=1"), "CONTROL");
     // CONTROL: pico's reading kept pairs of rows, so the table compares texts and not refusals.
     assert!(kept >= 6, "pico kept pairs of {kept} rows");
 }
