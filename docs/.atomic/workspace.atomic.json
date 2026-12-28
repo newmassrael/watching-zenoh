@@ -12040,6 +12040,29 @@
       "carry_forward_bullets": [
         "A stop fragment owed behind a kept datagram takes its numbers as it is owed; one whose slot is then not lent leaves two numbers out."
       ]
+    },
+    "Round 8353": {
+      "decision_summary": "A peer that asked, by an Interest for what stands now, while the session still told it what it had declared before the link came up, was answered at once with every subscriber, queryable and token its key meets. The session's tables held those it had not told yet as told to nobody, so one undeclared before its own turn came had no end sent, and the peer kept a token, a subscriber or a queryable that was gone for as long as the link stood. It was so where the declarations are told a turn at a time (declaration-sync-pacing), and where the link had no room for the first of them and room for the short answer. The session now tells the peer all it is owed of its declarations before it answers, with no turn waited for, and keeps the answer owed until the link took them. The answer is not counted as the telling itself, since each upstream reads the two apart: zenoh-pico hands a declaration that carries an Interest's id to that Interest alone, so its write filters older than the link would never learn of it, and zenoh keeps no token that answers an Interest in what stands alone. What it costs: a peer that asks in the middle of a paced replay is told the rest of it at once. A build without interest-answer, zenoh-pico's form, is unchanged.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/replay.rs: owe_at_once has a face told everything it is owed with no turn waited for, and owes_at_once says whether that still stands; the place a cache's replay told a declaration ahead by is any build's that answers Interests (cfg wz_tells_ahead)",
+        "crates/wz-capi-coop/src/engine/direct.rs: tell_before_answer writes a face's owed declarations before its peer's Interest is answered, and step_link_answer keeps the answer owed while any is left",
+        "crates/wz-capi-coop/src/tests/link_interest.rs: an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came, of each kind an Interest asks for",
+        "crates/wz-capi-coop/src/tests/reader_room.rs: a_short_answer_passes_no_declaration_its_link_had_no_room_for, of each kind, the replay not paced"
+      ],
+      "verification_bullets": [
+        "On 04b8891862c: land_preflight.py --tip exit 0; the static gates exit 0",
+        "cargo test -p wz-capi-coop --lib, tests link_interest, reader_room, declaration_pace, owed_interests, peer_interests and replay, features advanced, ticker, query, queryable, liveliness, push, read-team, listen, interest-answer: 95 passed; with face-send-places beside them, 95 passed",
+        "Before the engine's change a paced token named by an answer and undeclared before its turn had no end sent: the new test failed on it",
+        "A probe on the public API, not of this change, saw the same of each kind under a profile that turns both policies on",
+        "Not run when this was written: clippy; the size verdict; the probe on this tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "an Interest asked while the replay is paced ends the pacing of what is left of it, the declarations it did not ask for among them",
+        "a declaration the link refuses for good within a paced replay is the pace's to try again, and the answer goes on before it"
+      ]
     }
   },
   "inventory_entries": {
