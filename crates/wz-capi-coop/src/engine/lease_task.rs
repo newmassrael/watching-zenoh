@@ -276,9 +276,6 @@ impl LeaseTask {
     {
         let told = Arc::new(Told::default());
         let rung = Arc::clone(&told);
-        let host_time = HostTime {
-            started_ns: wz_host_sync::monotonic_ns(),
-        };
         // In the span current where the turns are started, as upstream's transmit task runs in
         // the span of the open that spawned it.
         let caller = CallerSpan::current();
@@ -293,7 +290,9 @@ impl LeaseTask {
                     let time = ProgramTime(clock);
                     return run_turns(&engine, &ThreadHost { time, told: rung });
                 }
-                let time = host_time;
+                let time = HostTime {
+                    started_ns: wz_host_sync::monotonic_ns(),
+                };
                 run_turns(&engine, &ThreadHost { time, told: rung });
             });
         })

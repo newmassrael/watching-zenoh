@@ -3216,7 +3216,7 @@ pub enum LossAnswer {
     /// Nothing: no caller waits for an answer of it.
     Untold,
     /// The loss of its link, in a session that answers a write its link failed
-    /// ([`crate::policy::SendWithoutLink::fails_unsent`]).
+    /// ([`crate::policy::SendWithoutLink::refuses_unlinked`]).
     ByPolicy,
     /// Either, whatever the session says of its other writes: a queryable's reply, which a get
     /// waits for and which its program is told went nowhere.
