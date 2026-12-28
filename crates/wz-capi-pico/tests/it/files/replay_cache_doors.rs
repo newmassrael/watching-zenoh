@@ -1044,15 +1044,23 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
 #[cfg(all(feature = "link-tcp", feature = "config-policy"))]
 #[test]
 fn a_cache_refused_to_serve_puts_nothing() {
+    use wz_session_core::policy::ReplayReplyShape;
+    use wz_session_core::policy_binding::PolicyValue;
+
     let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     // SAFETY: one session of this library, closed under its cache and released at the end.
     unsafe {
-        // A build that sends no segments has no such cache.
-        let Some(mut cfg) = config_under(&[(c"replay-reply-shape", c"segmented")]) else {
+        let stated = config_under(&[(c"replay-reply-shape", c"segmented")]);
+        if !ReplayReplyShape::DOMAIN.contains(ReplayReplyShape::Segmented) {
+            assert!(
+                stated.is_none(),
+                "a value the build's domain leaves out is refused"
+            );
             return;
-        };
+        }
+        let mut cfg = stated.expect("the build's domain holds the value");
         let mut peer = Peer::on(streams.open_listening(&world, &mut cfg));
         world.close_keeping(&mut peer.session);
         assert_ne!(peer.serve_on(SUFFIX), Z_OK, "the session is closed");
