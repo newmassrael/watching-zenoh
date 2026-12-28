@@ -123,8 +123,8 @@ impl StreamSocket for Probe {
         false
     }
 
-    fn acked_by_peer(&self) -> Option<u32> {
-        Some(7)
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        Some(crate::session_drive::PeerCounts { acked: 7, came: 9 })
     }
 }
 
@@ -397,9 +397,12 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     );
     #[cfg(feature = "keeps-rest")]
     assert_eq!(
-        (a.acked_by_peer(), p.acked_by_peer()),
-        (Some(7), None),
-        "a stream says what its peer's stack acknowledged as its type says"
+        (a.peer_counts(), p.peer_counts()),
+        (
+            Some(crate::session_drive::PeerCounts { acked: 7, came: 9 }),
+            None
+        ),
+        "a stream says what its stack counts of its peer as its type says"
     );
 
     assert_eq!(

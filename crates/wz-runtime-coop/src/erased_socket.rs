@@ -559,7 +559,7 @@ pub struct SocketOps {
     delivered: unsafe fn(&SocketPlace) -> bool,
     holds_sent: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "keeps-rest")]
-    acked_by_peer: unsafe fn(&SocketPlace) -> Option<u32>,
+    peer_counts: unsafe fn(&SocketPlace) -> Option<crate::session_drive::PeerCounts>,
     #[cfg(feature = "unixsock-stream")]
     end_spares_unread: unsafe fn(&SocketPlace) -> bool,
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
@@ -761,7 +761,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             delivered: stream_delivered::<S>,
             holds_sent: stream_holds_sent::<S>,
             #[cfg(feature = "keeps-rest")]
-            acked_by_peer: stream_acked_by_peer::<S>,
+            peer_counts: stream_peer_counts::<S>,
             #[cfg(feature = "unixsock-stream")]
             end_spares_unread: stream_end_spares_unread::<S>,
             ends: stream_ends::<S>,
@@ -905,7 +905,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             delivered: no_delivery,
             holds_sent: no_delivery,
             #[cfg(feature = "keeps-rest")]
-            acked_by_peer: no_acks,
+            peer_counts: no_counts,
             #[cfg(feature = "unixsock-stream")]
             end_spares_unread: no_delivery,
             ends: no_ends,
@@ -1048,7 +1048,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         delivered: no_delivery,
         holds_sent: no_delivery,
         #[cfg(feature = "keeps-rest")]
-        acked_by_peer: no_acks,
+        peer_counts: no_counts,
         #[cfg(feature = "unixsock-stream")]
         end_spares_unread: no_delivery,
         ends: no_ends,
@@ -1634,12 +1634,12 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.holds_sent)(self.place()) })
     }
 
-    /// How many bytes of the stream its peer's stack has acknowledged
-    /// (`StreamSocket::acked_by_peer`); `None` for a socket with no stream.
+    /// What the stack counts of the stream's peer (`StreamSocket::peer_counts`); `None` for a socket
+    /// with no stream.
     #[cfg(feature = "keeps-rest")]
-    pub fn acked_by_peer(&self) -> Option<u32> {
+    pub fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
         // SAFETY: as in `Self::wait_readable`.
-        self.with_table(|table| unsafe { (table.acked_by_peer)(self.place()) })
+        self.with_table(|table| unsafe { (table.peer_counts)(self.place()) })
     }
 
     /// Whether the peer reads every byte it was sent though the stream is let go of first
@@ -2197,9 +2197,11 @@ unsafe fn stream_holds_sent<S: StreamSocket>(place: &SocketPlace) -> bool {
 }
 
 #[cfg(feature = "keeps-rest")]
-unsafe fn stream_acked_by_peer<S: StreamSocket>(place: &SocketPlace) -> Option<u32> {
+unsafe fn stream_peer_counts<S: StreamSocket>(
+    place: &SocketPlace,
+) -> Option<crate::session_drive::PeerCounts> {
     // SAFETY: the caller's contract.
-    unsafe { socket::<S>(place) }.acked_by_peer()
+    unsafe { socket::<S>(place) }.peer_counts()
 }
 
 #[cfg(feature = "unixsock-stream")]
@@ -2642,7 +2644,7 @@ unsafe fn no_delivery(_: &SocketPlace) -> bool {
 
 // Nor does its peer's stack acknowledge what it is sent.
 #[cfg(feature = "keeps-rest")]
-unsafe fn no_acks(_: &SocketPlace) -> Option<u32> {
+unsafe fn no_counts(_: &SocketPlace) -> Option<crate::session_drive::PeerCounts> {
     None
 }
 

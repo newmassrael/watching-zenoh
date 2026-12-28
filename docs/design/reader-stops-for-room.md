@@ -152,6 +152,22 @@ begins again. It is asked as a wait begins and as it ends, never by a send.
 | TCP and TLS on Windows | `BytesOut` less `BytesInFlight` of `SIO_TCP_INFO` |
 | any other (macOS, lwIP, Zephyr, a Unix-domain socket, vsock, WebSocket, QUIC, a program's transport) | the bytes the link takes alone: a peer that leaves it no room for `wait_before_close` is one that reads nothing |
 
+The lease of a link whose read stopped is judged by the peer's bytes. What the peer sends meanwhile, its
+KeepAlives among it, lies unread in the stream, so nothing the session reads says that it lives; and
+that something lies there says it of no one, as a peer that stopped leaves its last bytes there for
+good. Where the lease ends, and only there, the stack is asked what it counts of the peer
+(`StreamSocket::peer_counts`): the bytes that came, read or not, and those it acknowledged. The peer is
+heard where they moved since a lease of the link last ended, so a peer that lives keeps its link for as
+long as the read stands still, and one that stopped has at most one lease more. A peer whose stream is
+full both ways moves neither, and the lease ends its link: two sessions that stop each other's read
+have that end or the spent wait above, whichever comes first.
+
+| Link | What says that the peer lives |
+|---|---|
+| TCP and TLS on Linux and Android | `tcpi_bytes_received` and `tcpi_bytes_acked` of `TCP_INFO` |
+| TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
+| any other | what the session reads alone: a read that stands still for a lease ends the link |
+
 ## 5. The read stops past a batch
 
 Decided with the coordinator, 2026-12-10: the read of a link stops only when the Requests it read
@@ -246,7 +262,8 @@ The record it would read next stays where the link holds it, in its stream or in
 receive keeps (`UnicastRx::resumes_datagram`). The face is told so (`ReadFacts::reads_stopped`)
 and waited on for its room alone (`LinkWait::room`): its input is left unread, and a wait on it
 would end at once. Its own time is served as a face whose input is held back is
-(`ThroughInput::Serve`), so its lease and its wait for room are judged.
+(`ThroughInput::Serve`), so its lease, by what the stack counts of the peer (section 4, "The expiry"),
+and its wait for room are judged.
 
 The store is one per session, fixed when it opens: the batch, and room past it for one Request of
 the most bytes the session reads (a head, the longest key, `caps::MAX_KEYEXPR_BYTES`, and the
@@ -495,7 +512,9 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    read task, or a callback on it. Nothing is kept for a later step to send: no reply, no Final, no
    Request, no record of what a peer was told, no retraction.
 2. The wait has a bound: `wait_before_close`, never past the lease (`wait_within_lease_us`), the bound a
-   put has in every build. A spent wait is an expiry, which the session's policy settles
+   put has in every build, since the call may hold up the read that hears the peer and the KeepAlive the
+   peer waits for. What a build with `reader-never-waits` keeps for a later step holds up neither, and
+   the lease does not bound its wait (section 4, "The expiry"). A spent wait is an expiry, which the session's policy settles
    (`tx-expiry-keeps-session`): off, the link is closed; on, the message is dropped and counted, as
    zenoh-pico's client leaves its session open past a send its socket failed. A stream that took
    nothing for its wait is asked once by each send behind, with no wait, until it takes a byte, which
@@ -524,7 +543,7 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
 | | zenoh-pico (the pinned version) | this build |
 |---|---|---|
 | A client's link with no room | the socket blocks and the write waits in it (`vendor/zenoh-pico/src/link/link.c` @ `size_t wb = link->_write_f(link, bs.start, n, socket);`), no send timeout being set on it; the read task waits so for a reply it makes | the same wait, in the send |
-| Its bound | none: the write waits as long as the other end does not read. Two zenoh-pico sessions do not wait on each other, since the listener's accepted sockets do not block (next row) | `wait_before_close`, never past the lease, then the close of clause 2 |
+| Its bound | none: the write waits as long as the other end does not read. Two zenoh-pico sessions do not wait on each other, since the listener's accepted sockets do not block (next row) | `wait_before_close`, never past the lease, as every wait in a call is, then the close of clause 2 |
 | A link to a peer with no room | the socket does not block (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`); the write that took a part or nothing is a failure (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`) the send to the peers does not read, so the message is lost with no word and the next batch follows a torn one on the stream | the wait of a client's link |
 | A sender behind another | a blocking one waits for the transmit lock, a droppable one tries it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) | clause 4 and clause 5 |
 

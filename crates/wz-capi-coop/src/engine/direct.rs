@@ -7922,6 +7922,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.owed_spent).write(AtomicBool::new(false));
             #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
             addr_of_mut!((*at).words.owed_acked).write(AtomicU32::new(0));
+            #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+            addr_of_mut!((*at).words.stopped_count).write(AtomicU32::new(0));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).words.legs));
             #[cfg(wz_runtime_room_promises)]
@@ -8394,10 +8396,15 @@ pub(super) struct DirectWords<
     #[cfg(wz_owes_answers)]
     owed_spent: AtomicBool,
     /// What the peer of the face's link had acknowledged as that wait began
-    /// (`SessionDatagramLink::acked_by_peer`), zero where the link cannot tell: a wait that ends
+    /// (`SessionDatagramLink::peer_counts`), zero where the link cannot tell: a wait that ends
     /// with it moved begins again (`Self::owed_since_us`).
     #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
     owed_acked: AtomicU32,
+    /// What the row's link was last found to have had of its peer, as the peer's lease ended with
+    /// the read of the link stopped (`Session::step_front`): one that moved since says that the
+    /// peer lives. Left as it is for the next link of the row, whose peer it may count heard once.
+    #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+    stopped_count: AtomicU32,
     /// What wakes the reader of the row's link, which each link placed in the row is given
     /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
     #[cfg(any(wz_owners, feature = "udp-listen"))]
@@ -17600,10 +17607,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         let gated = gated || face.words.gated.load(Ordering::Acquire);
         // The lease this step may judge is the peer's silence: what waits here unread, for the read
-        // after this one or for a buffer of the links' pool, is none. A link whose read stops for
-        // room is left to its lease: its peer takes nothing, and two sessions that stop each other's
-        // read have no other end.
-        if matches!(input, ReadInput::Due) && !served.stopped {
+        // after this one or for a buffer of the links' pool, is none. Where the read stops for room
+        // what waits may be a stopped peer's last, so there only bytes that move are heard.
+        // Its time is served whatever its read is due for, and its lease judged with it.
+        if served.stopped {
+            #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+            if let Some(pump) = pump_of(slot) {
+                pump.hear_counted(pass.now_ms, |count| {
+                    face.words.stopped_count.swap(count, Ordering::Relaxed) != count
+                });
+            }
+        } else if matches!(input, ReadInput::Due) {
             if let Some(pump) = pump_of(slot) {
                 pump.hear_unread(pass.now_ms);
             }
@@ -18191,7 +18205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The link of `face`, read by `read`, owes answers at `now_us`: when its wait for room ends
     /// (`DirectFace::mark_owed`). The wait counts from when the link last took bytes of what it
     /// owes, a piece of a message as well as a whole one, or from when a wait ended with bytes
-    /// acknowledged that were not as it began (`SessionDatagramLink::acked_by_peer`): a link whose
+    /// acknowledged that were not as it began (`SessionDatagramLink::peer_counts`): a link whose
     /// peer reads slowly has as long for all of it as it takes, and one whose peer reads nothing has
     /// one wait. A link a node stands for waits for as long as it lives (`answered::Answered::stands_at`).
     #[cfg(wz_owes_answers)]
@@ -18216,8 +18230,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_runtime_link_owes)]
             &|| {
                 pump_of(read)
-                    .and_then(|pump| SessionDatagramLink::acked_by_peer(pump.link()))
-                    .unwrap_or(0)
+                    .and_then(|pump| SessionDatagramLink::peer_counts(pump.link()))
+                    .map_or(0, |counts| counts.acked)
             },
         )
     }

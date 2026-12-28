@@ -320,8 +320,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.take_took()
     }
 
-    pub(crate) fn acked_by_peer(&self) -> Option<u32> {
-        self.stream_socket().acked_by_peer()
+    pub(crate) fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.stream_socket().peer_counts()
     }
 
     // A send half another holder has is that holder's to tell of as it lets go. One that is free

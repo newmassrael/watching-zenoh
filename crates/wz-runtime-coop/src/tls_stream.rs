@@ -458,9 +458,9 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         self.socket.holds_sent()
     }
 
-    // The peer's stack acknowledges what the channel sealed as it does a plain stream's bytes.
-    fn acked_by_peer(&self) -> Option<u32> {
-        self.socket.acked_by_peer()
+    // What the channel sealed is acknowledged and comes in as a plain stream's bytes are.
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.socket.peer_counts()
     }
 
     // A record the stream below took in part is the channel's to finish, and no byte of it is
