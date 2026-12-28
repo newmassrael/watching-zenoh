@@ -15403,6 +15403,27 @@
         "A reply made outside a callback still waits inside its call and is refused at what the lease leaves though its peer reads: next in this lane",
         "A cache whose serve was refused still takes puts under replay-reply-shape = segmented, against its document: a small tip after that"
       ]
+    },
+    "Round 8503": {
+      "decision_summary": "Builds that a landing left without a compile are mended by the gates of four items. The bit of a face's mark for a put that waits for the look alone stood in every build whose links owe answers, though only a build with a replay cache sets or reads it. The step of a session's drive thread was kept for a build with a replay cache, whose drop no longer steps the session, so a build of that feature alone never read it. The test of the read left at an answer's last fragment names a Push, a Declare and a Response, and the clock the full-stack tests read was imported in a replay cache's build alone.",
+      "changes_bullets": [
+        "AT_ONCE of the owed marks stands only with replay-cache, as each read and write of it does",
+        "The drive thread's step, its mark and its refusal stand with session-step or in the one-thread arm, as before the cache's drop asked for them",
+        "left_answer_tests is built only with codec-push, codec-declare and codec-response beside reassembly",
+        "The cooperative queryable tests import the clock's trait wherever a link owes answers"
+      ],
+      "verification_bullets": [
+        "Clippy with all targets and no warning in eight forms that were red: wz-capi-coop 23720d81, wz-capi-pico 4dd22f20 and 581a6c30, wz-ap-demo 6f2e904d, and wz-session-core 03ef4860, 08f80a50, 41837bf4 and 6efe3da7",
+        "Clippy of the wz-capi-pico library in form 40bb1a87, no warning",
+        "No test was run: the changes are gates of items alone",
+        "The images were not measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The facade's form 1fc7ec10 had not answered when this was sent"
+      ]
     }
   },
   "inventory_entries": {
