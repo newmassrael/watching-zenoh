@@ -523,6 +523,12 @@ impl Turns {
         Ok(engine)
     }
 
+    /// The world's clock, which a callback that takes its time moves.
+    #[cfg(all(wz_keeps_between, feature = "threads", feature = "app-transport"))]
+    pub(super) fn clock(&self) -> super::sim::SetClock {
+        self.sim.clock()
+    }
+
     /// The world's clock: what an open that waited for nothing leaves where it was.
     #[cfg(all(feature = "multicast-beside-unicast", feature = "threads"))]
     pub(super) fn now_us(&self) -> u64 {

@@ -8207,6 +8207,16 @@ mod held_close;
     feature = "connectivity"
 ))]
 mod heard_to_end;
+// The callbacks of what one read holds let no link's lease run out.
+#[cfg(all(
+    wz_keeps_between,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "connectivity"
+))]
+mod keeps_between;
 // The keep-alives of a session sent beside its read.
 #[cfg(all(feature = "push", feature = "paced-window"))]
 mod lease_turn;
