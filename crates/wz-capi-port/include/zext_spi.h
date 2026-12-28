@@ -97,6 +97,10 @@ extern "C" {
 /* set by the library in the awaits of such a struct once the answer is over.
  * Added in minor version 15 */
 #define ZEXT_AFTER_ANSWER_ENDED 32u
+/* alone in the awaits of such a struct, which then waits for nothing: the call
+ * is a put of its publisher left to those that stand for links. Added in minor
+ * version 15 */
+#define ZEXT_AFTER_ANSWER_LEFT 64u
 
 /* ================================================ types */
 
@@ -188,7 +192,8 @@ typedef struct zext_after_answer_t {
  * a 64-bit target, 56 on a 32-bit one. Added in minor version 15. */
 typedef struct zext_after_answer_link_t {
     zext_after_answer_t after;
-    const z_loaned_publisher_t *publisher; /* whose puts pass the link over */
+    const z_loaned_publisher_t *publisher; /* whose puts left to it pass the link
+                                              over */
     uint64_t link;              /* written as it is taken: the link, by a number
                                    no other link of the session ever has */
     uint32_t reserved_words[4]; /* zero, then the library's */
@@ -336,10 +341,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * ZEXT_AFTER_ANSWER_LINK added, where after is the first field of a
  * zext_after_answer_link_t. It stands for the link query came by from the
  * moment it is taken, link then holding that link's number, until it is let go
- * of. While it stands, a put of its publisher made outside its run passes that
- * link over: the link is neither counted nor waited for, and the put goes
- * everywhere else as ever, Z_OK where nothing else is left. Every other put goes
- * to that link as ever. A put of its publisher made by its run goes to that link
+ * of. While it stands, a put of its publisher made outside its run and left to
+ * it (ZEXT_AFTER_ANSWER_LEFT) passes that link over: the link is neither counted
+ * nor waited for, and the put goes everywhere else as ever, Z_OK where nothing
+ * else is left. Every other put goes to that link as ever, one of that publisher
+ * by z_publisher_put among them. A put of its publisher made by its run goes to that link
  * alone, where a put made outside a run would go there: to no other link, no
  * group and no subscriber of the session. It waits for no room and is not
  * dropped for want of it, and answers ZEXT_ERR_BUSY where there is none, as does
@@ -366,6 +372,14 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * Either call answers ZEXT_ERR_ENTITY_UNKNOWN where the struct stands no more.
  * ZEXT_ERR_UNSUPPORTED, with link zero, refuses the link of a query no link
  * brought, and that of a session whose puts a router sends.
+ *
+ * With ZEXT_AFTER_ANSWER_LEFT alone in awaits and a NULL query, the call is one
+ * put of publisher: context is its moved payload (z_moved_bytes_t *), consumed
+ * on every path, and run is not read. It is z_publisher_put with no options, and
+ * answers as that does, but for the links that structs of publisher stand for,
+ * which it passes over: the caller kept what it puts for them. The library keeps
+ * nothing of the struct past the call. With a query it is Z_EINVAL, and nothing
+ * is put.
  *
  * Z_OK when it is to run for query. Otherwise it never does, and what after
  * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;

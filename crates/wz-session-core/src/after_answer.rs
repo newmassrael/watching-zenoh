@@ -59,12 +59,16 @@ pub const PUTS: u32 = 4;
 pub const CUT: u32 = 8;
 
 /// Added to the number of an answer's end with [`PUTS`] by a node that stands for the link its query
-/// came by: while it stands, the puts of its publisher pass that link over, and those of its run go
-/// there alone.
+/// came by: while it stands, the puts of its publisher that are left to it ([`LEFT`]) pass that link
+/// over, and those of its run go there alone.
 pub const LINK: u32 = 16;
 
 /// Set in the number of a node with [`LINK`] once its run is told that the answer ended.
 pub const ENDED: u32 = 32;
+
+/// The number of a node that waits for nothing: what names it makes one put of its publisher that
+/// passes over the links nodes stand for ([`WriteAsks::left_to_nodes`](crate::publish_options::WriteAsks::left_to_nodes)).
+pub const LEFT: u32 = 64;
 
 /// Set in the number of a node with [`LINK`] as it is taken and never cleared by the library, so a call
 /// that names the node by itself knows the long struct it lies in, whatever its caller cleared.

@@ -277,6 +277,38 @@ mod publish_code_tests {
         );
     }
 
+    /// A put left to the nodes is told what any put is, whatever its sends came to, one a standing link
+    /// missed among them. Turned red by an answer of its own for one of them.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_put_left_to_the_nodes_is_told_what_any_put_is() {
+        let left = WriteStatements::left_to_nodes();
+        for told in [
+            Ok(0),
+            Ok(1),
+            Err(FanoutError::TookInPart),
+            Err(FanoutError::LinkLost),
+            Err(FanoutError::HeldConduit),
+            Err(FanoutError::NoRoom),
+            Err(FanoutError::ComesBack),
+            Err(FanoutError::ExceedsCapacity),
+        ] {
+            let put = || FilteredPut::Sent(told);
+            assert_eq!(
+                written(put(), Some(&left)),
+                written(put(), None),
+                "{told:?}"
+            );
+        }
+        assert_eq!(written(FilteredPut::Suppressed, Some(&left)), Z_OK);
+        assert!(left.levels_alone(), "sent from its publisher's plan");
+        let asks = left.asks().expect("it is left to the nodes");
+        assert!(asks.left_alone());
+        let mut options = PublishOptions::put();
+        left.apply(&mut options);
+        assert!(options.left_to_nodes, "one sent with options as well");
+    }
+
     /// A blocking publication a standing link did not take among those that did answers pico's
     /// failed send, never `Z_OK`.
     #[test]
@@ -5933,7 +5965,15 @@ unsafe fn bare_put(
                 (None, Some(run)) => engine.publish_kept(publisher.id(), run, facts),
                 (stated, _) => {
                     let levels = stated.map_or(OwnLevels::NONE, |own| own.own_levels(word()));
-                    put_run(engine, publisher.id(), held, facts, levels)
+                    let own = KeptOwn::riding(levels);
+                    #[cfg(feature = "replay-cache")]
+                    let asks = stated.and_then(WriteStatements::asks);
+                    #[cfg(feature = "replay-cache")]
+                    let own = KeptOwn {
+                        asks: asks.as_ref(),
+                        ..own
+                    };
+                    put_run(engine, publisher.id(), held, facts, &own)
                 }
             };
             Some(sent.ok_or_else(|| PublisherBits(word()).fills(SampleKind::Put)))
@@ -5954,7 +5994,7 @@ unsafe fn bare_put(
 }
 
 /// [`bare_put`]'s send of a payload of several pieces, each read where it lies, or of one that
-/// rides by `levels` of its own.
+/// brings `own`.
 // Out of line: the walk of the pieces is no part of the frame a put of one piece goes through.
 #[inline(never)]
 fn put_run(
@@ -5962,10 +6002,10 @@ fn put_run(
     filter: wz_capi_port::FilterId,
     held: &ByteBuf,
     facts: &FilterFacts,
-    levels: OwnLevels,
+    own: &KeptOwn<'_>,
 ) -> Option<Result<usize, FanoutError>> {
     ByteBuf::lend_run(Some(held), |run| {
-        engine.publish_kept_own(filter, run, facts, &KeptOwn::riding(levels))
+        engine.publish_kept_own(filter, run, facts, own)
     })
 }
 
@@ -6419,6 +6459,22 @@ pub unsafe extern "C" fn z_publisher_put(
 ) -> ZResult {
     let write = WriteOf::publisher_put(options);
     publisher_door(publisher, payload, write, DoorRetry::NONE, None)
+}
+
+/// [`z_publisher_put`] with no options of a put left to the nodes that stand for links of the
+/// publisher (`ZEXT_AFTER_ANSWER_LEFT`), which passes those links over: told as that one is of every
+/// other link.
+///
+/// # Safety
+/// As [`z_publisher_put`]'s.
+#[cfg(feature = "replay-cache")]
+pub(crate) unsafe fn publisher_put_left(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+) -> ZResult {
+    let left = WriteStatements::left_to_nodes();
+    let write = WriteOf::publisher_put(core::ptr::null());
+    publisher_door(publisher, payload, write, DoorRetry::NONE, Some(&left))
 }
 
 crate::abi::retire_doors! {

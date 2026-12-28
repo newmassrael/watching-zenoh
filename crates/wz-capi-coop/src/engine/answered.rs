@@ -22,8 +22,9 @@
 //! no link is answered as sent: it was held back, and its program was told it would go.
 //!
 //! A node may stand for the link its query came by instead (`AfterLink`): while it does, the puts of its
-//! publisher pass that link over, and a put of its run goes there alone, comes back where the link has
-//! no room and goes to no group and no subscriber of the session's. Such runs and those of the nodes
+//! publisher that are left to it (`WriteAsks::left_to_nodes`) pass that link over, and a put of its run
+//! goes there alone, comes back where the link has no room and goes to no group and no subscriber of the
+//! session's. Such runs and those of the nodes
 //! above come one at a time, and none holds another up between its runs. What a put asks to find it has
 //! nothing to do with either is one word ([`Answered::asks`]).
 
@@ -384,17 +385,20 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         unsafe { self.link.load(Ordering::Relaxed).as_ref() }
     }
 
-    /// Whether a put through `filter` is decided by a take, which reads the faces it goes to: one made
-    /// in a run that puts, and one a node stands for a link of.
+    /// Whether a put is decided by a take, which reads the faces it goes to: one made in a run that
+    /// puts, and one left to the nodes by the filter `left_by` where one stands for a link.
     #[cfg(wz_prepared_puts)]
     #[cold]
     #[inline(never)]
-    pub(super) fn takes_apart(&self, filter: u32) -> bool {
+    pub(super) fn takes_apart(&self, left_by: Option<u32>) -> bool {
         if self.runs_here() {
             return true;
         }
         #[cfg(wz_owes_answers)]
         {
+            let Some(filter) = left_by else {
+                return false;
+            };
             let mut passes = false;
             self.nodes
                 .lock()
@@ -403,7 +407,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         }
         #[cfg(not(wz_owes_answers))]
         {
-            let _ = filter;
+            let _ = left_by;
             false
         }
     }
@@ -463,15 +467,16 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             .map_or(COMES_BACK, |run| link_sender(run.number()))
     }
 
-    /// Bring `reached`, the faces a put through `filter` reaches, down to those it goes to, which it
-    /// answers; `link_of` reads the generation of the link a face holds, as another than the one a node
+    /// Bring `reached`, the faces a put reaches, down to those it goes to, which it answers: a put left
+    /// to the nodes by the filter `left_by` passes over each link one stands for, and any other goes
+    /// there as to any; `link_of` reads the generation of the link a face holds, as another than the one a node
     /// stands for is none it passes over.
     #[cfg(wz_owes_answers)]
     #[cold]
     #[inline(never)]
     pub(super) fn narrow(
         &self,
-        filter: Option<u32>,
+        left_by: Option<u32>,
         reached: &mut PutFaces,
         link_of: &dyn Fn(usize) -> u64,
     ) -> Goes {
@@ -495,7 +500,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             }
         }
         let mut passes = false;
-        if let Some(filter) = filter {
+        if let Some(filter) = left_by {
             self.nodes
                 .lock()
                 .each_link(filter, &mut |place, generation| {
@@ -517,8 +522,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         }
     }
 
-    /// Whether a node stands for the link of the generation `generation` at `place`, so the puts through
-    /// `filter` pass it over.
+    /// Whether a node stands for the link of the generation `generation` at `place`, so a put left to the
+    /// nodes by `filter` passes it over.
     #[cfg(wz_waits_pass_over)]
     pub(super) fn passes(&self, filter: u32, place: usize, generation: u64) -> bool {
         let mut passes = false;

@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a program puts while a node of it stands for the link that asked for an answer
-//! (`AfterLink`): the puts of its publisher pass that link over and wait for none of its room, those
+//! (`AfterLink`): the puts of its publisher that are left to it pass that link over and wait for none of its room, those
 //! of the node's run go to that link alone, at its own pace, and once the node is let go of the next
 //! put goes there again by itself, with none missed and none sent twice.
 
 use wz_capi_port::{
     AfterLink, AfterRefused, FilterId, FilterPlane, FilteredPut, FilteredWrite, SessionApi,
 };
-use wz_session_core::publish_options::{QosLevels, WriteOwn};
+use wz_session_core::publish_options::{QosLevels, WriteAsks, WriteOwn};
 
 use super::super::DoorPut;
 use super::*;
@@ -33,6 +33,8 @@ struct Publisher {
     filter: FilterId,
     door: Door,
     congestion: CongestionControl,
+    /// Whether its puts are left to the nodes that stand for links (`WriteAsks::left_to_nodes`).
+    left: bool,
 }
 
 impl Publisher {
@@ -49,6 +51,7 @@ impl Publisher {
             filter: declared.expect("a session with ids left declares").id,
             door,
             congestion,
+            left: false,
         };
         engine.keep_write_filter_plain(
             this.filter,
@@ -57,10 +60,17 @@ impl Publisher {
         this
     }
 
+    /// The same, whose program keeps what it puts for the links nodes of it stand for.
+    fn left(self) -> Self {
+        Self { left: true, ..self }
+    }
+
     fn options(self) -> PublishOptions<'static> {
-        PublishOptions::put()
+        let mut options = PublishOptions::put()
             .with_locality(Locality::Remote)
-            .with_congestion_control(self.congestion)
+            .with_congestion_control(self.congestion);
+        options.left_to_nodes = self.left;
+        options
     }
 
     fn levels(self) -> QosLevels {
@@ -69,14 +79,25 @@ impl Publisher {
 
     fn put(self, engine: &EngineHold<IpEngine>, payload: &[u8]) -> Told {
         let options = self.options();
+        let asks = WriteAsks::NONE.with_left_to_nodes(self.left);
+        let own = WriteOwn {
+            asks: self.left.then_some(&asks),
+            ..WriteOwn::NONE
+        };
         let put = match self.door {
+            // A plain put says nothing of its own: one left to the nodes is a bare one, decided by a
+            // take.
+            Door::Plain if self.left => {
+                let facts = crate::tests::facts_of(self.levels());
+                engine.publish_filtered(self.filter, payload, FilteredWrite::Bare(facts, own))
+            }
             Door::Plain => {
                 let params = options.plain_put_params().expect("a plain put");
                 engine.put_plain_filtered(self.filter, payload, &params)
             }
             Door::Bare => {
                 let facts = crate::tests::facts_of(self.levels());
-                let bare = FilteredWrite::Bare(facts, WriteOwn::NONE);
+                let bare = FilteredWrite::Bare(facts, own);
                 engine.put_as_door(self.filter, payload, bare)
             }
             Door::Options => FilteredPut::NotPlain,
@@ -181,10 +202,10 @@ impl Beside {
         unsafe { engine.after_answer_link(row, NonNull::from(node), self.publisher.filter) }
     }
 
-    /// A put its program makes outside the node's run: sent to the links it does not stand for, and
+    /// A put its program makes outside the node's run and leaves to the node: sent to the links it does not stand for, and
     /// kept for the one it does.
     fn put_beside(&self, engine: &EngineHold<IpEngine>, payload: &[u8]) {
-        let told = self.publisher.put(engine, payload);
+        let told = self.publisher.left().put(engine, payload);
         assert!(told.is_ok(), "{told:?}");
         self.waits.borrow_mut().push_back(payload.to_vec());
     }
@@ -430,7 +451,7 @@ fn a_put_that_waits_leaves_its_link_to_the_node_that_comes_to_stand_for_it() {
                 // SAFETY: both stand until the session is closed.
                 let stands = || assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
                 let (before, told) =
-                    as_it_waits(engine, stands, || publisher.put(engine, &waits[0]));
+                    as_it_waits(engine, stands, || publisher.left().put(engine, &waits[0]));
                 assert!(told.is_ok(), "{door:?} {told:?}");
                 let took = sim.clock().now_us() - started;
                 assert!(took <= SOME_LOOKS_US, "it waited {took} us");
@@ -663,7 +684,7 @@ fn a_put_that_waits_lets_go_of_the_link_a_node_stands_for_alone() {
                     stands(0);
                     sim.give_room(two.nodes[1].1);
                 },
-                || two.publisher.put(engine, &one),
+                || two.publisher.left().put(engine, &one),
             );
             assert!(told.is_ok(), "{door:?} {told:?}");
             programs[0].waits.borrow_mut().push_back(one.clone());
@@ -673,8 +694,11 @@ fn a_put_that_waits_lets_go_of_the_link_a_node_stands_for_alone() {
             all.resize(2 + before, one);
             assert!(two.heard() == [first, all.clone()], "{door:?}");
             sim.withhold_room(two.nodes[1].1);
-            let (before, told) =
-                as_it_waits(engine, || stands(1), || two.publisher.put(engine, &last));
+            let (before, told) = as_it_waits(
+                engine,
+                || stands(1),
+                || two.publisher.left().put(engine, &last),
+            );
             assert!(told.is_ok(), "{door:?} {told:?}");
             let took = sim.clock().now_us() - started;
             assert!(took <= SOME_LOOKS_US, "it waited {took} us");
@@ -692,6 +716,129 @@ fn a_put_that_waits_lets_go_of_the_link_a_node_stands_for_alone() {
             all.resize(all.len() + before + 1, last);
             assert!(two.heard() == [all.clone(), all], "{door:?}");
         }
+    });
+}
+
+/// A put that is not left to the nodes goes to the link one of its publisher stands for as to any, once
+/// and at once, and one left to them, between two such, waits for the node's run, whichever of them the
+/// publisher's plan was kept by. Turned red by a put that passes over a link without saying so, whose
+/// program was told it was sent, or by one left to the node that goes by a plan.
+#[test]
+fn a_put_that_is_not_left_to_the_node_goes_to_its_link() {
+    each_seed(|seed| {
+        for door in DOORS {
+            let world = Dialled::new(seed);
+            let (sim, engine) = (&world.sim, &world.engine);
+            let publisher = Publisher::on(engine, door, CongestionControl::Block);
+            world.router.send(Command::DeclareSubscriber(1, "demo/**"));
+            sim.steps_until(engine, 0, "the filter to open", || {
+                !engine.write_filter_active(publisher.filter)
+            });
+            let program = Beside::on(engine, publisher);
+            let node = program.node();
+            let _closes = Closes(engine);
+            let row = asked_row(sim, engine, &world.kept);
+            assert!(publisher.put(engine, b"before").is_ok());
+            // SAFETY: both stand until the session is closed.
+            assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
+            let mut all = vec![b"before".to_vec()];
+            for round in 0..3 {
+                let [own, kept] = ["own", "kept"].map(|of| format!("{of} {round}").into_bytes());
+                assert!(publisher.put(engine, &own).is_ok());
+                program.put_beside(engine, &kept);
+                sim.rest(engine);
+                all.push(own);
+                assert!(world.heard() == all, "{door:?} {round}: at once, and once");
+            }
+            all.extend(program.waits.borrow().iter().cloned());
+            program.lets_go.set(true);
+            assert_eq!(engine.link_again(NonNull::from(&node)), Ok(()));
+            sim.rest(engine);
+            assert!(
+                world.heard() == all,
+                "{door:?}: the node's run sent the rest"
+            );
+        }
+    });
+}
+
+/// A put that is not left to the nodes and waits for a link's room as a node of its publisher comes to
+/// stand for that link waits on, and is sent there by itself. Turned red by one that leaves the link to
+/// the node, whose program never hears that it is to send it.
+#[cfg(wz_waits_pass_over)]
+#[test]
+fn a_put_that_waits_and_is_not_left_to_the_node_goes_to_the_link_itself() {
+    each_seed(|seed| {
+        for door in DOORS {
+            let world = Dialled::new(seed);
+            let (sim, engine) = (&world.sim, &world.engine);
+            let publisher = Publisher::on(engine, door, CongestionControl::Block);
+            world.router.send(Command::DeclareSubscriber(1, "demo/**"));
+            sim.steps_until(engine, 0, "the filter to open", || {
+                !engine.write_filter_active(publisher.filter)
+            });
+            let program = Beside::on(engine, publisher);
+            let node = program.node();
+            let _closes = Closes(engine);
+            let row = asked_row(sim, engine, &world.kept);
+            sim.withhold_room(STAND_IN_AT);
+            let payload = vec![7; LONG];
+            let stands = || {
+                // SAFETY: both stand until the session is closed.
+                assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
+                sim.give_room(STAND_IN_AT);
+            };
+            let (before, told) = as_it_waits(engine, stands, || publisher.put(engine, &payload));
+            assert!(told.is_ok(), "{door:?} {told:?}");
+            sim.rest(engine);
+            assert!(world.heard() == vec![payload; before + 1], "{door:?}");
+            assert_eq!(program.told.borrow().len(), 0, "the node sent none of them");
+        }
+    });
+}
+
+/// A put left to the nodes is told what any put is of the links none stands for: that one of them did
+/// not take it, though another did (`FanoutError::TookInPart`), and sent where each did. Turned red by a
+/// miss told as sent, or by a link passed over told as a miss.
+#[cfg(feature = "listen")]
+#[test]
+fn a_put_left_to_the_nodes_is_told_of_the_other_links_as_any_put_is() {
+    each_seed(|seed| {
+        for door in DOORS {
+            let told = [false, true].map(|left| {
+                let two = Two::new(seed, door, CongestionControl::Block);
+                let (sim, engine) = (&two.sim, &two.engine);
+                let publisher = Publisher {
+                    left,
+                    ..two.publisher
+                };
+                sim.withhold_room(two.nodes[0].1);
+                let payload = [7; LONG];
+                let mut told = Ok(0);
+                for _ in 0..1000 {
+                    told = publisher.put(engine, &payload);
+                    if told.is_err() {
+                        break;
+                    }
+                }
+                sim.give_room(two.nodes[0].1);
+                told
+            });
+            assert_eq!(told, [Err(FanoutError::TookInPart); 2], "{door:?}");
+        }
+        let two = Two::new(seed, Door::Bare, CongestionControl::Block);
+        let (sim, engine) = (&two.sim, &two.engine);
+        let program = Beside::on(engine, two.publisher);
+        let node = program.node();
+        let _closes = Closes(engine);
+        // SAFETY: both stand until the session is closed.
+        assert_eq!(
+            unsafe { program.stands(engine, two.rows[0], &node) },
+            Ok(())
+        );
+        program.put_beside(engine, b"kept");
+        sim.rest(engine);
+        assert!(two.heard() == [vec![], vec![b"kept".to_vec()]]);
     });
 }
 

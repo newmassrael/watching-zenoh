@@ -20928,22 +20928,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached
     }
 
-    /// Bring `reached`, the faces a put through `filter` reaches, down to those it goes to
-    /// (`answered::Answered::narrow`): asked where a run that puts is under way or a node stands for a
+    /// Bring `reached`, the faces a put reaches, down to those it goes to, `left_by` its
+    /// `PutOn::left_by` (`answered::Answered::narrow`): asked where a run that puts is under way or a node stands for a
     /// link (`answered::Answered::asks`).
     #[cfg(all(feature = "push", feature = "replay-cache", wz_owes_answers))]
     pub(super) fn narrow_put(
         &self,
-        filter: Option<wz_capi_port::FilterId>,
+        left_by: Option<wz_capi_port::FilterId>,
         reached: &mut DroppedOn,
     ) -> super::answered::Goes {
-        self.answered.narrow(filter, reached, &|at| {
+        self.answered.narrow(left_by, reached, &|at| {
             self.direct.get(at).map_or(0, |face| face.generation())
         })
     }
 
-    /// Whether a node stands for the link the face at place `at` holds, so the puts through the write
-    /// filter `filter` pass it over (`Self::narrow_put`).
+    /// Whether a node stands for the link the face at place `at` holds, so a put left to the nodes by
+    /// the write filter `filter` passes it over (`Self::narrow_put`).
     #[cfg(wz_waits_pass_over)]
     pub(super) fn node_stands_past(&self, filter: wz_capi_port::FilterId, at: usize) -> bool {
         self.answered.asks()
@@ -22104,7 +22104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         mut leg: impl FnMut(LinkTxOf<'_, C, L>, bool) -> Result<usize, FanoutError>,
         dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
-        #[cfg(wz_waits_pass_over)] filter: Option<wz_capi_port::FilterId>,
+        #[cfg(wz_waits_pass_over)] left_by: Option<wz_capi_port::FilterId>,
     ) -> Result<usize, FanoutError> {
         let face = self.direct.dial();
         let sender = self.chain_sender();
@@ -22199,7 +22199,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Err(why)
             },
             #[cfg(wz_waits_pass_over)]
-            filter.map(|filter| super::room_wait::ToNodes {
+            left_by.map(|filter| super::room_wait::ToNodes {
                 filter,
                 sender,
                 report: Default::default(),
