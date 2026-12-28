@@ -328,7 +328,7 @@ const PACES: [(Option<usize>, Option<usize>); 5] = [
     (Some(1), None),
     (None, Some(1)),
     (Some(1), Some(1)),
-    (Some(25), Some(25)),
+    (Some(8), Some(8)),
 ];
 
 /// Run every pace, with and without other declarations, of the cases `forms` names, and fail with
