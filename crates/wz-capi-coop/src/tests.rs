@@ -994,12 +994,15 @@ struct Seen {
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
     /// The id of each queryable the router was told went, in the order the retractions arrived.
-    #[cfg(all(
-        feature = "router",
-        feature = "interest-answer",
-        feature = "query",
-        feature = "queryable",
-        feature = "local-queryable"
+    #[cfg(any(
+        all(
+            feature = "router",
+            feature = "interest-answer",
+            feature = "query",
+            feature = "queryable",
+            feature = "local-queryable"
+        ),
+        all(feature = "listen", feature = "interest-answer", feature = "queryable")
     ))]
     undeclared_queryables: Vec<u64>,
     /// Each subscriber's declaration (`true`) and retraction (`false`) the router was told, by
@@ -1077,6 +1080,10 @@ struct Seen {
     /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
     queryable_answers: Vec<(u64, bool)>,
+    /// Each queryable declaration the router was told: the Interest it answers (`None` for none)
+    /// and its id, in the order they arrived (`tests::link_interest` reads it).
+    #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
+    queryables_told: Vec<(Option<u64>, u64)>,
     /// Each token declaration the router was told: the Interest it answers (`None` for none) and
     /// its id, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(
@@ -1860,13 +1867,23 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 queryable,
                             ) => {
                                 seen.queryables.push(queryable.id);
+                                #[cfg(all(feature = "listen", feature = "interest-answer"))]
+                                seen.queryables_told
+                                    .push((declare.interest_id.as_option().copied(), queryable.id));
                             }
-                            #[cfg(all(
-                                feature = "router",
-                                feature = "interest-answer",
-                                feature = "query",
-                                feature = "queryable",
-                                feature = "local-queryable"
+                            #[cfg(any(
+                                all(
+                                    feature = "router",
+                                    feature = "interest-answer",
+                                    feature = "query",
+                                    feature = "queryable",
+                                    feature = "local-queryable"
+                                ),
+                                all(
+                                    feature = "listen",
+                                    feature = "interest-answer",
+                                    feature = "queryable"
+                                )
                             ))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclQueryable(
                                 gone,

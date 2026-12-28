@@ -52,6 +52,10 @@ pub fn binds_datagram_port(endpoint: &str) -> bool {
 pub struct RowText<'a> {
     // The text and nothing beside it: an open keeps a view of each endpoint in its frame.
     text: &'a str,
+    // The endpoint as its config writes it, by which the config states its link's settings and the
+    // form its keys go in: the row's text may leave a part of it out.
+    #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+    stated: &'a str,
 }
 
 impl<'a> RowText<'a> {
@@ -66,7 +70,11 @@ impl<'a> RowText<'a> {
     /// The row's text of `endpoint` whose form its reading refuses ([`Self::read`]): the whole of
     /// it, for the dial or the listen to refuse by name.
     pub fn unread(endpoint: &'a str) -> Self {
-        Self { text: endpoint }
+        Self {
+            text: endpoint,
+            #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+            stated: endpoint,
+        }
     }
 
     /// The row's text of `endpoint`, read here.
@@ -76,12 +84,19 @@ impl<'a> RowText<'a> {
 
     /// The row's text of `endpoint` whose reading read `read` of it.
     fn kept(endpoint: &'a str, read: &'a str) -> Self {
-        const { assert!(size_of::<Self>() == size_of::<&str>()) };
-        let whole = Self { text: endpoint };
+        #[cfg(not(any(feature = "link-settings", feature = "key-wire-forms")))]
+        const {
+            assert!(size_of::<Self>() == size_of::<&str>())
+        };
+        let whole = Self::unread(endpoint);
         if whole.made() {
             whole
         } else {
-            Self { text: read }
+            Self {
+                text: read,
+                #[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+                stated: whole.stated,
+            }
         }
     }
 
@@ -191,6 +206,26 @@ impl TextBatch {
             #[cfg(feature = "link-settings")]
             bytes,
         )
+    }
+}
+
+#[cfg(any(feature = "link-settings", feature = "key-wire-forms"))]
+impl<'a> OpenEndpoints<'a> {
+    /// Each endpoint as the config writes it, by where the config lists it: every one to dial, then
+    /// every one to listen on, then every group.
+    pub(crate) fn rows(
+        &self,
+    ) -> impl Iterator<Item = (crate::engine::EndpointAt, &'a str)> + Clone + 'a {
+        use crate::engine::EndpointAt;
+        let listed = |list: &'a [RowText<'a>], at: fn(usize) -> EndpointAt| {
+            list.iter()
+                .enumerate()
+                .map(move |(row, endpoint)| (at(row), endpoint.stated))
+        };
+        let groups = self.groups.iter().enumerate();
+        listed(self.dial, EndpointAt::Dial)
+            .chain(listed(self.listen, EndpointAt::Listen))
+            .chain(groups.map(|(row, join)| (EndpointAt::Group(row), join.endpoint)))
     }
 }
 
@@ -515,10 +550,11 @@ pub struct OpenInput<'a> {
     pub limits: &'a SessionLimits,
     /// Its endpoints' texts, which the open reads and writes into its rows.
     pub endpoints: OpenEndpoints<'a>,
-    /// What a link states apart from the session's, by its endpoint (`link-settings`): moved into
-    /// the session, which reads it where each link is made.
+    /// What a link states apart from the session's, by its endpoint as the config writes it
+    /// (`link-settings`), where the ABI keeps it: the open binds each to where `endpoints` lists
+    /// it. `None` for a session that states none.
     #[cfg(feature = "link-settings")]
-    pub link_settings: wz_session_core::link_settings::LinkStatements,
+    pub link_settings: Option<&'a wz_session_core::link_settings::LinkStatements>,
     /// What judging `endpoints` found against the batch `config` states
     /// ([`OpenEndpoints::judge`]), judged where the input is built: before the open's frames, so
     /// no reading of a text lies under them.
@@ -572,7 +608,7 @@ impl<'a> OpenInput<'a> {
             limits,
             endpoints,
             #[cfg(feature = "link-settings")]
-            link_settings: wz_session_core::link_settings::LinkStatements::new(),
+            link_settings: None,
             judged,
             ahead: None,
         }
@@ -787,6 +823,26 @@ mod tests {
                 rows.text(EndpointRole::Dial, 0),
                 "tls/10.0.0.1:7447#batch_size=1024;batching=off"
             );
+        }
+
+        // Each endpoint reads what was stated for the text the config writes, though one row's text
+        // is every one's. Turned red by a statement looked up by the row's text.
+        #[cfg(feature = "link-settings")]
+        {
+            use wz_session_core::link_settings::{LinkSettings, LinkStatements};
+            let lease = |ms| LinkSettings::default().with_lease_ms(Some(ms));
+            let mut statements = LinkStatements::new();
+            statements.state(&mutual, lease(1_000)).expect("a lease");
+            statements.state(&other, lease(2_000)).expect("a lease");
+            let held = written(&[mutual.as_str(), other.as_str()], &[other.as_str()]);
+            let bound = statements.bind(held.endpoints().rows()).expect("room");
+            let read = [
+                EndpointAt::Dial(0),
+                EndpointAt::Dial(1),
+                EndpointAt::Listen(0),
+            ]
+            .map(|at| bound.of(Some(at)));
+            assert_eq!(read, [lease(1_000), lease(2_000), lease(2_000)]);
         }
 
         let long = format!("tls/{}:7447#enable_mtls=1", "h".repeat(MAX_LOCATOR_LEN));

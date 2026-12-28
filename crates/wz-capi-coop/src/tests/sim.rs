@@ -2002,7 +2002,14 @@ pub(super) fn end_stream_beside(at: SocketAddr) {
 }
 
 /// How the peer of a stream leaves it ([`leave_stream_beside`]).
-#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+#[cfg(all(
+    feature = "push",
+    any(
+        not(wz_in_place),
+        not(feature = "threads"),
+        all(feature = "listen", feature = "query", feature = "queryable")
+    )
+))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Leaves {
     /// It sends its Close and reads nothing more, both halves of the stream left open.
@@ -2018,7 +2025,14 @@ pub(super) enum Leaves {
 /// Have the peer whose stream end is bound at `at` leave its stream as `leaves` says, where no
 /// borrow of the simulation reaches: inside what a test set beside a wait
 /// (`Sim::beside_withheld_room`).
-#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+#[cfg(all(
+    feature = "push",
+    any(
+        not(wz_in_place),
+        not(feature = "threads"),
+        all(feature = "listen", feature = "query", feature = "queryable")
+    )
+))]
 pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
     use wz_session_core::close_reason::CloseReason;
     let net = WORLD.with(World::net);
@@ -4375,6 +4389,23 @@ impl Sim {
     ))]
     pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         let policy = crate::engine::resolve_policy(&config);
+        self.assembled_ip_under(config, policy)
+    }
+
+    /// [`Self::assembled_ip`] under `policy`.
+    #[cfg(any(
+        all(feature = "push", feature = "listen"),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
+    ))]
+    pub(super) fn assembled_ip_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<IpEngine> {
         self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
     }
 
@@ -7976,10 +8007,13 @@ fn opened_stating(
 ) -> (Result<EngineHold<DialEngine>, crate::OpenError>, u64, Dials) {
     let dials = Dials::new();
     dials.plan(plan);
-    let config = sim.config().with(|config| CoopConfig {
+    let mut config = sim.config().with(|config| CoopConfig {
         open_timeout_ms: 300,
         ..config
     });
+    // Stated for the text the config writes, of which the session's row keeps what its link reads.
+    let written = format!("{}#unheard=1", config.dials()[0]);
+    config.set_dial([written]);
     let mut statements = wz_session_core::link_settings::LinkStatements::new();
     statements
         .state(&config.dials()[0], stated)

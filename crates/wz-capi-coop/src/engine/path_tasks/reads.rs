@@ -22,7 +22,7 @@ use wz_runtime_coop::session_drive::{AnySet, LinkWaits, WaitOn};
 use super::super::leader_seat::LentSet;
 use super::super::owners::{Owned, OwnedRun, RowOwner, MOST_OWNERS};
 use super::super::{lock, ClockSource, CoopLinks, EngineCallbacks, Session};
-use super::{PathTask, PathTasks, MOST_PATH_TASKS};
+use super::{PathTask, PathTaskTable, MOST_PATH_TASKS};
 use crate::atomic::Ordering;
 use wz_platform::os;
 
@@ -46,7 +46,7 @@ pub(super) struct ReadHeld {
     pub(super) set: Option<Arc<AnySet>>,
 }
 
-impl PathTasks {
+impl PathTaskTable {
     /// The receive task of the path `path`, where it asks one.
     fn read_of(&self, path: u8) -> Option<usize> {
         self.tasks

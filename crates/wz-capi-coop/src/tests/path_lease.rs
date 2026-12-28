@@ -27,14 +27,15 @@ const UNDIALLED: &str = "udp/10.0.0.9:7447";
 /// instant ends no tick again. The first tick may have spoken in the bring-up; the three after it
 /// are silent. CONTROL: the turn of a path whose endpoint no link stands at, made at each of the
 /// same instants, sends nothing, and owes its next within the tick. Turned red by a turn that
-/// reaches no link of its path, one that reaches a link outside it (`PathTasks::of_row` in
-/// `Session::path_lease_turn`), or a link placed with no path (`PathTasks::place`).
+/// reaches no link of its path, one that reaches a link outside it (`PathTaskTable::of_row` in
+/// `Session::path_lease_turn`), or a link placed with no path (`PathTaskTable::place`).
 #[test]
 fn path_lease_turn_sends_the_keep_alives_of_its_paths_link_alone() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let dialled = format!("udp/{STAND_IN_AT}");
+        // Bundled by the text the config writes, of which the session's row keeps what the link reads.
+        let dialled = format!("udp/{STAND_IN_AT}#unheard=1");
         let lease = PathTasks {
             lease_apart: true,
             ..PathTasks::default()
@@ -144,6 +145,48 @@ fn a_paths_lease_task_keeps_the_programs_time() {
             SessionDrive::close(&*engine);
             task.join();
         });
+    });
+}
+
+/// A path's task the program armed on a session that ended before its run began runs nothing and
+/// says so: with no read task, neither the end of its links nor a close moves the run the task was
+/// armed in. The CONTROL is that the task was still the program's to run, as one run already is not
+/// armed. Turned red by a run that asks for the run alone and not for the session
+/// (`Session::runs_in` in `Session::run_path_task`).
+#[test]
+fn a_path_task_run_on_a_session_that_ended_since_its_arm_is_refused() {
+    use crate::ProgramTaskRefused;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let dialled = format!("udp/{STAND_IN_AT}");
+        let lease = PathTasks {
+            lease_apart: true,
+            ..PathTasks::default()
+        };
+        let mut statements = LinkStatements::new();
+        statements
+            .state_path("near", &[dialled.as_str()], LinkSettings::default(), lease)
+            .expect("a path of one endpoint");
+        let engine = sim.open_stating(sim.config().dial(vec![dialled]), statements);
+        engine.arm_path_task(0).expect("no task of the path runs");
+        router.send(super::Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link's end to end the session", || {
+            SessionDrive::is_closed(&*engine)
+        });
+        assert_eq!(
+            engine.run_path_task(0),
+            Err(ProgramTaskRefused::Stopped),
+            "seed {seed:#x}: the session ended before the run began"
+        );
+        assert_eq!(
+            engine.run_path_task(0),
+            Err(ProgramTaskRefused::NotArmed),
+            "CONTROL: seed {seed:#x}: the refused run took the arm"
+        );
+        SessionDrive::close(&*engine);
     });
 }
 

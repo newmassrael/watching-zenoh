@@ -1094,7 +1094,7 @@ fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
 /// the session read the link's end; the CONTROL is each declaration with the link up, `Z_OK`, and each on a
 /// session the application drives before its link first comes up, `Z_OK` as wz keeps it. Turned
 /// red by a declaration the session keeps whatever its link (`Session::declaration_unlinked` not
-/// read by `declaration_prologue`, or `KeyStated::needs_link` not stated by an entity's door), one refused before any link came up (`link_came_up` not
+/// read by `declaration_prologue`, or `KeyStated::needs_link` not stated by an entity's door), one refused before any link came up (`links_so_far` not
 /// read), one kept as told between a link's refusal and its end (`faces_reached` counting a face
 /// that hears no change), or a refusal answered by one code for every kind (`Told::unsent`).
 #[test]

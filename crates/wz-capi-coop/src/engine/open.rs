@@ -94,7 +94,7 @@ pub(in crate::engine) struct KeepAsks<'a> {
     pub(in crate::engine) member_keys: group::MemberKeys,
     /// The statements of the links, each group's read beside its endpoint.
     #[cfg(all(feature = "group", feature = "link-settings"))]
-    pub(in crate::engine) statements: &'a wz_session_core::link_settings::LinkStatements,
+    pub(in crate::engine) statements: &'a wz_session_core::link_settings::RowStatements,
 }
 
 /// What the lend hands back to the build ([`lend_session`]), every refusal of the open behind it:

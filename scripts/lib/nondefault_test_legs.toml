@@ -7282,6 +7282,20 @@
 "wz-capi-pico:receive_place::tests:::22c6ce5e" = "wz-capi-pico|hook|receive_place::tests::|"
 "wz-capi-pico:receive_place::tests:::22c6ce5e app-transport-lend" = ""
 
+# Sessions of the simulated world whose policies the test states, and the replay publisher and
+# subscriber over a link that comes later: what a session tells before its links and after them.
+"wz-capi-pico:redial_world:::ae16934b" = "wz-capi-pico|hook|redial_world::|"
+"wz-capi-pico:redial_world:::ae16934b app-transport" = ""
+"wz-capi-pico:redial_world:::ae16934b config-drive" = ""
+"wz-capi-pico:redial_world:::ae16934b config-policy" = ""
+"wz-capi-pico:redial_world:::ae16934b connectivity" = ""
+"wz-capi-pico:redial_world:::ae16934b link-history-gate" = ""
+"wz-capi-pico:redial_world:::ae16934b multi-thread" = ""
+"wz-capi-pico:redial_world:::ae16934b peer" = ""
+"wz-capi-pico:redial_world:::ae16934b reconnect-pace" = ""
+"wz-capi-pico:redial_world:::ae16934b session-step" = ""
+"wz-capi-pico:redial_world:::ae16934b time-base" = ""
+
 # The id of the REQUEST a query came in (`query-request-id`): the door's answers and its refusal of
 # a null query, in the module only that feature compiles.
 "wz-capi-pico:request_id:::c981a47e" = "wz-capi-pico|hook|request_id::|"
@@ -9152,14 +9166,12 @@
 # machine: the reconcile's hand-back of a node (named by its full path, the
 # census's rule for one test in a large module), and the two-loop witness. The
 # same feature list as the row above, which is what the opener's `cfg(all(..))`
-# names. The planner's own unit tests (`loop_peers`, since the configured
-# endpoints joined it) are gated as the connect reconcile is, and the row lists
-# that module's `cfg(all(..))` whole, with `session-close-ingress` beside it:
-# a `close` withdrawing a peer (decision D6, Round 3579) is that seam's, and so
-# are the planner's tests of it. `transport-link-tls` rides along for the rule
-# stated above the first row of this feature; Round 3579 left it out and the row
-# built nothing (wz-session-core's D2 refusal), so the census found the two
-# withdraw tests claimed by no leg.
+# names. The tests of `loop_peers` are those of a connect list changed while the
+# loop runs, gated as the connect reconcile is: the row lists that module's
+# `cfg(all(..))` whole, with `session-close-ingress` beside it, whose seam the
+# module's withdrawal of a peer is built under (decision D6). `transport-link-tls`
+# rides along for the rule stated above the first row of this feature: without it
+# the row builds nothing (wz-session-core's D2 refusal).
 "wz-runtime-tokio:loop_peers:::7c3b1362" = "wz-runtime-tokio|hook|loop_peers::|"
 "wz-runtime-tokio:loop_peers:::7c3b1362 router-connect-reconcile" = ""
 "wz-runtime-tokio:loop_peers:::7c3b1362 routing-accept" = ""
