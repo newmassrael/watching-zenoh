@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A send that waits for no room, which is one a callback makes on the session's reader and any of a session its program drives, gave up a full link without a word of it. A get so sent to several nodes was asked of the ones whose links had room, lost the leg of the full one, and ended as answered in whole, with no error; a get of liveliness tokens the same. What tells a get it was cut short was written where a link refused the request at the end of a wait, which such a send never makes. It is now read off the legs the get is given back, one place for a wait that ended and for a send that made none, so the program is told «Link full» once behind the other nodes' answers, as `zext/routing.h` states. Where every link is full the call refuses the get and the callback is told nothing, as before. In the same way a droppable put so sent was dropped on a full link that counted nothing lost: it now ends in the last pass every send that waited ends in, and each link that has no room counts it. Two answers change by it. A get made inside a callback may be handed one error, «Link full», where it was handed none. And under `transport-stats` a droppable put dropped so counts one drop on each full link, as one that waited does, where it counted one for the put. A test helper that named the set of every endpoint, which a build without a listener has not, compiles there again. A defect fix.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: the issue of a get cuts it short of each leg given back, and GetSend::told no longer does; Again::outside_the_lines is in every build that puts
+- crates/wz-capi-coop/src/engine/room_wait.rs: Session::passes_until_room ends a droppable send that waits for no room by the pass of a spent wait, in the place of a count of its own; one that comes back is dropped nowhere, as before
+- crates/wz-capi-coop/src/tests/unasked.rs: two tests, of a session its program drives (one link full, both, none) and of a get made in a callback
+- crates/wz-capi-coop/src/tests/reader_room.rs: each callback's droppable put with no room is one message lost on the link, and the program's own put after them one more
+- crates/wz-capi-coop/src/tests/queryable.rs: the dial set of every endpoint only where a session listens
+'''
+verification = '''
+- cargo test -p wz-capi-coop, tests::unasked, tests::reader_room, the seven of the answer owed and the get's own unit tests: exit 0, 38 passed with the engine features of the shipped multi-threaded form and std, 32 with those of the shipped single-threaded form and std; tests::unasked and tests::reader_room alone, 4 in the leg's form and 10 in that form with app-transport
+- The same tests without the change, in the multi-threaded form: exit 101, 3 of 19 failed, the two new ones and the callback's droppable put
+- On a kernel's sockets, on the first commit alone: a get and a get of tokens, in a callback and of a session its program drives, in the default settings and the package's profile, 32 runs, each told «Link full»
+- The shipped library type-checked for linux-x86_64-glibc and the single-threaded profile type-checked, on this change merged onto main: exit 0
+- cargo check -p wz-capi-pico in a multi-threaded and a single-threaded form: exit 0; cargo check --tests -p wz-capi-coop without replay-cache: exit 0
+- cargo clippy --all-targets -D warnings of wz-capi-coop in its default form, with std, with replay-cache and with every feature: exit 0
+- land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0
+- Not judged: the size of the images, the bytes of a session, the shipped Windows and 32-bit forms, the tests of congestion under transport-stats
+'''
+carry = '''
+- A blocking put a callback makes on a full link is refused to it and counted lost nowhere, as before: it is its caller's to send again
+- No test here asks the count of transport-stats of a drop made in a callback
+'''
