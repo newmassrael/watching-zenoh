@@ -830,7 +830,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A let-go owed by another thread's delivery until what this hands back is dropped.
-    #[cfg(all(test, feature = "threads", wz_owed_let_go))]
+    #[cfg(all(test, feature = "std", feature = "threads", wz_owed_let_go))]
     pub(crate) fn owe_let_go(&self) -> impl Sized + '_ {
         self.deliveries.owe()
     }

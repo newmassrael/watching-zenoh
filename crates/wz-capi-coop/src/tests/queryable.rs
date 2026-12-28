@@ -3193,6 +3193,11 @@ fn a_refused_reply_made_again_once_there_is_room_leaves_the_answer_whole() {
 }
 
 /// How many replies and Errs and Finals of the query `rid` the router heard.
+#[cfg(any(
+    wz_owes_answers,
+    feature = "replay-cache",
+    all(feature = "push", feature = "query-replies-with-final")
+))]
 pub(super) fn heard_of(router: &super::sim::StandIn, rid: u32) -> (usize, usize, usize) {
     router.seen(|s| {
         let of = |kind: &'static str| {
