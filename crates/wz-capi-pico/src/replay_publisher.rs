@@ -771,12 +771,17 @@ unsafe fn with_payload(bytes: &[u8], put: impl FnOnce(*mut z_moved_bytes_t) -> Z
 }
 
 impl Shared {
+    /// Whether the cache's session answers in pieces (`replay-reply-shape`), as its core stated it.
+    fn is_segmented(&self) -> bool {
+        self.shape == ReplayReplyShape::Segmented
+    }
+
     /// The splitter `of`, locked, under `segmented`.
     fn pieces<'m>(
         &self,
         of: &'m ThreadsMutex<Option<SegmentSender>>,
     ) -> Option<ThreadsMutexGuard<'m, Option<SegmentSender>>> {
-        (self.shape == ReplayReplyShape::Segmented).then(|| locked(of))
+        self.is_segmented().then(|| locked(of))
     }
 
     /// [`Self::put_by`] of a put that may wait for a link.
@@ -860,7 +865,7 @@ impl Shared {
     /// Whether a send can go out in the shape the cache answers in: always under
     /// `frame-per-sample`, and under `segmented` once the cache serves and has its pieces' profile.
     fn can_send(&self) -> bool {
-        self.shape == ReplayReplyShape::FramePerSample || locked(&self.live_segments).is_some()
+        !self.is_segmented() || locked(&self.live_segments).is_some()
     }
 
     /// An answer with no lane is over, `cut` or not: end it, and when it was the last, send what
@@ -1004,7 +1009,7 @@ impl Shared {
             return false;
         };
         let mut pieces = None;
-        if self.shape == ReplayReplyShape::Segmented {
+        if self.is_segmented() {
             pieces = self.segments.try_lock();
             if pieces.is_none() {
                 return false;
@@ -1256,7 +1261,7 @@ impl Shared {
         cut: Option<Cut>,
         reply: &dyn Fn(&[u8]) -> Result<(), Stop>,
     ) -> Result<(), Stop> {
-        if self.shape == ReplayReplyShape::FramePerSample {
+        if !self.is_segmented() {
             return reply(frame);
         }
         let chunk = locked(&self.cuts).chunk;
@@ -1910,7 +1915,7 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
             return Z_EINVAL;
         }
         let shared = &handle.shared;
-        if shared.shape == ReplayReplyShape::Segmented {
+        if shared.is_segmented() {
             let options = match crate::sized_in::read_in(options) {
                 Ok(options) => options,
                 Err(code) => return code,
@@ -2061,13 +2066,16 @@ pub unsafe extern "C" fn zext_replay_publisher_move(
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_publisher_drop(this_: *mut zext_moved_replay_publisher_t) {
     crate::abi::owned_row!(drop zext_owned_replay_publisher_t, zext_replay_publisher_drop);
+    let Some(held) = this_.cast::<zext_owned_replay_publisher_t>().as_mut() else {
+        return;
+    };
     // Taken first: what is sent here may call a subscriber of this session's own, and a drop or a put on
     // the cache from there finds the gravestone.
-    let mut taken = zext_owned_replay_publisher_t::null_value();
-    let taken = core::ptr::from_mut(&mut taken).cast::<u8>();
-    let facts = <zext_owned_replay_publisher_t>::facts();
-    crate::abi::obj_move(taken, this_.cast(), facts);
-    crate::abi::obj_drop(taken, facts);
+    let mut taken = core::mem::replace(held, zext_owned_replay_publisher_t::null_value());
+    crate::abi::obj_drop(
+        core::ptr::from_mut(&mut taken).cast(),
+        <zext_owned_replay_publisher_t>::facts(),
+    );
 }
 
 /// Let go of the cache a live handle holds: its queryable is undeclared, what it held is sent, and
