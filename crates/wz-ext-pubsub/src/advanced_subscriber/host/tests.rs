@@ -1399,6 +1399,17 @@ fn undeclaring(
     at: u8,
     teardown: impl FnOnce(EngineSubscriber) + Send + 'static,
 ) -> (Arc<Mutex<Vec<u8>>>, Part) {
+    let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+    undeclaring_of(script, options, at, teardown)
+}
+
+/// [`undeclaring`] a subscriber of `options`.
+fn undeclaring_of(
+    script: &Arc<Script>,
+    options: AdvancedSubscriberOptions,
+    at: u8,
+    teardown: impl FnOnce(EngineSubscriber) + Send + 'static,
+) -> (Arc<Mutex<Vec<u8>>>, Part) {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let own: Arc<Mutex<Option<EngineSubscriber>>> = Arc::default();
     let (d, inside) = (Arc::clone(&delivered), Arc::clone(&own));
@@ -1406,7 +1417,7 @@ fn undeclaring(
     let subscriber = EngineSubscriber::declare(
         &engine(script),
         "demo/data",
-        AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+        options,
         move |s: Delivery<'_>| {
             let v = first_byte(&s);
             d.lock().unwrap().push(v);
@@ -3148,11 +3159,24 @@ fn a_recovery_get_the_engine_refuses_gives_up_its_hole_at_once() {
     assert_eq!(script.get_count(), 0, "13 follows 12 with no hole");
 }
 
+/// The session of the many publishers. Every bit an arena marks a block free by is set in it, and a
+/// size past the arena's, so a block's head overwritten by it is read as such.
+const THEIR_SESSION: [u8; 16] = [0xA5; 16];
+
 /// The sample `sn` of the publisher `eid`.
 fn of_publisher(eid: u32, sn: u32) -> Sample {
     let mut sample = Sample::new_put("demo/data", vec![0]);
-    sample.source_info = Some(SourceInfo::new(&[0x02], eid, sn));
+    sample.source_info = Some(SourceInfo::new(&THEIR_SESSION, eid, sn));
     sample
+}
+
+/// A cache's reply with the sample `sn` of the publisher `eid`, its payload `v`.
+fn reply_of(eid: u32, sn: u32, v: u8) -> InboundReply {
+    let mut reply = reply(sn, v);
+    if let InboundReplyBody::Put { source_info, .. } = &mut reply.body {
+        *source_info = Some(SourceInfo::new(&THEIR_SESSION, eid, sn));
+    }
+    reply
 }
 
 /// A recovering subscriber on an engine of `rows` rows for gets, with what was delivered, by
@@ -3166,6 +3190,12 @@ struct Many {
 
 impl Many {
     fn over(rows: usize) -> Self {
+        let options = AdvancedSubscriberOptions::new();
+        Self::declared(rows, options.with_recovery(RecoveryConfig::new()))
+    }
+
+    /// [`Self::over`] with a subscriber of `options`.
+    fn declared(rows: usize, options: AdvancedSubscriberOptions) -> Self {
         let script = Script::new(1);
         *script.get_rows.lock().unwrap() = Some(rows);
         script.tells_room.store(true, Ordering::SeqCst);
@@ -3174,7 +3204,7 @@ impl Many {
         let subscriber = EngineSubscriber::declare_with_miss_listener(
             &engine(&script),
             "demo/data",
-            AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+            options,
             move |s: Delivery<'_>| {
                 s.with_view(|view| {
                     let of = view.source_info.expect("the test's samples are numbered");
@@ -3210,11 +3240,7 @@ impl Many {
             let eid = chunks.next().and_then(|eid| eid.parse().ok());
             let eid: u32 = eid.expect("the publisher the get names");
             if answered(eid) {
-                let mut reply = reply(1, 0);
-                if let InboundReplyBody::Put { source_info, .. } = &mut reply.body {
-                    *source_info = Some(SourceInfo::new(&[0x02], eid, 1));
-                }
-                self.script.reply(get, 0, &reply);
+                self.script.reply(get, 0, &reply_of(eid, 1, 0));
             }
             self.script.end_leg(get, 0);
             tell_room(&self.script, false);
@@ -3263,6 +3289,98 @@ fn each_of_many_publishers_has_its_hole_recovered_or_told() {
         let holes = usize::try_from(publishers.div_ceil(3)).expect("a small count");
         assert_eq!(many.missed.lock().unwrap().len(), holes);
     }
+}
+
+/// A history that answers for many publishers, one after another, is handed on whole at its end,
+/// each publisher's samples once and in order, where the first of them met past the subscriber's own
+/// rows is met with samples held back already. Turned red by rows laid over the head of the block
+/// they are taken in, which the arena reads as it lets the held samples beside it go.
+#[test]
+fn a_history_answered_for_many_publishers_is_handed_on_whole() {
+    for publishers in [17, 40, 300] {
+        for recovers in [false, true] {
+            let mut options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+            if recovers {
+                options = options.with_recovery(RecoveryConfig::new());
+            }
+            let many = Many::declared(24, options);
+            for eid in 0..publishers {
+                for sn in 0..3 {
+                    many.script.reply(0, 0, &reply_of(eid, sn, 0));
+                }
+            }
+            assert!(many.delivered.lock().unwrap().is_empty(), "CONTROL: held");
+            many.script.end_leg(0, 0);
+            for eid in 0..publishers {
+                assert_eq!(many.of(eid), [0, 1, 2], "{publishers} publishers, {eid}");
+            }
+            many.send(0..publishers, 3);
+            assert_eq!(many.of(publishers - 1), [0, 1, 2, 3], "and goes on live");
+            assert!(many.missed.lock().unwrap().is_empty());
+        }
+    }
+}
+
+/// Recoveries answered while a history is out whose answers bring more publishers than the
+/// subscriber's own rows, and after it, each fill their publisher's hole, and the history's samples
+/// of the others follow at its end. Turned red as the test above is, or by a recovery's end that
+/// reaches another row than its publisher's once there are more.
+#[test]
+fn recoveries_answered_while_a_history_brings_more_publishers_fill_their_holes() {
+    for publishers in [17, 40, 300] {
+        let options = AdvancedSubscriberOptions::new()
+            .with_recovery(RecoveryConfig::new())
+            .with_history(HistoryConfig::new().detect_late_publishers());
+        let many = Many::declared(24, options);
+        many.script.end_leg(0, 0);
+        many.send(0..16, 0);
+        many.send(0..16, 2);
+        assert_eq!(many.script.get_count(), 17, "CONTROL: a recovery of each");
+        many.script.token_callback(0)(LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: "demo/data/@adv/pub/zz/7/_",
+            token_id: 1,
+        });
+        assert_eq!(many.script.get_count(), 18, "CONTROL: a history is out");
+        let recover = |eid: u32| {
+            let get = usize::try_from(eid).expect("a small count") + 1;
+            many.script.reply(get, 0, &reply_of(eid, 1, 0));
+            many.script.end_leg(get, 0);
+        };
+        for eid in 16..publishers {
+            for sn in 0..3 {
+                many.script.reply(17, 0, &reply_of(eid, sn, 0));
+            }
+            if eid == 16 {
+                (0..8).for_each(recover);
+            }
+        }
+        many.script.end_leg(17, 0);
+        (8..16).for_each(recover);
+        for eid in 0..publishers {
+            assert_eq!(many.of(eid), [0, 1, 2], "{publishers} publishers, {eid}");
+        }
+        assert!(many.missed.lock().unwrap().is_empty());
+    }
+}
+
+/// A program that undeclares the subscriber inside a sample its history's end hands on, the first of
+/// a publisher past the subscriber's own rows, has its call back, and the hand-on it is inside of
+/// goes on to its end in a part that stands until then. Turned red by a drain that reads a row or a
+/// held sample the let-go took.
+#[test]
+fn an_undeclare_inside_a_history_of_many_publishers_returns() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new().with_history(HistoryConfig::new());
+    let (delivered, part) = undeclaring_of(&script, options, 48, drop);
+    for v in 0..120u8 {
+        script.reply(0, 0, &reply_of(u32::from(v / 3), u32::from(v % 3), v));
+    }
+    script.end_leg(0, 0);
+    let handed: Vec<u8> = (0..120).collect();
+    assert_eq!(*delivered.lock().unwrap(), handed);
+    assert!(script.gets_over());
+    assert!(retracted(&script, part));
 }
 
 /// While a publisher's recovery waits for a row, the samples of the others are delivered as they
