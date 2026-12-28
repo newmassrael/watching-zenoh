@@ -229,10 +229,21 @@ typedef uint8_t zext_link_address_family_t;
  * it is not lost: that send is made again at once.
  *
  * THREADS. The session calls open, send, close and drained from its own
- * threads (the thread that steps the session), one
- * call at a time per link, and never while it holds a lock of its own: a call
- * may call back into the transport (report CLOSED from inside close, hand
- * bytes to another link from inside send). The program's calls may come from
+ * threads (the thread that steps the session, or one that writes to it), one
+ * call at a time per link. A call may call back into the transport (report
+ * CLOSED from inside close, hand bytes to another link from inside send). It
+ * may call any function of the session whose link it is on as well, and none
+ * of them waits there for the call to return: the session's locks may be held
+ * below it, so one that would send, declare, ask or close is refused with
+ * ZEXT_ERR_TRANSPORT_TX_FAILED, a step with ZEXT_ERR_STEP_REENTERED (or, of a
+ * session the library drives, one of timeout_ms 0 with nothing to do answers
+ * Z_OK, having done nothing), and one that lets go of something (undeclares
+ * or drops an entity, a listener, a query, a get) leaves it to the session's
+ * next step, where a callback of it may still run before its drop. An
+ * undeclare answers ZEXT_ERR_TRANSPORT_TX_FAILED for one left so, as it does
+ * for one whose link would not take the message: either way the entity is
+ * ended and its handle gone. The session itself is not dropped
+ * from inside a call of its own transport. The program's calls may come from
  * any thread, including from inside open, send and close: each takes the
  * transport's table for the length of one copy, never waits on the session,
  * and wakes the session's tasks. open, send and close must not block for

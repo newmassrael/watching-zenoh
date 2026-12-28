@@ -12,9 +12,14 @@
 //! side what the other sent. The clock is the simulated world's and stands still.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 #[cfg(feature = "app-transport-lend")]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::AtomicBool;
+#[cfg(any(
+    feature = "app-transport-lend",
+    all(feature = "query", feature = "queryable")
+))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::{SubscriberSink, WireKey};
@@ -955,6 +960,222 @@ fn a_query_let_go_of_inside_the_transports_own_send_has_its_final() {
         world.settles("the get to end", |_| Arc::strong_count(&replies) == 1);
         assert_eq!(*replies.lock().unwrap(), b"", "{what}: no reply was made");
     }
+}
+
+/// A door of the session's called from inside its own transport's send is refused there and waits for
+/// nothing, whatever the send holds, and the session is none the worse: it reads as open, holds what
+/// it held, and takes the same calls once the send returned. CONTROL: the calls made after it.
+/// Turned red, or hung, by a door that takes a lock before it asks `Session::shut`.
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_door_called_inside_the_transports_own_send_is_refused_and_waits_for_nothing() {
+    use wz_capi_port::{GetOf, GetOrder, Refusal, ReplyCallback, SessionApi};
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// What each door answers: the put, the declaration, the get, the declarations told again, the
+    /// id, the place and the step, and how the session reads itself.
+    #[derive(Debug, PartialEq)]
+    struct Said {
+        put: bool,
+        declared: Option<Refusal>,
+        asked: Option<Refusal>,
+        numbered: bool,
+        placed: bool,
+        stepped: bool,
+        shut: Option<crate::Shut>,
+        closed: bool,
+    }
+    fn says(engine: &Engine) -> Said {
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        let opts = super::get::remote_get();
+        let silent = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+        Said {
+            put: engine
+                .publish_on_wire_all(KEY, &WireKey::literal(), b"door", &remote)
+                .is_ok(),
+            declared: SessionApi::declare_entity_on_wire(
+                engine,
+                "demo/door",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, silent),
+            )
+            .err(),
+            asked: SessionApi::issue_get(
+                engine,
+                &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(opts.ask())),
+                None,
+                ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
+            )
+            .err(),
+            numbered: SessionApi::next_entity_id(engine).is_some(),
+            placed: engine.with_places((), |_, ()| ()).is_some(),
+            stepped: engine.step_reported(0).is_ok(),
+            shut: engine.shut(),
+            closed: engine.is_closed(),
+        }
+    }
+
+    for (what, write) in WRITES {
+        let (world, row, _replies) = asked();
+        let links = world.subject.engine.links_held();
+        let said: Arc<Mutex<Option<Said>>> = Arc::default();
+        let into = Arc::clone(&said);
+        let session = EngineHold::downgrade(&world.subject.engine);
+        world.net.calls_inside(SUBJECT, move || {
+            let engine = session.upgrade().expect("the session that sends");
+            *into.lock().unwrap() = Some(says(&engine));
+        });
+        write(&world);
+        assert_eq!(
+            said.lock().unwrap().take(),
+            Some(Said {
+                put: false,
+                declared: Some(Refusal::Closed),
+                asked: Some(Refusal::Unavailable),
+                numbered: false,
+                placed: false,
+                stepped: false,
+                shut: Some(crate::Shut::InCall),
+                closed: false,
+            }),
+            "inside {what}"
+        );
+        assert_eq!(
+            world.subject.engine.links_held(),
+            links,
+            "{what}: a step refused inside it lets go of no link"
+        );
+        assert_eq!(
+            says(&world.subject.engine),
+            Said {
+                put: true,
+                declared: None,
+                asked: None,
+                numbered: true,
+                placed: true,
+                stepped: true,
+                shut: None,
+                closed: false,
+            },
+            "CONTROL: after {what}"
+        );
+        world.subject.engine.release_query(row);
+    }
+}
+
+/// What the program lets go of from inside its own transport's send is left there and gone with the
+/// session's next step, in the order it was let go of: the subscriber with its sink, the face watch,
+/// the job, the gets of an owner and a place of the ABI's. CONTROL: each is still held once the send
+/// returned. Turned red, or hung, by a let-go that takes a lock inside the send
+/// (`Session::leaves`), and by a step that waits before it does what was left
+/// (`Session::do_left`).
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn what_is_let_go_of_inside_the_transports_own_send_goes_with_the_next_step() {
+    use wz_capi_port::{Retraction, SessionApi};
+
+    for (what, write) in WRITES {
+        let (world, row, _replies) = asked();
+        let engine = &world.subject.engine;
+        let held: Arc<()> = Arc::default();
+        let count = |more: usize, when: &str| {
+            assert_eq!(Arc::strong_count(&held), 1 + more, "{when}: {what}");
+        };
+        let with = Arc::clone(&held);
+        let subscriber = SessionApi::declare_entity_on_wire(
+            &**engine,
+            "demo/left",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    let _ = &with;
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber")
+        .id;
+        #[cfg(feature = "ticker")]
+        let (job, jobs) = {
+            let with = Arc::clone(&held);
+            let tick = wz_capi_port::Tick::shared(move || {
+                let _ = &with;
+                true
+            });
+            let job = wz_capi_port::Tickers::start_ticker(&**engine, 3_600_000, tick);
+            (job.expect("a job starts"), 1)
+        };
+        #[cfg(not(feature = "ticker"))]
+        let jobs = 0;
+        let places = Arc::new(AtomicUsize::new(0));
+        let place = Arc::clone(&places);
+        world.settles("the declaration to cross", |_| true);
+        count(1 + jobs, "CONTROL: what the session was given");
+
+        let told: Arc<Mutex<Option<Retraction>>> = Arc::default();
+        let into = Arc::clone(&told);
+        let session = EngineHold::downgrade(engine);
+        world.net.calls_inside(SUBJECT, move || {
+            let engine = session.upgrade().expect("the session that sends");
+            *into.lock().unwrap() = Some(SessionApi::undeclare_entity(&*engine, subscriber));
+            #[cfg(feature = "ticker")]
+            wz_capi_port::Tickers::stop_ticker(&*engine, job);
+            engine.give_back_place(place_of(&place), counts);
+        });
+        write(&world);
+        assert_eq!(
+            told.lock().unwrap().take(),
+            Some(Retraction::Unsent),
+            "the undeclaration made inside {what}"
+        );
+        count(1 + jobs, "CONTROL: once the send returned");
+        assert_eq!(places.load(Ordering::SeqCst), 0, "CONTROL: {what}");
+        world.subject.step();
+        count(0, "after the next step");
+        assert_eq!(places.load(Ordering::SeqCst), 1, "{what}: the place");
+        engine.release_query(row);
+    }
+}
+
+/// What was let go of inside a send that no step followed goes with the session: a place given back
+/// there goes back once, as the session's last holder lets it go. Turned red by an engine that goes
+/// with what was left to it undone (`Session::retire_children`).
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn what_no_step_followed_goes_with_the_session() {
+    let (world, row, _replies) = asked();
+    let places = Arc::new(AtomicUsize::new(0));
+    let place = Arc::clone(&places);
+    let session = EngineHold::downgrade(&world.subject.engine);
+    world.net.calls_inside(SUBJECT, move || {
+        let engine = session.upgrade().expect("the session that sends");
+        engine.give_back_place(place_of(&place), counts);
+    });
+    world.subject.put(b"put");
+    world.subject.engine.release_query(row);
+    assert_eq!(
+        places.load(Ordering::SeqCst),
+        0,
+        "CONTROL: no step was made"
+    );
+    drop(world);
+    assert_eq!(places.load(Ordering::SeqCst), 1);
+}
+
+/// A place whose giving back counts in `count`, which the test keeps past every step of it.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn place_of(count: &Arc<AtomicUsize>) -> crate::LeftPlace {
+    let at = core::ptr::NonNull::from(&**count).cast();
+    (at, at)
+}
+
+/// Count the giving back of a place [`place_of`] made.
+#[cfg(all(feature = "query", feature = "queryable"))]
+fn counts<P>(_: &mut P, (at, _): crate::LeftPlace) {
+    // SAFETY: the count the test keeps past every step of the session.
+    unsafe { at.cast::<AtomicUsize>().as_ref() }.fetch_add(1, Ordering::SeqCst);
 }
 
 /// A face whose read waits for the one buffer fragmented messages are rejoined in, which another

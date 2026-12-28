@@ -173,6 +173,12 @@ impl Peer {
 
     /// A publishing peer on `session`, which it closes when it finishes.
     unsafe fn on(session: Node) -> Self {
+        Self::shaped(session, DEPTH, 1, 64)
+    }
+
+    /// [`Self::on`] whose cache holds `depth` frames of up to `frame_max` bytes for each of
+    /// `instances`.
+    unsafe fn shaped(session: Node, depth: u32, instances: u32, frame_max: usize) -> Self {
         let ke = view(KEY);
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
@@ -186,9 +192,9 @@ impl Peer {
         );
         let shape = zext_replay_shape_t {
             struct_size: core::mem::size_of::<zext_replay_shape_t>(),
-            frame_max: 64,
-            depth: DEPTH,
-            instances: 1,
+            frame_max,
+            depth,
+            instances,
         };
         let mut size = 0usize;
         assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
@@ -237,8 +243,18 @@ impl Peer {
 
     /// [`Self::serve`] on [`KEY`] followed by `suffix`, answering what the door answers.
     unsafe fn serve_on(&self, suffix: &CStr) -> wz_capi_pico::ZResult {
+        self.serve_as(suffix, SEGMENTS, CHUNK)
+    }
+
+    /// [`Self::serve_on`] with the pieces of the profile `segments`, `chunk` bytes in each.
+    unsafe fn serve_as(
+        &self,
+        suffix: &CStr,
+        segments: &str,
+        chunk: usize,
+    ) -> wz_capi_pico::ZResult {
         let ke = view(KEY);
-        let profile = CString::new(SEGMENTS).unwrap();
+        let profile = CString::new(segments).unwrap();
         let values = CString::new(SEGMENT_VALUES).unwrap();
         let mut options: zext_replay_serve_options_t = std::mem::zeroed();
         options.struct_size = core::mem::size_of::<zext_replay_serve_options_t>();
@@ -246,7 +262,7 @@ impl Peer {
         options.segment_profile = profile.as_ptr();
         options.segment_values = values.as_ptr();
         options.first_transfer = 1;
-        options.chunk_bytes = CHUNK;
+        options.chunk_bytes = chunk;
         zext_replay_publisher_serve(
             zext_replay_publisher_loan(&self.cache),
             z_view_keyexpr_loan(&ke),
@@ -776,6 +792,10 @@ unsafe fn config_under(policies: &[(&CStr, &CStr)]) -> Option<z_owned_config_t> 
 // runs apart from the file's other tests, which run on one thread.
 #[cfg(all(feature = "link-tcp", feature = "config-policy"))]
 mod held_sends;
+
+// An answer longer than its link takes at once.
+#[cfg(feature = "link-tcp")]
+mod long_answer;
 
 /// A publisher whose link was lost and stood up again is asked again: what it sent while the link
 /// was down is in its ring and reached no one. The CONTROL is the first answer, and that nothing

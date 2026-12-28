@@ -203,6 +203,9 @@ struct State {
     /// The transports whose next send the program answers by script, with what it answers and
     /// what it says it took (`World::answer_next_send`).
     scripted: Vec<(usize, zext_link_result_t, Taken)>,
+    /// What the program calls once from inside the next send of a transport, and which one
+    /// (`World::call_inside_next_send`).
+    inside: Option<(usize, Box<dyn FnOnce() + Send>)>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
@@ -807,6 +810,12 @@ impl World {
         self.time.now_ms()
     }
 
+    /// Make `call` once, from inside the next send of `node`'s session, as a program that calls the
+    /// library from inside its own transport's send does.
+    pub(crate) fn call_inside_next_send(&self, node: &Node, call: impl FnOnce() + Send + 'static) {
+        self.state().inside = Some((node.transport(), Box::new(call)));
+    }
+
     /// The program answers the next send of `node`'s transport `answer`, saying it took
     /// `taken` of the bytes, whatever its stream can carry, as a stack whose send failed, or one
     /// that answers what its contract does not name, does.
@@ -1148,6 +1157,21 @@ impl World {
     /// otherwise as much as the cap leaves is carried (`Self::carry`). `None` for an end with no
     /// stream.
     fn send(&self, from: End, bytes: &[u8]) -> Option<(zext_link_result_t, usize)> {
+        let inside = {
+            let mut state = self.state();
+            let made_here = state
+                .inside
+                .as_ref()
+                .is_some_and(|&(transport, _)| transport == from.transport);
+            if made_here {
+                state.inside.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, call)) = inside {
+            call();
+        }
         let most = {
             let mut state = self.state();
             if state.blocked.contains(&from) || state.failing.contains(&from) {

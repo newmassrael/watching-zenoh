@@ -152,7 +152,7 @@ pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.
 #[cfg(feature = "replay-cache")]
-pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun};
+pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun, Awaited};
 pub use wz_session_core::callbacks::EngineDeliveries;
 // Why a declaration was refused is the core's, whose tables refuse it.
 pub use wz_session_core::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};

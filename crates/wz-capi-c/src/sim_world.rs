@@ -233,6 +233,9 @@ struct State {
     /// The bytes such streams hold, each write's with the end it goes to, in the order they were
     /// sent.
     in_flight: Vec<(End, Vec<u8>)>,
+    /// What the program calls once from inside the next write of a session, and that session's
+    /// transport ([`World::calls_inside`]).
+    inside: Option<(usize, Box<dyn FnOnce() + Send>)>,
     /// The transport whose writes are read on their way, and what it wrote ([`World::tap`]).
     tap: Option<(usize, Vec<u8>)>,
     /// The transport whose writes go nowhere ([`World::silence`]).
@@ -680,6 +683,14 @@ impl World {
         self.state().tap = Some((node.transport, Vec::new()));
     }
 
+    /// Call `run` once from inside the next write of `node`'s, as a program that calls the session
+    /// back from its own transport does.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn calls_inside(&self, node: &Node, run: impl FnOnce() + Send + 'static) {
+        self.state().inside = Some((node.transport, Box::new(run)));
+    }
+
     /// The bytes [`Self::tap`] read since it was last asked.
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
@@ -1125,6 +1136,21 @@ unsafe extern "C" fn sent(
         transport: side.transport,
         link,
     };
+    let inside = {
+        let mut state = side.world.state();
+        if state
+            .inside
+            .as_ref()
+            .is_some_and(|(of, _)| *of == side.transport)
+        {
+            state.inside.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, run)) = inside {
+        run();
+    }
     match side.world.carry(from, bytes) {
         Some(WZ_CAPI_C_LINK_OK) => {
             // SAFETY: the session's out-parameter for the call.
