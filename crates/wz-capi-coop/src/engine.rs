@@ -29767,7 +29767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// use wz_capi_port::EngineCallbacks;
     /// fn once<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     ///     session: &Session<L, C, Abi>,
-    /// ) -> usize {
+    /// ) -> Option<usize> {
     ///     session.with_places(1_usize, |_, one| one + 1)
     /// }
     /// ```
