@@ -165,16 +165,6 @@ impl<L: CoopLinks + 'static> Late<L> {
                 config.dial(vec![format!("{scheme}/{STAND_IN_AT}")])
             }
         };
-        #[cfg(feature = "interest-answer")]
-        let config = config.with(|mut config| {
-            if unasked.is_some() {
-                config
-                    .policy
-                    .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
-                    .expect("a build carrying interest-answer admits it on");
-            }
-            config
-        });
         let engine = open(&sim, config);
         declare(&engine, HISTORY, |engine, query, row| {
             for payload in [vec![b'h'; LONG], b"after".to_vec()] {
@@ -759,7 +749,13 @@ fn a_long_blocking_put_waits_for_a_client_that_takes_what_it_asked_nothing_of_sl
             unasked: Some(UNASKED),
             ..scene(0)
         };
-        let world = late(seed, scene);
+        let world = Late::over("tcp", seed, scene, |sim, config| {
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+                .expect("a build carrying interest-answer admits it on");
+            sim.open_ip_under(config, policy)
+        });
         let started = world.sim.clock().now_us();
         let writes = world.declared as u64;
         for write in 1..=writes {
