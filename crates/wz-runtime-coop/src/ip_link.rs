@@ -608,8 +608,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    fn pool_dry(&self) -> bool {
-        self.0.pool_dry()
+    fn may_hold_unread(&self) -> bool {
+        self.0.may_hold_unread()
     }
 
     #[cfg(feature = "keeps-rest")]

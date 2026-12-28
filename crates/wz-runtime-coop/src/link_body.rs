@@ -624,8 +624,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    fn pool_dry(&self) -> bool {
-        on_flow!(self, flow => flow.pool_dry())
+    fn may_hold_unread(&self) -> bool {
+        on_flow!(self, flow => flow.may_hold_unread())
     }
 
     #[cfg(feature = "keeps-rest")]

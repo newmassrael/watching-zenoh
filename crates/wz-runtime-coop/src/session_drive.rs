@@ -430,12 +430,13 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
-    /// Whether the link's last read found no buffer of its pool to read into and there is none
-    /// still, so nothing says whether its peer sent anything: what of [`Self::waits_for_buffer`]
-    /// is the link's own, a new source that waits for the link's port left out, as the link reads
+    /// Whether input of the link's peer may wait where the link's last read could not look, so a
+    /// read that found nothing does not tell the peer silent: its pool had no buffer to read into
+    /// and has none still, or the socket it shares with its port is not read to its end. A new
+    /// source that waits for the port ([`Self::waits_for_buffer`]) is none of it, as the link reads
     /// past one. The provided form answers `false`, as that one does.
     #[cfg(feature = "session-unicast-accept")]
-    fn pool_dry(&self) -> bool {
+    fn may_hold_unread(&self) -> bool {
         false
     }
 
@@ -1349,8 +1350,8 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    fn pool_dry(&self) -> bool {
-        (**self).pool_dry()
+    fn may_hold_unread(&self) -> bool {
+        (**self).may_hold_unread()
     }
 
     #[cfg(wz_link_owes)]
@@ -1466,8 +1467,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    fn pool_dry(&self) -> bool {
-        (**self).pool_dry()
+    fn may_hold_unread(&self) -> bool {
+        (**self).may_hold_unread()
     }
 
     #[cfg(wz_link_owes)]
@@ -1583,8 +1584,8 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    fn pool_dry(&self) -> bool {
-        (**self).pool_dry()
+    fn may_hold_unread(&self) -> bool {
+        (**self).may_hold_unread()
     }
 
     #[cfg(wz_link_owes)]
@@ -5645,9 +5646,10 @@ impl<
     }
 
     /// Count the peer heard at `now_ms` where its lease ends by then with input of the link unread
-    /// at this node: a unit the link hands and keeps. A link whose pool has no buffer to read one
-    /// into says neither that its peer spoke nor that it was silent, so its lease is put off to a
-    /// next look ([`wz_session_core::drive::put_off_lease`]) and judged once it could read. What a driver calls before it hands the session its
+    /// at this node: a unit the link hands and keeps. A link that could not read what may wait
+    /// ([`SessionDatagramLink::may_hold_unread`]) says neither that its peer spoke nor that it was
+    /// silent, so its lease is put off to a next look ([`wz_session_core::drive::put_off_lease`]) and
+    /// judged once it could read. What a driver calls before it hands the session its
     /// time with none of its input, so the lease judged in it is the peer's silence and not the
     /// driver's. No unit of the link is out when it is called.
     // Out of line and cold: a link is asked only where its lease ends.
@@ -5655,7 +5657,7 @@ impl<
     #[inline(never)]
     pub fn hear_unread(&self, now_ms: u64) {
         #[cfg(feature = "session-unicast-accept")]
-        let mut unread_by_none = false;
+        let mut untold = false;
         wz_session_core::drive::hear_unread(self.actions(), now_ms, || {
             if let Some(unit) = self.link.next_unit() {
                 self.link.unit_over(unit, AfterUnit::Keep);
@@ -5663,12 +5665,12 @@ impl<
             }
             #[cfg(feature = "session-unicast-accept")]
             {
-                unread_by_none = self.link.pool_dry();
+                untold = self.link.may_hold_unread();
             }
             false
         });
         #[cfg(feature = "session-unicast-accept")]
-        if unread_by_none {
+        if untold {
             wz_session_core::drive::put_off_lease(self.actions(), now_ms);
         }
     }
@@ -6388,8 +6390,8 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    fn pool_dry(&self) -> bool {
-        self.0.pool_dry()
+    fn may_hold_unread(&self) -> bool {
+        self.0.may_hold_unread()
     }
 
     #[cfg(wz_link_owes)]
@@ -8530,7 +8532,7 @@ mod wake_budget_tests {
             }
 
             #[cfg(feature = "session-unicast-accept")]
-            fn pool_dry(&self) -> bool {
+            fn may_hold_unread(&self) -> bool {
                 self.starved.get()
             }
 
