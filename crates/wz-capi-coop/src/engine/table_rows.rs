@@ -19,7 +19,7 @@ use core::marker::PhantomData;
 #[cfg(wz_row_tables)]
 use wz_session_core::bounded::BoundedVec;
 #[cfg(all(wz_row_tables, wz_rows_apart))]
-use wz_session_core::bounded::{Arena, UnmadeTable};
+use wz_session_core::bounded::UnmadeTable;
 #[cfg(wz_rows_apart)]
 use wz_session_core::bounded::{At, Laid};
 
@@ -33,6 +33,20 @@ pub(super) type RowsHeld = wz_session_core::bounded::Static;
 /// A table of the engine's own of at most `N` rows of `T`.
 #[cfg(wz_row_tables)]
 pub(super) type EngineTable<T, const N: usize> = BoundedVec<T, N, RowsHeld>;
+
+/// The bytes `N` rows of `T` take in the arena, a constant of the build.
+#[cfg(all(wz_rows_apart, any(wz_row_tables, feature = "queryable")))]
+const fn span_of<T, const N: usize>() -> usize {
+    let bytes = wz_session_core::bounded::Arena::table_bytes::<T>(N);
+    assert!(
+        bytes.is_some(),
+        "the rows of a table of the engine pass the address space"
+    );
+    match bytes {
+        Some(bytes) => bytes,
+        None => 0,
+    }
+}
 
 /// The rows of one table, with no table made over them yet: the maker of the table's head takes
 /// them and writes none.
@@ -49,17 +63,7 @@ pub(super) struct UnmadeRows<T, const N: usize> {
 impl<T, const N: usize> UnmadeRows<T, N> {
     /// The bytes the rows take in the arena, a constant of the build.
     #[cfg(wz_rows_apart)]
-    const SPAN: usize = {
-        let bytes = Arena::table_bytes::<T>(N);
-        assert!(
-            bytes.is_some(),
-            "the rows of a table of the engine pass the address space"
-        );
-        match bytes {
-            Some(bytes) => bytes,
-            None => 0,
-        }
-    };
+    const SPAN: usize = span_of::<T, N>();
 
     /// None: the table will hold its own.
     #[cfg(not(wz_rows_apart))]
@@ -101,7 +105,8 @@ impl<T, const N: usize> UnmadeRows<T, N> {
             let words = std::vec![u128::from_ne_bytes([fill; 16]); bytes / 16];
             let base = core::ptr::NonNull::from(std::boxed::Box::leak(words.into_boxed_slice()));
             // SAFETY: the words are the test's, on an arena's alignment, and never given back.
-            let mut arena = unsafe { Arena::over(base.cast::<u8>(), bytes) };
+            let mut arena =
+                unsafe { wz_session_core::bounded::Arena::over(base.cast::<u8>(), bytes) };
             let mut lend = wz_session_core::bounded::TableLender::new(&mut arena);
             let rows = lend.unmade(N);
             assert_eq!(lend.finish(), Ok(()), "CONTROL: the rows fit their span");
@@ -166,10 +171,11 @@ fn next_slots(laid: &Laid, next: &mut At) -> super::PreparedSlots {
     unsafe { wz_session_core::placed::PlacedRef::of_place(slots) }
 }
 
-/// The rows of the queries the session holds unanswered.
+/// The bytes the rows of the queries the session holds unanswered take, a constant of the build:
+/// their table is made over them at once, so they are no [`UnmadeRows`].
 #[cfg(all(feature = "queryable", wz_rows_apart))]
-pub(super) type HeldRows =
-    UnmadeRows<super::FinalHold, { wz_session_core::caps::MAX_PENDING_FINALS }>;
+const HELD_SPAN: usize =
+    span_of::<super::FinalHold, { wz_session_core::caps::MAX_PENDING_FINALS }>();
 
 impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
@@ -178,7 +184,7 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     pub(super) const BYTES: usize = {
         let spans: &[usize] = &[
             #[cfg(feature = "queryable")]
-            HeldRows::SPAN,
+            HELD_SPAN,
             #[cfg(wz_owes_answers)]
             (super::owed::ReplyRows::SPAN + super::owed::ByteRows::SPAN),
             #[cfg(feature = "ticker")]
@@ -214,7 +220,7 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     #[cfg(wz_rows_apart)]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
         #[cfg(feature = "queryable")]
-        let at = at.past(HeldRows::SPAN);
+        let at = at.past(HELD_SPAN);
         // A build whose one table is the queries' held lays no other out.
         #[allow(unused_mut, unused_variables)]
         let mut next = at;
