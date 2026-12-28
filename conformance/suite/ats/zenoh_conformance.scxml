@@ -39,6 +39,9 @@
   <sce:import kind="test-case" src="cases/tp_ext_12.scxml" as="TpExt12"/>
   <sce:import kind="test-case" src="cases/tp_ext_13.scxml" as="TpExt13"/>
   <sce:import kind="test-case" src="cases/tp_ext_14.scxml" as="TpExt14"/>
+  <sce:import kind="test-case" src="cases/tp_ext_15.scxml" as="TpExt15"/>
+  <sce:import kind="test-case" src="cases/tp_ext_16.scxml" as="TpExt16"/>
+  <sce:import kind="test-case" src="cases/tp_ext_17.scxml" as="TpExt17"/>
   <sce:import kind="test-case" src="cases/tp_toam_1.scxml" as="TpToam1"/>
   <sce:import kind="test-case" src="cases/tp_batch_1.scxml" as="TpBatch1"/>
   <sce:import kind="test-case" src="cases/tp_batch_2.scxml" as="TpBatch2"/>
@@ -111,8 +114,10 @@
   <sce:import kind="test-case" src="cases/tp_push_6.scxml" as="TpPush6"/>
   <sce:import kind="test-case" src="cases/tp_push_7.scxml" as="TpPush7"/>
   <sce:import kind="test-case" src="cases/tp_push_8.scxml" as="TpPush8"/>
+  <sce:import kind="test-case" src="cases/tp_push_9.scxml" as="TpPush9"/>
   <sce:import kind="test-case" src="cases/tp_zenc_1.scxml" as="TpZenc1"/>
   <sce:import kind="test-case" src="cases/tp_put_1.scxml" as="TpPut1"/>
+  <sce:import kind="test-case" src="cases/tp_put_2.scxml" as="TpPut2"/>
   <sce:import kind="test-case" src="cases/tp_del_1.scxml" as="TpDel1"/>
   <sce:import kind="test-case" src="cases/tp_decl_1.scxml" as="TpDecl1"/>
   <sce:import kind="test-case" src="cases/tp_decl_2.scxml" as="TpDecl2"/>
@@ -242,6 +247,9 @@
   <sce:execute test-case="TpExt12" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-query)"/>
   <sce:execute test-case="TpExt13" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-query)"/>
   <sce:execute test-case="TpExt14" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpExt15" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpExt16" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpExt17" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpToam1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpBatch1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpBatch2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
@@ -314,8 +322,10 @@
   <sce:execute test-case="TpPush6" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpPush7" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpPush8" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpPush9" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpZenc1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpPut1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpPut2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpDel1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpDecl1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpDecl2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>

@@ -87,6 +87,8 @@ faults! {
     CrossesClose,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
+    /// It reads the low 32 bits of a length that does not fit in them.
+    CutsLengths,
     /// It declares every entity under two ids to a peer that did not ask, and undeclares both.
     DeclaresTwice,
     /// It declares every entity to a peer that did not ask, which it may.
@@ -362,8 +364,12 @@ faults! {
     PriorityPassesResolution,
     /// It gives a Request to all to one queryable.
     ReachesOne,
+    /// It takes the body of a Push for a Put, whatever its id.
+    ReadsAnyBody,
     /// It takes the first transport message of a batch and leaves the others.
     ReadsFirstMessage,
+    /// It takes an extension of the reserved encoding for one of no body.
+    ReadsReservedEncoding,
     /// After a Fragment went missing it takes none until a Frame has come.
     RecoversByFrame,
     /// It tells its user that a put it gave up in the middle failed.
@@ -2316,6 +2322,13 @@ impl Implementation {
                 _ => self.takes(past_oam(message), now),
             };
         }
+        if let Some((reader, read)) = misread(message) {
+            return match self.fault {
+                fault if fault == reader => self.takes(&read, now),
+                Fault::SkipsRefused => {}
+                _ => self.refuses(now),
+            };
+        }
         const NODE_ID: u8 = 0x33;
         const TARGET: u8 = 0x34;
         let known: &[u8] = match self.fault {
@@ -2851,6 +2864,46 @@ fn past_encoding(body: &[u8]) -> usize {
         0 => 1,
         _ if body[1] & SCHEMED == 0 => 2,
         _ => 3 + usize::from(body[2]),
+    }
+}
+
+/// What reads the Push `message` where the base says that it is to be refused for what no codec
+/// writes: the fault of one that takes it, and the Push it takes it for.
+fn misread(message: &[u8]) -> Option<(Fault, Vec<u8>)> {
+    const PUSH: u8 = 0x1d;
+    const PUT: u8 = 0x01;
+    const ENCODING: u8 = 0x60;
+    const BYTES: u8 = 0x40;
+    if message[0] & (EXTENDED | 0x1f) != PUSH {
+        return None;
+    }
+    let (head, body) = message.split_at(Plain::of(message).past_key(1));
+    let past_bound = |octets: &[u8]| {
+        let (length, _) = read_number(octets);
+        (length > u32::MAX.into()).then_some(length as u32)
+    };
+    let as_put = |rest: &[u8]| [head, &[PUT], rest].concat();
+    match body[0] {
+        PUT => {
+            let length = u8::try_from(past_bound(&body[1..])?).unwrap();
+            let (_, payload) = read_number(&body[1..]);
+            Some((Fault::CutsLengths, as_put(&[&[length], payload].concat())))
+        }
+        of if of & !(EXTENDED | ENCODED) == PUT => {
+            let is_extended = of & EXTENDED != 0;
+            let extension = is_extended.then(|| &body[past_encoding(body)..])?;
+            match extension[0] & ENCODING {
+                ENCODING => Some((Fault::ReadsReservedEncoding, as_put(&extension[1..]))),
+                BYTES => {
+                    let length = past_bound(&extension[1..])? as usize;
+                    let (_, held) = read_number(&extension[1..]);
+                    Some((Fault::CutsLengths, as_put(&held[length..])))
+                }
+                _ => None,
+            }
+        }
+        of if of & 0x1f == DEL => None,
+        _ => Some((Fault::ReadsAnyBody, as_put(&body[1..]))),
     }
 }
 
@@ -3636,6 +3689,8 @@ fn a_message_of_a_record_is_a_codec_s_octets() {
     assert!(decode("stream_batch", &[1]).unwrap().is_err());
     let read = decode("stream_batch", &[0, 0]).unwrap().unwrap();
     assert_eq!(encode(&read), Some(Ok(vec![0, 0])));
+    let written = message(&octets_of(2), Datum::Octets(vec![1, 2]));
+    assert_eq!(encode(&written), Some(Ok(vec![1, 2])));
     assert!(codec("tmp/tmp_result.scxml").is_err());
 }
 

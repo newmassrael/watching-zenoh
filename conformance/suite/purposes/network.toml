@@ -115,6 +115,17 @@ when = "The LT sends a Push on a/b that has the node id extension (id 0x3, M set
 then = "The UT indicates the sample of the Push."
 
 [[purpose]]
+id = "TP-PUSH-9"
+asks = [
+    { of = "B-BODY-1", words = ["A receiver refuses a body of another id."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b and indicated the sample of a first Push."
+when = "The LT sends a Push on a/b whose body is of the id 0x6 and is otherwise a Put, and in the next Frame a Push on a/b whose body is a Put."
+then = "The UT indicates no sample of the Push that is to be refused: that of the last Push, or none where the implementation ended the session."
+
+[[purpose]]
 id = "TP-ZENC-1"
 asks = [
     { of = "B-ZENC-1", words = ["An encoding is a variable-length integer whose bit 0 is the flag S and whose other bits are the encoding id, then, when S is set, a schema as <u8;z8>."] },
@@ -137,6 +148,18 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "A session is established, the UT has declared a subscriber on fence, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
 when = "The UT puts on a/b with an attachment, and the LT then sends on fence a Put with an attachment."
 then = "The Put the LT reads has an attachment extension (id 0x3, not mandatory) of the bytes the UT gave and then the payload whole, and the UT indicates the sample on fence with the attachment of the LT."
+
+[[purpose]]
+id = "TP-PUT-2"
+asks = [
+    { of = "B-ENC-3", words = ["A receiver refuses ... does not fit."] },
+    { of = "B-PUT-1", words = ["and the payload as <u8;z32>."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b and indicated the sample of a first Push."
+when = "The LT sends a Push on a/b whose Put says that its payload is of 2^32 + 7 bytes and has seven, and in the next Frame a Push on a/b of a payload of its length."
+then = "The UT indicates no sample of the Push that is to be refused: that of the last Push, or none where the implementation ended the session."
 
 [[purpose]]
 id = "TP-DEL-1"

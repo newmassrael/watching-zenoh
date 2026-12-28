@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The octets of send_push_ext_reserved, whose extension is of the id 0x3, which is that of an
+  attachment on a Put (header 0x63).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_push_attachment_reserved"
+       sce:type="bytes[1024]">
+  <sce:specific value="120025023d0003612f6281630772656675736564"/>
+</scxml>

@@ -5,13 +5,13 @@
 
 use std::sync::Arc;
 
-use super::record_of;
 use super::source::{attribute, elements, is, numbered, only, required, Node, Source};
 use super::value::{Datum, Field, Type};
+use super::{octets_of, record_of};
 
 #[derive(Debug)]
 pub(super) struct Template {
-    /// The record of the message it is of.
+    /// The name of the message it is of: that of its record, or of its octets.
     pub(super) record: String,
     pub(super) parameters: Vec<(String, Type)>,
     root: Matcher,
@@ -58,9 +58,15 @@ impl Template {
 
     fn load(source: &Source) -> Result<Self, String> {
         let of = required(source.root(), "type")?;
-        let alias = of.strip_prefix("record:");
-        let alias = alias.ok_or_else(|| format!("is over {of}, which is no message"))?;
-        let record = record_of(&source.import(alias)?.path)?;
+        let (name, of) = if let Some(alias) = of.strip_prefix("record:") {
+            let record = record_of(&source.import(alias)?.path)?;
+            (record.name.clone(), Type::Record(record))
+        } else {
+            match Type::parse(source, of)?.0 {
+                Type::Octets(most) => (octets_of(most), Type::Octets(most)),
+                _ => return Err(format!("is over {of}, which is no message")),
+            }
+        };
         let (parameters, matchers): (Vec<_>, Vec<_>) = source
             .body()
             .into_iter()
@@ -78,8 +84,7 @@ impl Template {
             source,
             parameters: &parameters,
         };
-        let name = record.name.clone();
-        let root = reading.matcher(root, &Type::Record(record), false)?;
+        let root = reading.matcher(root, &of, false)?;
         Ok(Template {
             record: name,
             parameters,
@@ -490,6 +495,23 @@ mod tests {
             let sends = path.contains("/send_");
             assert_eq!(template.is_specific(), sends, "{path}");
         }
+    }
+
+    #[test]
+    fn a_template_of_octets_is_those_it_writes() {
+        let read = |of: &str, matcher: &str| {
+            let more = format!(r#"sce:type="{of}""#);
+            Template::load(&written("ats/templates", "test-template", &more, matcher))
+        };
+        let template = read("bytes[4]", r#"<sce:specific value="0200ff10"/>"#).unwrap();
+        assert_eq!(template.record, "octets_4");
+        assert!(template.is_specific());
+        let built = template.build(&[]).unwrap();
+        assert_eq!(built, Datum::Octets(vec![2, 0, 0xff, 0x10]));
+        let longer = read("bytes[2]", r#"<sce:specific value="0200ff"/>"#);
+        assert!(longer.unwrap_err().contains("past the 2"));
+        let other = read("string[4]", r#"<sce:specific value="a"/>"#);
+        assert!(other.unwrap_err().contains("is no message"));
     }
 
     #[test]
