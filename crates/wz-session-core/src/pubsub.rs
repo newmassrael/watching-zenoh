@@ -827,9 +827,8 @@ pub struct LinkInterest<'k> {
     pub aggregate: bool,
     /// The key it restricts the declarations to.
     pub key: LinkKey<&'k str>,
-    /// The id its aggregated declarations are declared by: the one the row kept of its FUTURE half
-    /// took, or, for one no row had room for, one whose end the peer is never told. `None` where
-    /// nothing of it is to be kept.
+    /// The id its aggregated declarations take: its kept row's, or one whose end is never told;
+    /// `None` where it has none.
     pub kept: Option<u32>,
 }
 
