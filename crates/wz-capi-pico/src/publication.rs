@@ -3955,6 +3955,25 @@ mod sessions {
         }
     }
 
+    /// Turn `world` until `publisher`, which nothing matches, holds back what it is given: its
+    /// peers ended their answers, before which its filter lets every write go.
+    ///
+    /// # Safety
+    /// `publisher` is a declared publisher of a session of `world`.
+    unsafe fn until_held_back(world: &World, publisher: &z_owned_publisher_t) {
+        // SAFETY: the caller's: the block's handle stands while the publisher does.
+        let handle = unsafe {
+            crate::write_filter::filtered_at(
+                core::ptr::from_ref(z_publisher_loan(publisher)).cast(),
+            )
+        }
+        .expect("a declared publisher");
+        let engine = handle.engine().expect("its session stands");
+        world.turns_until("the peers to end their answers", || {
+            engine.write_filter_holds_back(handle.entity().id())
+        });
+    }
+
     fn heard_on(heard: &Mutex<Vec<Heard>>, key: &str) -> Vec<Heard> {
         heard
             .lock()
@@ -4135,7 +4154,7 @@ mod sessions {
     /// A publisher whose declared encoding has a schema reads that schema from its filter's row once
     /// for each put it sends: the first, which no plan stands for, those a take sends until one
     /// does, and those its plan sends. One its filter holds back reads none: it is put before any
-    /// subscriber stands. Turned red by a put that is filled for a plan none is kept of, and filled
+    /// subscriber stands, its peer's answer ended. Turned red by a put that is filled for a plan none is kept of, and filled
     /// again by the family.
     // Of a build that counts the reads (`row_reads`).
     #[cfg(feature = "link-tcp")]
@@ -4177,6 +4196,7 @@ mod sessions {
                     row_reads() - reads,
                 )
             };
+            until_held_back(&world, &publisher);
             assert_eq!(put(), (Z_OK, 0, 0), "held back, nothing stands to match");
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
@@ -4386,6 +4406,7 @@ mod sessions {
                 z_declare_publisher(zs, &mut publisher, &lonely, core::ptr::null()),
                 Z_OK
             );
+            until_held_back(&world, &publisher);
             let mut bytes = payload();
             assert_eq!(
                 z_publisher_put(
@@ -5544,6 +5565,7 @@ mod sessions {
                 !matching(&lonely),
                 "the node it is for subscribes to nothing there"
             );
+            until_held_back(&world, &lonely);
             let mut report = fresh_report();
             let stated = zext_publisher_put_options_t {
                 report: &mut report,

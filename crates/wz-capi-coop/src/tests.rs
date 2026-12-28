@@ -3511,6 +3511,15 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Step `engine` until `filter`, which nothing matches, holds back what it is given: its router
+/// ended its answer, before which the filter lets every write go.
+#[cfg(feature = "push")]
+fn until_held_back(engine: &Engine, filter: wz_capi_port::FilterId) {
+    until(engine, "the router to end its answer", || {
+        engine.write_filter_holds_back(filter)
+    });
+}
+
 // Told by the stages of the tests whose runs have stopped on a host: a listening peer's dials
 // (`tests::dial_set`) and a client's rounds (`tests::routed_ping`).
 #[cfg(any(feature = "listen", all(feature = "push", feature = "threads")))]
@@ -5111,9 +5120,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         )
         .expect("a session with ids left declares")
         .id;
-    until(&engine, "the router to end its answer", || {
-        engine.holds_back(filter)
-    });
+    until_held_back(&engine, filter);
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
@@ -5173,9 +5180,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )
         .expect("a session with ids left declares")
         .id;
-    until(&engine, "the router to end its answer", || {
-        engine.holds_back(filter)
-    });
+    until_held_back(&engine, filter);
     let opts = PublishOptions::put();
     assert_eq!(
         engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),
