@@ -3055,7 +3055,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     let judged = dispatcher
         .get(on_event.hold())
         .admit_member_head(src, head, now_ms);
-    let (peer_idx, sn_mask, follows) = match judged {
+    let (peer_idx, sn_mask, missing) = match judged {
         // Dropped alone: the message under way on its channel is as it was.
         HeadIngest::Judged {
             verdict: crate::sn::RxAdmit::Stale,
@@ -3065,7 +3065,14 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             peer_idx,
             sn_mask,
             verdict,
-        } => (peer_idx, sn_mask, verdict == crate::sn::RxAdmit::Accept),
+        } => (
+            peer_idx,
+            sn_mask,
+            match verdict {
+                crate::sn::RxAdmit::Gap { missing } => missing,
+                _ => 0,
+            },
+        ),
         HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return,
     };
     let (honours_markers, first_after_gap) = {
@@ -3090,7 +3097,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
             honours_markers,
             reliable,
             sn,
-            follows,
+            missing,
             more,
             priority,
             markers,
@@ -3206,8 +3213,8 @@ pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S, P>(
 
 /// One fragment a group member sent, as the members' chains read it once the member's gate
 /// admitted its head: the member's row, whether the member marks its chains, the fragment's head
-/// and payload, whether the gate found it the next on its channel, and the mask of the member's
-/// sequence-number ring.
+/// and payload, how many numbers the gate found missing before it on its channel, and the mask of
+/// the member's sequence-number ring.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -3221,7 +3228,7 @@ pub(crate) struct MemberFragment<'a> {
     pub(crate) honours_markers: bool,
     pub(crate) reliable: bool,
     pub(crate) sn: u64,
-    pub(crate) follows: bool,
+    pub(crate) missing: u32,
     pub(crate) more: bool,
     pub(crate) priority: crate::qos::Priority,
     pub(crate) markers: crate::extfragment::FragmentMarkers,
@@ -3332,7 +3339,7 @@ where
             honours_markers,
             reliable,
             sn,
-            follows: _,
+            missing: _,
             more,
             priority,
             markers,
@@ -3472,19 +3479,23 @@ where
             honours_markers,
             reliable,
             sn,
-            follows,
+            missing,
             more,
             priority,
             markers,
             first_after_gap,
             payload,
+            sn_mask,
             ..
         } = fragment;
+        let number = sn::from_wire(sn) & sn_mask;
         let read = self.read(
             chains,
             crate::face_rejoin::FaceFragment {
                 reliable,
-                follows,
+                follows: missing == 0,
+                sn: number,
+                after: sn::last_before(sn_mask, number, missing),
                 more,
                 priority,
                 markers: honours_markers.then_some(markers),
@@ -6635,6 +6646,54 @@ mod tests {
             assert_eq!(cap.payloads, [(true, 1, 1), (true, 1, 1)]);
             assert!(cap.drops.is_empty());
             assert_eq!(claims_left(&chains), 4);
+        }
+
+        /// A frame a member sends between two fragments of its message on their channel ends the
+        /// message, and the message after the frame is read whole. The CONTROL is the test above,
+        /// whose fragments follow each other. Turned red by a member's fragment judged against the
+        /// last number of its channel alone, which joins the two parts across the frame.
+        #[cfg(feature = "alloc")]
+        #[test]
+        fn a_members_frame_between_two_fragments_ends_its_message() {
+            let mut d = two_own_members();
+            let mut chains = own_chains();
+            let batch = push_batch_bytes("demo/mc", b"in-the-members-row");
+            let (head, tail) = batch.split_at(batch.len() / 2);
+            let mut cap = Captured::default();
+            ingest_multicast_fragment(
+                &mut d,
+                &mut chains,
+                frag(SRC_A, true, 0, true, head),
+                0,
+                &mut cap,
+            );
+            let frame = crate::peer_row::RxHead {
+                priority: crate::qos::Priority::DEFAULT,
+                reliable: true,
+                sn: 1,
+            };
+            assert!(
+                matches!(
+                    d.admit_member_head(SRC_A, frame, 0),
+                    HeadIngest::Judged {
+                        verdict: RxAdmit::Accept,
+                        ..
+                    }
+                ),
+                "CONTROL: the frame is the next on the channel"
+            );
+            for (sn, more, part) in [(2, true, head), (3, false, tail)] {
+                ingest_multicast_fragment(
+                    &mut d,
+                    &mut chains,
+                    frag(SRC_A, true, sn, more, part),
+                    0,
+                    &mut cap,
+                );
+            }
+            assert_eq!(cap.payloads, [(true, 3, 1)], "the message after the frame");
+            assert_eq!(cap.drops, [ReassemblyDropReason::OutOfOrder]);
+            assert_eq!(claims_left(&chains), 4, "no buffer is kept");
         }
 
         /// A member let go of at its lease gives its row's buffers back, and a session that ends

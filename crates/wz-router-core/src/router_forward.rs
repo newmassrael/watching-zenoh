@@ -26592,6 +26592,8 @@ mod tests {
                 let fragment = FaceFragment {
                     reliable: *reliable,
                     follows: true,
+                    sn: 0,
+                    after: 0,
                     more: *more,
                     priority: *priority,
                     markers: None,

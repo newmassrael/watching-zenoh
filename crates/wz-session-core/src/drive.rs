@@ -1017,9 +1017,10 @@ fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeadAdmission {
-    /// The head passed both gates of [`admit_head_in_place`]: its payload is read. `follows` is
-    /// whether the SN gate found it the next on its channel.
-    Admitted { follows: bool },
+    /// The head passed both gates of [`admit_head_in_place`]: its payload is read. `missing` is
+    /// how many numbers the SN gate found missing between it and the last it admitted on its
+    /// channel: none for the next there, and for the first the gate saw.
+    Admitted { missing: u32 },
     /// The SN gate dropped it: what follows its payload in the batch is read on.
     Dropped,
     /// Its link ended: nothing more of the unit is read.
@@ -1053,9 +1054,9 @@ enum HeadOf {
 /// then the two gates it passes before its payload is read. A priority other than the default on a
 /// session that negotiated no QoS is link-fatal ([`crate::link::LostCause::UnknownPriority`]), and
 /// its channel's gate is not asked; the per-(priority, reliable) conduit SN gate then judges it
-/// (pico `_z_sn_precedes`). `follows` of one admitted is whether the gate found it the next on its
-/// channel, one past the last `Frame` or `Fragment` it admitted there or the first it saw, rather
-/// than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
+/// (pico `_z_sn_precedes`). `missing` of one admitted is none where the gate found it the next on
+/// its channel, one past the last `Frame` or `Fragment` it admitted there or the first it saw,
+/// rather than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
 // Inlined in the read of a `Frame`, the traffic's path, where the next frame on its channel is
 // answered; every other verdict is [`refuse_frame`]'s.
 #[cfg(feature = "codec-frame")]
@@ -1083,7 +1084,7 @@ fn admit_head_in_place<
     let known = read_for.actions.negotiated_qos() || head.priority == crate::qos::Priority::DEFAULT;
     let verdict = known.then(|| read_for.actions.admit_rx_head(read_for.peer, head));
     if verdict == Some(crate::sn::RxAdmit::Accept) {
-        return HeadAdmission::Admitted { follows: true };
+        return HeadAdmission::Admitted { missing: 0 };
     }
     refuse_frame(read_for, engine, head, unit, verdict, on_event)
 }
@@ -1126,7 +1127,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     use crate::policy::ReliableGapReconnect as Mode;
     use crate::sn::RxAdmit;
     let cause = match verdict {
-        Some(RxAdmit::Accept) => return HeadAdmission::Admitted { follows: true },
+        Some(RxAdmit::Accept) => return HeadAdmission::Admitted { missing: 0 },
         Some(RxAdmit::Stale) => {
             on_event.event(crate::driver_loop::IterationEvent::Poll(
                 &DriverLoopOutcome::RxSnRejected {
@@ -1153,7 +1154,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 || matches!(mode, Mode::Off)
                 || !crate::sn::reacts_to_gap(mode, read_for.actions.peer_declarations_settled())
             {
-                return HeadAdmission::Admitted { follows: false };
+                return HeadAdmission::Admitted { missing };
             }
             let excused = match unit {
                 HeadOf::Frame => {
@@ -1168,7 +1169,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 HeadOf::BareFragment => missing == 1,
             };
             if excused {
-                return HeadAdmission::Admitted { follows: false };
+                return HeadAdmission::Admitted { missing };
             }
             crate::link::LostCause::ReliableGap
         }
@@ -1953,8 +1954,8 @@ where
 /// An admissible `Fragment` read into its face's buffer for its
 /// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop leaving the channel's buffer as it was; then the buffer's own
-/// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
-/// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
+/// checks (`FaceRejoin::fragment`), which read the SN gate's verdict of whether the fragment is the
+/// next on its channel and what number it admitted there before it; and
 /// the message a last fragment completes walked where the buffer holds it. A first fragment that
 /// finds no buffer free closes the session, as zenoh-pico drops a peer whose buffer it cannot
 /// allocate, rather than reading on past a lost message.
@@ -2011,9 +2012,9 @@ where
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     let carried = unit.len().saturating_sub(payload_at);
-    let follows = match admit_fragment(read_for, engine, &head, carried, step.received_ms, on_event)
+    let missing = match admit_fragment(read_for, engine, &head, carried, step.received_ms, on_event)
     {
-        HeadAdmission::Admitted { follows } => follows,
+        HeadAdmission::Admitted { missing } => missing,
         HeadAdmission::Dropped | HeadAdmission::Ended => {
             return (DatagramPath::FragmentInPlace, unit.len(), false)
         }
@@ -2023,9 +2024,13 @@ where
     ));
     // What the handshake settled, read off the receive state the admitted Open wrote it in: the
     // markers rule; and the session's configured message bound.
+    let ring = read_for.peer.gates().ring();
+    let number = crate::sn::from_wire(sn) & ring;
     let fragment = FaceFragment {
         reliable,
-        follows,
+        follows: missing == 0,
+        sn: number,
+        after: crate::sn::last_before(ring, number, missing),
         more,
         priority,
         markers: read_for.peer.honours_fragment_markers().then_some(markers),
