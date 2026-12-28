@@ -11599,6 +11599,25 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8332": {
+      "decision_summary": "A link's place in its node's admission is read by the turn of that link alone, and the end of the node's own dial only leaves it a request",
+      "changes_bullets": [
+        "The end of a link the session dialled asked each link that waited for it whether it waited, by reading that link's lease of the admission on the thread that read the dial's end. The waiting link's own turn, on another reading thread, writes the same lease under its read slot alone, and the runtime's mutex on it locks nothing, so the two met with no lock in common.",
+        "The end of the dial now leaves the request alone, behind the lock such requests lie behind already, on every link taken off a port that is in its handshake. The waiting link's turn takes the request and says from its own lease whether it waits, as it did before.",
+        "The other places that reach the actions of another face's link without that face's places were read one by one: the join of a second link, the test whether a face takes one more link, the hold of the sends while a list is owed, and the reads of a face's joined links. Each reads a fact behind a lock or an atomic word, and none a value of the link's own turn. The node a link reached is told to the face's facts by its own turn, and the router lets go of a link's admission in the turn that holds the face's read."
+      ],
+      "verification_bullets": [
+        "A model test steps the session on two threads, one reading the end of its dial and one the link that waits for it, under every schedule searched; on the code before the change it fails as the lease is taken by a second thread under no lock common to every take.",
+        "The nine tests of one face to a node pass in the same form.",
+        "The compiler and its lints pass on the session core and the engine with every feature."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
