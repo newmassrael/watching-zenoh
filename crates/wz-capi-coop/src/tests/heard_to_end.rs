@@ -9,7 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
-#[cfg(not(feature = "threads"))]
+#[cfg(any(not(feature = "threads"), feature = "udp-listen"))]
 use wz_capi_port::SessionDrive;
 use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
@@ -131,6 +131,151 @@ fn what_reached_the_node_is_handed_before_its_links_end_is_told() {
                 expected,
                 "{leaves:?} (seed {seed:#x})"
             );
+        }
+    });
+}
+
+/// The link of a peer gone silent on a `udp/` port ends as its lease does, though a new source's
+/// first datagram waits for the port at each look at that lease, as a node started again under the
+/// address of the one that hangs sends: what waits is another's, and the reader could read what was
+/// the silent peer's. Turned red by a source that waits for the port counted as the silent peer heard
+/// (`LinkSession::hear_unread`), which leaves its link a whole lease more each time.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_silent_peers_link_ends_at_its_lease_though_new_sources_come() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::WhatAmI;
+
+    /// The sources that come from the lease's end on, one at each look, and how far apart.
+    const SOURCES: u8 = 4;
+    const APART_MS: u64 = 10;
+    const { assert!(SOURCES as u64 * APART_MS < ROUTER_LEASE_MS / 10) };
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip(
+            super::client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .listen(vec![format!("udp/{listener}")]),
+        );
+        let silent = sim.udp_stand_in_dialling(host(3), listener, 0xc1, WhatAmI::Client);
+        sim.reads_until(&engine, "the peer's link", || {
+            engine.faces_up() == 1 && silent.established()
+        });
+        let lost: Arc<Mutex<usize>> = Arc::default();
+        let into = Arc::clone(&lost);
+        SessionApi::watch_faces(
+            &*engine,
+            FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                if kind.of_face() && !kind.is_arrival() {
+                    *into.lock().unwrap() += 1;
+                }
+            })),
+        )
+        .expect("an open session watches its faces");
+        sim.rest(&engine);
+        silent.freeze();
+        sim.advance_ms(ROUTER_LEASE_MS / 2);
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(*lost.lock().unwrap(), 0, "CONTROL: the lease has time left");
+        sim.advance_ms(ROUTER_LEASE_MS / 2 + 1);
+        let mut sources = Vec::new();
+        for at in 0..SOURCES {
+            let source =
+                sim.udp_stand_in_dialling(host(4 + at), listener, 0xd0 + at, WhatAmI::Client);
+            sim.turn();
+            sources.push(source);
+            let _ = SessionDrive::read(&*engine, false);
+            sim.advance_ms(APART_MS);
+        }
+        assert_eq!(
+            *lost.lock().unwrap(),
+            1,
+            "the silent peer's link outlived its lease (seed {seed:#x})"
+        );
+        sim.reads_until(&engine, "CONTROL: each source's link", || {
+            sources.iter().all(StandIn::established)
+        });
+    });
+}
+
+/// Of two peers of a `udp/` port the one gone silent ends at its lease and the one that speaks
+/// stands, while new sources ask without end and hang, more than the port has room for, and one
+/// handshake at a time is admitted, so the rest wait for the port. Turned red by a source that
+/// waits for the port in the last room its links are read into (`PortRows::give_way`), which
+/// leaves the silent peer's lease unjudged for as long as they wait, and by a held port that tells its links of its sources
+/// (`UdpPort::hold`), whose wait then names nothing.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn sources_that_fill_a_port_end_the_silent_peers_link_alone() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::{caps, WhatAmI};
+
+    /// The clock moves by this much between looks, less than a peer's KeepAlives are apart.
+    const STEP_MS: u64 = ROUTER_LEASE_MS / 16;
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip(
+            super::client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    accept_pending: 1,
+                    ..config
+                })
+                .listen(vec![format!("udp/{listener}")]),
+        );
+        let [silent, living] = [(3, 0xc1), (4, 0xc2)].map(|(last, zid)| {
+            let peer = sim.udp_stand_in_dialling(host(last), listener, zid, WhatAmI::Client);
+            let what = format!("the link of the peer {zid:#x}");
+            sim.reads_until(&engine, &what, || peer.established());
+            peer
+        });
+        sim.reads_until(&engine, "both links", || engine.faces_up() == 2);
+        sim.rest(&engine);
+        silent.freeze();
+        let mut sources = Vec::new();
+        let mut asks = |count: usize| {
+            for _ in 0..count {
+                let source = sim.udp_stand_in_dialling(host(5), listener, 0xd0, WhatAmI::Client);
+                sim.turn();
+                source.freeze();
+                sources.push(source);
+            }
+        };
+        asks(caps::UDP_PORT_SLOTS + 2);
+        for step in 1..=40 {
+            asks(1);
+            sim.advance_ms(STEP_MS);
+            sim.turn();
+            for _ in 0..4 {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+            assert!(
+                living.established(),
+                "the living peer's link ended by step {step} (seed {seed:#x})"
+            );
+            if step < 15 {
+                assert_eq!(engine.faces_up(), 2, "step {step} (seed {seed:#x})");
+            }
+            if step > 17 {
+                assert_eq!(
+                    engine.faces_up(),
+                    1,
+                    "the silent peer's link alone ends at its lease, step {step} (seed {seed:#x})"
+                );
+            }
         }
     });
 }
