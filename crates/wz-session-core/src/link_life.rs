@@ -3075,7 +3075,7 @@ mod state_look_tests {
         SessionState {
             engine: (),
             faces: Lives(lives, false),
-            app: crate::built_tables::of_build::<NoCallbacks>(),
+            app: *crate::built_tables::of_build::<NoCallbacks>(),
             departed: (),
             watchers: (),
             decl_watches: (),
