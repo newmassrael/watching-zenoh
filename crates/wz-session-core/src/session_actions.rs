@@ -11546,30 +11546,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether this link, closed now, is closed with nothing on the wire: it never reached a
-    /// session, and the `establishment-failure` policy says nothing to the peer of one that fails,
-    /// or the peer stated a batch no Close fits in. The reason stays staged for the link's owner
-    /// ([`Self::close_reason`]).
+    /// session, and the `establishment-failure` policy says nothing to the peer of one that fails.
+    /// The reason stays staged for the link's owner ([`Self::close_reason`]).
     pub(crate) fn ends_establishment_silently(&self) -> bool {
         !self.link.reached_session()
-            && (self.params.policy.establishment_failure()
+            && self.params.policy.establishment_failure()
                 == crate::policy::EstablishmentFailure::Fin
-                || !self.peer_takes_close())
-    }
-
-    /// Whether a Close fits in the batch size the peer's Init stated.
-    fn peer_takes_close(&self) -> bool {
-        #[cfg(feature = "codec-close")]
-        {
-            self.fact_inbound_peer_init_caps(|caps| {
-                caps.is_none_or(|caps| {
-                    usize::from(caps.batch_size) >= crate::close_reason::CLOSE_BYTES
-                })
-            })
-        }
-        #[cfg(not(feature = "codec-close"))]
-        {
-            true
-        }
     }
 
     /// The node refused this link during its handshake, nothing declared over it by either end:
@@ -11726,52 +11708,45 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Whether the peer of `init` takes this session's Open in the batch size it stated, its cookie
     /// echoed behind an InitAck. The Open is the longest of the messages a session cannot do
-    /// without (a KeepAlive is one byte, a Close two), counted with a number of the ring's widest,
-    /// which the head of the session's frames takes as well. An Init that states no size takes the
-    /// wire's default, which holds it.
+    /// without (a KeepAlive is one byte, a Close two), and is counted as it is written, with a
+    /// number of the ring's widest, which the head of the session's frames takes as well. An Init
+    /// that states no size takes the wire's default, which holds it.
     ///
     /// The exchange of the Inits is what the size is agreed by, so no Init is held to it, as
     /// upstream's is not (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
     /// `let mtu = link.get_mtu();`).
-    // Called from the admission of a frame walk alone (`drive::decide_admitted`).
-    #[cfg(all(
-        feature = "codec-init-body",
-        feature = "codec-open-body",
-        wz_frame_admission
-    ))]
-    pub(crate) fn peer_takes_open(&self, init: &crate::inbound::InitFacts<'_>) -> bool {
-        let Some(stated) = init.s else {
-            return true;
-        };
-        let caps = PeerInitCaps::from_init_body(Some((stated.sn_res, stated.batch_size)));
-        // The lease the Open announces: the one stated for the node this link answers, where one
-        // is stated for it, else the session's.
-        let lease_ms = self.params.lease_ms;
-        #[cfg(wz_answers_node)]
-        let lease_ms = init
-            .zid
-            .filter(|_| !init.is_ack)
-            .and_then(|zid| self.with_facts(|f| f.handshake.node_answers.of(&zid)))
-            .map_or(lease_ms, |node| node.lease(lease_ms));
-        let open = crate::handshake_encode::open_bytes(
-            lease_ms,
-            crate::sn::to_wire(self.sn_mask_for(Some(caps))),
-            init.is_ack
-                .then(|| init.cookie.unwrap_or(&self.params.cookie).len()),
-        );
-        open <= usize::from(caps.batch_size)
-    }
-
-    /// Record the sizes a refused Init stated, for the Close that tells its sender so
-    /// ([`Self::ends_establishment_silently`]). Nothing for one that stated none.
+    // Called from the admission of a frame walk alone (`drive::refused_init`).
     #[cfg(all(feature = "codec-init-body", wz_frame_admission))]
-    pub(crate) fn note_stated_sizes(&self, init: &crate::inbound::InitFacts<'_>) {
+    pub(crate) fn peer_takes_open(&self, init: &crate::inbound::InitFacts<'_>) -> bool {
+        #[cfg(feature = "codec-open-body")]
         if let Some(stated) = init.s {
-            self.set_peer_init_caps(Some(PeerInitCaps::from_init_body(Some((
-                stated.sn_res,
-                stated.batch_size,
-            )))));
+            let caps = PeerInitCaps::from_init_body(Some((stated.sn_res, stated.batch_size)));
+            // The lease the Open announces: the one stated for the node this link answers, where
+            // one is stated for it, else the session's.
+            #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+            let lease_ms = init
+                .zid
+                .filter(|_| !init.is_ack)
+                .and_then(|zid| self.with_facts(|f| f.handshake.node_answers.of(&zid)))
+                .map_or(self.params.lease_ms, |node| {
+                    node.lease(self.params.lease_ms)
+                });
+            let mut open = crate::lent_layout::Layout::count();
+            crate::handshake_encode::encode_open_head_into(
+                &mut open,
+                &self.params,
+                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                lease_ms,
+                crate::sn::to_wire(self.sn_mask_for(Some(caps))),
+                !init.is_ack,
+                init.cookie,
+                false,
+            );
+            return open.counted() <= usize::from(stated.batch_size);
         }
+        #[cfg(not(feature = "codec-open-body"))]
+        let _ = init;
+        true
     }
 
     /// Names the node this session's dial is for (decision D4 of

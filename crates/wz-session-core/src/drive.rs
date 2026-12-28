@@ -254,7 +254,6 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
             return refuse_awaited(
                 E::FramingError,
                 DriverLoopOutcome::HandshakeStrayRejected,
-                facts,
                 to_engine,
                 read_for.actions,
             );
@@ -268,7 +267,7 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
     if let crate::inbound::ControlFacts::Init(init) = facts {
         let refused = refused_init(init, peer_patch.unwrap_or_default(), read_for.actions);
         if let Some((event, outcome)) = refused {
-            return refuse_awaited(event, outcome, facts, to_engine, read_for.actions);
+            return refuse_awaited(event, outcome, to_engine, read_for.actions);
         }
     }
     // An InitSyn of another protocol version is refused before any
@@ -853,6 +852,8 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
 /// The sizes end the attempt with INVALID and the patch with GENERIC, the reasons zenoh gives a
 /// resolution (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 /// `"Invalid FrameSN resolution on {}: {:?} > {:?}",`) and an extension.
+/// A peer whose stated batch holds no Close is told by the link's end alone, no message going out
+/// past the size its reader stated.
 #[cfg(all(wz_frame_admission, feature = "codec-init-body"))]
 fn refused_init<R: SessionRuntime, T: TimeSource>(
     init: &crate::inbound::InitFacts<'_>,
@@ -863,28 +864,30 @@ fn refused_init<R: SessionRuntime, T: TimeSource>(
     DriverLoopOutcome,
 )> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    if init.is_ack && !actions.init_ack_patch_acceptable(peer_patch) {
-        return Some((
+    let (told, outcome) = if init.is_ack && !actions.init_ack_patch_acceptable(peer_patch) {
+        (
             E::EstablishmentExtRejected,
             DriverLoopOutcome::InitAckPatchRejected,
-        ));
-    }
-    if init.is_ack && !actions.init_ack_caps_acceptable(init.s.map(|s| (s.sn_res, s.batch_size))) {
-        return Some((E::FramingError, DriverLoopOutcome::InitAckCapsRejected));
-    }
-    #[cfg(feature = "codec-open-body")]
-    if !actions.peer_takes_open(init) {
-        return Some((E::FramingError, DriverLoopOutcome::InitBatchTooSmall));
-    }
-    None
+        )
+    } else if init.is_ack
+        && !actions.init_ack_caps_acceptable(init.s.map(|s| (s.sn_res, s.batch_size)))
+    {
+        (E::FramingError, DriverLoopOutcome::InitAckCapsRejected)
+    } else if !actions.peer_takes_open(init) {
+        (E::FramingError, DriverLoopOutcome::InitBatchTooSmall)
+    } else {
+        return None;
+    };
+    let takes_close = init
+        .s
+        .is_none_or(|s| usize::from(s.batch_size) >= crate::close_reason::CLOSE_BYTES);
+    Some((if takes_close { told } else { E::LinkLost }, outcome))
 }
 
 /// Refuse the message the link's step awaits for what it carries ([`crate::link_step::judge_refused`]):
 /// `event` for the engine and `outcome` under `fail`, and over a link that brings each message
 /// once whatever the policy; elsewhere the message dropped with nothing of it recorded, the step
-/// waiting on for one it takes, under `ignore`. Of a refused Init that ends the attempt the batch
-/// it states is recorded, which the Close that tells the peer is held to
-/// (`SessionLinkActions::ends_establishment_silently`).
+/// waiting on for one it takes, under `ignore`.
 #[cfg(all(
     wz_frame_admission,
     any(
@@ -895,19 +898,12 @@ fn refused_init<R: SessionRuntime, T: TimeSource>(
 fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     outcome: DriverLoopOutcome,
-    facts: &crate::inbound::ControlFacts<'_>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
     actions: &SessionLinkActions<R, T>,
 ) -> DriverLoopOutcome {
     use crate::link_step::{judge_refused, Verdict};
     let policy = actions.params.policy.handshake_stray_message();
     if judge_refused(policy, actions.link.brings_each_once()) == Verdict::Reject {
-        #[cfg(feature = "codec-init-body")]
-        if let crate::inbound::ControlFacts::Init(init) = facts {
-            actions.note_stated_sizes(init);
-        }
-        #[cfg(not(feature = "codec-init-body"))]
-        let _ = facts;
         note_refused(&outcome, actions);
         *to_engine = Some(event);
         return outcome;

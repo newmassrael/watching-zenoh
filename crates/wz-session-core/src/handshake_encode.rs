@@ -462,8 +462,14 @@ pub fn encode_open_into<P, M>(
 /// Z is `has_ext`, since this half is handed no chain; A, T and the message id follow from
 /// the fields as the Open written whole has them (`OpenMessage::header`).
 // Its callers: the lend-only Open send in `session_actions`, whose gate this
-// carries, and the test that holds its two halves to the Open written whole.
+// carries, the count of the Open a peer is to take (`SessionLinkActions::peer_takes_open`), and the
+// test that holds its two halves to the Open written whole.
 #[cfg(any(
+    all(
+        wz_frame_admission,
+        feature = "codec-init-body",
+        feature = "codec-open-body"
+    ),
     all(
         feature = "tx-lend-only",
         feature = "session-unicast",
@@ -599,23 +605,6 @@ impl OpenMessage<'_> {
             out.zbuf(cookie);
         }
     }
-}
-
-/// How many bytes an Open with no extension takes, its fields written as [`OpenMessage::lay_body`]
-/// writes them: `cookie` is the length of the one an OpenSyn echoes, `None` for an OpenAck.
-#[cfg(all(
-    feature = "codec-init-body",
-    feature = "codec-open-body",
-    any(wz_frame_admission, all(test, feature = "alloc"))
-))]
-pub(crate) fn open_bytes(lease_ms: u64, initial_sn: u64, cookie: Option<usize>) -> usize {
-    use wz_codecs::vle::zint_len;
-    let (_, lease) = crate::lease::lease_to_wire(lease_ms);
-    let echoed = cookie.map_or(0, |len| zint_len(len as u64).saturating_add(len));
-    1usize
-        .saturating_add(zint_len(lease))
-        .saturating_add(zint_len(initial_sn))
-        .saturating_add(echoed)
 }
 
 /// The Open message [`encode_open_into`] writes, and whose head
@@ -1778,9 +1767,8 @@ mod codec_oracle {
 
     /// Every Open the hand writer writes is the codec writer's bytes for the same fields, and its
     /// head and chain written apart are the same bytes: each role, lease unit, sequence number,
-    /// cookie and chain; one with no chain is as long as `open_bytes` says. Turned red by an A flag
-    /// read off the role rather than the cookie, a lease written in another unit than its T flag
-    /// says, or a length that leaves a field out.
+    /// cookie and chain. Turned red by an A flag read off the role rather than the cookie, or a
+    /// lease written in another unit than its T flag says.
     #[test]
     fn an_open_is_the_codecs_bytes_for_its_fields() {
         let mut compared = 0usize;
@@ -1811,13 +1799,6 @@ mod codec_oracle {
                                 cookie.map(<[u8]>::len),
                                 chain.len()
                             );
-                            if chain.is_empty() {
-                                let echoed = cookie.unwrap_or(&params.cookie).len();
-                                assert_eq!(
-                                    open_bytes(lease_ms, initial_sn, (!is_ack).then_some(echoed)),
-                                    hand.len()
-                                );
-                            }
                             compared += 1;
                         }
                     }
