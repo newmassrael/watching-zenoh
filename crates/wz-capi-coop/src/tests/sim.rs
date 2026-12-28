@@ -5358,11 +5358,23 @@ impl Sim {
     /// [`Self::stand_in`] whose session advertises `lease_ms`, which the session that dials it
     /// holds it for.
     pub(super) fn stand_in_leasing(&self, lease_ms: u64, catch_all: CatchAll) -> StandIn {
+        self.stand_in_leasing_as(STAND_IN_AT, ROUTER_ZID, lease_ms, catch_all)
+    }
+
+    /// [`Self::stand_in_as`] whose session advertises `lease_ms`, as [`Self::stand_in_leasing`]'s
+    /// does.
+    pub(super) fn stand_in_leasing_as(
+        &self,
+        at: SocketAddr,
+        zid: u8,
+        lease_ms: u64,
+        catch_all: CatchAll,
+    ) -> StandIn {
         self.stand_in_of(
-            STAND_IN_AT,
+            at,
             StandInNode {
                 lease_ms,
-                ..stand_in_node(ROUTER_ZID, WhatAmI::Router, catch_all)
+                ..stand_in_node(zid, WhatAmI::Router, catch_all)
             },
         )
     }

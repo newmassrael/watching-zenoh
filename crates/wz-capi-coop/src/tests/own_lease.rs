@@ -270,22 +270,22 @@ fn a_peer_that_died_in_a_callback_is_let_go_and_one_that_spoke_is_not() {
     });
 }
 
-/// A peer whose only word is a sample that waited behind a callback longer than its lease, of
-/// another peer's sample taken in the same read, is heard when its own is read: its link stands for
-/// a lease from then. CONTROL: it is let go once that lease passed in silence. Turned red by a face
-/// read behind a callback at the clock read before it (`Session::step_on`).
+/// Two peers whose only word is one sample each, both taken in one read, the callback of the first
+/// blocking for longer than their lease. The peer read behind that callback is heard when its sample
+/// is read: its link stands for a lease from then. CONTROL: the other, heard before the callback and
+/// silent since, is let go at the first look after it, and the one read behind it once its own lease
+/// passed in silence. Turned red by a face read behind a callback at the clock read before it
+/// (`Session::step_on`), which lets go of both at that look.
 #[test]
 fn a_peer_heard_by_data_alone_behind_a_long_callback_keeps_its_link() {
     wz_host_sync::model::simulate(|| {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let nodes = two_nodes(&sim);
-            // The other peer is dialled first, so its sample is read before this one's.
-            let config = dialling_both(&sim).dial(vec![
-                format!("udp/{OTHER_AT}"),
-                format!("udp/{STAND_IN_AT}"),
-            ]);
-            let engine = open(&sim, config, LeaseBesideRead::On);
+            let nodes = [
+                sim.stand_in_leasing(LEASE_MS, CatchAll::None),
+                sim.stand_in_leasing_as(OTHER_AT, 0x5a, LEASE_MS, CatchAll::Held),
+            ];
+            let engine = open(&sim, dialling_both(&sim), LeaseBesideRead::On);
             assert_eq!(engine.faces_up(), 2);
             let calls = Arc::<AtomicUsize>::default();
             {
@@ -297,28 +297,27 @@ fn a_peer_heard_by_data_alone_behind_a_long_callback_keeps_its_link() {
                 });
             }
             sim.turns_to_rest();
-            nodes[1].push(KEY, b"1");
-            nodes[0].push(KEY, b"2");
+            for node in &nodes {
+                node.push(KEY, b"1");
+            }
             sim.turns_to_rest();
-            nodes[0].freeze();
+            for node in &nodes {
+                node.freeze();
+            }
             sim.reads_until(&engine, "both samples to be handed", || {
                 calls.load(Ordering::SeqCst) == 2
             });
-            // How many ticks from now the silent peer's link stands: each tick is read until the
-            // read has nothing left to do in it, so what was read when tells the count exactly.
-            let stands = (0..3 * LEASE_MS / TICK_MS)
-                .find(|_| {
-                    sim.advance_ms(TICK_MS);
-                    turn_beside();
-                    for _ in 0..READS_A_TICK {
-                        let _ = SessionDrive::read(&*engine, false);
-                    }
-                    engine.faces_up() == 1
-                })
-                .expect("CONTROL: a peer silent for a lease is let go");
+            // The links that stand after each tick, read until the read has nothing left to do in it.
+            let stand = [(); 5].map(|()| {
+                sim.advance_ms(TICK_MS);
+                for _ in 0..READS_A_TICK {
+                    let _ = SessionDrive::read(&*engine, false);
+                }
+                engine.faces_up()
+            });
             assert_eq!(
-                stands,
-                LEASE_MS / TICK_MS,
+                stand,
+                [1, 1, 1, 0, 0],
                 "seed {seed:#x}: the lease counts from the read of its data"
             );
             SessionDrive::close(&*engine);
