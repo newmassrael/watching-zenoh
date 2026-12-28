@@ -132,7 +132,6 @@ use wz_runtime_coop::session_drive::MadeHold;
 use wz_runtime_coop::session_drive::{InPlace, TakeRest};
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::{LinkBody, PlacedBody};
-use wz_runtime_coop::session_runtime::CoopActions;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
