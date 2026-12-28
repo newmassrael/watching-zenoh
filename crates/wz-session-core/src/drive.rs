@@ -3592,6 +3592,32 @@ pub fn hear_unread<R: SessionRuntime, T: TimeSource>(
     }
 }
 
+/// How long after a look at a lease that found nothing to judge it by the next one is made
+/// ([`put_off_lease`]), in milliseconds: long enough that a link looked at so for long costs its
+/// reader little, and short beside any lease.
+const LEASE_LOOK_MS: u64 = 10;
+
+/// Put the judgement of a lease of `actions`' link that has ended by `now_ms` off to a next look
+/// ([`LEASE_LOOK_MS`]), the peer not counted heard: for a driver that cannot tell now whether the
+/// peer was silent, as its link has no buffer to read what may wait. A link looked at again once it
+/// could read ends at that look where nothing of its peer's waited, and not a lease later. A lease
+/// with time left is left as it is.
+pub fn put_off_lease<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+) {
+    if lease_deadlines(actions).is_some_and(|deadlines| now_ms >= deadlines.expiry) {
+        // The receipt whose lease ends at the next look, which no stamp the lease ended by is past:
+        // the expiry counts from the end of the stamp's millisecond.
+        let window_ms = actions.adopted_lease_ms().saturating_add(1);
+        actions.link.note_received_at(
+            now_ms
+                .saturating_add(LEASE_LOOK_MS)
+                .saturating_sub(window_ms),
+        );
+    }
+}
+
 /// What a link's lease is judged by, read from the link's stamps once: the lease's own
 /// expiry and, where the build keeps it, the end of the watch of the peer's initial declarations.
 /// The wake ([`lease_wake_deadline`]) and the judgement ([`judge_lease`]) read the same value.

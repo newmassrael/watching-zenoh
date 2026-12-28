@@ -5740,7 +5740,7 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
             .expect("no call of it runs");
         taken
             .cut_reply(request_of(get))
-            .map(|reply| reply.payload.to_vec())
+            .map(|reply| flat_bytes(&reply.payload))
     };
     let lost = crate::session_tables::get_row::MAY_TELL_CUT.then(|| b"Reply lost".to_vec());
     assert_eq!(told(Ends::Answered), lost);

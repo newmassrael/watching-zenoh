@@ -1424,6 +1424,20 @@
 "wz-capi-coop:engine::path_task_admission:::b4ccfa8c" = "wz-capi-coop|hook|engine::path_task_admission::|"
 "wz-capi-coop:engine::path_task_admission:::b4ccfa8c link-dispatch" = ""
 
+# The table of a session's tasks where paths ask tasks and the session has a lease task of its own
+# (`lease-beside-read`): the order they lie in and the names (`engine::path_tasks::tests::`).
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f" = "wz-capi-coop|hook|engine::path_tasks::tests::|"
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f declare" = ""
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f lease-beside-read" = ""
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f link-dispatch" = ""
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f link-tasks" = ""
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f listen" = ""
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f model" = ""
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f push" = ""
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f query" = ""
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f queryable" = ""
+"wz-capi-coop:engine::path_tasks::tests:::95ce875f time-base" = ""
+
 # What a put whose retry was spent with no link taking it answers, the failure a list's passes went
 # on past before it, in the same build.
 "wz-capi-coop:engine::push::put::spent_retry_tests:::8cb79542" = "wz-capi-coop|hook|engine::push::put::spent_retry_tests::|"
@@ -7364,6 +7378,22 @@
 "wz-capi-pico:peer_slots:::8f3529c2 peer-slots" = ""
 "wz-capi-pico:peer_slots:::8f3529c2 session-step" = ""
 "wz-capi-pico:peer_slots:::8f3529c2 time-base" = ""
+
+# A message put in pieces to two peers of the simulated world, one of which reads nothing, through
+# each door that cuts one, and what one piece's put leaves the message to do.
+"wz-capi-pico:piece_put:e0f8645d" = "wz-capi-pico|hook|piece_put|"
+"wz-capi-pico:piece_put:e0f8645d app-transport" = ""
+"wz-capi-pico:piece_put:e0f8645d config-drive" = ""
+"wz-capi-pico:piece_put:e0f8645d config-limits" = ""
+"wz-capi-pico:piece_put:e0f8645d config-policy" = ""
+"wz-capi-pico:piece_put:e0f8645d connectivity" = ""
+"wz-capi-pico:piece_put:e0f8645d link-facts" = ""
+"wz-capi-pico:piece_put:e0f8645d peer" = ""
+"wz-capi-pico:piece_put:e0f8645d replay-cache" = ""
+"wz-capi-pico:piece_put:e0f8645d segment-sender" = ""
+"wz-capi-pico:piece_put:e0f8645d session-step" = ""
+"wz-capi-pico:piece_put:e0f8645d time-base" = ""
+"wz-capi-pico:piece_put:e0f8645d transfer-sender" = ""
 
 # The channels a program places in its own memory (`zext_channel_*`, behind `placed-channels`,
 # which no preset turns on): the tests of the doors, and the file that feeds them from two

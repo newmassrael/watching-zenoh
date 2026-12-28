@@ -1437,7 +1437,7 @@ pub trait BoxedLinkDriver {
     /// it ends as lost, as upstream's link ends once its lease runs out
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`), and
-    /// what paces a live peer, which a close listens to for a part of it ([`CloseWait::PeerEnd`]).
+    /// all a peer says of how long it is silent, which a close listens for ([`CloseWait::PeerEnd`]).
     /// `stays_open` says that the peer may read the Close and then neither end its stream nor speak
     /// again, which a close cannot tell from a live peer that has not read it.
     /// A driver that waits for neither has nothing to bound. A driver that WRAPS another must
@@ -3949,8 +3949,8 @@ pub enum CloseWait {
     /// The stream's room for what the link holds, no longer than the close's wait
     /// ([`TxPipeline::close_wait_us`]), and not the peer's end.
     Room,
-    /// The room as [`Self::Room`], then the peer's end of its stream, or its silence for longer than
-    /// a live peer keeps with every byte in its stack, within the link's linger.
+    /// The room as [`Self::Room`], then the peer's end of its stream, or its silence for the lease it
+    /// said with every byte in its stack, within the link's linger.
     PeerEnd,
 }
 

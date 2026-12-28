@@ -607,6 +607,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.waits_for_buffer()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn may_hold_unread(&self) -> bool {
+        self.0.may_hold_unread()
+    }
+
     #[cfg(feature = "keeps-rest")]
     fn owes_write(&self) -> bool {
         self.0.owes_write()

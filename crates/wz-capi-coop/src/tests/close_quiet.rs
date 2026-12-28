@@ -35,8 +35,8 @@ const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 /// The one peer of the session.
 #[derive(Clone, Copy, Debug)]
 enum Peer {
-    /// The router the session dialled, of the lease [`ROUTER_LEASE_MS`].
-    Router,
+    /// The router the session dialled, of this lease.
+    Router { lease_ms: u64 },
     /// A node that calls itself a peer and dialled the session, of this lease.
     Dialled { lease_ms: u64 },
 }
@@ -46,8 +46,9 @@ enum Peer {
 fn behind(sim: &Sim, peer: Peer) -> (Rc<StandIn>, EngineHold<IpEngine>, SocketAddr) {
     sim.reset_takes_unread();
     let (stand_in, engine, at) = match peer {
-        Peer::Router => {
-            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        Peer::Router { lease_ms } => {
+            let router =
+                sim.tcp_stand_in_leasing(STAND_IN_AT, ROUTER_ZID, lease_ms, CatchAll::Held);
             let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
             (router, engine, STAND_IN_AT)
         }
@@ -99,7 +100,12 @@ fn a_peer_that_speaks_before_it_reads_loses_no_put_to_the_close() {
     /// The waits of the close before the peer speaks, and before it reads.
     const SPEAKS_AT: usize = 3;
     const READS_AT: usize = 6;
-    let each_peer = [Peer::Router, Peer::Dialled { lease_ms: 1_000 }];
+    let each_peer = [
+        Peer::Router {
+            lease_ms: ROUTER_LEASE_MS,
+        },
+        Peer::Dialled { lease_ms: 1_000 },
+    ];
     each_seed(|seed| {
         for who in each_peer {
             let sim = Sim::new(seed);
@@ -130,27 +136,86 @@ fn a_peer_that_speaks_before_it_reads_loses_no_put_to_the_close() {
     });
 }
 
-/// A peer that hangs with every byte in its stack holds the close for half the lease it said, by the
+/// A peer that lives and is behind reads every put, however few KeepAlives it makes of the lease it
+/// said: one of two in a lease that spoke as its tick began, and is silent for the two ticks from
+/// there, and one of a tick of nine tenths. It says one KeepAlive at the end of that silence and one
+/// a tick after, and reads then. So for a router the session dialled and for a peer that dialled it.
+/// The CONTROL is the time the close took, which is the peer's own: past all it said.
+/// Turned red by a close that lets go of a peer silent for less than its lease
+/// (`StreamFlow::set_lease` in `wz-runtime-coop`).
+#[test]
+fn a_live_peer_is_heard_out_whatever_it_makes_of_its_lease() {
+    const LEASE_MS: u64 = 1_000;
+    /// When the peer first speaks after the close began, and its tick from there: where in the
+    /// peer's tick the close falls, up to the silence of two ticks where that is within the lease.
+    const PACES: [(u64, u64); 9] = [
+        (1, 500),
+        (250, 500),
+        (499, 500),
+        (500, 500),
+        (750, 500),
+        (999, 500),
+        (1, 900),
+        (450, 900),
+        (900, 900),
+    ];
+    for who in [
+        Peer::Router { lease_ms: LEASE_MS },
+        Peer::Dialled { lease_ms: LEASE_MS },
+    ] {
+        for (first_ms, tick_ms) in PACES {
+            let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+            let (router, engine, at) = behind(&sim, who);
+            let (clock, peer) = (sim.clock(), Rc::clone(&router));
+            let passed_ms = Rc::new(Cell::new(0u64));
+            let passed = Rc::clone(&passed_ms);
+            sim.beside_stream_waits(move || {
+                clock.advance_ms(1);
+                passed.set(passed.get() + 1);
+                let last_ms = first_ms + tick_ms;
+                if passed.get() == first_ms || passed.get() == last_ms {
+                    speak_beside(at);
+                }
+                if passed.get() > last_ms {
+                    peer.thaw();
+                    turn_beside();
+                }
+            });
+            SessionDrive::close(&*engine);
+            assert!(
+                passed_ms.get() > first_ms + tick_ms,
+                "CONTROL {who:?} at {first_ms} ms and a tick of {tick_ms} ms: it ended after {} ms",
+                passed_ms.get()
+            );
+            router.thaw();
+            sim.turns_to_rest();
+            assert_eq!(
+                heard(&router),
+                PUTS,
+                "{who:?} first heard at {first_ms} ms, then a tick of {tick_ms} ms"
+            );
+        }
+    }
+}
+
+/// A peer that hangs with every byte in its stack holds the close for the lease it said, by the
 /// session's clock: a platform whose wait of a millisecond takes twelve makes a twelfth of the waits,
-/// and no more. A peer that dialled the session holds it so where that is a second at most, and not
-/// at all past it: one that read the Close and keeps its socket, as zenoh-pico's does, is alike.
+/// and no more. A peer that dialled the session holds it so where that is two seconds at most, and
+/// not at all past it: one that read the Close and keeps its socket, as zenoh-pico's does, is alike.
 /// Turned red by a close that counts each wait as what it asked for (`Session::let_go_links`), which
-/// holds the program twelve times as long, or by one that listens to a peer that dialled for the
-/// half of any lease (`SessionLinkActions::peer_may_stay_open`).
+/// holds the program twelve times as long, or by one that listens to a peer that dialled for any
+/// lease (`SessionLinkActions::peer_may_stay_open`).
 #[test]
 fn a_close_over_waits_that_take_long_ends_by_the_sessions_clock() {
     const WAIT_MS: u64 = 12;
-    for (who, held_ms) in [
-        (Peer::Router, ROUTER_LEASE_MS / 2),
-        (Peer::Dialled { lease_ms: 1_000 }, 500),
-        (Peer::Dialled { lease_ms: 2_000 }, 1_000),
-        (
-            Peer::Dialled {
-                lease_ms: ROUTER_LEASE_MS,
-            },
-            0,
-        ),
-    ] {
+    let each_hold: [(Peer, u64); 5] = [
+        (Peer::Router { lease_ms: 4_000 }, 4_000),
+        (Peer::Dialled { lease_ms: 1_000 }, 1_000),
+        (Peer::Dialled { lease_ms: 1_200 }, 1_200),
+        (Peer::Dialled { lease_ms: 2_000 }, 2_000),
+        (Peer::Dialled { lease_ms: 2_001 }, 0),
+    ];
+    for (who, held_ms) in each_hold {
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
         let (_peer, engine, _) = behind(&sim, who);
         let (clock, waits) = (sim.clock(), Rc::new(Cell::new(0u64)));

@@ -922,6 +922,15 @@ mod link_stability_tests;
     )
 ))]
 mod refusal_slot;
+// The puts of a message sent in pieces, for the doors that cut one.
+#[cfg(any(
+    feature = "segment-sender",
+    all(
+        any(feature = "replay-cache", feature = "transfer-sender"),
+        not(wz_additional_apart)
+    )
+))]
+mod piece_put;
 #[cfg(feature = "replay-cache")]
 #[cfg(not(wz_additional_apart))]
 pub mod replay_publisher;
@@ -1080,6 +1089,24 @@ mod link_lease_world;
     feature = "query"
 ))]
 mod send_failure_world;
+// A message put in pieces to two peers of the simulated world, one of which reads nothing.
+#[cfg(all(
+    test,
+    not(wz_additional_apart),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "segment-sender",
+    feature = "transfer-sender",
+    feature = "replay-cache",
+    feature = "link-facts",
+    feature = "config-policy",
+    feature = "config-limits"
+))]
+mod piece_put_world;
 // The functions of a session a program of the simulated world calls from inside its own
 // transport's send: none waits there for the send to return.
 #[cfg(all(

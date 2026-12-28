@@ -87,7 +87,8 @@ use crate::ext_interface::{
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
-use crate::pubsub::{z_loaned_publisher_t, z_publisher_put};
+use crate::piece_put::PiecePuts;
+use crate::pubsub::z_loaned_publisher_t;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
     z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
@@ -656,31 +657,41 @@ unsafe fn with_payload(bytes: &[u8], put: impl FnOnce(*mut z_moved_bytes_t) -> Z
 
 impl Shared {
     /// Put `frame` on the program's publisher: as it is under `frame-per-sample`, as the pieces of
-    /// the live segment sender under `segmented`, from `cut` on. Refused, the code, and where the
-    /// pieces stopped. A `held` frame lies in the program's storage, which nothing is read of once a
+    /// the live segment sender under `segmented`, from `cut` on. What the puts answer: `Z_OK`, or the
+    /// code of the first one a peer missed that another took (`crate::piece_put`). Refused, the
+    /// code, and where the pieces stopped. A `held` frame lies in the program's storage, which nothing is read of once a
     /// callback of one of its puts dropped the cache.
     fn put(
         &self,
         frame: &[u8],
         cut: Option<Cut>,
         held: bool,
-    ) -> Result<(), (ZResult, Option<Cut>)> {
+    ) -> Result<ZResult, (ZResult, Option<Cut>)> {
+        let pieces = PiecePuts::new();
         let put_one = |bytes: &[u8]| -> Result<(), ZResult> {
+            let mut put = Ok(());
             // SAFETY: the program keeps its publisher declared while the cache lives (the module
             // doc), and the put consumes the payload on every path.
-            let put = unsafe {
+            let copied = unsafe {
                 with_payload(bytes, |payload| {
-                    z_publisher_put(&self.publisher, payload, core::ptr::null())
+                    put = pieces.put(&self.publisher, payload, core::ptr::null());
+                    Z_OK
                 })
             };
-            match put {
-                Z_OK if held && self.is_gone() => Err(Z_EINVAL),
-                Z_OK => Ok(()),
-                code => Err(code),
+            if copied != Z_OK {
+                return Err(copied);
             }
+            put?;
+            if held && self.is_gone() {
+                return Err(Z_EINVAL);
+            }
+            Ok(())
         };
         if self.shape == ReplayReplyShape::FramePerSample {
-            return put_one(frame).map_err(|code| (code, None));
+            return match put_one(frame) {
+                Ok(()) => Ok(pieces.answer(Z_OK)),
+                Err(code) => Err((code, None)),
+            };
         }
         let chunk = *locked(&self.chunk_bytes);
         let mut live = locked(&self.live_segments);
@@ -692,7 +703,7 @@ impl Shared {
             None => sender.split(frame, chunk, put_one),
         };
         match split {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(pieces.answer(Z_OK)),
             Err(SplitError::Emit {
                 error,
                 transfer,
@@ -788,7 +799,8 @@ impl Shared {
                 break false;
             };
             match self.put(frame, cut, true) {
-                Ok(()) => {}
+                // One a peer missed went out all the same, and its link counts it.
+                Ok(_) => {}
                 Err((ZEXT_ERR_BUSY, cut)) if in_run && !self.is_gone() => {
                     release.pending = Some(Pending { len, kind, cut });
                     break true;
@@ -1330,7 +1342,8 @@ pub unsafe extern "C" fn zext_replay_publisher_record(
 /// live frames as it joins the replies; such a cache puts nothing before it serves.
 ///
 /// The frame is recorded before it is put, whether or not the put succeeds. Returns `Z_OK` when it
-/// was put or held; the put's code when the put (of a piece) failed; `Z_EINVAL` for an instance
+/// was put or held; the put's code when the put (of a piece) failed, or when a peer missed one that
+/// another took, every piece having been put (`crate::piece_put`); `Z_EINVAL` for an instance
 /// the cache does not have, a frame longer than its `frame_max`, a kind this library does not know,
 /// or under `segmented` a cache that does not serve yet (nothing recorded), and under `segmented`
 /// a frame the segment sender refuses (recorded, not put); `Z_ERR_NULL` for a null cache, the
@@ -1378,8 +1391,7 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
         }
         match decided {
             Dispatch::Now => match handle.shared.put(frame, None, false) {
-                Ok(()) => Z_OK,
-                Err((code, _)) => code,
+                Ok(code) | Err((code, _)) => code,
             },
             Dispatch::Held { .. } | Dispatch::Deferred { .. } => Z_OK,
         }

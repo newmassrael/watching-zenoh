@@ -216,7 +216,7 @@ const LOSS_IN: u64 = 16;
 /// says the run deadlocked.
 #[cfg(all(feature = "threads", feature = "model"))]
 pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
-    search_schedules(true, test);
+    search_schedules(true, in_a_world(test));
 }
 
 /// The drawn sample of [`every_schedule`] alone: of a scenario whose sessions pass so many points
@@ -226,22 +226,40 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     feature = "model",
     any(
         feature = "router",
-        all(feature = "push", feature = "listen", feature = "lease-beside-read"),
-        all(
-            wz_atomic_tx,
-            feature = "group",
-            feature = "app-transport",
-            any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")
-        )
+        all(feature = "push", feature = "listen", feature = "lease-beside-read")
     )
 ))]
 pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
+    search_schedules(false, in_a_world(test));
+}
+
+/// The sample [`drawn_schedules`] draws, of a test whose sessions are on the host's clock and a
+/// transport of its own. No world is made: a send of the thread that made one spends the world's
+/// clock in its sleep ([`passes_in_the_world`]), and so would look for room again and again with the
+/// model's clock standing and no other thread run.
+#[cfg(all(
+    feature = "threads",
+    feature = "model",
+    wz_atomic_tx,
+    feature = "group",
+    feature = "app-transport",
+    any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")
+))]
+pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'static) {
     search_schedules(false, test);
+}
+
+/// `test` of a world made for the run.
+#[cfg(all(feature = "threads", feature = "model"))]
+fn in_a_world(test: impl Fn(&Sim) + Sync + Send + 'static) -> impl Fn() + Sync + Send + 'static {
+    use wz_host_test_support::seeds::SEEDS;
+
+    move || test(&Sim::new(SEEDS[0]))
 }
 
 /// The search of [`every_schedule`], or its drawn sample alone where not `bounded`.
 #[cfg(all(feature = "threads", feature = "model"))]
-fn search_schedules(bounded: bool, test: impl Fn(&Sim) + Sync + Send + 'static) {
+fn search_schedules(bounded: bool, test: impl Fn() + Sync + Send + 'static) {
     use wz_host_sync::model::{check_with, Sampled, Search};
     use wz_host_test_support::seeds::SEEDS;
 
@@ -256,13 +274,12 @@ fn search_schedules(bounded: bool, test: impl Fn(&Sim) + Sync + Send + 'static) 
         ..Search::default()
     };
     check_with(search, move || {
-        let sim = Sim::new(SEEDS[0]);
         #[cfg(wz_owners)]
         WORLD.with(|world| {
             let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
             world.searched_pool.set(Some(pool));
         });
-        test(&sim);
+        test();
     });
 }
 
@@ -5438,14 +5455,45 @@ impl Sim {
         whatami: WhatAmI,
         catch_all: CatchAll,
     ) -> StandIn {
-        let batch = usize::from(super::params(whatami, zid).batch_size);
+        self.tcp_stand_in_of(at, stand_in_node(zid, whatami, catch_all))
+    }
+
+    /// [`Self::tcp_stand_in`] whose session advertises `lease_ms`.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn tcp_stand_in_leasing(
+        &self,
+        at: SocketAddr,
+        zid: u8,
+        lease_ms: u64,
+        catch_all: CatchAll,
+    ) -> StandIn {
+        self.tcp_stand_in_of(
+            at,
+            StandInNode {
+                lease_ms,
+                ..stand_in_node(zid, WhatAmI::Router, catch_all)
+            },
+        )
+    }
+
+    /// The stand-in that is `node`, listening on TCP at `at`.
+    #[cfg(any(
+        feature = "queryable",
+        all(feature = "declaration-refusal-excludes", feature = "query"),
+        feature = "push",
+        feature = "listen",
+        wz_initial_final
+    ))]
+    fn tcp_stand_in_of(&self, at: SocketAddr, node: StandInNode) -> StandIn {
+        let zid = node.zid;
+        let batch = usize::from(super::params(node.whatami, zid).batch_size);
         let listener = IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
             .with_tx_buffers(ROUTER_TX_SLOTS, batch)
             .open_listener(Locator::tcp(at))
             .expect("the stand-in's port is free");
         let listening = StandInListening {
             listener,
-            node: stand_in_node(zid, whatami, catch_all),
+            node,
             entropy: SeededEntropy(self.seed ^ STAND_IN_STREAM),
             clock: self.clock(),
         };
