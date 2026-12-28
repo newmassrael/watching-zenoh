@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- the calls of one get's callback come one at a time: a reply let through while one runs waits whole, behind those that wait already, and the thread whose call ended hands them, one get's in one call, then the end that was left to follow; no thread waits and no other get stands
+- what waits is kept with what consolidation holds back, before it in the get's chain; one byte of a row says which it is, so no row is larger
+- a reply with no room left to wait is let go of and the get told once, "Reply lost", by the rule the other words keep: "Timeout" where the deadline ended it, else what cut it first
+- an engine whose callbacks run on one thread is as before: the wait is compiled out by its latch
+- a second answer made inside a get's own callback now follows that call and is no longer made inside it
+'''
+changes = '''
+- Two links' replies to one get, read by two threads at once, called the get's callback on both at the same time.
+'''
+verification = '''
+- 393 tests of wz-session-core's session tables, reply hold, reply sink and row callback, with query-reply
+- 409 tests of wz-capi-coop in the form with listen, liveliness, liveliness-get, query, queryable, local-queryable, local-subscriber and replay-cache; one more is red there, a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is, as it was before this change
+- answers of 100,000 bytes and of 8 MiB given while the get's callback ran are handed after it, whole
+- two threads answering one get, in every schedule the model checker searches, with its other searches, 59 in all
+- both new tests of wz-capi-coop shown red on the code before
+- cargo clippy -D warnings of wz-session-core and wz-capi-coop in their default forms
+- not run when this was written: the sizes of the images, clippy of the other forms, the scene that found it
+'''
+carry = '''
+- None.
+'''
