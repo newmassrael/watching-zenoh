@@ -13114,6 +13114,32 @@
       "carry_forward_bullets": [
         "An endpoint's put is still handed to the subscribers its session has on the same key where the session delivers its puts to itself; the next commit states it for other nodes alone."
       ]
+    },
+    "Round 8402": {
+      "decision_summary": "Of what the suite left unasked for want of a primitive or a configuration, two can be asked of a router over the wire alone. A router passes the info of a queryable on: whether it is complete, and its distance (TP-ROUTE-11), and it takes several on one key expression for one, at the smallest distance of the complete ones (TP-ROUTE-12). B-ROUTE-3 now says both. A peer that dials a router is in a region behind it, so it is told of a declaration for its Interest alone, and once that Interest has ended it is told nothing more (TP-ROUTE-13, in the new configuration CF-ROUTER-PEER). TP-LEASE-6 no longer allows a second lease after a KeepAlive, now that wz lets a quiet peer go once its lease has passed. zenoh-pico asks once in each lease, so it is expected to fail. wz's router fails two of the three: it states the smallest distance of any queryable, complete or not, and it sends a peer the undeclaration of what an ended Interest had brought it.",
+      "changes_bullets": [
+        "conformance/suite: three test cases of a router with their purposes, components, configurations and expected verdicts; the configuration CF-ROUTER-PEER; what a router says of a queryable, in B-ROUTE-3",
+        "conformance/suite/ats: TP-LEASE-6 allows one lease after the KeepAlive, and zenoh-pico is expected to fail it",
+        "conformance/suite/ats/records: a run of wz-zenoh-c for each of the three, of zenoh for the two wz fails, and new runs of TP-LEASE-6",
+        "conformance/suite/unasked: the rows of B-DECL-4 and B-INT-3 are gone",
+        "crates/wz-conformance-run: the made router holds the info of each queryable and what it told each face, and has five new faults; the made client has one that asks once in each lease its peer stated"
+      ],
+      "verification_bullets": [
+        "live, zenoh-pico and wz-pico: each verdict is the expected one, before TP-ROUTE-13 was written, which neither of the two is selected for",
+        "live, zenoh, wz-zenoh, zenoh-c and wz-zenoh-c: each verdict is the expected one but for TP-ROUTE-13, which wz's two failed; the table says so since",
+        "cargo test -p wz-conformance-run --lib, interpreted and catalog: 82 passed, which holds that each case fails the faults it is to catch; after it only the verdicts expected of the libraries and the records changed",
+        "cargo test -p wz-conformance-run --test wz_conformance_run_it records: 4 passed on the tip",
+        "cargo test -p wz-conformance-suite --lib, every module by name: 166 passed on the tip",
+        "cargo clippy of wz-conformance-run and wz-conformance-suite, all targets, -D warnings: clean on the tip"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz's router states several queryables on one key expression at the smallest distance of any of them: TP-ROUTE-12 is expected to fail on wz-zenoh and wz-zenoh-c until it takes that of the complete ones",
+        "wz's router sends a peer the undeclaration of what an ended Interest had brought it: TP-ROUTE-13 is expected to fail on both until it sends none",
+        "six requirements still wait for a primitive, a configuration or an implementation that keeps to them: B-ENC-4, B-INIT-4, B-INIT-8, B-NET-4, B-OPEN-3 and B-SN-1"
+      ]
     }
   },
   "inventory_entries": {
