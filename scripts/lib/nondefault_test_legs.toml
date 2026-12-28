@@ -4955,6 +4955,41 @@
 "wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e reader-never-waits" = ""
 "wz-capi-coop:tests::tx_expiry::a_droppable_put_keeps_its_caller_no_longer_than_a_blocking_one:06e5d22e std" = ""
 
+# A get of two peers one of whose links takes no request, where one thread steps the faces a
+# listener takes and its sends wait in their call.
+"wz-capi-coop:tests::unasked:::32102a5e" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::32102a5e -default" = ""
+"wz-capi-coop:tests::unasked:::32102a5e connectivity" = ""
+"wz-capi-coop:tests::unasked:::32102a5e listen" = ""
+"wz-capi-coop:tests::unasked:::32102a5e liveliness" = ""
+"wz-capi-coop:tests::unasked:::32102a5e liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::32102a5e push" = ""
+"wz-capi-coop:tests::unasked:::32102a5e query" = ""
+"wz-capi-coop:tests::unasked:::32102a5e queryable" = ""
+"wz-capi-coop:tests::unasked:::32102a5e std" = ""
+
+# The same beside a read task, the faces under the session's send lock.
+"wz-capi-coop:tests::unasked:::954c16eb" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::954c16eb -default" = ""
+"wz-capi-coop:tests::unasked:::954c16eb connectivity" = ""
+"wz-capi-coop:tests::unasked:::954c16eb listen" = ""
+"wz-capi-coop:tests::unasked:::954c16eb liveliness" = ""
+"wz-capi-coop:tests::unasked:::954c16eb liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::954c16eb push" = ""
+"wz-capi-coop:tests::unasked:::954c16eb query" = ""
+"wz-capi-coop:tests::unasked:::954c16eb query-replies-with-final" = ""
+"wz-capi-coop:tests::unasked:::954c16eb queryable" = ""
+"wz-capi-coop:tests::unasked:::954c16eb std" = ""
+"wz-capi-coop:tests::unasked:::954c16eb threads" = ""
+
+# The same where each face has a send place of its own.
+"wz-capi-coop:tests::unasked:::ffc859e8" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::ffc859e8 listen" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 liveliness" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 liveliness-get" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 query" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
+
 # The walk that looks its node up over the simulated network's scouting group, its node's
 # answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node
 # that answered and no other, looked up again after a loss under the policy, with no allocation.
