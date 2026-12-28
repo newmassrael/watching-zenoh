@@ -2977,12 +2977,29 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
     });
 }
 
-/// An answer its program leaves short takes no reply more and is sent no Final, and what waits for
-/// its end runs as it is let go of. The CONTROL is a query answered beside it, whose Final is sent.
-/// Turned red by a Final sent behind a part of an answer (`FinalHolds::give_up`).
+/// How many replies and Errs and Finals of the query `rid` the router heard.
+pub(super) fn heard_of(router: &super::sim::StandIn, rid: u32) -> (usize, usize, usize) {
+    router.seen(|s| {
+        let of = |kind: &'static str| {
+            let ids = s.answer_ids.iter().copied();
+            let ids = s.answers.iter().zip(ids);
+            ids.filter(move |(answer, _)| **answer == kind)
+                .map(|(_, id)| id)
+        };
+        let errs = of("reply").zip(&s.responses);
+        let errs = errs.filter(|(id, err)| *id == rid && err.is_some()).count();
+        let mine = |kind| of(kind).filter(|id| *id == rid).count();
+        (mine("reply") - errs, errs, mine("final"))
+    })
+}
+
+/// An answer its program leaves short takes no reply more and ends with an Err before its Final, and
+/// what waits for its end runs as it is let go of, told that the answer was cut. The CONTROL is a
+/// query answered beside it, whose Final alone is sent. Turned red by a Final sent behind a part of an
+/// answer with nothing said (`FinalHolds::give_up`), or by a query with no Final though its link lives.
 #[cfg(feature = "replay-cache")]
 #[test]
-fn an_answer_left_short_is_sent_no_final() {
+fn an_answer_left_short_ends_with_an_error() {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_capi_port::{AfterAnswer, Awaited};
     unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
@@ -3025,16 +3042,22 @@ fn an_answer_left_short_is_sent_no_final() {
         assert_eq!(ran.load(Ordering::SeqCst), 0, "the query is kept yet");
         engine.release_query(rows[0]);
         assert_eq!(ran.load(Ordering::SeqCst), 1, "its answer is over");
+        assert!(node.was_cut());
         engine.release_query(rows[1]);
         sim.steps_until(&engine, 0, "the other's Final", || {
-            router.seen(|s| s.answers.contains(&"final"))
+            heard_of(&router, 22).2 == 1
         });
         sim.rest(&engine);
         let told: Vec<_> = router.seen(|s| {
             let ids = s.answer_ids.iter().copied();
             ids.zip(s.answers.iter().copied()).collect()
         });
-        assert_eq!(told, [(21, "reply"), (22, "reply"), (22, "final")]);
+        let ends = [(21, "reply"), (21, "final"), (22, "final")];
+        assert_eq!(
+            told,
+            [[(21, "reply"), (22, "reply")].as_slice(), &ends].concat()
+        );
+        assert_eq!(heard_of(&router, 21), (1, 1, 1), "an Err last");
     });
 }
 
@@ -3948,12 +3971,13 @@ fn a_reply_whose_link_is_lost_in_its_wait_is_refused_whatever_its_session_says_o
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its
 /// row, and the next query the read takes is kept, not handed, while the link owes it. With the
-/// policy that keeps the session, the Final is let go of past its wait and counted, the kept
-/// query is handed, and once the link takes bytes again the reply the link kept and the next
-/// query's answer reach the router, the Final let go of among none of them; with the policy that
+/// policy that keeps the session, the Final's wait is counted and holds nothing back any more, the kept
+/// query is handed, and once the link takes bytes again the reply the link kept, the late Final and
+/// the next query's answer reach the router; with the policy that
 /// closes it, the session is closed. The CONTROL is the session before the wait is spent, the
 /// first query alone handed. Turned red by a wait the expiry does not end, by an owed answer let go
-/// of before its wait, by one let go of uncounted, or by an answer of the next query lost.
+/// of before its wait, by one past its wait uncounted or never sent though the link lives, or by an answer of the next query
+/// lost.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
@@ -4047,8 +4071,11 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             assert_eq!(engine.answers_expired(), 1, "only the first query's Final");
             assert_eq!(
                 router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
-                (vec!["reply", "reply", "final"], vec![43, 44, 44]),
-                "the reply the link kept, then the next query's reply and Final"
+                (
+                    vec!["reply", "final", "reply", "final"],
+                    vec![43, 43, 44, 44]
+                ),
+                "the reply the link kept, its late Final, then the next query's reply and Final"
             );
         });
     }
@@ -4056,15 +4083,16 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
 
 /// A reply held above a link that takes no bytes, answered `Ok` as it was held, is let go of once its
 /// wait for room is spent under the policy that keeps the session: its query is then short of a reply
-/// its program was told went, so no Final of it follows once the link takes bytes again, and its
-/// requester learns of the loss by its own timeout, a query its program kept and lets go of later
-/// too, and a reply made to it after the loss is refused. The query after it is answered whole.
+/// its program was told went, so an Err says so before its Final once the link takes bytes again, for
+/// a query its program kept and lets go of later too, and a reply made to it after the loss is
+/// refused. The query after it is answered whole.
 /// CONTROL: the first reply is the one frame the link keeps, and reaches the router. Turned red by a
-/// Final sent behind a reply its wait let go of, or a reply taken after it.
+/// Final alone behind a reply its wait let go of, by none though the link lives, or by a reply taken
+/// after it.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
-fn no_final_follows_a_held_reply_its_wait_let_go_of() {
+fn an_error_precedes_the_final_of_a_held_reply_its_wait_let_go_of() {
     for keeps_query in [false, true] {
         each_seed(|seed| short_of_a_reply_its_wait_let_go_of(seed, keeps_query));
     }
@@ -4138,29 +4166,19 @@ fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
         }
         router.send(Command::QueryOf(46, "demo/short/b", blocking));
         sim.rest(&engine);
-        let of = |rid: u32| {
-            router.seen(|s| {
-                let mine = |kind: &str| {
-                    s.answers
-                        .iter()
-                        .zip(&s.answer_ids)
-                        .filter(|(answer, id)| **answer == kind && **id == rid)
-                        .count()
-                };
-                (mine("reply"), mine("final"))
-            })
-        };
         let told = told.lock().unwrap()[..3].iter().filter(|ok| **ok).count();
-        let (heard, finals) = of(45);
+        let (heard, errs, finals) = heard_of(&router, 45);
         assert!(
             heard >= 1,
             "CONTROL: the reply the link kept (seed {seed:#x})"
         );
-        assert!(
-            heard == told || finals == 0,
-            "{heard} of {told} replies told as sent heard, and {finals} Final (seed {seed:#x})"
+        assert_eq!(
+            (errs, finals),
+            (usize::from(heard < told), 1),
+            "{heard} of {told} replies told as sent heard (seed {seed:#x})"
         );
-        assert_eq!(of(46), (3, 1), "the query after it (seed {seed:#x})");
+        let after = heard_of(&router, 46);
+        assert_eq!(after, (3, 0, 1), "the query after it (seed {seed:#x})");
     }
 }
 

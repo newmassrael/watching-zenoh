@@ -382,6 +382,10 @@ impl<'a> ReplyParts<'a> {
     #[cfg(feature = "query-reply-err")]
     pub const REFUSAL_PAYLOAD: &'static [u8] = b"too many queries kept";
 
+    /// The payload of the Err before the Final of an answer cut short ([`Self::cut`]).
+    #[cfg(feature = "query-reply-err")]
+    pub const CUT_PAYLOAD: &'static [u8] = b"the answer was cut short";
+
     /// The Err that answers the query `rid`, of `qos`, which a session refused for want of a row
     /// to hold it by: it names no key, as the Err zenoh's router answers a query it ends itself
     /// with names none (`zenoh/src/net/routing/dispatcher/queries.rs` @
@@ -389,16 +393,12 @@ impl<'a> ReplyParts<'a> {
     /// (`query-reply-err`).
     pub const fn refusal(rid: crate::wire_id::RequestId, qos: QosLevel) -> Option<Self> {
         #[cfg(feature = "query-reply-err")]
-        return Some(Self::new(
+        return Some(Self::of_session(
             rid,
-            "",
-            None,
             qos,
-            PartsKind::Err {
-                error: &ErrParts {
-                    encoding: None,
-                    payload: Self::REFUSAL_PAYLOAD,
-                },
+            &ErrParts {
+                encoding: None,
+                payload: Self::REFUSAL_PAYLOAD,
             },
         ));
         #[cfg(not(feature = "query-reply-err"))]
@@ -406,6 +406,36 @@ impl<'a> ReplyParts<'a> {
             let _ = (rid, qos);
             None
         }
+    }
+
+    /// The Err a session sends before the Final of the query `rid`, of `qos`, whose answer it could
+    /// not send whole, so its requester does not take what came for the whole: it names what
+    /// [`Self::refusal`] names. `None` in a build that writes no Err (`query-reply-err`).
+    pub const fn cut(rid: crate::wire_id::RequestId, qos: QosLevel) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        return Some(Self::of_session(
+            rid,
+            qos,
+            &ErrParts {
+                encoding: None,
+                payload: Self::CUT_PAYLOAD,
+            },
+        ));
+        #[cfg(not(feature = "query-reply-err"))]
+        {
+            let _ = (rid, qos);
+            None
+        }
+    }
+
+    /// The Err of the session's own to the query `rid`, of `qos`: no key and no responder.
+    #[cfg(feature = "query-reply-err")]
+    const fn of_session(
+        rid: crate::wire_id::RequestId,
+        qos: QosLevel,
+        error: &'a ErrParts<'a>,
+    ) -> Self {
+        Self::new(rid, "", None, qos, PartsKind::Err { error })
     }
 
     /// The Err that stands in the place of this reply where its own bytes cannot be written: of
@@ -959,19 +989,22 @@ mod tests {
         assert_eq!(finals.closed, [7]);
     }
 
-    /// The Err of a refused query names its request and its QoS, no key and no responder, and is
-    /// written so whichever key the session's Errs name. Turned red by a refusal that names a key.
+    /// The Err of a refused query, and of an answer cut short, names its request and its QoS, no key
+    /// and no responder, and is written so whichever key the session's Errs name, each with its own
+    /// cause. Turned red by one that names a key, or that tells the other's cause.
     #[cfg(feature = "query-reply-err")]
     #[test]
-    fn the_err_of_a_refused_query_names_its_request_alone() {
+    fn an_err_of_the_sessions_names_its_request_alone() {
         let block = crate::declare_ext_qos::QOS_DECLARE;
-        let err = ReplyParts::refusal(7, block).expect("a build that writes an Err");
-        assert_eq!((err.rid, err.qos, err.responder), (7, block, None));
-        assert!(matches!(
-            err.kind,
-            PartsKind::Err { error } if error.payload == ReplyParts::REFUSAL_PAYLOAD
-        ));
-        assert!(WireReply::of(&err).is_keyless_err());
+        for (err, cause) in [
+            (ReplyParts::refusal(7, block), ReplyParts::REFUSAL_PAYLOAD),
+            (ReplyParts::cut(7, block), ReplyParts::CUT_PAYLOAD),
+        ] {
+            let err = err.expect("a build that writes an Err");
+            assert_eq!((err.rid, err.qos, err.responder), (7, block, None));
+            assert!(matches!(err.kind, PartsKind::Err { error } if error.payload == cause));
+            assert!(WireReply::of(&err).is_keyless_err());
+        }
     }
 
     /// The bound a `static` session slot holds is zero bytes until the slot's open states the

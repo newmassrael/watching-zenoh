@@ -93,10 +93,13 @@ impl Marks {
     /// ([`FinalHolds::joined_held`]).
     #[cfg(feature = "query-replies-with-final")]
     const HELD: u8 = 1 << 5;
-    /// A reply of the query told as sent was in a frame its link let go of: the query is ended with no
-    /// Final, so its requester waits out its get rather than take the answer for whole
-    /// ([`FinalHolds::end_held`], [`FinalHolds::fall_short`]), or its program gave its answer up.
+    /// A reply of the query told as sent was in a frame its link let go of
+    /// ([`FinalHolds::end_held`], [`FinalHolds::fall_short`]), or its program gave its answer up: the
+    /// query's Final leaves behind an Err that says so, so its requester does not take the answer for
+    /// whole, and a build that writes no Err ends it with no Final.
     const SHORT: u8 = 1 << 6;
+    /// The Err of a query so left short left ([`FinalHolds::cut_told`]): its Final alone is owed.
+    const TOLD: u8 = 1 << 7;
 
     const fn has(self, bit: u8) -> bool {
         self.0 & bit != 0
@@ -209,6 +212,29 @@ impl UnsentFinal {
     pub const fn is_of(&self, generation: u64) -> bool {
         self.generation == generation_key(generation)
     }
+}
+
+/// A Final kept in its row ([`FinalHolds::owed_at`]) and what of its query's answer it leaves behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowFinal {
+    /// The Final.
+    pub of: UnsentFinal,
+    /// Whether the query fell short of a reply ([`FinalHolds::is_short`]).
+    pub short: bool,
+    /// Whether the Err that says so is still to leave before the Final ([`FinalHolds::cut_told`]).
+    pub untold: bool,
+}
+
+/// How a turn of an answer ended ([`FinalHolds::end_turn`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// The place the query came by, `None` for a query that holds no row.
+    pub at: Option<usize>,
+    /// The QoS of the Final that leaves, where this was the last of what held the query.
+    pub due: Option<QosLevel>,
+    /// Whether the query fell short of a reply, which an Err before the Final says
+    /// ([`crate::reply_stage::ReplyParts::cut`]).
+    pub short: bool,
 }
 
 /// The bits of a link generation a row keeps: the low half, as a link's generations count up from
@@ -493,8 +519,8 @@ impl<P: Storage> FinalHolds<P> {
         })
     }
 
-    /// A reply of the query `of` names, told as sent, was lost: the query takes no other reply and is
-    /// sent no Final ([`Self::is_short`]), its row kept or let go of as before.
+    /// A reply of the query `of` names, told as sent, was lost: the query takes no other reply and its
+    /// Final leaves behind an Err ([`Self::is_short`]), its row kept or let go of as before.
     pub fn fall_short(&mut self, of: &UnsentFinal) {
         if let Some(row) = self.holds.iter_mut().find(|row| row.answers(of)) {
             row.marks.set(Marks::SHORT, true);
@@ -502,12 +528,20 @@ impl<P: Storage> FinalHolds<P> {
     }
 
     /// The program gave up the answer to the query of `rid` on link `generation` before its end: as
-    /// after a reply lost (`Self::fall_short`), the query takes no other reply and is sent no Final. A
-    /// query that holds no row is left as it is.
+    /// after a reply lost (`Self::fall_short`), the query takes no other reply and its Final leaves
+    /// behind an Err. A query that holds no row is left as it is.
     #[cfg(feature = "replay-cache")]
     pub fn give_up(&mut self, generation: u64, rid: RequestId) {
         if let Some(row) = self.row(generation, rid) {
             row.marks.set(Marks::SHORT, true);
+        }
+    }
+
+    /// The Err of the query `of` names, short of a reply, left ([`RowFinal::untold`]): its Final alone
+    /// is owed.
+    pub fn cut_told(&mut self, of: &UnsentFinal) {
+        if let Some(row) = self.holds.iter_mut().find(|row| row.answers(of)) {
+            row.marks.set(Marks::TOLD, true);
         }
     }
 
@@ -538,7 +572,7 @@ impl<P: Storage> FinalHolds<P> {
 
     /// The hold of the replies of link `generation` ended, `lost` where the link let go of a frame of
     /// it: each query with a reply in the hold is then short of one told as sent, so it takes no
-    /// other ([`RowAnswer::short`]) and no Final of it is due.
+    /// other ([`RowAnswer::short`]) and its Final leaves behind an Err.
     #[cfg(feature = "query-replies-with-final")]
     pub fn end_held(&mut self, generation: u64, lost: bool) {
         for row in self
@@ -689,8 +723,8 @@ impl<P: Storage> FinalHolds<P> {
     /// The end of a turn of an answer to the query of `rid` on link `generation`, the one body an
     /// engine ends one by whichever it lets go of: with `kept`, one hold of the query, and one keep
     /// of it where that is set ([`Self::release_kept`], else as [`Self::release`]), and nothing
-    /// without it. The place the query came by ([`Self::place_of`]), read before the row may go,
-    /// and the Final that leaves, kept in its row, owed, where `keep_finals`
+    /// without it. The place the query came by ([`Self::place_of`]) and whether it fell short, read
+    /// before the row may go, and the Final that leaves, kept in its row, owed, where `keep_finals`
     /// ([`Self::keeping_finals`]).
     pub fn end_turn(
         &mut self,
@@ -698,15 +732,16 @@ impl<P: Storage> FinalHolds<P> {
         rid: RequestId,
         kept: Option<bool>,
         keep_finals: bool,
-    ) -> (Option<usize>, Option<QosLevel>) {
-        let Some(at) = self.at(generation, rid) else {
-            return (None, None);
+    ) -> TurnEnd {
+        let found = self.at(generation, rid);
+        let Some((at, row)) = found.and_then(|at| Some((at, self.holds.get(at)?))) else {
+            return TurnEnd::default();
         };
-        let place = self.holds.get(at).map(|row| usize::from(row.at));
-        (
-            place,
-            kept.and_then(|kept| self.let_go(at, kept, keep_finals)),
-        )
+        TurnEnd {
+            at: Some(usize::from(row.at)),
+            short: row.marks.has(Marks::SHORT),
+            due: kept.and_then(|kept| self.let_go(at, kept, keep_finals)),
+        }
     }
 
     /// Let go of one hold of the query of the row at `at`, and of one keep of it where `kept`.
@@ -795,7 +830,8 @@ impl<P: Storage> FinalHolds<P> {
             return None;
         }
         let due = hold.owed();
-        #[cfg(any(feature = "query-replies-with-final", feature = "replay-cache"))]
+        // No Err says that an answer was cut in a build that writes none.
+        #[cfg(not(feature = "query-reply-err"))]
         let due = due.filter(|_| !hold.marks.has(Marks::SHORT));
         if keeps && due.is_some() {
             hold.marks.set(Marks::UNSENT, true);
@@ -831,12 +867,17 @@ impl<P: Storage> FinalHolds<P> {
             })
     }
 
-    /// The Final owed to place `at` ([`Self::owed_at`]) and whether its query fell short of a reply
-    /// ([`Self::is_short`]), read in one hold: what the writer of a place's owed answers reads
-    /// before it sends a Final.
-    pub fn owed_at_short(&self, at: usize) -> Option<(UnsentFinal, bool)> {
+    /// The Final owed to place `at` ([`Self::owed_at`]) and whether its query fell short of a reply,
+    /// read in one hold: what the writer of a place's owed answers reads before it sends a Final.
+    pub fn row_final_at(&self, at: usize) -> Option<RowFinal> {
         let of = self.owed_at(at)?;
-        Some((of, self.is_short(&of)))
+        let marks = self.holds.iter().find(|row| row.answers(&of))?.marks;
+        let short = marks.has(Marks::SHORT);
+        Some(RowFinal {
+            of,
+            short,
+            untold: short && !marks.has(Marks::TOLD),
+        })
     }
 
     /// The Final `unsent` ([`Self::owed_at`]) left its row: its link took it, or its place holds

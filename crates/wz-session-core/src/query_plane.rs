@@ -54,7 +54,9 @@ use crate::round::PlaneCalls;
 use crate::sample::QosLevel;
 use crate::wire_id::RequestId;
 
-pub use crate::query_rows::{FinalHold, FinalHolds, HeldFinals, RowAnswer, UnsentFinal, OWN_PLACE};
+pub use crate::query_rows::{
+    FinalHold, FinalHolds, HeldFinals, RowAnswer, RowFinal, TurnEnd, UnsentFinal, OWN_PLACE,
+};
 
 /// The generation a query asked by the session's OWN get is held and answered under: no link ever
 /// has it ([`QueryPlane::next_generation`] steps over it), so a reply or a Final under it goes to

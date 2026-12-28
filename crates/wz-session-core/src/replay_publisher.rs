@@ -185,6 +185,9 @@ pub struct Counts {
     pub periodic_replaced: u64,
     /// Answers begun.
     pub answers: u64,
+    /// Answers whose requester was not sent the whole with the final behind it
+    /// ([`ReplayPublisher::answer_was_short`]).
+    pub answers_short: u64,
 }
 
 struct ServingBinding {
@@ -608,6 +611,14 @@ impl<'a> ReplayPublisher<'a> {
             Some(self.instance_of_cell(cell))
         } else {
             None
+        }
+    }
+
+    /// An answer in progress was cut, or its final did not leave: counted, and ended apart
+    /// ([`Self::end_answer`]). With no answer in progress it counts nothing.
+    pub fn answer_was_short(&mut self) {
+        if self.answers_in_progress != 0 {
+            self.counts.answers_short = self.counts.answers_short.saturating_add(1);
         }
     }
 
@@ -1161,6 +1172,26 @@ mod tests {
             (counts.deferred_overwritten, counts.periodic_replaced),
             (1, 1)
         );
+    }
+
+    #[test]
+    fn an_answer_cut_is_counted_apart_from_its_end() {
+        let s = shape(1, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        cache.answer_was_short();
+        assert_eq!(cache.counts().answers_short, 0, "no answer in progress");
+        let mut order = vec![0; s.ring_cells()];
+        for cut in [true, false] {
+            cache.begin_answer(&mut order);
+            if cut {
+                cache.answer_was_short();
+            }
+            assert_eq!(cache.phase(), Phase::Serving);
+            cache.end_answer();
+        }
+        let counts = cache.counts();
+        assert_eq!((counts.answers, counts.answers_short), (2, 1));
     }
 
     #[test]
