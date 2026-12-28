@@ -70,6 +70,7 @@ use core::hint::cold_path;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
+use core::num::NonZeroUsize;
 #[cfg(any(feature = "listen", feature = "group", wz_leaders))]
 use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
@@ -10806,7 +10807,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_leaders)]
         {
-            took_nothing(self.read_direct(most_us, &mut StepRead::default())).map(|_| ())
+            took_nothing(self.read_direct(most_us, &mut StepRead::default(), None)).map(|_| ())
         }
     }
 
@@ -10863,7 +10864,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.ends_at_door(most_us, at) {
             return Ok(Took::NONE);
         }
-        self.read_direct(most_us, at)
+        self.read_direct(most_us, at, None)
     }
 
     /// How long a read of the program's asked to wait at most `most_us` waits: no longer than the
@@ -10913,15 +10914,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// Once it sat, the seat goes whole to the body that reads, by the last call made here
     /// (`Self::read_seated`).
-    pub(crate) fn read_direct(&self, most_us: u64, at: &mut StepRead) -> Result<Took, StepRefused> {
+    ///
+    /// `by` is the calling thread's word where its caller read it already (`Session::step_reported_by`).
+    pub(crate) fn read_direct(
+        &self,
+        most_us: u64,
+        at: &mut StepRead,
+        by: Option<NonZeroUsize>,
+    ) -> Result<Took, StepRefused> {
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
         // another.
-        // Read once for both that ask it; one thread is told apart from none.
+        // Read once for all that ask it; one thread is told apart from none.
         #[cfg(feature = "threads")]
-        let me = wz_platform::os::current_word();
+        let me = by.map_or_else(wz_platform::os::current_word, NonZeroUsize::get);
         #[cfg(not(feature = "threads"))]
-        let me = 0;
+        let me = {
+            let _ = by;
+            0
+        };
         #[cfg(wz_transmit_hold)]
         let keeps = self.transmit_holder.load(Ordering::Acquire) == me;
         #[cfg(not(wz_transmit_hold))]
@@ -10937,7 +10948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.hand_over_close();
                 return read;
             }
-            if let Some(seat) = self.sit_to_read(most_us) {
+            if let Some(seat) = self.sit_to_read(most_us, me) {
                 return self.read_seated(seat, most_us, at);
             }
         }
@@ -11246,7 +11257,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut left = SeatCalls::default();
         loop {
             let led = {
-                let Some(mut seat) = self.sit_to_read(most_us) else {
+                let Some(mut seat) = self.sit_to_read(most_us, super::seat::this_thread()) else {
                     return Err(self.reads_nothing());
                 };
                 if self.run_over(task) {
@@ -12927,7 +12938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return took;
         }
         // The rows' slots are the sitter's; the seat is free unless a read runs below this one.
-        let Some(_seat) = self.sit_to_read(0) else {
+        let Some(_seat) = self.sit_to_read(0, super::seat::this_thread()) else {
             return took;
         };
         let datagrams = self
@@ -16439,7 +16450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most_us: u64,
         mut each: impl FnMut(LinkWait),
     ) -> Result<u32, SessionClosed> {
-        let Some(mut seat) = self.sit_to_read(0) else {
+        let Some(mut seat) = self.sit_to_read(0, super::seat::this_thread()) else {
             return took_nothing(Err(self.reads_nothing())).map(|_| driven_look_ms(most_us));
         };
         let own: &mut ReaderOwn = &mut seat;
