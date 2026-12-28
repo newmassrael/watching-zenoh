@@ -7907,6 +7907,7 @@ fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
         | GetFate::Answered
         | GetFate::Lost
         | GetFate::Unasked
+        | GetFate::Short
         | GetFate::Refused => wz_capi_port::GetOutcome::Answered,
     }
 }
@@ -22220,10 +22221,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// here is a delivery, as every callback is: a cancel it makes of its own get waits for nothing.
     #[cfg(feature = "query")]
     fn get_call_ended(&self, end: CallEnd) {
-        // The get ended while the call ran: what its end owes was left to follow the call.
+        // What came for the get while the call ran, replies and its end, was left to follow it.
         if matches!(end, CallEnd::Again) {
             core::hint::cold_path();
-            return self.end_left_gets();
+            return self.hand_what_waited();
         }
         let leaves = matches!(end, CallEnd::LetGo(_));
         let over = || {

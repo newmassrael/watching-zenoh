@@ -349,6 +349,13 @@ pub const fn link_full_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static
     session_error(rid, b"Link full")
 }
 
+/// The error reply a get is handed before its end where a reply to it was let go of: it came while
+/// the get's callback ran for another, and the session had no room to keep it till that call ended.
+/// Shaped as [`timeout_reply`].
+pub const fn reply_lost_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> {
+    session_error(rid, b"Reply lost")
+}
+
 /// An error reply of the session's own to the get `rid`, which no key names, its text under
 /// `zenoh/string` with no schema.
 const fn session_error(rid: crate::wire_id::RequestId, text: &'static [u8]) -> ReplyRef<'static> {
@@ -1230,7 +1237,7 @@ mod consolidating_sink_tests {
         assert_eq!(r.timestamp, None);
     }
 
-    /// The reply of a link's end, and of a full link, is the timeout's but for its text. Turned red
+    /// The reply of a link's end, of a full link, and of a reply lost, is the timeout's but for its text. Turned red
     /// by a shape of its own, which a caller that reads the text of one could not read of the other.
     #[test]
     fn a_links_end_is_told_in_the_timeout_replys_shape() {
@@ -1238,6 +1245,7 @@ mod consolidating_sink_tests {
         for (told, text) in [
             (link_lost_reply(42), &b"Link lost"[..]),
             (link_full_reply(42), &b"Link full"[..]),
+            (reply_lost_reply(42), &b"Reply lost"[..]),
         ] {
             assert_eq!(told.payload, text);
             assert_eq!(
