@@ -1,8 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-
-"C1ah node_clock :: wz-node-time|src/lib.rs|node_clock::tests::a_clock_over_a_bound_resolved_first_reads_the_source_it_is_handed" = ""
-"C1ah node_clock :: wz-node-time|src/lib.rs|node_clock::tests::a_word_given_to_the_clock_is_one_of_its_stamps" = ""
-"C1ah node_clock :: wz-node-time|src/lib.rs|node_clock::tests::the_placed_clock_holds_no_refusal" = ""

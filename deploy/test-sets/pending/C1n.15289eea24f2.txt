@@ -1,7 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-
-"C1n coop listening faces :: wz-runtime-coop|src/lib.rs|faces::tests::a_link_whose_pump_went_holds_no_input_to_read" = ""
-"C1n coop listening faces :: wz-runtime-coop|src/lib.rs|faces::tests::a_wait_is_told_of_the_dial_of_a_row_it_leaves_out" = ""
