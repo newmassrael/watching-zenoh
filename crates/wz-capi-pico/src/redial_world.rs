@@ -1534,18 +1534,17 @@ fn the_first_step_that_cannot_listen_answers_as_the_open_would_have() {
 ))]
 #[test]
 fn a_replay_publisher_keeps_every_put_made_before_its_port_listens() {
-    for activation in [c"at-first-run", c"dials-at-first-run"] {
-        first_puts_are_kept(activation);
-    }
+    first_puts_are_kept(&[(c"link-activation", c"at-first-run")]);
+    first_puts_are_kept(&[(c"link-activation", c"dials-at-first-run")]);
 }
 
-/// [`a_replay_publisher_keeps_every_put_made_before_its_port_listens`] under `activation`.
+/// [`a_replay_publisher_keeps_every_put_made_before_its_port_listens`] under `policies`.
 #[cfg(all(
     feature = "link-history-gate",
     feature = "config-policy",
     feature = "reconnect-pace"
 ))]
-fn first_puts_are_kept(activation: &'static CStr) {
+fn first_puts_are_kept(policies: &'static [(&'static CStr, &'static CStr)]) {
     use crate::advanced::{
         ze_advanced_publisher_loan, ze_advanced_publisher_move,
         ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
@@ -1559,7 +1558,7 @@ fn first_puts_are_kept(activation: &'static CStr) {
     let heard: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
     let world = World::new();
     world.peer_next_open();
-    policies_next_open(&world, &[(c"link-activation", activation)]);
+    policies_next_open(&world, policies);
     let listening = world.listening();
     // SAFETY: the view is plain data the door writes, of this frame, and the text a C string.
     let key = unsafe {
@@ -1654,7 +1653,7 @@ fn first_puts_are_kept(activation: &'static CStr) {
             Z_OK
         );
     }
-    policies_next_open(&world, &[(c"link-activation", activation)]);
+    policies_next_open(&world, policies);
     let dials_later = world.driven();
     assert_eq!(
         put(&dials_later),
