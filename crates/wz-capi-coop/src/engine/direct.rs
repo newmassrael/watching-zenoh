@@ -6600,6 +6600,7 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     #[cfg(any(
         wz_face_joins,
         feature = "link-admission",
+        wz_holds_chains,
         all(feature = "gossip", not(wz_told_at_once))
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>>;
@@ -6739,6 +6740,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         if left.stopped {
             told.holds_input = false;
             told.reads_stopped = true;
+            // The room it stops for is there: a wait for it would end at once, again and again.
+            #[cfg(wz_holds_chains)]
+            if left.waits_end {
+                told.waits_for_buffer = true;
+            }
         }
         let step = facts.step(told);
         if step.is_change() {
@@ -6963,6 +6969,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     #[cfg(any(
         wz_face_joins,
         feature = "link-admission",
+        wz_holds_chains,
         all(feature = "gossip", not(wz_told_at_once))
     ))]
     unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>> {
@@ -7784,6 +7791,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.owed_since_us).write(AtomicU64::new(0));
             #[cfg(wz_owes_answers)]
             addr_of_mut!((*at).words.owed_spent).write(AtomicBool::new(false));
+            #[cfg(wz_holds_chains)]
+            addr_of_mut!((*at).words.untold).write(AtomicBool::new(false));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).words.legs));
             #[cfg(wz_runtime_room_promises)]
@@ -7979,6 +7988,10 @@ struct DebtsLeft {
     waits_holder: bool,
     /// Its read stops for that room, the input it holds left unread.
     stopped: bool,
+    /// What it owes waits for the end of its link's declarations, not for the link's room: a read
+    /// stopped for it waits on nothing of the link.
+    #[cfg(wz_holds_chains)]
+    waits_end: bool,
     /// When its row is due for what it owes, `u64::MAX` where no time is.
     due_us: u64,
 }
@@ -7990,6 +8003,8 @@ impl DebtsLeft {
         #[cfg(wz_place_waits)]
         waits_holder: false,
         stopped: false,
+        #[cfg(wz_holds_chains)]
+        waits_end: false,
         due_us: u64::MAX,
     };
 }
@@ -8233,6 +8248,11 @@ pub(super) struct DirectWords<
     /// (`Self::owed_since_us`): each send of what it owes is then made past its wait.
     #[cfg(wz_owes_answers)]
     owed_spent: AtomicBool,
+    /// Whether the row's link owes its peer the end of the declarations it was told as it came up,
+    /// and so begins no chain of fragments (`Session::hold_chains_of`): written under the
+    /// session's lock, and read with nothing held by a send that waits and by the row's read.
+    #[cfg(wz_holds_chains)]
+    untold: AtomicBool,
     /// What wakes the reader of the row's link, which each link placed in the row is given
     /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
     #[cfg(any(wz_owners, feature = "udp-listen"))]
@@ -16207,6 +16227,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ended = true;
             }
         }
+        #[cfg(wz_holds_chains)]
+        if brought_up {
+            let _ = self.hold_chains_of(core, face.at(), face);
+        }
         #[cfg(feature = "group")]
         if grouped && !ended {
             self.group_looked(face, slot, core);
@@ -17506,14 +17530,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = read;
         #[cfg(not(any(wz_owes_answers, feature = "interest-answer", not(wz_told_at_once))))]
         let _ = debts;
+        // What stands behind the end of the link's declarations waits for no room, which the link
+        // has, and its wait for room begins once that end left, which wakes the read
+        // (`Self::note_owing`). A link with no room for the declarations themselves is waited on
+        // for it, and the wait runs.
+        #[cfg(all(wz_owes_answers, wz_holds_chains))]
+        let waits_end = !debts.told() && face.words.untold.load(Ordering::Relaxed);
+        #[cfg(all(wz_owes_answers, wz_holds_chains))]
+        let left = DebtsLeft { waits_end, ..left };
+        #[cfg(all(wz_owes_answers, not(wz_holds_chains)))]
+        let waits_end = false;
         #[cfg(wz_owes_answers)]
-        let left = if debts.owes() {
+        let left = if debts.owes() && waits_end {
+            face.end_owed_wait();
+            DebtsLeft {
+                stopped: self.reads_stop_for_room(debts),
+                ..left
+            }
+        } else if debts.owes() {
             DebtsLeft {
                 waits_room: true,
                 stopped: self.reads_stop_for_room(debts),
                 due_us: face.mark_owed(pass.now_us, self.owed_wait_on(read)),
                 #[cfg(wz_place_waits)]
                 waits_holder: false,
+                #[cfg(wz_holds_chains)]
+                waits_end: false,
             }
         } else {
             if debts.waits_room() {
@@ -17527,7 +17569,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 },
                 // A put waits for the room with no end but the link's (`Self::run_answered`).
                 #[cfg(feature = "replay-cache")]
-                waits_room: debts.puts_wait(),
+                waits_room: debts.puts_wait() && !waits_end,
                 ..left
             }
         };
@@ -17705,8 +17747,77 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // (`DirectFace::drop_recorded_link`).
                 unsafe { face.placed_actions() }.hold_sends(super::gossip::owes_list_at(core, at));
             }
+            // What was held for the end goes as it leaves: nothing else tells the read of it.
+            #[cfg(wz_holds_chains)]
+            {
+                let freed = self.hold_chains_of(core, at, face);
+                #[cfg(wz_owes_answers)]
+                if freed && face.words.owes.word().looked_for() {
+                    self.wake_face(face);
+                }
+                #[cfg(not(wz_owes_answers))]
+                let _ = freed;
+            }
         }
         owing
+    }
+
+    /// Have the link of `face`, the face at place `at`, begin no chain of fragments while it owes
+    /// its peer the end of the declarations it is told as it comes up (`Replays::holds_chains`,
+    /// `SessionLinkActions::hold_chains`), whose peer may end the link on a fragment before it:
+    /// raised by the look that brings the link up, before any send is decided on it, and let go of
+    /// under the hold that wrote the end. Whether this call let go of it.
+    #[cfg(wz_holds_chains)]
+    fn hold_chains_of(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        at: usize,
+        face: &DirectFace<L, C, Abi>,
+    ) -> bool {
+        let wired = core
+            .faces
+            .face(at)
+            .is_some_and(|place| wz_runtime_coop::faces::LinkWire::wire(&place.link).is_some());
+        if !wired {
+            return false;
+        }
+        let untold = core.holds_chains(at);
+        face.words.untold.store(untold, Ordering::Relaxed);
+        // SAFETY: the session's record of the face holds its link's wire, which the record lets go
+        // of under the session's lock, held here, before the row's link is dropped
+        // (`DirectFace::drop_recorded_link`).
+        unsafe { face.placed_actions() }.hold_chains(untold)
+    }
+
+    /// Those of `waited` whose link begins no chain of fragments until its peer was told the end of
+    /// the declarations (`Self::hold_chains_of`), read with nothing of the session held.
+    #[cfg(wz_holds_chains)]
+    pub(super) fn untold_of(&self, waited: &DroppedOn) -> DroppedOn {
+        let mut untold = DroppedOn::none(waited.as_of());
+        let mut from = 0;
+        while let Some(at) = waited.next_from(from) {
+            from = at.saturating_add(1);
+            let owes = |face: &DirectFace<L, C, Abi>| face.words.untold.load(Ordering::Relaxed);
+            if self.direct.get(at).is_some_and(owes) {
+                untold.insert(at);
+            }
+        }
+        untold
+    }
+
+    /// Write each face of `untold` (`Self::untold_of`) what its turn is due to tell it, the end
+    /// among it: a send that waits for that end may be made where no read turns the replay beside
+    /// it. A turn not due yet, and a place another send holds, are left.
+    #[cfg(wz_holds_chains)]
+    pub(super) fn tell_untold(&self, untold: &DroppedOn) {
+        let mut from = 0;
+        while let Some(at) = untold.next_from(from) {
+            from = at.saturating_add(1);
+            #[cfg(wz_plans)]
+            let _ = self.write_told_of(at, false, None);
+            #[cfg(not(wz_plans))]
+            self.write_told_at(at);
+        }
     }
 
     /// Write the face at place `at` what it is owed of the declarations, under its own send place
@@ -17842,7 +17953,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Write the face at place `at` alone what it is owed of the declarations, as
     /// `Self::write_told` writes every face.
     #[cfg(all(
-        any(feature = "gossip", feature = "interest-answer"),
+        any(feature = "gossip", feature = "interest-answer", wz_holds_chains),
         not(wz_plans),
         not(wz_told_at_once)
     ))]
@@ -20350,7 +20461,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(
         wz_plans,
         wz_request_places,
-        all(wz_owes_answers, feature = "replay-cache"),
+        all(wz_owes_answers, any(feature = "replay-cache", wz_holds_chains)),
         feature = "session-close-ingress",
         feature = "link-admission"
     ))]

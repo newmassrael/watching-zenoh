@@ -2480,6 +2480,13 @@ impl PlaceState {
         let message = FragmentBody::Encoded(body);
         #[cfg(feature = "tx-kept-chain")]
         let kept = if KEEPS { self.kept.take() } else { None };
+        // Nothing of it is numbered or written, so its sender comes back with the message whole. A
+        // chain begun before the hold goes on: its peer reads nothing else on the lane until then.
+        #[cfg(wz_chain_hold)]
+        if KEEPS && kept.is_none() && deadline.holds_chain() {
+            self.release(io);
+            return Ok(PushOutcome::Congested);
+        }
         #[cfg(feature = "tx-kept-chain")]
         let mut plan = kept.map_or_else(|| self.planned(io, sns, lane), |kept| kept.plan);
         #[cfg(not(feature = "tx-kept-chain"))]
@@ -4633,6 +4640,72 @@ mod tests {
         assert!(!place.keeps_chain_for(8), "nor kept for another");
         let seen = socket.seen();
         assert!(seen.last().is_some_and(|last| last.ends_with(b"other")));
+    }
+
+    /// A message its session holds back leaves no fragment and takes no number, whether its sender
+    /// asked once or spent its wait, and is its sender's to send again as one its link has no room
+    /// for; one that fits the frame goes, and a chain begun before the hold goes to its end. The
+    /// CONTROL is the same message once let go. Turned red by a chain begun under the hold, a number
+    /// left out for it, or a kept chain that stops there.
+    #[cfg(wz_chain_hold)]
+    #[test]
+    fn a_chain_held_back_leaves_nothing_and_takes_no_number() {
+        let conf = waits(0);
+        let asks = || PushDeadline::probe(false, &conf).of_sender(7);
+        let socket = Socket::with_room(64);
+        let mut held = place(24, false);
+        for deadline in [asks(), PushDeadline::spent(false, &conf).of_sender(7)] {
+            assert_eq!(
+                push_by(
+                    &mut held,
+                    &socket,
+                    message(true, false),
+                    LONG,
+                    deadline.holding_chain()
+                ),
+                Ok(PushOutcome::Congested)
+            );
+        }
+        assert!(socket.seen().is_empty(), "nothing left");
+        assert_eq!(
+            held.next_sn(Priority::DEFAULT, true),
+            crate::sn::from_wire(0),
+            "no number is left out"
+        );
+        assert_eq!(
+            push_by(
+                &mut held,
+                &socket,
+                message(true, false),
+                b"other",
+                asks().holding_chain()
+            ),
+            Ok(PushOutcome::Pushed),
+            "one frame goes"
+        );
+        assert_eq!(socket.seen().len(), 1);
+        assert_eq!(
+            push_by(&mut held, &socket, message(true, false), LONG, asks()),
+            Ok(PushOutcome::Pushed),
+            "CONTROL: let go"
+        );
+        assert!(socket.seen().len() > 3, "a chain of three or more");
+
+        let socket = Socket::with_room(64);
+        let mut begun = place(24, false);
+        keep_a_chain(&mut begun, &socket, &conf);
+        assert_eq!(
+            push_by(
+                &mut begun,
+                &socket,
+                message(true, false),
+                LONG,
+                asks().holding_chain()
+            ),
+            Ok(PushOutcome::Pushed),
+            "begun before the hold"
+        );
+        assert!(socket.seen().len() > 2, "to its end");
     }
 
     /// A blocking chain whose fragment past its first finds no room is kept for the sender that

@@ -1235,6 +1235,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(not(wz_told_at_once))]
     fn owes_changes(&self, at: usize) -> bool;
 
+    /// Whether the link of the face at `at` begins no chain of fragments now: the session tells it
+    /// its declarations and it owes its peer the end of those of its coming up, before which a peer
+    /// may take a fragment for a fault.
+    #[cfg(wz_holds_chains)]
+    fn holds_chains(&self, at: usize) -> bool;
+
     /// Whether the face at `at` is up and takes changes of the declarations
     /// ([`Self::owes_changes`]), and, of such a face, whether it is owed something.
     #[cfg(not(wz_told_at_once))]
@@ -2600,6 +2606,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn owes_changes(&self, at: usize) -> bool {
         self.takes_changes(at) == Some(true)
+    }
+
+    #[cfg(wz_holds_chains)]
+    fn holds_chains(&self, at: usize) -> bool {
+        self.takes_changes(at).is_some()
+            && self
+                .faces
+                .face(at)
+                .is_some_and(|place| place.replay.owes_end())
     }
 
     #[cfg(not(wz_told_at_once))]
