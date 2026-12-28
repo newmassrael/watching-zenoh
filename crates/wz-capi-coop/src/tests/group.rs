@@ -9667,12 +9667,12 @@ mod member_gap {
             let heard = subscribe(&session, "demo/gap/**");
             arrive(&network, &session);
             until(
-                &format!("{mode:?}: CONTROL: the put before the jump"),
+                format!("{mode:?}: CONTROL: the put before the jump"),
                 || heard.lock().unwrap().len() == 1,
             );
             hand_in(&network, 1, MEMBER, &numbered(5));
             hand_in(&network, 1, MEMBER, &numbered(6));
-            until(&format!("{mode:?}: the puts from the jump on"), || {
+            until(format!("{mode:?}: the puts from the jump on"), || {
                 heard.lock().unwrap().len() >= 3
             });
             settle();
