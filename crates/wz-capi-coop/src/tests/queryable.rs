@@ -1421,7 +1421,7 @@ fn a_query_past_the_rows_ends_with_a_final_without_a_callback() {
         );
         assert_eq!(
             router.seen(|s| s.responses.clone()),
-            [Some(b"too many queries kept".to_vec())],
+            [Some(b"query past the limits".to_vec())],
             "the Err says why"
         );
         let finals = || {
@@ -1566,7 +1566,7 @@ fn a_query_past_those_a_member_of_the_group_keeps_is_answered_with_an_err() {
             [(
                 ReplyKind::Err,
                 String::new(),
-                b"too many queries kept".to_vec()
+                b"query past the limits".to_vec()
             )],
             "why nothing answers it"
         );

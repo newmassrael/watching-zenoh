@@ -54,6 +54,9 @@ pub enum Dropped {
     /// A key the peer declared by an id, which found no room: the peer's rows or those its session's
     /// peers share are full, the keys' arena is, or the key is longer than one a session keeps.
     KeyId,
+    /// A put or a query on a key of this many bytes, named by an id with more after it, past the
+    /// longest a session composes ([`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES)).
+    KeyLength(usize),
     /// A query that found every row of the queries a session keeps unanswered taken, by its
     /// request.
     Query(RequestId),
@@ -134,6 +137,12 @@ impl core::fmt::Display for Dropped {
                  the bytes of its keys (KEY_ARENA_BYTES) or the longest key: a message that names \
                  the id is dropped",
             ),
+            Self::KeyLength(len) => write!(
+                f,
+                "dropped a put or a query on a key of {len} bytes, past the longest a session reads \
+                 of a peer, {}",
+                crate::caps::PEER_KEYEXPR_BYTES
+            ),
             Self::Query(request) => write!(
                 f,
                 "refused the query of request {request}, past the queries a session keeps \
@@ -199,7 +208,8 @@ impl DroppedLog {
                 Dropped::Declaration(DeclKind::Subscriber) => (3, false),
                 Dropped::Declaration(DeclKind::Queryable) => (4, false),
                 Dropped::Declaration(DeclKind::Token) => (5, false),
-                Dropped::KeyId => (6, false),
+                // One count, as both are keys past what a session holds of a peer.
+                Dropped::KeyId | Dropped::KeyLength(_) => (6, false),
                 Dropped::Query(_) => (7, false),
                 Dropped::Fragments => (8, false),
                 // The group's member table counts these.
@@ -299,6 +309,7 @@ mod tests {
         assert!(!Dropped::RepliesEnd(999).is_error());
         assert!(REFUSED.iter().all(|refused| !refused.is_error()));
         assert!(!Dropped::KeyId.is_error());
+        assert!(!Dropped::KeyLength(1025).is_error());
         assert!(!Dropped::Query(999).is_error());
         assert!(!turned_away(1).is_error());
         assert!(!Dropped::Fragments.is_error());
@@ -370,6 +381,28 @@ mod tests {
             assert!(text.contains(limit), "{text}");
         }
         assert!(text.ends_with("names the id is dropped"), "{text}");
+    }
+
+    /// A message on a key past the longest a session reads of a peer says how long the key was and
+    /// how long one may be, and is counted with the keys kept no row of. Turned red by a count of its
+    /// own, which every face's row would grow by.
+    #[test]
+    fn a_message_on_a_key_too_long_names_its_length_and_the_longest() {
+        let past = Dropped::KeyLength(1025);
+        let text = alloc::format!("{past}");
+        assert!(
+            text.starts_with("dropped a put or a query on a key of 1025 bytes"),
+            "{text}"
+        );
+        let longest = alloc::format!("{}", crate::caps::PEER_KEYEXPR_BYTES);
+        assert!(text.ends_with(&longest), "{text}");
+        #[cfg(feature = "log")]
+        {
+            let mut log = DroppedLog::default();
+            assert_eq!(log.count(&Dropped::KeyId), Some(1));
+            assert_eq!(log.count(&past), Some(2));
+            assert_eq!(log.count(&past), None);
+        }
     }
 
     /// A node a group has no row for names the limit it was past and what follows, and a message with

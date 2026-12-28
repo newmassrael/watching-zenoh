@@ -649,7 +649,9 @@ pub struct InPlaceFallbacks {
     /// ([`MAX_KEYEXPR_BYTES`](crate::caps::MAX_KEYEXPR_BYTES)): a fixed
     /// [`crate::wireexpr_resolve::KeyexprBuf`], or the row the bounded policies compose in
     /// ([`crate::wireexpr_resolve::ComposeRoom`]); the growable backing refuses none. The owned
-    /// path resolves it into a `String`; a build that lends only (`rx-lent-only`) drops it.
+    /// path resolves it into a `String`; a build that lends only (`rx-lent-only`) composes it in a
+    /// longer row where it has one ([`crate::wireexpr_resolve::COMPOSES_LONG_KEYS`]) and drops one
+    /// past that too.
     pub keyexpr_past_bound: u32,
     /// A message that carries a timestamp stack (extension `0x7`): the nodes that deliver it add
     /// to the stack, which is an owned value the lent form has none of, so the owned path takes it.

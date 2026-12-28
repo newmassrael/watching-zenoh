@@ -36,7 +36,8 @@
 //! fixed [`crate::wireexpr_resolve::KeyexprBuf`], or the row the bounded policies compose
 //! in ([`crate::wireexpr_resolve::ComposeRoom`]). Each is still
 //! delivered, as the copying path delivers it, where the build has that path; a build that
-//! lends only (`rx-lent-only`) counts it and drops it.
+//! lends only (`rx-lent-only`) counts it, and drops it but for a key a longer row of its reader
+//! holds ([`crate::wireexpr_resolve::COMPOSES_LONG_KEYS`]).
 
 use super::{InPlaceFallbacks, LocalSubscribers, PeerDelivery, PeerNaming, SubscriberPeer};
 use crate::bounded::Storage;
@@ -232,7 +233,8 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
             return Some(told(key));
         }
         let mut row = KeyexprRow::new_static();
-        let key = SubscriberPeer::key_apart(&table.naming, keys, subs, parts, 0, &mut row, plan);
+        let row = (&mut row).into();
+        let key = SubscriberPeer::key_apart(&table.naming, keys, subs, parts, 0, row, plan);
         key.ok().flatten().map(told)
     }
 
@@ -243,6 +245,8 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
     /// the frame: the sample borrows the frame and that alone, so whoever hands it out with the tables let go holds nothing of this side, which a
     /// holder of the tables may reach exclusively meanwhile. A key read out of a row of the key
     /// arena is copied too: the sample names no such key ([`SampleRef::held`]).
+    /// A key past `key` is a fallback too, which a caller that has a longer row
+    /// ([`LongKeyexprRow`](crate::wireexpr_resolve::LongKeyexprRow)) lends again with that one.
     ///
     /// A Push the lent form does not represent is counted, as the dispatch counts it, and is
     /// [`OwedToProjection`]: the caller hands out its owned projection
@@ -253,7 +257,7 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         self,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
-        key: &'r mut KeyexprRow,
+        key: KeyexprOut<'r>,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
         let (table, lent) = self.into_lent();
@@ -332,7 +336,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
-        key: &'r mut KeyexprRow,
+        key: KeyexprOut<'r>,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
         // A lent Request or Response is the queryables' or the pending gets'.
@@ -505,7 +509,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &L,
         push: Publication<'r, 'f>,
         sender: u64,
-        key: &'r mut KeyexprRow,
+        key: KeyexprOut<'r>,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> Result<Option<(LentBody<'f>, &'r str)>, Fallback> {
         let Some(body) = lent_body_of(push)? else {
@@ -526,20 +530,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &L,
         parts: &ViewedParts<'r>,
         sender: u64,
-        key: &'r mut KeyexprRow,
+        mut key: KeyexprOut<'r>,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> Result<Option<&'r str>, KeyexprPastBound> {
         let (keyexpr, planned): (&'r str, _) = match resolve_viewed_parts_planned(
             parts,
             naming.spaces(keys).from_sender(sender),
             subs.own_space().as_ref(),
-            (&mut *key).into(),
+            key.lent(),
         ) {
             Ok(Some((KeyAt::Frame(text), plan))) => (text, plan),
-            Ok(Some((KeyAt::Out, plan))) => {
-                let key: &'r KeyexprRow = key;
-                (key.as_str(), plan)
-            }
+            Ok(Some((KeyAt::Out, plan))) => (key.into_str(), plan),
             Ok(None) => return Ok(None),
             Err(past) => return Err(past),
         };
@@ -1424,7 +1425,7 @@ mod tests {
         let mut side = lent_side("mine/");
         let keys = session_keys();
         let mut row = KeyexprRow::new_static();
-        match side.lend_in_place_apart(&keys, &*table, &record, &mut row, &mut None) {
+        match side.lend_in_place_apart(&keys, &*table, &record, (&mut row).into(), &mut None) {
             Ok(Some(sample)) => assert_eq!(sample.keyexpr, "mine/x"),
             Ok(None) => panic!("a Push the side resolves lent nothing"),
             Err(OwedToProjection) => panic!("a key that fits the row was owed to the projection"),
@@ -1436,7 +1437,7 @@ mod tests {
         let mut row = KeyexprRow::new_static();
         assert!(
             matches!(
-                past.lend_in_place_apart(&keys, &*table, &record, &mut row, &mut None),
+                past.lend_in_place_apart(&keys, &*table, &record, (&mut row).into(), &mut None),
                 Err(OwedToProjection)
             ),
             "a key past the row was lent"
@@ -1456,6 +1457,46 @@ mod tests {
         assert_eq!(projected, Some(alloc::format!("{literal}x")));
         #[cfg(feature = "rx-lent-only")]
         assert_eq!(projected, None, "a build that lends only projects nothing");
+    }
+
+    /// A key past the row is lent whole to a caller that hands the longer one, up to its bound, and
+    /// one byte past that is owed as a key past the first row is. Turned red by a lend that composes
+    /// in another row than the one it is handed.
+    #[cfg(not(any(target_os = "none", feature = "bounded-heapless")))]
+    #[test]
+    fn a_key_past_the_row_is_lent_in_the_longer_one() {
+        use crate::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+        use crate::wireexpr_resolve::LongKeyexprRow;
+        let wire = own_space_wire();
+        let push = own_space_push(&wire);
+        let record = InPlaceRecord::of_frame(
+            crate::driver_loop::RecordView::Push(&push),
+            false,
+            7,
+            crate::qos::Priority::DEFAULT,
+        );
+        let (mut registry, _) = recording("**");
+        let (table, _) = registry.split_mut();
+        let keys = session_keys();
+        for len in [
+            MAX_KEYEXPR_BYTES + 1,
+            PEER_KEYEXPR_BYTES,
+            PEER_KEYEXPR_BYTES + 1,
+        ] {
+            // The Push says one byte after the id.
+            let literal = alloc::format!("{}/", "a".repeat(len - 2));
+            let mut side = lent_side(&literal);
+            let mut row = LongKeyexprRow::new_static();
+            let room = (&mut row).into();
+            match side.lend_in_place_apart(&keys, &*table, &record, room, &mut None) {
+                Ok(Some(sample)) => {
+                    assert!(len <= PEER_KEYEXPR_BYTES, "{len}");
+                    assert_eq!(sample.keyexpr, alloc::format!("{literal}x"));
+                }
+                Ok(None) => panic!("{len}: a Push the side resolves lent nothing"),
+                Err(OwedToProjection) => assert!(len > PEER_KEYEXPR_BYTES, "{len}"),
+            }
+        }
     }
 
     /// A Push lent apart holds its key in the frame or in the caller's buffer and never in the
@@ -1500,7 +1541,7 @@ mod tests {
             let (table, side) = registry.split_mut();
             let mut key = KeyexprRow::new_static();
             let (lent_at, held) =
-                match side.lend_in_place_apart(&*table, &record, &mut key, &mut None) {
+                match side.lend_in_place_apart(&*table, &record, (&mut key).into(), &mut None) {
                     Ok(Some(sample)) => {
                         assert_eq!(sample.keyexpr, expected);
                         (sample.keyexpr.as_ptr(), sample.held.is_some())

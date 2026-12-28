@@ -1053,6 +1053,12 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// made of bytes kept for something else.
     fn key(&self, text: &str) -> Result<K, KeyUnkept>;
 
+    /// [`Self::key`] of a text a peer declared under an id: where the policy keeps a key at its own
+    /// length, one of up to [`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES) is kept too.
+    fn peer_key(&self, text: &str) -> Result<K, KeyUnkept> {
+        self.key(text)
+    }
+
     /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
     /// each row's key as the policy's keys are compared, and by nothing else.
     type Found<'t>: KeyFound<K>;

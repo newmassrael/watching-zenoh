@@ -293,6 +293,169 @@ fn a_key_past_the_shared_rows_is_told_with_its_limits() {
     });
 }
 
+/// A key of `len` bytes under `demo/long/`, and what follows it in the whole key where a message
+/// names the first by an id and carries the rest.
+#[cfg(feature = "push")]
+fn long_key(len: usize) -> (&'static str, &'static str) {
+    const UNDER: &str = "demo/long/";
+    let whole = format!("{UNDER}{}/x", "k".repeat(len - UNDER.len() - "/x".len()));
+    let whole: &'static str = Box::leak(whole.into_boxed_str());
+    whole.split_at(len - "/x".len())
+}
+
+/// The lengths of a peer's key about each bound a session reads one by, or none in a build whose two
+/// bounds are one: those a session with one row for them reads, then those past it, then the first
+/// it reads none of.
+#[cfg(feature = "push")]
+fn long_lengths() -> Vec<usize> {
+    use wz_session_core::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+    if PEER_KEYEXPR_BYTES == MAX_KEYEXPR_BYTES {
+        return Vec::new();
+    }
+    vec![
+        MAX_KEYEXPR_BYTES,
+        MAX_KEYEXPR_BYTES + 1,
+        PEER_KEYEXPR_BYTES - 1,
+        PEER_KEYEXPR_BYTES,
+        PEER_KEYEXPR_BYTES + 1,
+    ]
+}
+
+/// What the log says of a message on a key past the longest a session composes.
+#[cfg(feature = "push")]
+const PAST_THE_KEY: &str = "dropped a put or a query on a key of ";
+
+/// A put a peer names by the id of a key it declared, alone or with the rest of the key after it, is
+/// heard under its whole key up to the longest a session reads of a peer; one byte past that it is
+/// told as a warning, in a build that composes the key in a row, and is heard in one that projects
+/// it. The peer's key itself past that bound is told as a key kept no row of. Turned red by a push's
+/// hand that drops a key past its first row (`Session::hand_long_push_held`), by an alias kept to
+/// that row's length (`alias_text`), or by a put dropped with no word.
+#[cfg(feature = "push")]
+#[test]
+fn a_put_on_a_long_key_named_by_an_id_is_heard_or_told() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{SubscriberSink, WireKey};
+    use wz_session_core::caps::PEER_KEYEXPR_BYTES;
+    use wz_session_core::driver_loop::OwedToProjection;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+    each_seed(|seed| {
+        for len in long_lengths() {
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    "demo/long/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.keyexpr.to_owned());
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.rest(&engine);
+            let (base, rest) = long_key(len);
+            settle(&sim, &router, &engine, Command::DeclareKeyexpr(7, base));
+            assert_eq!(warnings::take(), [""; 0], "{len}: the key declared is kept");
+            let push = Command::PushById(7, Some(rest), b"v");
+            settle(&sim, &router, &engine, push);
+            let whole = format!("{base}{rest}");
+            if len <= PEER_KEYEXPR_BYTES || OwedToProjection::BUILT {
+                assert_eq!(*heard.lock().unwrap(), [whole.as_str()], "{len}");
+                assert_eq!(warnings::take(), [""; 0], "{len}: told of nowhere");
+            } else {
+                assert_eq!(*heard.lock().unwrap(), [""; 0], "{len}");
+                told(false, &format!("{PAST_THE_KEY}{len} bytes"));
+            }
+
+            heard.lock().unwrap().clear();
+            let whole: &'static str = Box::leak(whole.into_boxed_str());
+            settle(&sim, &router, &engine, Command::DeclareKeyexpr(8, whole));
+            if len > PEER_KEYEXPR_BYTES {
+                told(false, "kept no row of a key the peer declared by an id");
+            }
+            settle(&sim, &router, &engine, Command::PushById(8, None, b"v"));
+            let expected = if len <= PEER_KEYEXPR_BYTES {
+                vec![whole]
+            } else {
+                vec![]
+            };
+            assert_eq!(*heard.lock().unwrap(), expected, "{len}: by its id alone");
+            answers_on(&sim, &engine);
+        }
+    });
+}
+
+/// A query a peer names by the id of a key it declared, alone or with the rest of the key after it,
+/// is asked of the queryable under its whole key up to the longest a session reads of a peer; one byte
+/// past that it is told as a warning and answered an Err that says why before its Final, in a build
+/// that composes the key in a row, and is asked in one that projects it. Turned red by a query ended
+/// by its Final alone (`DirectSink::request_long`), which reads as an answer of nothing, or by one
+/// whose key is composed in the first row alone.
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_query_on_a_long_key_named_by_an_id_is_asked_or_refused_with_an_err() {
+    use super::queryable::declare;
+    use std::sync::{Arc, Mutex};
+    use wz_session_core::caps::PEER_KEYEXPR_BYTES;
+    use wz_session_core::driver_loop::OwedToProjection;
+    use wz_session_core::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
+    each_seed(|seed| {
+        for len in long_lengths() {
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let into = asked.clone();
+            declare(&engine, "demo/long/**", move |_engine, query, _row| {
+                into.lock().unwrap().push(query.keyexpr.to_owned());
+            });
+            sim.rest(&engine);
+            let (base, rest) = long_key(len);
+            settle(&sim, &router, &engine, Command::DeclareKeyexpr(7, base));
+            assert_eq!(warnings::take(), [""; 0], "{len}: the key declared is kept");
+            let query = Command::QueryById(1, 7, Some(rest));
+            settle(&sim, &router, &engine, query);
+            let whole = format!("{base}{rest}");
+            let answers = router.seen(|s| s.answers.clone());
+            let past = len > PEER_KEYEXPR_BYTES;
+            if past && KEYEXPR_BUF_IS_FIXED && !OwedToProjection::BUILT {
+                assert_eq!(*asked.lock().unwrap(), [""; 0], "{len}");
+                assert_eq!(answers, ["reply", "final"], "{len}");
+                assert_eq!(
+                    router.seen(|s| s.responses.clone()),
+                    [Some(b"query past the limits".to_vec())],
+                    "{len}: the Err says why"
+                );
+                told(false, &format!("{PAST_THE_KEY}{len} bytes"));
+            } else {
+                assert_eq!(*asked.lock().unwrap(), [whole.as_str()], "{len}");
+                assert_eq!(answers, ["final"], "{len}");
+                assert_eq!(warnings::take(), [""; 0], "{len}: told of nowhere");
+            }
+
+            if !past {
+                asked.lock().unwrap().clear();
+                let whole: &'static str = Box::leak(whole.into_boxed_str());
+                settle(&sim, &router, &engine, Command::DeclareKeyexpr(8, whole));
+                settle(&sim, &router, &engine, Command::QueryById(2, 8, None));
+                assert_eq!(*asked.lock().unwrap(), [whole], "{len}: by its id alone");
+                assert_eq!(
+                    router.seen(|s| s.answers.clone()),
+                    ["final"; 2],
+                    "{len}: by its id alone"
+                );
+            }
+            answers_on(&sim, &engine);
+        }
+    });
+}
+
 /// A peer that repeats one is told of at the first and at each doubling of their count. Turned red
 /// by a count read anew for each message (`DroppedLog::count`, the face's row).
 #[test]

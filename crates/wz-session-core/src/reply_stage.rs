@@ -383,9 +383,11 @@ impl<'a> ReplyParts<'a> {
     #[cfg(feature = "query-reply-err")]
     pub const UNWRITABLE_PAYLOAD: &'static [u8] = b"the reply could not be written";
 
-    /// The payload of the Err that answers a query refused for want of a row ([`Self::refusal`]).
+    /// The payload of the Err that answers a query refused at a limit of the session
+    /// ([`Self::refusal`]): the rows of the queries it keeps, or the longest key it reads. Its log
+    /// names which.
     #[cfg(feature = "query-reply-err")]
-    pub const REFUSAL_PAYLOAD: &'static [u8] = b"too many queries kept";
+    pub const REFUSAL_PAYLOAD: &'static [u8] = b"query past the limits";
 
     /// The payload of the Err before the Final of an answer cut short ([`Self::cut`]).
     #[cfg(feature = "query-reply-err")]
