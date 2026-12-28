@@ -13,11 +13,12 @@
 
 use core::cell::Cell;
 
+#[cfg(any(feature = "segment-sender", feature = "transfer-sender"))]
 use crate::abi::z_moved_bytes_t;
-use crate::publication::{
-    zext_publisher_put, zext_publisher_put_options_t, zext_send_report_t, ZEXT_SEND_PARTIAL,
-    ZEXT_SEND_SENT,
-};
+#[cfg(any(feature = "segment-sender", feature = "transfer-sender"))]
+use crate::publication::{zext_publisher_put, zext_publisher_put_options_t};
+use crate::publication::{zext_send_report_t, ZEXT_SEND_PARTIAL, ZEXT_SEND_SENT};
+#[cfg(any(feature = "segment-sender", feature = "transfer-sender"))]
 use crate::pubsub::{z_loaned_publisher_t, z_publisher_put_options_t};
 use crate::result::{ZResult, Z_OK};
 
@@ -39,6 +40,7 @@ impl PiecePuts {
     ///
     /// # Safety
     /// As `z_publisher_put`'s.
+    #[cfg(any(feature = "segment-sender", feature = "transfer-sender"))]
     pub(crate) unsafe fn put(
         &self,
         publisher: *const z_loaned_publisher_t,
