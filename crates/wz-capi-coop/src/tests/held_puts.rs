@@ -262,9 +262,23 @@ fn puts_held_for_an_answer_wait_for_the_links_room_and_go_in_order() {
                 let _closes = Closes(engine);
                 // SAFETY: both stand until the session is closed.
                 let row = unsafe { asked(sim, engine, &world.kept, &node) };
-                let started = sim.clock().now_us();
                 if by_reader {
                     sim.withhold_room(STAND_IN_AT);
+                    // What the link keeps for its peer is full, so the Final has no room there.
+                    let droppable = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Drop);
+                    for _ in 0..4 * MANY {
+                        let _ = engine.publish_on_wire_all(
+                            "demo/other",
+                            &WireKey::literal(),
+                            &[0; 900],
+                            &droppable,
+                        );
+                    }
+                }
+                let started = sim.clock().now_us();
+                if by_reader {
                     engine.release_query(row);
                     world.steps();
                     assert_eq!(program.runs.get(), 0, "CONTROL: the Final waits");
