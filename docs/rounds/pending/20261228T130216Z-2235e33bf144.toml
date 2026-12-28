@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test that holds a machine's peer table limits to its deploy file lists them in a constant and walks that, so a default build, where one of the five rows is held, is no loop over one element. Nothing it asks changed.
+'''
+changes = '''
+- crates/wz-session-core/tests/system/files/session_slot_pool_deploy.rs: the limits held are a constant the loop walks
+'''
+verification = '''
+- clippy of wz-session-core, all targets: by default, with bounded-heapless, and with session-multicast,reassembly,codec-push,codec-join: no finding
+- the test by name with the report required: 1 of 1 by default and 1 of 1 with bounded-heapless
+- Not run: the crate's whole suite, and clippy with every feature
+'''
+carry = '''
+- None.
+'''
