@@ -24,6 +24,10 @@ Only what compiles enters main (owner, 2026-12-26). Of a candidate `BASE`..`TIP`
 - the same library with every feature but those that raise a bound its assertions hold a type to (`LESS`, `less_of`), where it is
   asked for with every one. A bound that grows with a feature is widest where all of them are on, so what a build without that
   feature holds past its own is not said there: on 2026-12-27 the state of a send place was, in every such build that held the rest;
+- the engine under the C interface by its own default features (`BESIDE`), where a file of that package changed and nothing the session
+  core is made of did. The library that ships compiles it with more features on, so what stands unused without them passes there: on
+  2026-12-28 a variant that only a session which listens is given back did. Where the core changed too the build costs twice that, and
+  all of them would take the day of these builds past the 240 core-minutes the owner gives it, so those are read after the landing;
 - the library of the engine that leaves with its unit tests (`TESTED`, `tested_of`), where a file of that package changed. Its default build
   leaves off what stands under `cfg(test)`: on 2026-12-28 two items, each compiling by itself, had between them deleted the callers of a
   function only its tests used, and no test of the package was built until a third took it out. What another package's change breaks
@@ -44,7 +48,7 @@ is a package that did not change and uses one that did, where no build asked for
 The engine under the C interface is built with its own default features and with few (`LEAN`, `lean_of`), first of a turn and at
 every one since what it is made of moved. The library that ships turns on features of the engine that its default leaves off, a
 session that listens and one of a group among them, so an import that stands under one of those is there in that build and gone in
-the engine's own; and no build before a landing leaves off what the default holds. Two landings of 2026-12-27 broke the one and two the
+the engine's own; and no build before a landing leaves off what the default holds, nor, where the core changed, is the default one. Two landings of 2026-12-27 broke the one and two the
 other. Asked for before each landing the two would take some 100 core-minutes of a day beside its other builds.
 
 A default build turns off most of what the C interface can do, and so do most of the forms an author builds, so a line two
@@ -143,6 +147,9 @@ FULL = ("wz-session-core", "all")
 LESS = ("wz-session-core", "less-detail", ("link-loss-detail",))
 #: A package that says what it found by a case of an enum, and the one whose program answers each case in words.
 READER = ("wz-capture", "wz-analyze")
+#: The package asked for by its default build though the library that ships compiles it, where what the package of `FULL` is made of did not
+#: change.
+BESIDE = "wz-capi-coop"
 #: The package whose library is also asked for with its unit tests, by its default features, and what that build is called. A unit keeps
 #: the words of `cargo check`, so no test is linked or run.
 TESTED = ("wz-runtime-tokio", "tests")
@@ -459,6 +466,9 @@ def asked_of(root: Path, base: str, tip: str) -> Asked:
             left.add(reader)
         own_build = {key for key in left if has_programs(tree, ws.packages[key])}
         builds.update(cover(left, lambda key: compiled(tree, ws, forms[key]) - own_build))
+        beside = of_package(forms, BESIDE).key
+        if beside in changed and not filled:
+            builds.setdefault(beside, frozenset({beside}))
     return Asked(changed, builds, forms, now, tree, of_library, wide_of(tree, forms), bare_of(forms), full, less_of(tree, ws, forms), filled, tested_of(forms),
                  engine_of(tree, ws, forms), lean_of(tree, ws, forms))
 
@@ -684,6 +694,14 @@ def selftest() -> int:
         # Red if a feature that turns on one left out stays, by however many others.
         expect("one thread's build is the library alone, with no feature that brings a thread in", by_label[single].cargo()[5:]
                == ["--lib", "--no-default-features", "--features=extra,link-pipeline,std,transport-stats"], by_label[single].cargo())
+        # Red if the library that ships stands for the engine's own build, or if a landing that changed the core too waits for that one.
+        over = {**fixture_tree(), manifest: fixture_tree()[manifest] + f'{BESIDE} = {{ path = "../{BESIDE}" }}\n',
+                "Cargo.lock": lock.replace(uses, uses + f', "{BESIDE}"')}
+        expect("the engine is built by itself beside the library that compiles it", named_by(stepped, over) == [*ships, f"compile:{BESIDE}"],
+               named_by(stepped, over))
+        expect("and not where the core changed too", named_by({**stepped, **core}, over) == [*ships, f"compile:{BARE[0]}", full, less],
+               named_by({**stepped, **core}, over))
+        expect("nor where only what it uses did", named_by({"rows/src/lib.rs": "//! new\n"}, over) == ships, named_by({"rows/src/lib.rs": "//! new\n"}, over))
         # Red if a landing that changed the package is asked for its library alone, or one that changed what it uses for its tests too.
         tested = f"compile:{TESTED[0]}.{TESTED[1]}"
         expect("the engine that leaves is built with its unit tests beside its own build, where it changed",
