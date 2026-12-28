@@ -547,7 +547,12 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
                 let answer = world.put(&long, congestion);
                 let now_us = world.sim.clock().now_us();
                 assert_eq!(answer.is_err(), alone, "{case}: {answer:?}");
-                assert!(world.batches().contains(&Batch::End), "CONTROL: {case}");
+                assert!(
+                    world.batches().contains(&Batch::End),
+                    "CONTROL: {case}: {} batches at {now_us}, given {}",
+                    world.batches().len(),
+                    given_at.get()
+                );
                 // The end left within a turn of the last room given.
                 let past_us = now_us - given_at.get();
                 assert!(
