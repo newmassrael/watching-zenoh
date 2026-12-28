@@ -12512,6 +12512,32 @@
         "TP-CLOSE-12 has no verdict on zenoh-pico and wz-pico, which take the second link. TP-CLOSE-13 has none on the other four, which end the link with no Close.",
         "In TP-JOIN-9 the test case sees that the Join has the patch extension, and which patch it states only by what the implementation does next."
       ]
+    },
+    "Round 8375": {
+      "decision_summary": "One thread keeps a link's names in the room of its kept Push",
+      "changes_bullets": [
+        "RepeatedPush lends the room its Push leaves; the names lie there",
+        "A link of one thread keeps 128 bytes of its Pushes, from 160",
+        "A Push past 56 bytes keeps no name: its key is read each time",
+        "One walk finds the row alone and its place, and ends at a second",
+        "learn_name, keep_name and hand_named's arm for one row are gone",
+        "The replacement of the dial is closed: its owed bytes are repaid"
+      ],
+      "verification_bullets": [
+        "47, 50, 47, 46 and 45 push tests in five forms of the engine",
+        "616 tests of the session core's tables and Push records, all features",
+        "Clippy of both crates in the forms a kept name is compiled in",
+        "The static gates and the landing preflight pass on the merged tip",
+        "The image sizes were not known at the hand-in"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The nostd, api and pdef images are sized beside the landing",
+        "Clippy of the engine's default form is red on main by another change",
+        "The lines a message touches are counted again on the landed tree"
+      ]
     }
   },
   "inventory_entries": {
