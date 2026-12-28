@@ -543,6 +543,14 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
                 let given_at = Rc::new(Cell::new(0));
                 world.sim.withhold_room(LATE_AT);
                 room_until_the_end(world.late.clone(), world.sim.clock(), given_at.clone());
+                // The end is handed to the link in the last declaration's turn, whose room that
+                // declaration takes: a write more carries it.
+                let ends_us = (world.declared as u64 - 1) * INTERVAL_MS * 1_000;
+                let started = world.sim.clock().now_us();
+                let after_us = INTERVAL_MS * 1_000 / 2;
+                world
+                    .sim
+                    .room_for_one_write_at(LATE_AT, started + ends_us + after_us);
                 let long = payload(LONG);
                 let answer = world.put(&long, congestion);
                 let now_us = world.sim.clock().now_us();
