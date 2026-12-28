@@ -619,6 +619,26 @@ pub unsafe extern "C" fn zext_internal_transfer_sender_check(
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
+// The puts of each door that cuts a message, its own beside the replay publisher's and the segment
+// sender's. Named, as both libraries compile this file from a path.
+#[cfg(all(
+    test,
+    not(wz_additional_apart),
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "segment-sender",
+    feature = "replay-cache",
+    feature = "link-facts",
+    feature = "config-policy",
+    feature = "config-limits"
+))]
+#[path = "transfer_sender/piece_put_world.rs"]
+mod piece_put_world;
+
 #[cfg(test)]
 mod tests {
     use alloc::ffi::CString;
