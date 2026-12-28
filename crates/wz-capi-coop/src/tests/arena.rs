@@ -5426,6 +5426,34 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
         .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));
 }
 
+/// A plan whose caches' memory is longer than the pages their first writes leaves the rest of it
+/// waiting, named by where the place lies in the arena, and one whose whole memory those pages hold
+/// leaves nothing. Turned red by a cache's memory committed whole at the open, or by one said to lie
+/// elsewhere than its place.
+#[cfg(all(feature = "advanced", wz_rows_late))]
+#[test]
+fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
+    use wz_capi_port::{KindRows, PlaceRow};
+    use wz_heap::late_commit::PAGE;
+    use wz_session_core::cache_arena::first_bytes;
+    let rows = [PlaceRow::session_cache(
+        core::alloc::Layout::new::<[u64; 3]>(),
+    )];
+    let limits = SessionLimits::defaults();
+    let waits = |bytes: usize| {
+        let mut plan = client_config().plan(&limits).expect("a plan");
+        plan.holding_places(&rows, &KindRows::NONE.holding_cache(bytes))
+            .expect("the place fits");
+        let at = plan.head_bytes() + plan.places().kept_places_at().offset();
+        (at, plan.waits(false).and_then(|waits| waits.cache))
+    };
+    let (at, cache) = waits(64 * PAGE);
+    let bytes = 24 + 64 * PAGE;
+    let kept = 24 + first_bytes(bytes);
+    assert_eq!(cache, Some(crate::image::CacheSpan { at, bytes, kept }));
+    assert_eq!(waits(1632).1, None);
+}
+
 /// An open laid out from its config refuses one whose links' handles are past the address space,
 /// before anything is taken of its memory or bound. Turned red by an open that counts such a
 /// config's handles as none, or that takes its block before it counts them.

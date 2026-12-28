@@ -735,7 +735,8 @@ config WZ_LIMIT_GROUP_RECEIVE_BURST
 
 config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	int "ADVANCED_CACHE_BYTES"
-	default 1632
+	default 1632 if WZ_LIMITS_NO_OS
+	default 4194304
 	help
 	  The bytes the caches of a session's advanced publishers keep their samples in
 	  together, reserved when the session opens: one arena, each cache a queue in a
@@ -743,8 +744,14 @@ config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	  encoding schema, payload and attachment. A cache keeps at most its own
 	  max_samples samples; a sample that finds no block free lets that cache's own
 	  oldest samples go, never another cache's. A put its cache cannot hold even with
-	  all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
-	  sent, letting nothing go.
+	  all of its own let go is sent all the same and not kept, as zenoh-pico's is. A
+	  sample a cache loses either way below its max_samples is told to the log, at the
+	  first and at each doubling of their count. A cache a program lent bytes of its
+	  own with the choice to refuse what it has no room for refuses the put instead,
+	  before it is sent. An open reserves the arena's addresses and writes none of
+	  it: a page is taken as samples first reach it. On Windows, which charges memory
+	  as it is committed, a page is committed only then, and a sample whose page the
+	  system refuses is one that finds no block free.
 
 config WZ_LIMIT_MAX_ADVANCED_PUBLISHERS
 	int "MAX_ADVANCED_PUBLISHERS"
