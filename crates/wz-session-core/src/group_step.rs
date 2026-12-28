@@ -2170,37 +2170,64 @@ mod tests {
     }
 
     /// A run with no time to wait, the step of a read that does not wait in the socket's receive,
-    /// reads once at the step's reading what the socket holds, up to the bound: it waits for
-    /// nothing, tells its hand of no wait and reads no clock. Turned red by a run that waits where
-    /// it has no time to (`GroupStep::waits_until`), that reads a clock of its own, or that reads
-    /// past its bound.
+    /// reads once what the socket holds, up to the bound: it waits for nothing and tells its hand of
+    /// no wait. Its first datagram is stamped with the step's reading and reads no clock, and the one
+    /// behind it with a reading made as it is read, so the member it names keeps its lease from
+    /// there. Turned red by a run that waits where it has no time to (`GroupStep::waits_until`), that
+    /// reads past its bound, that reads a clock for a step of one datagram, or that stamps every
+    /// datagram with the step's reading (`GroupStep::read_one` without its `behind`).
     #[cfg(feature = "session-unicast")]
     #[test]
     fn a_run_with_no_time_to_wait_reads_what_is_held_once_and_waits_for_nothing() {
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut wire = Wire::default();
-        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
-            GroupStep::opened(&mut dispatcher, &mut wire, None);
-        let member = (join_of([0x11, 0x22, 0x33, 0x44]), at(7447));
-        wire.inbound = core::iter::repeat_n(member.clone(), 3).collect();
-        wire.waiting.push_back(member);
-        let two = NonZeroUsize::new(2).expect("two");
-        let mut hand = RunHand::default();
-        let read = run_at(
-            &mut dispatcher,
-            &mut wire,
-            &mut step,
-            two,
-            0,
-            0,
-            &Readings::of(&[]),
-            &mut hand,
-        );
-        assert_eq!(read, 2, "one walk, up to the bound");
-        assert_eq!(wire.inbound.len(), 1, "what lies past the bound is left");
-        assert!(step.read_to_bound(), "and the step says so");
-        assert!(wire.waits.is_empty() && hand.waits.is_empty(), "no wait");
-        assert_eq!(wire.waiting.len(), 1, "CONTROL: a wait had one to keep");
+        let first = (join_of([0x11, 0x22, 0x33, 0x44]), at(7447));
+        let second = (join_of([0x55, 0x66, 0x77, 0x88]), at(7448));
+        let one: (&[u64], &[SocketAddr]) = (&[], &[]);
+        let two: (&[u64], &[SocketAddr]) = (&[3_000_000], &[at(7448)]);
+        for (most, (readings, left)) in [(1, one), (2, two)] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            wire.inbound = [first.clone(), second.clone(), first.clone()]
+                .into_iter()
+                .collect();
+            wire.waiting.push_back(first.clone());
+            let clock = Readings::of(readings);
+            let mut hand = RunHand::default();
+            let read = run_at(
+                &mut dispatcher,
+                &mut wire,
+                &mut step,
+                NonZeroUsize::new(most).expect("a bound of one or more"),
+                0,
+                0,
+                &clock,
+                &mut hand,
+            );
+            assert_eq!(read, most, "one walk, up to the bound");
+            assert_eq!(
+                wire.inbound.len(),
+                3 - most,
+                "what lies past the bound is left"
+            );
+            assert!(step.read_to_bound(), "and the step says so");
+            assert!(wire.waits.is_empty() && hand.waits.is_empty(), "no wait");
+            assert_eq!(wire.waiting.len(), 1, "CONTROL: a wait had one to keep");
+            assert!(
+                clock.0.borrow().is_empty(),
+                "a reading for each datagram behind the first: {most}"
+            );
+            assert_eq!(dispatcher.active_peers(), most);
+
+            wire.inbound.clear();
+            let mut quiet = |_: IterationEvent<'_, '_>| {};
+            assert!(step_at(&mut dispatcher, &mut wire, &mut step, 5_050, 1, &mut quiet).is_none());
+            let stay: Vec<SocketAddr> = dispatcher.members().map(|m| m.addr).collect();
+            assert_eq!(
+                stay, left,
+                "at 5,050 the member heard at 0 is gone, the one heard at 3,000 is not"
+            );
+        }
     }
 
     /// A run ends at its deadline, where its hand owes the session a turn, and at a hand that
