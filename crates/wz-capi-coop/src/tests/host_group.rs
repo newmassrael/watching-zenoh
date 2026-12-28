@@ -9,12 +9,10 @@
 //!
 //! The system layer (`docs/deterministic-tests.md` section 4): the host's group membership is the
 //! subject. Each put is made once, after the event that makes it valid was seen (the sender's
-//! write filter opened by the receiver's subscriber), and its arrival is waited for; a deadline
-//! only names a stall ([`STALL`]).
+//! write filter opened by the receiver's subscriber), and its arrival is waited for.
 
 use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use crate::tests::host_links;
 use crate::EngineHold;
@@ -22,6 +20,7 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 #[cfg(feature = "threads")]
 use wz_capi_port::SessionDrive;
 use wz_capi_port::{FilterPlane, PeerLists, SubscriberSink, WireKey};
+use wz_host_test_support::stall::until;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_posix::host;
@@ -709,20 +708,6 @@ mod counted_when_lost {
     }
 }
 
-/// How long a wait for an event of the host may run before the test names it stalled: a guard
-/// against a hang, never a verdict.
-const STALL: Duration = Duration::from_secs(5);
-
-/// Wait until `done`, named stalled past [`STALL`]: each session is stepped by a thread of its
-/// own.
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + STALL;
-    while !done() {
-        assert!(Instant::now() < deadline, "stalled waiting for {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 /// A write filter of `session` on `keyexpr`, which opens once a peer's subscriber to it is
 /// known to the session: the event after which a put of the session on it is sent to that peer.
 fn subscriber_filter(session: &Engine, keyexpr: &str) -> wz_capi_port::FilterId {
@@ -770,7 +755,7 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
     let second = open_member(2, &endpoint, policy);
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
     SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    eventually("each member to list the other", || {
+    until("each member to list the other", || {
         first.group_member_zids() == [vec![2u8; 4]] && second.group_member_zids() == [vec![1u8; 4]]
     });
 
@@ -790,11 +775,11 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
         )
         .expect("a session with ids left declares");
     let filter = subscriber_filter(&first, "demo/host-group/a");
-    eventually("the second's subscriber to open the first's filter", || {
+    until("the second's subscriber to open the first's filter", || {
         !first.write_filter_active(filter)
     });
     // A put dropped for a step of the member's read task holding the group's conduit is put again.
-    eventually("the put to be sent", || {
+    until("the put to be sent", || {
         match first.publish_on_wire_all(
             "demo/host-group/a",
             &WireKey::literal(),
@@ -806,7 +791,7 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
             Err(other) => panic!("a put the group carries: {other:?}"),
         }
     });
-    eventually("the put of the first to reach the second", || {
+    until("the put of the first to reach the second", || {
         heard
             .lock()
             .unwrap()
@@ -816,7 +801,7 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
     first.undeclare_write_filter(filter);
 
     SessionDrive::close(&*second);
-    eventually("the first member to lose the second", || {
+    until("the first member to lose the second", || {
         first.group_member_zids().is_empty()
     });
     SessionDrive::close(&*first);
@@ -890,7 +875,7 @@ fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
             )
             .expect("the engine has queryables in this build");
     }
-    eventually("each member to list the other", || {
+    until("each member to list the other", || {
         first.group_member_zids() == [vec![2u8; 4]] && second.group_member_zids() == [vec![1u8; 4]]
     });
     let answer_to = |keyexpr: &str| {
@@ -913,7 +898,7 @@ fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
             }),
         );
         assert_eq!(issued, Ok(1), "one leg: the group");
-        eventually("the get to end", || Arc::strong_count(&got) == 1);
+        until("the get to end", || Arc::strong_count(&got) == 1);
         let replies = std::mem::take(&mut *got.lock().unwrap());
         replies
     };
@@ -961,7 +946,7 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it() 
     let second = open_member(2, &endpoint, policy);
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
     SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    eventually("each member to list the other", || {
+    until("each member to list the other", || {
         first.group_member_zids() == [vec![2u8; 4]] && second.group_member_zids() == [vec![1u8; 4]]
     });
 
@@ -982,11 +967,11 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it() 
         )
         .expect("a session with ids left declares")
         .id;
-    eventually("the announcement to open the first's filter", || {
+    until("the announcement to open the first's filter", || {
         !first.write_filter_active(filter)
     });
     second.undeclare_entity(subscriber);
-    eventually("the retraction to shut the first's filter", || {
+    until("the retraction to shut the first's filter", || {
         first.write_filter_active(filter)
     });
     first.undeclare_write_filter(filter);
@@ -1047,7 +1032,7 @@ fn subscribe_same_port(engine: &Engine) -> Heard {
 #[cfg(all(feature = "threads", feature = "group-shared-port"))]
 fn put_same_port(engine: &Engine, key: &str, payload: &[u8]) {
     let filter = subscriber_filter(engine, key);
-    eventually("a member's subscriber to open the put's filter", || {
+    until("a member's subscriber to open the put's filter", || {
         !engine.write_filter_active(filter)
     });
     engine
@@ -1098,7 +1083,7 @@ fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
     for engine in [&both, &in_first, &in_second] {
         SessionDrive::start_read_task(&**engine).expect("the read task starts");
     }
-    eventually("each session to list the members of its groups", || {
+    until("each session to list the members of its groups", || {
         sorted_members(&both) == [vec![2u8; 4], vec![3u8; 4]]
             && sorted_members(&in_first) == [vec![1u8; 4]]
             && sorted_members(&in_second) == [vec![1u8; 4]]
@@ -1111,7 +1096,7 @@ fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
     put_same_port(&both, "demo/same-port/both", b"from-both");
     put_same_port(&in_first, "demo/same-port/first", b"from-first");
     put_same_port(&in_second, "demo/same-port/second", b"from-second");
-    eventually("each put to reach the members of its group", || {
+    until("each put to reach the members of its group", || {
         holds(&at_first, b"from-both")
             && holds(&at_second, b"from-both")
             && holds(&at_both, b"from-first")
@@ -1166,7 +1151,7 @@ fn control_a_session_in_one_group_on_the_shared_port_exchanges_with_its_member()
     for engine in [&alone, &in_first, &in_second] {
         SessionDrive::start_read_task(&**engine).expect("the read task starts");
     }
-    eventually(
+    until(
         "the session and the first group's member to list each other",
         || {
             sorted_members(&alone).contains(&vec![2u8; 4])
@@ -1176,7 +1161,7 @@ fn control_a_session_in_one_group_on_the_shared_port_exchanges_with_its_member()
     let (at_alone, at_first) = (subscribe_same_port(&alone), subscribe_same_port(&in_first));
     put_same_port(&alone, "demo/same-port/alone", b"from-alone");
     put_same_port(&in_first, "demo/same-port/first", b"from-first");
-    eventually("each put to reach the other", || {
+    until("each put to reach the other", || {
         holds(&at_first, b"from-alone") && holds(&at_alone, b"from-first")
     });
     for engine in [&in_second, &in_first, &alone] {
@@ -1212,7 +1197,7 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
     };
     let first = member(1);
     let second = member(2);
-    eventually("each member to list the other", || {
+    until("each member to list the other", || {
         first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]
             && second.call(|engine| engine.group_member_zids()) == [vec![1u8; 4]]
     });
@@ -1235,7 +1220,7 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
             .expect("a session with ids left declares");
     });
     let filter = first.call(|engine| subscriber_filter(engine, "demo/host-group/a"));
-    eventually("the second's subscriber to open the first's filter", || {
+    until("the second's subscriber to open the first's filter", || {
         !first.call(move |engine| engine.write_filter_active(filter))
     });
     first.call(move |engine| {
@@ -1249,7 +1234,7 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
             .expect("a put the group carries");
         engine.undeclare_write_filter(filter);
     });
-    eventually("the put of the first to reach the second", || {
+    until("the put of the first to reach the second", || {
         heard
             .lock()
             .unwrap()
@@ -1258,7 +1243,7 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
     });
 
     drop(second);
-    eventually("the first member to lose the second", || {
+    until("the first member to lose the second", || {
         first.call(|engine| engine.group_member_zids()).is_empty()
     });
 }
@@ -1295,7 +1280,7 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it_on
     };
     let first = member(1);
     let second = member(2);
-    eventually("each member to list the other", || {
+    until("each member to list the other", || {
         first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]
             && second.call(|engine| engine.group_member_zids()) == [vec![1u8; 4]]
     });
@@ -1319,13 +1304,13 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it_on
             .expect("a session with ids left declares")
             .id
     });
-    eventually("the announcement to open the first's filter", || {
+    until("the announcement to open the first's filter", || {
         !first.call(move |engine| engine.write_filter_active(filter))
     });
     second.call(move |engine| {
         engine.undeclare_entity(subscriber);
     });
-    eventually("the retraction to shut the first's filter", || {
+    until("the retraction to shut the first's filter", || {
         first.call(move |engine| engine.write_filter_active(filter))
     });
     first.call(move |engine| engine.undeclare_write_filter(filter));
@@ -1358,7 +1343,7 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
     let alone = open_member_with(1, endpoint, SessionPolicy::defaults(), tune);
     alone.use_pool(pool());
     SessionDrive::start_read_task(&*alone).expect("the read task starts");
-    eventually("CONTROL: the lone reader turns its group's row", || {
+    until("CONTROL: the lone reader turns its group's row", || {
         alone.takes.group_row_turns.load(SeqCst) > 2
     });
     assert_eq!(
@@ -1375,19 +1360,19 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
     let team = open_member_with(2, endpoint, policy, tune);
     team.use_pool(pool());
     SessionDrive::start_read_task(&*team).expect("the read task starts");
-    eventually("the group's row given to an owner", || {
+    until("the group's row given to an owner", || {
         team.takes.faces_owned.load(SeqCst) >= 1
     });
     let passes = team.takes.owner_passes.load(SeqCst);
-    eventually("the owner to turn the row", || {
+    until("the owner to turn the row", || {
         team.takes.owner_passes.load(SeqCst) > passes + 1
     });
     team.takes.groups_kept.store(true, SeqCst);
-    eventually("the owner to give the row back", || {
+    until("the owner to give the row back", || {
         team.takes.owned_given_back.load(SeqCst) >= 1
     });
     let turns = team.takes.group_row_turns.load(SeqCst);
-    eventually("the seat to turn the row", || {
+    until("the seat to turn the row", || {
         team.takes.group_row_turns.load(SeqCst) > turns + 1
     });
     assert_eq!(
@@ -1396,7 +1381,7 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
         "the seat keeps the row it is told to keep"
     );
     team.takes.groups_kept.store(false, SeqCst);
-    eventually("the seat to give the row again", || {
+    until("the seat to give the row again", || {
         team.takes.faces_owned.load(SeqCst) >= 2
     });
     SessionDrive::close(&*team);
@@ -1737,7 +1722,7 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
         .expect("CONTROL: the member joins both groups");
     plain.use_pool(pool());
     SessionDrive::start_read_task(&*plain).expect("the read task starts");
-    eventually("CONTROL: both groups' rows given to the pool", || {
+    until("CONTROL: both groups' rows given to the pool", || {
         plain.takes.faces_owned.load(SeqCst) >= 2
     });
     assert_eq!(plain.path_task_count(), 0, "CONTROL: no path, no task");
@@ -1779,10 +1764,10 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
             pathed.path_task_thread(0) != 0,
         )
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while seen().0 < 2 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    until("the path task to run with a row of each group", || {
+        let (rows, _, _, runs) = seen();
+        rows >= 2 && runs
+    });
     assert_eq!(
         seen(),
         (2, 0, 0, true),

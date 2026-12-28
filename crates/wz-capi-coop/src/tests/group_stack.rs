@@ -492,7 +492,7 @@ impl Turns {
     /// The world's clock: what an open that waited for nothing leaves where it was.
     #[cfg(all(feature = "multicast-beside-unicast", feature = "threads"))]
     pub(super) fn now_us(&self) -> u64 {
-        wz_runtime_core::ClockSource::now_us(&self.sim.clock())
+        wz_runtime_coop::ClockSource::now_us(&self.sim.clock())
     }
 
     /// Step every member once, a closed one not at all, and move the clock on.
