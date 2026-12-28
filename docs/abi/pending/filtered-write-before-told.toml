@@ -1,0 +1,10 @@
+summary = '''
+A put of a publisher and a get of a querier made before a peer of the session has told what it
+declared are sent to that peer, and held back only once it has told and declared none that matches.
+Before, as in zenoh-pico, they were sent to nobody and answered Z_OK: the put was lost, and the get
+dropped its closure in the call, as one no queryable answers. A put of a publisher whose session has
+no link up is answered the error of one no link took, where it was answered Z_OK as held back.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a write its peers had not yet been heard on is not one that nobody wants.'''
+approved_by = "the owner, 2026-12-26"
