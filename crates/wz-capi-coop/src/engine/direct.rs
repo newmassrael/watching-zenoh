@@ -9524,9 +9524,10 @@ struct RowWalk {
     looked_us: Option<u64>,
     /// What the rows' steps came to.
     took: Took,
-    /// Whether a step since the pass's reading took input, where one read beside other threads
-    /// turns every row: what `took` tells a build of one thread.
-    #[cfg(wz_pump_heard)]
+    /// Whether a step since the pass's reading took input, for the walk that turns every row
+    /// (`Session::pump`), a session's whose reads are one at a time in every build of threads: what
+    /// `took` tells a build of one thread.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     heard: bool,
 }
 
@@ -9543,7 +9544,7 @@ impl RowWalk {
             #[cfg(any(feature = "listen", feature = "group"))]
             looked_us: None,
             took: Took::NONE,
-            #[cfg(wz_pump_heard)]
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             heard: false,
         }
     }
@@ -13053,7 +13054,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(all(feature = "threads", feature = "udp-listen"))]
                     self.walk_reaches(face.at());
                 }
-                #[cfg(wz_pump_heard)]
+                #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 if core::mem::take(&mut walk.heard) {
                     self.step_on(&pass);
                 }
@@ -15944,11 +15945,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.step_on(pass);
             }
             let heard = self.group_turn(face, slot, walk, pass.now_us())?;
-            #[cfg(wz_pump_heard)]
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             {
                 walk.heard |= heard;
             }
-            #[cfg(not(wz_pump_heard))]
+            #[cfg(not(feature = "threads"))]
             let _ = heard;
             return Ok(());
         }
@@ -16071,7 +16072,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "queryable")]
         let owed = owed || stop.is_some();
         let moved = if owed {
-            #[cfg(wz_pump_heard)]
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             {
                 walk.heard = true;
             }

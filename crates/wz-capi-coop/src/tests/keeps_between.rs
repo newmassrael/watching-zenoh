@@ -37,18 +37,50 @@ static VALUES: [u8; MOST] = {
     values
 };
 
-/// A session that advertises `lease_ms` and listens, with two peers' links up.
-fn between_two_peers(sim: &Sim, lease_ms: u64) -> (EngineHold<IpEngine>, [StandIn; 2]) {
+/// `test` under each seed, for a session whose reads are one at a time and, in a build that carries
+/// both, for one whose reads lead and follow each other (`concurrent-reads`): the two go over a
+/// session's faces by walks of their own.
+fn each_way_to_read(test: impl Fn(u64, bool)) {
+    each_seed(|seed| {
+        test(seed, false);
+        #[cfg(wz_leaders)]
+        test(seed, true);
+    });
+}
+
+/// A session that advertises `lease_ms` and listens, read by several threads or by one
+/// (`several`), with two peers' links up.
+fn between_two_peers(
+    sim: &Sim,
+    several: bool,
+    lease_ms: u64,
+) -> (EngineHold<IpEngine>, [StandIn; 2]) {
     let listener = SocketAddr::new(SESSION_HOST, 7447);
-    let engine = sim.open_ip(
-        super::client_config()
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                lease_ms,
-                ..config
+    let config = super::client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            lease_ms,
+            ..config
+        })
+        .listen(vec![format!("tcp/{listener}")]);
+    #[cfg(not(wz_leaders))]
+    let engine = {
+        assert!(!several, "a build whose reads are one at a time");
+        sim.open_ip(config)
+    };
+    #[cfg(wz_leaders)]
+    let engine = {
+        use wz_session_core::policy::ConcurrentReads;
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_concurrent_reads(if several {
+                ConcurrentReads::On
+            } else {
+                ConcurrentReads::Off
             })
-            .listen(vec![format!("tcp/{listener}")]),
-    );
+            .expect("a build with concurrent reads admits either");
+        sim.open_ip_under(config, policy)
+    };
     let peers = [(3, 0xc1), (4, 0xc2)].map(|(last, zid)| {
         let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
         sim.tcp_stand_in_dialling(host, listener, zid, WhatAmI::Client)
@@ -96,11 +128,11 @@ fn heard_by(
 /// (`Session::keep_links` asked nowhere), or that asks of the link it reads alone.
 #[test]
 fn no_link_ends_for_the_callbacks_of_what_a_read_holds() {
-    each_seed(|seed| {
+    each_way_to_read(|seed, several| {
         for (count, callback_ms, lease_ms) in [(200, 150, 10_000), (40, 400, 1_000)] {
             for one_frame in [true, false] {
                 let sim = Sim::new(seed);
-                let (engine, peers) = between_two_peers(&sim, lease_ms);
+                let (engine, peers) = between_two_peers(&sim, several, lease_ms);
                 let clock = sim.clock();
                 let heard = heard_by(&engine, move |_| {
                     clock.advance_ms(callback_ms);
@@ -122,7 +154,7 @@ fn no_link_ends_for_the_callbacks_of_what_a_read_holds() {
                 sim.rest(&engine);
                 let shape = format!(
                     "{count} of {callback_ms} ms, a lease of {lease_ms} ms, one frame: \
-                     {one_frame} (seed {seed:#x})"
+                     {one_frame}, read by several: {several} (seed {seed:#x})"
                 );
                 assert_eq!(
                     *heard.lock().unwrap(),
@@ -142,39 +174,46 @@ fn no_link_ends_for_the_callbacks_of_what_a_read_holds() {
 
 /// What a pass reads behind a callback longer than a peer's lease is stamped when it is read: the
 /// links whose peers' data it reads then stand at the passes after, which find nothing to read and
-/// judge their leases. The data lies behind the callback's own in the same link, and in another's.
-/// CONTROL: the peers, which send no more, are ended a lease later. Turned red by a pass that
-/// stamps what it reads with the time it began at.
+/// judge their leases. The data is another link's, one value a peer, where the peer of the callback's
+/// own value, heard before it alone, is let go of; and then lies behind it in its own link too, two
+/// values a peer. CONTROL: the peers that stand, which send no more, are ended a lease later. Turned
+/// red by a pass that stamps what it reads with the time it began at, in the walk of a session whose
+/// reads are one at a time or of one several threads read.
 #[test]
 fn what_is_read_behind_a_callback_is_stamped_when_it_is_read() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (engine, peers) = between_two_peers(&sim, ROUTER_LEASE_MS);
-        let clock = sim.clock();
-        let heard = heard_by(&engine, move |count| {
-            if count == 1 {
-                clock.advance_ms(ROUTER_LEASE_MS + 2_000);
+    each_way_to_read(|seed, several| {
+        for (each, stand) in [(1, 1), (2, 2)] {
+            let sim = Sim::new(seed);
+            let (engine, peers) = between_two_peers(&sim, several, ROUTER_LEASE_MS);
+            let clock = sim.clock();
+            let heard = heard_by(&engine, move |count| {
+                if count == 1 {
+                    clock.advance_ms(ROUTER_LEASE_MS + 2_000);
+                }
+            });
+            sim.rest(&engine);
+            for peer in &peers {
+                for at in 0..each {
+                    peer.push(KEY, &VALUES[at..=at]);
+                    peer.turn_alone();
+                }
+                peer.freeze();
             }
-        });
-        sim.rest(&engine);
-        for peer in &peers {
-            for at in 0..2 {
-                peer.push(KEY, &VALUES[at..=at]);
-                peer.turn_alone();
-            }
-            peer.freeze();
+            sim.reads_until(&engine, "every value", || {
+                heard.lock().unwrap().len() == 2 * each
+            });
+            sim.rest(&engine);
+            assert_eq!(
+                engine.faces_up(),
+                stand,
+                "the peers heard after the callback, of {each} value(s) each, read by several: \
+                 {several} (seed {seed:#x})"
+            );
+            sim.advance_ms(ROUTER_LEASE_MS + 1_000);
+            sim.reads_until(&engine, "CONTROL: the silent peers' links to end", || {
+                engine.faces_up() == 0
+            });
         }
-        sim.reads_until(&engine, "every value", || heard.lock().unwrap().len() == 4);
-        sim.rest(&engine);
-        assert_eq!(
-            engine.faces_up(),
-            2,
-            "both peers were heard after the callback (seed {seed:#x})"
-        );
-        sim.advance_ms(ROUTER_LEASE_MS + 1_000);
-        sim.reads_until(&engine, "CONTROL: the silent peers' links to end", || {
-            engine.faces_up() == 0
-        });
     });
 }
 
@@ -184,9 +223,9 @@ fn what_is_read_behind_a_callback_is_stamped_when_it_is_read() {
 /// time its first was read at (`dispatch_datagram_in`).
 #[test]
 fn a_frame_behind_a_keep_alive_of_its_datagram_takes_no_receipt_back() {
-    each_seed(|seed| {
+    each_way_to_read(|seed, several| {
         let sim = Sim::new(seed);
-        let (engine, peers) = between_two_peers(&sim, ROUTER_LEASE_MS);
+        let (engine, peers) = between_two_peers(&sim, several, ROUTER_LEASE_MS);
         let clock = sim.clock();
         let heard = heard_by(&engine, move |count| {
             if count == 1 {
@@ -215,10 +254,10 @@ fn a_frame_behind_a_keep_alive_of_its_datagram_takes_no_receipt_back() {
 /// at the KeepAlives behind a frame's last value, or by two looks between two values.
 #[test]
 fn a_look_at_the_keep_alives_reads_the_clock_once_for_each_further_value() {
-    each_seed(|seed| {
+    each_way_to_read(|seed, several| {
         let reads_of = |count: u8| {
             let sim = Sim::new(seed);
-            let (engine, peers) = between_two_peers(&sim, ROUTER_LEASE_MS);
+            let (engine, peers) = between_two_peers(&sim, several, ROUTER_LEASE_MS);
             let heard = heard_by(&engine, |_| {});
             sim.rest(&engine);
             peers[0].send(Command::PushBatch(KEY, count));
