@@ -9889,10 +9889,9 @@ layer_c1ae_cargo_test_compression() {
 #      outbound chokepoint (apply_egress_multicast_item) + the PER-PEER ingress
 #      strip on the dispatcher (the `namespace_ingress_is_per_peer` proof — wz
 #      applies the strip on raw per-sender ids with no router to de-collide, so
-#      the blocked-id correlation is per-PeerSlot, not one per session) + the
-#      in-loop `drive_loop_namespaced_strips_inbound_and_drops_out_of_namespace`
-#      composed e2e. Runs the session-core unit suite (namespace + the
-#      multicast_dispatch per-peer/no-op tests, caught by the `namespace` filter)
+#      the blocked-id correlation is per-PeerSlot, not one per session). Runs the
+#      session-core unit suite (namespace + the multicast_dispatch per-peer/no-op
+#      tests, caught by the `namespace` filter)
 #      and the wz-runtime-tokio multicast_glue lib e2e under transport-multicast,
 #      plus the ON-path and OFF-path (session-multicast WITHOUT routing-namespace)
 #      clippy gates proving the seam composes and the off path is dead-code clean.
