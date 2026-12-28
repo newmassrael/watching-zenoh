@@ -659,6 +659,61 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
     });
 }
 
+/// A put its full group drops is told the drop, and never that a link was lost: a droppable one as
+/// a congestion drop and a blocking one as its wait spent, whether it fills one frame or several,
+/// and whether the session listens for peers beside its group or is on the group alone. The CONTROL
+/// is that the group stands after each and takes the next put once its socket has room.
+#[cfg(all(feature = "multicast-send-hold", feature = "listen"))]
+#[test]
+fn a_put_a_full_group_drops_is_told_the_drop_and_no_lost_link() {
+    let long = PAYLOAD.repeat(24);
+    // A session holds links beside its group only in a build that joins one beside them.
+    for listens in [false, cfg!(feature = "multicast-beside-unicast")] {
+        for payload in [&PAYLOAD[..], &long] {
+            each_seed(|seed| {
+                let (sim, member) = open_filling_with(
+                    seed,
+                    |config| {
+                        if listens {
+                            config.set_listen(vec![format!("tcp/{SESSION_HOST}:0")]);
+                        }
+                    },
+                    |policy| {
+                        policy
+                            .select_multicast_send_hold(MulticastSendHold::On)
+                            .expect("a build carrying multicast-send-hold admits it on");
+                    },
+                );
+                sim.fill_group(GROUP_AT);
+                // The driver holds this put's frame, which the puts below wait behind.
+                put_with(&sim, &member, CongestionControl::Drop);
+                for (congestion, told) in [
+                    (CongestionControl::Drop, FanoutError::HeldConduit),
+                    (CongestionControl::Block, FanoutError::Expired),
+                ] {
+                    let sent = member.publish_on_wire_all(
+                        "demo/group/full",
+                        &WireKey::literal(),
+                        payload,
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_congestion_control(congestion),
+                    );
+                    assert_eq!(
+                        sent,
+                        Err(told),
+                        "{} bytes, listens: {listens}, {congestion:?}",
+                        payload.len()
+                    );
+                }
+                sim.drain_group(GROUP_AT);
+                put_with(&sim, &member, CongestionControl::Block);
+                SessionDrive::close(&*member);
+            });
+        }
+    }
+}
+
 /// A session's no-progress window reaches its group: a blocking put behind a held frame, nothing of
 /// it leaving, ends at the window and not at the whole wait, dropped and counted, and the group
 /// stands. The CONTROL is the same put of a session that states no window, which waits its whole
