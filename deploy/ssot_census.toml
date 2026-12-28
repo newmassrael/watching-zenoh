@@ -10044,20 +10044,6 @@ register = []
 why = "one name and one value in 2 files"
 
 [[value_table]]
-key = "const:ZEXT_INTERFACE_MINOR=11"
-count = 2
-bytes = 30
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-pico-ext/src/core_view.rs:198",
-  "crates/wz-capi-pico/src/ext_interface.rs:52",
-]
-source = "crates/wz-capi-pico/src/ext_interface.rs"
-register = []
-why = "one name and one value in 2 files"
-
-[[value_table]]
 key = "const:ZEXT_SEND_DROPPED=3"
 count = 2
 bytes = 43

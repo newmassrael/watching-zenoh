@@ -229,7 +229,9 @@ pub(crate) unsafe fn declare_token_on(
             ListenerAsk::token(()),
         ) {
             Ok(declared) => declared.id,
-            Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
+            Err(Refusal::Closed) => {
+                return crate::session::shut_or(&engine, crate::result::Z_EGENERIC)
+            }
             Err(_) => return Z_EUNAVAILABLE,
         };
         let boxed = Box::new(TokenState { engine, row });
@@ -429,7 +431,9 @@ pub(crate) unsafe fn declare_subscriber_on(
             ListenerAsk::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
-            Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
+            Err(Refusal::Closed) => {
+                return crate::session::shut_or(&engine, crate::result::Z_EGENERIC)
+            }
             Err(_) => return Z_EUNAVAILABLE,
         };
         let handle = state_handle(SubscriberHolder { engine, row });
@@ -633,14 +637,15 @@ pub(crate) unsafe fn liveliness_get_on(
         // refuses a get that states one, and asks nothing.
         let issued =
             wz_capi_port::SessionApi::issue_get(held.engine_ref(), &order, token, callback);
-        match issued {
+        let answer = match issued {
             // zenoh-c answers any refusal of its liveliness get with `Z_EGENERIC`, a closed
             // session's among them (`zenoh-c/src/liveliness.rs` @
             // `crate::report_error!("Failed to subscribe to liveliness: {e}");`), where its get
             // names the closed session.
             Err(Refusal::Closed) => crate::result::Z_EGENERIC,
             issued => crate::get::get_answer(issued),
-        }
+        };
+        crate::session::shut_or(held.engine_ref(), answer)
     })
 }
 

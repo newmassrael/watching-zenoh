@@ -41,8 +41,8 @@ use crate::write_filter::FilterOn;
 /// `ZEXT_ERR_UNSUPPORTED` for no answer from an open one, which keeps none in this build.
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 fn read_of<T>(engine: &EngineHold, answer: impl FnOnce() -> Option<T>) -> Result<T, ZResult> {
-    if wz_capi_port::SessionApi::is_closed(EngineHold::as_ref(engine)) {
-        return Err(Z_ERR_SESSION_CLOSED);
+    if let Some(code) = crate::session::shut_code(engine) {
+        return Err(code);
     }
     answer().ok_or(ZEXT_ERR_UNSUPPORTED)
 }

@@ -160,6 +160,14 @@ pub trait FaceSession {
         false
     }
 
+    /// Whether the link's session ended its handshake on an answer it refused
+    /// (`HandshakeLoss::is_refusal`), which no second dial of the node would answer otherwise, where
+    /// the reason of its Close need not say so. The provided form says not, as
+    /// [`Self::closed_by_peer`] does.
+    fn refused_answer(&self) -> bool {
+        false
+    }
+
     /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
     /// provided form tells nothing: a handle that reads its link's facts apart from its session
     /// leaves the cause to the read that steps the session.
@@ -1574,6 +1582,8 @@ pub struct ReadFacts {
     pub close_word: u64,
     /// Whether the link's session ended on a Close its peer sent ([`FaceSession::closed_by_peer`]).
     pub peer_closed: bool,
+    /// Whether the link's session refused its peer's answer ([`FaceSession::refused_answer`]).
+    pub refused_answer: bool,
 }
 
 /// The bit of a read's word that is its link's establishment ([`ReadFacts::established`]).
@@ -1600,6 +1610,9 @@ const READ_WAITS_FOR_PLACE: u32 = 1 << 7;
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
 const READ_CLOSE_MASK: u64 = 0xff;
+/// The bit of a read's word that is the answer its session refused ([`ReadFacts::refused_answer`]),
+/// past the byte of its Close, which it says more than.
+const READ_REFUSED_ANSWER: u32 = 1 << 16;
 /// The bits of a read's word that owe its link a step, or a wait on more than its input.
 #[cfg(any(feature = "listen", feature = "group"))]
 const READ_UNREST: u32 = READ_HOLDS_INPUT
@@ -1622,6 +1635,7 @@ impl ReadFacts {
         reads_stopped: false,
         close_word: 0,
         peer_closed: false,
+        refused_answer: false,
     };
 
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
@@ -1643,6 +1657,7 @@ impl ReadFacts {
             reads_stopped: false,
             close_word,
             peer_closed: false,
+            refused_answer: false,
         }
     }
 
@@ -1661,6 +1676,7 @@ impl ReadFacts {
             | u32::from(self.waits_for_room).wrapping_mul(READ_WAITS_FOR_ROOM)
             | u32::from(self.reads_stopped).wrapping_mul(READ_STOPPED)
             | u32::from(self.peer_closed).wrapping_mul(READ_PEER_CLOSED)
+            | u32::from(self.refused_answer).wrapping_mul(READ_REFUSED_ANSWER)
             // The byte of the mask, so nothing is cut off: the session's words of its reasons fit it.
             | ((self.close_word & READ_CLOSE_MASK) as u32) << READ_CLOSE_SHIFT
     }
@@ -1678,6 +1694,7 @@ impl ReadFacts {
             reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
             peer_closed: word & READ_PEER_CLOSED != 0,
+            refused_answer: word & READ_REFUSED_ANSWER != 0,
         }
     }
 }
@@ -2954,6 +2971,10 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
 
     fn closed_by_peer(&self) -> bool {
         self.facts().peer_closed
+    }
+
+    fn refused_answer(&self) -> bool {
+        self.facts().refused_answer
     }
 
     // What a wait found is not told: a link whose parts lie in a place is stepped by the face's
@@ -5325,14 +5346,16 @@ impl<
         // The life reads its link off the wire: an establishment only in its handshake, whose end
         // alone can find the node it reached held by another face, and an end at every phase.
         let read = life.read_link(now_us, || wire.established(), || wire.over());
-        // A handshake this end closed for a reason no second dial answers (`Refusal::retries`),
-        // of a link the open waits on, ends the open's retry: a session that goes on without the
-        // link dials its endpoint on, as zenoh's peer does whatever a connection ended with.
+        // A handshake this end closed for a reason no second dial answers (`Refusal::retries`), or
+        // for an answer it refused, of a link the open waits on, ends the open's retry: a session
+        // that goes on without the link dials its endpoint on, as zenoh's peer does whatever a
+        // connection ended with.
         let refused = read.over
             && !life.rests_when_unreached()
-            && wire
-                .close_reason()
-                .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries());
+            && (wire.refused_answer()
+                || wire
+                    .close_reason()
+                    .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries()));
         // Asked only where the build may take a peer's Close as final.
         let closed_by_peer = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && read.input == LinkInput::Ended
@@ -5832,24 +5855,31 @@ impl<
         Some(node)
     }
 
-    /// End the handshake of the face at `at` that is over, say why, and let go of its link: the
-    /// answer this end refused where `loss` names it, else the Close this end staged for it, else
-    /// `loss`, how its session's one record of the end reads
-    /// (`SessionLinkActions::handshake_loss`), which a face's view of its link holds nothing of,
-    /// its task's end included. The link's task is told to end once it is read, and the face holds
-    /// no link after. A face that holds no link ended with it.
+    /// End the handshake of the face at `at` that is over, say why, and let go of its link: `loss`,
+    /// how its session's one record of the end reads (`SessionLinkActions::handshake_loss`), where
+    /// it says more than the Close this end staged for it
+    /// ([`HandshakeLoss::says_more_than_its_close`]), else that Close, else `loss`, and unanswered
+    /// where the record was told nothing, as nothing ended it before the deadline it was given up
+    /// at. A face's view of its link holds nothing of the record, its task's end included. The
+    /// link's task is told to end once it is read, and the face holds no link after. A face that
+    /// holds no link ended with it.
     pub fn end_handshake<P: FacePlaces<K, N>>(
         &mut self,
         faces: &mut P,
         at: usize,
-        loss: HandshakeLoss,
+        loss: Option<HandshakeLoss>,
     ) -> HandshakeEnd {
         // Read before the link is let go. Its task is ended and its link let go of through the
         // bodies every end and put of a link goes through (`Self::abort_link`, `Self::put_link`),
         // not through copies of them in the look that ends the handshake.
         let (closed, loss) = match faces.face(at).and_then(|face| face.link.wire()) {
-            Some(_) if loss.is_refusal() => (None, loss),
-            Some(wire) => (wire.close_reason(), loss),
+            Some(wire) => match loss {
+                Some(told) if told.says_more_than_its_close() => (None, told),
+                told => (
+                    wire.close_reason(),
+                    told.unwrap_or(HandshakeLoss::Unanswered),
+                ),
+            },
             None => (None, HandshakeLoss::LinkLost),
         };
         self.abort_link(faces, at);
@@ -6724,7 +6754,7 @@ mod tests {
             self.links.held_node(&self.table, at, id)
         }
 
-        fn end_handshake(&mut self, at: usize, loss: HandshakeLoss) -> HandshakeEnd {
+        fn end_handshake(&mut self, at: usize, loss: Option<HandshakeLoss>) -> HandshakeEnd {
             self.links.end_handshake(&mut self.table, at, loss)
         }
 
@@ -7042,6 +7072,10 @@ mod tests {
 
         fn closed_by_peer(&self) -> bool {
             (**self).closed_by_peer()
+        }
+
+        fn refused_answer(&self) -> bool {
+            (**self).refused_answer()
         }
 
         fn end_cause(&self) -> wz_session_core::link::LinkCause {
@@ -10595,12 +10629,14 @@ mod tests {
             reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
             peer_closed: true,
+            refused_answer: true,
         });
         site.facts().tell_node(&node, false);
         assert!(at.holds_input(), "the input the read told");
         assert!(at.established(), "the establishment the read told");
         assert_eq!(at.close_reason(), Some(CloseReason::Expired));
         assert!(at.closed_by_peer(), "the peer's Close the read told");
+        assert!(at.refused_answer(), "the refused answer the read told");
         assert!(at.node() == Some(node), "the node the read told");
         assert!(site.lend(|_| ()).is_some());
         assert_eq!(
@@ -11055,8 +11091,9 @@ mod tests {
         for close_word in 0..=8u64 {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
-            for bits in 0..128u32 {
+            for bits in 0..256u32 {
                 let told = ReadFacts {
+                    refused_answer: bits & 128 != 0,
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
                     waits_for_buffer: bits & 4 != 0,
@@ -12017,7 +12054,7 @@ mod tests {
     fn a_row_that_stands_at_rest_is_one_a_look_finds_so() {
         let facts = SiteFacts::new();
         let mut stood = 0;
-        for bits in 0..128_u8 {
+        for bits in 0..=u8::MAX {
             for close_word in [0, 1, READ_CLOSE_MASK] {
                 let set = |at: u8| bits & (1 << at) != 0;
                 let told = ReadFacts {
@@ -12029,6 +12066,7 @@ mod tests {
                     close_word,
                     peer_closed: set(5),
                     waits_for_place: set(6),
+                    refused_answer: set(7),
                 };
                 facts.tell(told);
                 assert_eq!(facts.read(), told);
@@ -14680,11 +14718,12 @@ mod tests {
         }
     }
 
-    /// A handshake that ended names the answer this end refused, else the Close this end staged
-    /// over how its session's record says it ended, else how that record says it, its task's end
-    /// read as nothing of it, and leaves its face holding no link. Turned red by a refused answer
-    /// read as its Close's reason, a record's loss read over the Close this end staged, a loss
-    /// read as another, a task's end read as a loss of its own, or a link left in its face.
+    /// A handshake that ended names the answer this end refused or that none came, else the Close
+    /// this end staged over how its session's record says it ended, else how that record says it,
+    /// unanswered where it says nothing, its task's end read as nothing of it, and leaves its face
+    /// holding no link. Turned red by a refused answer or a deadline's end read as its Close's
+    /// reason, another loss read over the Close this end staged, a loss read as another, a task's
+    /// end read as a loss of its own, or a link left in its face.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -14697,20 +14736,37 @@ mod tests {
         };
         let mut faces = supervisor(opening(closed), 1);
         assert_eq!(
-            faces.end_handshake(0, HandshakeLoss::ClosedByPeer),
+            faces.end_handshake(0, Some(HandshakeLoss::ClosedByPeer)),
             HandshakeEnd::Closed(CloseReason::Generic),
             "this end's Close first"
         );
-        for refused in [HandshakeLoss::SizesRefused, HandshakeLoss::MessageRefused] {
+        faces.put_link(
+            0,
+            opening(Session {
+                closed: Some(CloseReason::Generic),
+                ..session(false, None)
+            }),
+        );
+        assert_eq!(
+            faces.end_handshake(0, None),
+            HandshakeEnd::Closed(CloseReason::Generic),
+            "a Close of a session told no end"
+        );
+        for refused in [
+            HandshakeLoss::SizesRefused,
+            HandshakeLoss::MessageRefused,
+            HandshakeLoss::PatchRefused,
+            HandshakeLoss::Unanswered,
+        ] {
             let closed = Session {
                 closed: Some(CloseReason::Invalid),
                 ..session(false, None)
             };
             faces.put_link(0, opening(closed));
             assert_eq!(
-                faces.end_handshake(0, refused),
+                faces.end_handshake(0, Some(refused)),
                 HandshakeEnd::Ended(refused),
-                "what this end refused over the reason its Close carries"
+                "what this end refused, or waited out, over the reason its Close carries"
             );
         }
         for loss in [
@@ -14719,21 +14775,30 @@ mod tests {
             HandshakeLoss::Unanswered,
         ] {
             faces.put_link(0, opening(session(false, None)));
-            assert_eq!(faces.end_handshake(0, loss), HandshakeEnd::Ended(loss));
+            assert_eq!(
+                faces.end_handshake(0, Some(loss)),
+                HandshakeEnd::Ended(loss)
+            );
             faces.put_link(0, ended(session(false, None)));
             assert_eq!(
-                faces.end_handshake(0, loss),
+                faces.end_handshake(0, Some(loss)),
                 HandshakeEnd::Ended(loss),
                 "a task that ended says nothing of how"
             );
         }
+        faces.put_link(0, opening(session(false, None)));
         assert_eq!(
-            faces.end_handshake(0, HandshakeLoss::Unanswered),
+            faces.end_handshake(0, None),
+            HandshakeEnd::Ended(HandshakeLoss::Unanswered),
+            "given up with nothing told"
+        );
+        assert_eq!(
+            faces.end_handshake(0, None),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
             "the face holds no link once its handshake ended"
         );
         assert_eq!(
-            faces.end_handshake(9, HandshakeLoss::Unanswered),
+            faces.end_handshake(9, Some(HandshakeLoss::Unanswered)),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
             "past the table"
         );

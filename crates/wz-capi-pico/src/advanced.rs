@@ -1807,7 +1807,7 @@ unsafe fn declare_subscriber_state(
 /// `engine`, refused as a spent one's is where the session keeps none.
 fn shared_hold_back(engine: &EngineHold) -> HoldBack {
     let memory =
-        EngineHold::as_ref(engine).with_places((), crate::session_places::PicoPlaces::cache_memory);
+        EngineHold::as_ref(engine).claim_place((), crate::session_places::PicoPlaces::cache_memory);
     HoldBack::share_of(memory)
 }
 
@@ -2369,8 +2369,10 @@ unsafe fn detect_publishers_on(
             Reached::Gone => return crate::result::Z_ERR_SESSION_CLOSED,
             Reached::Live(state, engine) => (&*state, engine),
         };
-        if out.is_none() && engine.is_closed() {
-            return crate::result::Z_ERR_SESSION_CLOSED;
+        if out.is_none() {
+            if let Some(code) = crate::session::shut_code(&engine) {
+                return code;
+            }
         }
         let mut key = wz_ext_pubsub::advanced_ke::AdvKey::new();
         let Some(ke) =
@@ -4117,7 +4119,7 @@ mod tests {
             claimed.len()
         };
         let memory = EngineHold::as_ref(pico.engine())
-            .with_places((), crate::session_places::PicoPlaces::cache_memory)
+            .claim_place((), crate::session_places::PicoPlaces::cache_memory)
             .expect("the session keeps cache memory");
         let (places, bytes) = (free(), memory.get().free());
 
@@ -4470,7 +4472,7 @@ mod tests {
         // How many bytes of the session's cache memory are free.
         let free = |engine: &EngineHold| {
             let memory = EngineHold::as_ref(engine)
-                .with_places((), crate::session_places::PicoPlaces::cache_memory);
+                .claim_place((), crate::session_places::PicoPlaces::cache_memory);
             memory.expect("the session keeps one").get().free()
         };
 
