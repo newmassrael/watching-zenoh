@@ -549,7 +549,8 @@ mod spare_tests {
         assert_eq!([add(rows, 2), add(rows, 3)], [Some(0), Some(1)]);
         assert_eq!(add(rows, 4), Some(2), "the last spare row");
         assert_eq!(add(rows, 5), None, "one past the last");
-        assert_eq!(rows.rows_mut().len(), 3);
+        let numbers = rows.rows_mut().iter().map(|row| row.0);
+        assert!(numbers.eq([2, 3, 4]), "each row is the one written");
         // SAFETY: the table is whole and read no more.
         unsafe { place.assume_init_drop() };
         assert_eq!(drops.get(), 4);

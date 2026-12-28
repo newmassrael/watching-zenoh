@@ -61,6 +61,76 @@ fn beacon_and_put(node: usize) -> Vec<u8> {
     datagram
 }
 
+/// What the open of a session joined to a group makes resident of its arena, and what one node, then
+/// thirty-two, add as they are heard: the pages of the rows a member may take are written as it takes
+/// them. Read with `--ignored --nocapture`.
+#[cfg(all(
+    feature = "host-pages",
+    any(target_os = "linux", target_os = "android")
+))]
+#[test]
+#[ignore = "a measurement: prints the pages a joined session's arena holds"]
+fn print_the_pages_a_joined_group_holds() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_host_sync::pages;
+
+    /// The host's fresh pages, keeping where the block they gave lies.
+    struct Recorded([AtomicUsize; 2]);
+    impl crate::arena::ArenaMemory for Recorded {
+        fn reserve(&self, layout: core::alloc::Layout) -> Option<core::ptr::NonNull<u8>> {
+            let base = crate::arena::HostPages.reserve(layout)?;
+            self.0[0].store(base.as_ptr() as usize, Ordering::SeqCst);
+            self.0[1].store(layout.size(), Ordering::SeqCst);
+            Some(base)
+        }
+
+        fn reserves_zeroed(&self) -> bool {
+            true
+        }
+
+        unsafe fn release(&self, base: core::ptr::NonNull<u8>, layout: core::alloc::Layout) {
+            // SAFETY: the caller's contract, handed on.
+            unsafe { crate::arena::HostPages.release(base, layout) }
+        }
+    }
+    static MEMORY: Recorded = Recorded([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let held = |when: &str| {
+        let [base, bytes] = [0, 1].map(|at| MEMORY.0[at].load(Ordering::SeqCst));
+        let whole = bytes.next_multiple_of(pages::page_bytes());
+        let base = core::ptr::NonNull::new(base as *mut u8).expect("the session's block");
+        let resident = pages::resident_bytes(base, whole).expect("the system states it");
+        println!(
+            "{when}: {} pages, {} KiB of {} KiB reserved",
+            resident / pages::page_bytes(),
+            resident / 1024,
+            bytes / 1024
+        );
+    };
+
+    let turns = Turns::new(SEED);
+    let network = Arc::new(Network::default());
+    let session = turns
+        .open_over(
+            &network,
+            1,
+            member_config(1, GROUP),
+            crate::arena::AnyMemory::of(&MEMORY),
+        )
+        .expect("the member joins");
+    held("opened");
+    let heard = subscribe(&session, KEY);
+    turns.turn();
+    held("subscribed");
+    for nodes in [1, 32] {
+        for node in heard.lock().unwrap().len()..nodes {
+            hand_in_from(&network, 1, &from(node), &beacon_and_put(node));
+            turns.for_ms(20);
+        }
+        let nodes = heard.lock().unwrap().len();
+        held(&format!("{nodes} nodes heard"));
+    }
+}
+
 /// The nodes of a group past the rows of a microcontroller's image are each heard where the session
 /// lies in the host's pages, as zenoh-pico, which lists a node as it comes, hears each. Turned red by
 /// a member table of an image's rows on a host.
