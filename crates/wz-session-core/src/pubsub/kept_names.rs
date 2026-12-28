@@ -20,7 +20,7 @@ const NAMES: usize = 16;
 /// the session held as one never kept is.
 const TEXT_BYTES: usize = 1 << u8::BITS;
 
-/// A key by its id: the place of its row in the list the rows are told to, and where its text lies.
+/// A key by its id: the place of its row in the table of the rows, and where its text lies.
 #[derive(Clone, Copy)]
 struct Name {
     /// `0`, which names no key, where the place holds none.
@@ -79,6 +79,8 @@ impl KeptNames {
     #[inline]
     pub fn forget(&mut self) {
         if self.any {
+            // Asked behind each record that is no Push, of names a Push alone keeps.
+            core::hint::cold_path();
             self.any = false;
             self.names = [Name::NONE; NAMES];
         }
@@ -98,19 +100,16 @@ impl KeptNames {
         Some((text, usize::from(name.row)))
     }
 
-    /// Keep that `id` names `key`, heard by the row alone whose place `row` answers, in the place of the
+    /// Keep that `id` names `key`, heard by the row alone at the place `row`, in the place of the
     /// name whose id has the same low bits and of those whose text lies where this one's is written.
     /// Nothing is kept of a key or a place more than a byte tells.
-    pub fn keep(&mut self, id: ExprId, key: &str, row: impl FnOnce() -> Option<usize>) {
-        let Ok(len) = u8::try_from(key.len()) else {
+    pub fn keep(&mut self, id: ExprId, key: &str, row: usize) {
+        let (Ok(len), Ok(row)) = (u8::try_from(key.len()), u8::try_from(row)) else {
             return;
         };
         if id == 0 || len == 0 {
             return;
         }
-        let Some(row) = row().and_then(|row| u8::try_from(row).ok()) else {
-            return;
-        };
         let held = usize::from(len);
         let next = usize::from(self.next);
         let at = if held <= TEXT_BYTES.saturating_sub(next) {
@@ -161,20 +160,20 @@ mod tests {
         let key = |id: u16| format!("key/{id}");
         let ids = 5..5 + NAMES as u16;
         for id in ids.clone() {
-            names.keep(id, &key(id), || Some(usize::from(id) + 1));
+            names.keep(id, &key(id), usize::from(id) + 1);
         }
         for id in ids.clone() {
             assert_eq!(names.of(id), Some((&*key(id), usize::from(id) + 1)));
         }
         let one_more = ids.end;
         assert_eq!(names.of(one_more), None);
-        names.keep(one_more, "more", || Some(0));
+        names.keep(one_more, "more", 0);
         assert_eq!(names.of(one_more), Some(("more", 0)));
         assert_eq!(names.of(ids.start), None, "its place was taken");
         for id in ids.skip(1) {
             assert_eq!(names.of(id), Some((&*key(id), usize::from(id) + 1)));
         }
-        names.keep(0, "none", || Some(1));
+        names.keep(0, "none", 1);
         assert_eq!(names.of(0), None);
         names.forget();
         assert_eq!(names.of(one_more), None);
@@ -189,7 +188,7 @@ mod tests {
         let key = |id: u16| String::from(char::from(b'a' + id as u8)).repeat(80);
         // Three fill 240 of the 256 bytes, and the fourth is written over the first alone.
         for id in 1..=4 {
-            names.keep(id, &key(id), || Some(7));
+            names.keep(id, &key(id), 7);
         }
         assert_eq!(names.of(1), None);
         for id in 2..=4 {
@@ -199,7 +198,7 @@ mod tests {
         let mut names = KeptNames::new();
         let half = "h".repeat(TEXT_BYTES / 2);
         for id in 1..=3 {
-            names.keep(id, &half, || Some(1));
+            names.keep(id, &half, 1);
         }
         assert_eq!(names.of(1), None);
         assert_eq!(names.of(2), Some((&*half, 1)));
@@ -211,13 +210,12 @@ mod tests {
     #[test]
     fn what_a_byte_does_not_tell_is_not_kept() {
         let mut names = KeptNames::new();
-        names.keep(1, "one", || Some(255));
-        names.keep(2, "two", || Some(256));
-        names.keep(3, &"l".repeat(TEXT_BYTES), || Some(1));
-        names.keep(4, "", || Some(1));
-        names.keep(5, "five", || None);
+        names.keep(1, "one", 255);
+        names.keep(2, "two", 256);
+        names.keep(3, &"l".repeat(TEXT_BYTES), 1);
+        names.keep(4, "", 1);
         assert_eq!(names.of(1), Some(("one", 255)));
-        for id in 2..=5 {
+        for id in 2..=4 {
             assert_eq!(names.of(id), None);
         }
     }

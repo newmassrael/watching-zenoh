@@ -9555,7 +9555,9 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 /// Start the session's read task (pico `zp_start_read_task`). Idempotent, as
 /// pico's is. From inside one of the session's own callbacks it answers
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
-/// thread. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
+/// thread. Made while another thread stops the task, it starts it anew once the
+/// stop has ended, as pico's waits for its executor; a build with
+/// `task-deadlines` answers `ZEXT_ERR_READ_TASK_RUNS` instead. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
 /// pico's task creation does where `pthread_create` refuses, and the task is
 /// not running. A closed session answers `_Z_ERR_SESSION_CLOSED`, as its other
 /// doors do (cell `zp_start_read_task 1 live-empty`). The task of a session whose open returned before its links

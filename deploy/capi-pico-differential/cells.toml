@@ -1226,6 +1226,10 @@
 "z_declare_queryable 5 null" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_queryable 5 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 
+# Read by a subscriber: the attachment of a delete. zenoh-pico reads the extensions of a delete by the
+# ids of a put's, so it steps over the attachment and hands the delete with none.
+"z_declare_subscriber 0 scene-delete-attachment" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/message.c` @ `case _Z_MSG_EXT_ENC_ZBUF | 0x03: {  // Attachment` against `commons/zenoh-protocol/src/zenoh/del.rs` @ `pub type Attachment = zextzbuf!(0x2, false);` by crates/wz-integration-tests/tests/system/files/pico_misread_messages_twice_and_diff.rs::a_deletes_attachment_is_handed_on_by_wz_alone"
+
 # Read by a subscriber: a message whose fragments all came is not handed on where the last fragment of
 # the message before it was lost, so one loss takes two messages.
 "z_declare_subscriber 0 scene-first-fragment-after-a-gap" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `if (!consecutive && _z_wbuf_len(dbuf) > 0) {` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if ext_first.is_some() {` by crates/wz-integration-tests/tests/it/files/fragment_rx_twice_and_diff.rs::a_first_after_a_gap_is_lost_on_zenoh_pico_alone_on_wz_and_on_the_original switched by `fragment-first-after-gap` = `restart`"
@@ -1233,9 +1237,20 @@
 "z_declare_subscriber 0 scene-fragment-missing" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `ret = _Z_ERR_MESSAGE_DESERIALIZATION_FAILED;` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `// Defrag errors don't close transport` by crates/wz-integration-tests/tests/system/files/pico_missing_fragment_twice_and_diff.rs::a_missing_fragment_costs_its_message_alone_on_wz"
 "z_declare_subscriber 0 scene-fragment-twice" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_Z_INFO(\"Reliable message dropped because it is out of order\");` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn(\"Fragment\", sn, &mut guard)? {` by crates/wz-integration-tests/tests/system/files/pico_missing_fragment_twice_and_diff.rs::a_fragment_that_comes_twice_costs_nothing_on_wz"
 
+# Two extensions zenoh defines and marks as ones to be understood, the priority of a Frame and the node
+# id of an Interest, each with the value it has where it is left out. zenoh-pico knows neither and ends
+# the session over one; wz reads both, and hands the put behind them.
+"z_declare_subscriber 0 scene-frame-qos" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/transport.c` @ `_Z_RETURN_IF_ERR(_z_msg_ext_skip_non_mandatories(zbf, 0x04));` against `commons/zenoh-protocol/src/transport/frame.rs` @ `pub type QoS = zextz64!(0x1, true);` by crates/wz-integration-tests/tests/system/files/pico_misread_messages_twice_and_diff.rs::a_frames_priority_costs_nothing_on_wz"
+"z_declare_subscriber 0 scene-interest-node-id" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/interest.c` @ `_Z_RETURN_IF_ERR(_z_msg_ext_skip_non_mandatories(zbf, _Z_INTEREST_TRACE_ID));` against `commons/zenoh-protocol/src/network/interest.rs` @ `pub type NodeId = zextz64!(0x3, true);` by crates/wz-integration-tests/tests/system/files/pico_misread_messages_twice_and_diff.rs::an_interests_node_id_costs_nothing_on_wz"
+
 # Read by a subscriber: a message whose fragments all came is not handed on where a Frame or a
 # Fragment whose number is behind the channel's last came amid them, a duplicate among them.
 "z_declare_subscriber 0 scene-stale-head-amid-fragments" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `static z_result_t _z_unicast_handle_frame(_z_transport_unicast_t *ztu, uint8_t header, _z_t_msg_frame_t *msg,` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `if !self.verify_sn(\"Fragment\", sn, &mut guard)? {` by crates/wz-integration-tests/tests/it/files/fragment_rx_twice_and_diff.rs::a_stale_frame_amid_fragments_ends_the_message_on_zenoh_pico_alone_on_wz_and_on_the_original"
+
+# A transport OAM of an id the node does not know, ahead of a put in one batch. zenoh leaves it and
+# goes on with the batch, as wz does; zenoh-pico has no transport message of the id 0 and ends the
+# session, though the wire says how the message is read and where it ends.
+"z_declare_subscriber 0 scene-transport-oam" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/transport.c` @ `Trying to decode session message with unknown ID` against `io/zenoh-transport/src/unicast/universal/rx.rs` @ `Message handling not implemented` by crates/wz-integration-tests/tests/system/files/pico_misread_messages_twice_and_diff.rs::a_transport_oam_costs_nothing_on_wz"
 "z_declare_subscriber 1 boundary" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_subscriber 1 live-empty" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_declare_subscriber 1 loan-of-gravestone" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
@@ -2721,6 +2736,12 @@
 # to dial again is told so by the `reconnect` policy.
 "z_open 0 scene-lost-link-of-a-peer" = "compared crates/wz-integration-tests/tests/system/files/pico_lost_link_redial_twice_and_diff.rs::a_lost_link_is_dialled_again_by_a_client_alone_and_past_a_refusal_on_wz_alone"
 
+# An InitAck that states the client's own id. zenoh-pico keeps the id its peer states and compares it
+# with nothing, so a node that dials itself holds a session with itself, and reads what it declares
+# and writes as another node's. wz establishes none and says why in its Close (0x07), as zenoh does;
+# z_open answers -102. A listening node dialled under its own id is the same on each.
+"z_open 0 scene-own-id" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_remote_zid = iam._body._init._zid;` against `io/zenoh-transport/src/unicast/manager.rs` @ `if config.zid == self.zid() {` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::an_answer_of_the_clients_own_id_opens_no_session"
+
 # The one-thread build's `zp_read` of all there is, with four packets on the link. zenoh-pico handles
 # the first and empties the buffer at the next read, so the three that came in with it are lost; wz
 # hands the four.
@@ -2892,6 +2913,11 @@
 "z_publisher_take 2 moved-from" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_publisher_take 2 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_sessions_functions_hold_their_rows_against_real_libzenohpico"
 "z_put 0 scene-peer-full-link" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);` against `vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Messages are not dropped in case of` by crates/wz-integration-tests/tests/system/files/pico_peer_full_link_twice_and_diff.rs::a_blocking_put_on_a_peers_full_link_is_lost_on_zenoh_pico_alone"
+
+# A blocking put of a peer whose one link has no room, the peer behind it leaving before it has any:
+# no link takes the message. zenoh-pico drops what the link's send answers and answers 0; wz waits for
+# the room, and answers -100 as the link ends.
+"z_put 0 scene-peer-leaves-a-full-link" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `if put operation is successful` by crates/wz-integration-tests/tests/system/files/pico_peer_full_link_twice_and_diff.rs::a_put_a_leaving_peer_kept_waiting_is_refused_on_wz_alone"
 
 # The put of a peer that has no session with anyone, nobody having dialled it or its last link gone:
 # sent to nobody and answered Z_OK. zenoh-pico's header promises 0 for a success and says nothing of a

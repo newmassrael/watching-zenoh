@@ -1995,7 +1995,14 @@ pub(super) fn end_stream_beside(at: SocketAddr) {
 }
 
 /// How the peer of a stream leaves it ([`leave_stream_beside`]).
-#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+#[cfg(all(
+    feature = "push",
+    any(
+        not(wz_in_place),
+        not(feature = "threads"),
+        all(feature = "listen", feature = "query", feature = "queryable")
+    )
+))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Leaves {
     /// It sends its Close and reads nothing more, both halves of the stream left open.
@@ -2011,7 +2018,14 @@ pub(super) enum Leaves {
 /// Have the peer whose stream end is bound at `at` leave its stream as `leaves` says, where no
 /// borrow of the simulation reaches: inside what a test set beside a wait
 /// (`Sim::beside_withheld_room`).
-#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+#[cfg(all(
+    feature = "push",
+    any(
+        not(wz_in_place),
+        not(feature = "threads"),
+        all(feature = "listen", feature = "query", feature = "queryable")
+    )
+))]
 pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
     use wz_session_core::close_reason::CloseReason;
     let net = WORLD.with(World::net);

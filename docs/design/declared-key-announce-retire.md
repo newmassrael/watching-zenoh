@@ -98,7 +98,9 @@ keeps nothing of what a face was told tells every link.
   `a_write_filters_key_waits_for_a_peers_match_where_the_policy_says`,
   `a_held_back_key_is_found_for_the_peers_declaration_it_waits_for`,
   `a_declaration_reaches_the_keys_it_meets_and_those_it_lies_beneath`,
-  `a_key_told_by_match_names_keys_to_the_faces_that_hold_it`.
+  `a_key_told_by_match_names_keys_to_the_faces_that_hold_it`,
+  `a_key_told_by_match_is_kept_and_held_again_as_it_was_told`,
+  `a_key_is_told_whole_at_its_match_where_the_session_answers_its_filters`.
 - `wz-capi-coop`: `a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says`,
   `a_key_no_entity_was_named_by_leaves_nothing_on_the_wire`,
   `a_released_key_stays_declared_until_the_close_where_the_policy_says`,

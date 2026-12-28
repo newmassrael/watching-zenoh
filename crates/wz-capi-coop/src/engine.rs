@@ -31,7 +31,7 @@
 use crate::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::any::Any;
 use core::hint::cold_path;
-use core::num::{NonZeroU32, NonZeroU64};
+use core::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 // A 64-bit atomic where the target has one, and a critical section where it does not (a
@@ -10671,6 +10671,7 @@ enum LinksSoFar {
 // SAFETY: the type is one byte, zero is its `NoneUp`, the state of a session just made, and it
 // holds nothing to give back.
 unsafe impl wz_session_core::bounded::ZeroEmpty for LinksSoFar {}
+const _: () = assert!(LinksSoFar::NoneUp as u8 == 0);
 
 /// Whether the session `state` is the take of holds a transport (`Session::has_transport`): a
 /// peer's stands past its last link or group once one came up, a client's is its link's, and a
@@ -18904,12 +18905,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// many links are up, and the writes refused since the last report. The due is the one the
     /// read task's wait is bounded by, so a program that sleeps for it and steps again serves each
     /// keep-alive, lease and dial again when the task would.
+    #[inline]
     pub fn step_reported(&self, most_ms: u32) -> Result<StepReport, StepRefused> {
+        self.step_reported_by(most_ms, None)
+    }
+
+    /// [`Self::step_reported`] of a program whose door read the calling thread's word
+    /// (`wz_platform::os::current_word`) already, `by`: the step reads it no more. Any other
+    /// thread's word is never handed here, as the reader's seat is noted by it.
+    pub fn step_reported_by(
+        &self,
+        most_ms: u32,
+        by: Option<NonZeroUsize>,
+    ) -> Result<StepReport, StepRefused> {
         let mut read = direct::StepRead::default();
-        match self.step_at(most_ms, &mut read) {
+        match self.step_at(most_ms, &mut read, by) {
             // What the session is due and how many links are up are reported the same.
             Ok(()) | Err(StepRefused::ReadUnderWay) => {}
-            Err(refused) => return Err(refused),
+            Err(refused) => {
+                cold_path();
+                return Err(refused);
+            }
         }
         let (next_due_ms, faces_up) = self.report_read(read);
         Ok(StepReport {
@@ -25307,7 +25323,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the start's deadline the program stated (`ReaderBody::start_by`, which `spawn` hands the
     /// system), a start past it refused with the threads made joined; and while a stop is under
     /// way, or one gave up at its deadline and no stop has seen the rest of the task end, a start
-    /// is refused (`Stopping`). A closed session starts none and answers so (`Closed`).
+    /// is refused (`Stopping`); without it a start waits for the end of a stop under way. A closed
+    /// session starts none and answers so (`Closed`).
     #[cfg(feature = "threads")]
     pub(crate) fn start_reader(
         &self,
@@ -25327,6 +25344,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), ReadTaskStartRefused> {
         #[cfg(feature = "task-deadlines")]
         let start_by = os::Deadline::after_ms(lock(&self.read_timing).start_ms);
+        // A task made while another is being stopped would run beside a callback that one is in.
+        #[cfg(not(feature = "task-deadlines"))]
+        let mut reader = self
+            .past_a_stop()
+            .map_err(|_| ReadTaskStartRefused::CalledFromReadTask)?;
+        #[cfg(feature = "task-deadlines")]
         let mut reader = lock(&self.reader);
         // Read before the task's own state: a session its links ended keeps its task until its
         // close, though the task reads nothing more.
@@ -25591,6 +25614,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.delivers_here() || self.seat.sits_here()
     }
 
+    /// The reader's lock, taken once no stop of the read task is under way: waited for, with
+    /// `task-deadlines` until `by`, but where the task being stopped may wait for this thread, which
+    /// is refused.
+    #[cfg(feature = "threads")]
+    fn past_a_stop(
+        &self,
+        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+    ) -> Result<MutexGuard<'_, Option<ReadTask>>, ReadTaskStopRefused> {
+        let mut reader = lock(&self.reader);
+        while self.reader_run.load(Ordering::Acquire) & STOPS != 0 {
+            if self.task_may_wait_here() {
+                return Err(ReadTaskStopRefused::CalledFromReadTask);
+            }
+            #[cfg(not(feature = "task-deadlines"))]
+            {
+                reader = self.reader_ended.wait(reader);
+            }
+            #[cfg(feature = "task-deadlines")]
+            {
+                if by.is_some_and(|by| by.passed()) {
+                    return Err(ReadTaskStopRefused::TimedOut);
+                }
+                reader = wait_by(&self.reader_ended, reader, by);
+            }
+        }
+        Ok(reader)
+    }
+
     /// Stop the read task, from a thread that is not it: the library's thread is joined, and a
     /// task of the program's is waited for until its run returns or it is withdrawn. One stop is
     /// made at a time: a second waits for the end of the one under way, as the task it was asked to
@@ -25607,23 +25658,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "read-team")]
         let mut team: Team = [const { None }; TEAM_PLACES];
         let (own, stopped) = {
-            let mut reader = lock(&self.reader);
-            while self.reader_run.load(Ordering::Acquire) & STOPS != 0 {
-                if self.task_may_wait_here() {
-                    return Err(ReadTaskStopRefused::CalledFromReadTask);
-                }
-                #[cfg(not(feature = "task-deadlines"))]
-                {
-                    reader = self.reader_ended.wait(reader);
-                }
-                #[cfg(feature = "task-deadlines")]
-                {
-                    if by.is_some_and(|by| by.passed()) {
-                        return Err(ReadTaskStopRefused::TimedOut);
-                    }
-                    reader = wait_by(&self.reader_ended, reader, by);
-                }
-            }
+            #[cfg(not(feature = "task-deadlines"))]
+            let mut reader = self.past_a_stop()?;
+            #[cfg(feature = "task-deadlines")]
+            let mut reader = self.past_a_stop(by)?;
             // The run a stop that gave up ended, whose threads this one waits for.
             #[cfg(feature = "task-deadlines")]
             let left = match *lock(&self.stop_state) {
@@ -28383,13 +28421,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionDrive::step_once`].
     pub fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
-        self.step_at(most_ms, &mut direct::StepRead::default())
+        self.step_at(most_ms, &mut direct::StepRead::default(), None)
     }
 
     /// [`Self::step_once`], leaving in `at` what its read leaves the step's report
     /// (`Self::read_direct`).
     #[inline(always)]
-    fn step_at(&self, most_ms: u32, at: &mut direct::StepRead) -> Result<(), StepRefused> {
+    fn step_at(
+        &self,
+        most_ms: u32,
+        at: &mut direct::StepRead,
+        by: Option<NonZeroUsize>,
+    ) -> Result<(), StepRefused> {
         let most_us = step_bound_us(most_ms);
         #[cfg(any(feature = "listen", feature = "group"))]
         let most_us = self.program_wait_us(most_us);
@@ -28397,22 +28440,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.ends_at_door(most_us, at) {
             return Ok(());
         }
-        self.step_past_door(most_us, at)
+        self.step_past_door(most_us, at, by)
     }
 
     /// The step of a session its door found something for, or that waits, for at most `most_us`
     /// microseconds (`Self::step_at`).
-    fn step_past_door(&self, most_us: u64, at: &mut direct::StepRead) -> Result<(), StepRefused> {
+    fn step_past_door(
+        &self,
+        most_us: u64,
+        at: &mut direct::StepRead,
+        by: Option<NonZeroUsize>,
+    ) -> Result<(), StepRefused> {
         // The task steps the session itself; a step of the program's beside it would be a second
         // reader the program did not choose at the open. A start made while this step runs waits
         // for the reader's seat until the step stands up from it.
         #[cfg(feature = "threads")]
         if Session::read_task_is_running(self) {
+            cold_path();
             return Err(StepRefused::ReadTaskRuns);
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_direct(most_us, at).map(|_| ())
+        self.read_direct(most_us, at, by).map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
@@ -30133,19 +30182,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it steps what it claimed: it leads the next pass, or answers the close where the session
     /// closed while it waited. A read of no wait (a program's step of no bound) only tries the
     /// seat, so it waits for nothing under whatever its thread holds. `None` where the read does
-    /// not sit.
+    /// not sit. `me` is the calling thread's word (`seat::this_thread`).
     #[inline(always)]
-    fn sit_to_read(&self, most_us: u64) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
+    fn sit_to_read(&self, most_us: u64, me: usize) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
         #[cfg(wz_leaders)]
         let seat = if most_us > 0 && !self.sole_reader {
             self.seat.sit_while(self, || self.shut().is_none())
         } else {
-            self.seat.sit(self)
+            self.seat.sit_as(me, self)
         };
         #[cfg(not(wz_leaders))]
         let seat = {
             let _ = most_us;
-            self.seat.sit(self)
+            self.seat.sit_as(me, self)
         };
         #[cfg(all(test, feature = "threads"))]
         if seat.is_none() {
