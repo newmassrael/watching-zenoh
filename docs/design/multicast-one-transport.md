@@ -427,8 +427,8 @@ of its declarations, which MP11 removed.
 **MP11's bounds.** What a member may hold of one kind is what one peer may (`MAX_REMOTE_DECLS`),
 which the table its rows are in holds and counts as it does a link's peer's; a build whose table has
 no room bound has none for a member either, as zenoh-pico's list of a session's declarations has
-none. A member's keyexprs stay `MAX_MEMBER_KEYEXPRS`, counted over the rows its tag is in, so one
-member cannot take the room of the others.
+none. A member's keyexprs stay `MAX_MEMBER_KEYEXPRS`, counted over the rows its tag is in; a host
+puts it at every id there is and counts none, and its members share the rows of the group's face.
 
 ## 9. Documents this design amends, with the step that amends them
 

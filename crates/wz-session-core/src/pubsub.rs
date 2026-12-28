@@ -8087,7 +8087,9 @@ mod tests {
             spaces.peer().get(&7).is_none(),
             "the one peer of a link reads nothing of a member's id"
         );
-        let most = u16::try_from(crate::caps::MAX_MEMBER_KEYEXPRS).expect("the bound fits an id");
+        let bound = crate::caps::MAX_MEMBER_KEYEXPRS;
+        // A member that may declare every id is asked for some past a microcontroller's 16.
+        let most = u16::try_from(bound.min(40)).expect("the bound fits an id");
         let mut declare = |id: u16| {
             let wire = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), "theirs/more")))
                 .try_as_borrowed()
@@ -8115,14 +8117,15 @@ mod tests {
         for id in 100..100 + most - 1 {
             assert_eq!(declare(id).1, 0, "id {id} is within the member's bound");
         }
+        let one_more = if bound > 40 { (41, 0) } else { (bound, 1) };
         assert_eq!(
             declare(99),
-            (crate::caps::MAX_MEMBER_KEYEXPRS, 1),
+            one_more,
             "past the member's bound: nothing bound, one refusal counted"
         );
         assert_eq!(
             declare(7),
-            (crate::caps::MAX_MEMBER_KEYEXPRS, 1),
+            one_more,
             "CONTROL: an id it holds is declared again"
         );
     }

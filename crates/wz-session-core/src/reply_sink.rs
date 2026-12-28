@@ -342,6 +342,13 @@ pub const fn link_lost_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static
     session_error(rid, b"Link lost")
 }
 
+/// The error reply a get is handed before its end where a peer it was to ask was not, its link having
+/// no room for the request to the end of its wait, or refusing it: what came is of the others alone.
+/// Shaped as [`timeout_reply`].
+pub const fn link_full_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> {
+    session_error(rid, b"Link full")
+}
+
 /// An error reply of the session's own to the get `rid`, which no key names, its text under
 /// `zenoh/string` with no schema.
 const fn session_error(rid: crate::wire_id::RequestId, text: &'static [u8]) -> ReplyRef<'static> {
@@ -1223,21 +1230,26 @@ mod consolidating_sink_tests {
         assert_eq!(r.timestamp, None);
     }
 
-    /// The reply of a link's end is the timeout's but for its text. Turned red by a shape of its
-    /// own, which a caller that reads the text of one could not read of the other.
+    /// The reply of a link's end, and of a full link, is the timeout's but for its text. Turned red
+    /// by a shape of its own, which a caller that reads the text of one could not read of the other.
     #[test]
     fn a_links_end_is_told_in_the_timeout_replys_shape() {
-        let (ended, timed_out) = (link_lost_reply(42), timeout_reply(42));
-        assert_eq!(ended.payload, b"Link lost");
-        assert_eq!(
-            (ended.rid, ended.kind, ended.keyexpr, ended.encoding),
-            (
-                timed_out.rid,
-                timed_out.kind,
-                timed_out.keyexpr,
-                timed_out.encoding
-            )
-        );
+        let timed_out = timeout_reply(42);
+        for (told, text) in [
+            (link_lost_reply(42), &b"Link lost"[..]),
+            (link_full_reply(42), &b"Link full"[..]),
+        ] {
+            assert_eq!(told.payload, text);
+            assert_eq!(
+                (told.rid, told.kind, told.keyexpr, told.encoding),
+                (
+                    timed_out.rid,
+                    timed_out.kind,
+                    timed_out.keyexpr,
+                    timed_out.encoding
+                )
+            );
+        }
     }
 
     /// The tie rule, which is where "no timestamps at all" lands: zenoh's `>=` keeps the LAST

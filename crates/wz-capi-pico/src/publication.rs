@@ -156,9 +156,13 @@ pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_REFUSED: zext_send_outcome_t = 4;
-/// Sent to some of the nodes a list names and not to others whose links it was made for
-/// ([`ZEXT_TARGETS_REACHED`]); the code the door answers is the failure's where there was one.
-#[cfg(feature = "publication-reached-targets")]
+/// Some of the links it was made for took it and another did not: of a write to the nodes of a list
+/// that are reached (`ZEXT_TARGETS_REACHED`), and of any write that may not be dropped, whose
+/// other link stands. The code the door answers is the failure's where there was one.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publication-reached-targets"
+))]
 pub const ZEXT_SEND_PARTIAL: zext_send_outcome_t = 5;
 
 /// The congestion control member is stated.
@@ -1478,6 +1482,7 @@ impl WriteStatements {
             }
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
+            Err(FanoutError::TookInPart) => ZEXT_SEND_PARTIAL,
             // Its retry ended with no link having had room for it.
             #[cfg(feature = "publish-retry")]
             Err(FanoutError::RetrySpent) => ZEXT_SEND_DROPPED,
@@ -3312,6 +3317,12 @@ mod tests {
             report.outcome
         };
         use LinkOutcome::{Dropped, NoRoute, Sent};
+        let missed = Err(FanoutError::TookInPart);
+        assert_eq!(
+            outcome(true, &[Sent, Dropped], missed),
+            ZEXT_SEND_PARTIAL,
+            "owed to each and taken by one"
+        );
         assert_eq!(outcome(true, &[], Ok(0)), ZEXT_SEND_NO_ROUTE);
         assert_eq!(outcome(true, &[NoRoute], Ok(0)), ZEXT_SEND_NO_ROUTE);
         assert_eq!(outcome(true, &[NoRoute, Sent], Ok(0)), ZEXT_SEND_SENT);

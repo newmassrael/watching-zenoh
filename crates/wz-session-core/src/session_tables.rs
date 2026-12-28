@@ -4902,8 +4902,8 @@ pub enum LegSettle<'m> {
     /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
     /// group's with its whole count, and the get's end is read: the hold that asked or took back
     /// the get's legs is done with them. `cut` where a link they were to go to ended under the
-    /// request: the fate that leaves the get, which goes on without that peer
-    /// ([`GetFate::Lost`]).
+    /// request, or did not take it: the fate that leaves the get, which goes on without that peer
+    /// ([`GetFate::Lost`], [`GetFate::Unasked`]).
     TakeBack {
         links: &'m [u64],
         cut: Option<GetFate>,
@@ -11635,7 +11635,7 @@ mod plans;
 mod row_fact;
 
 pub use get_end::{EndsGets, GetsPicked, TakenGet};
-pub use get_row::{GetFate, GetRow, GetsOwner, GET_ROW_FEATURES};
+pub use get_row::{GetFate, GetRow, GetsOwner, GET_ROW_FEATURES, MAY_TELL_CUT};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

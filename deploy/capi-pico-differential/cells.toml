@@ -1513,7 +1513,7 @@
 "z_get 0 scene-deadline-holding-a-reply" = "pico-defect `vendor/zenoh-pico/src/session/query.c` @ `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);` against `zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.` by crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico"
 
 # A get ends when its deadline passes, or when a link it was asked on does, with the end of an answer still
-# owed. zenoh-pico ends it as it ends one whose answer is whole, so a program that got part of it takes the
+# owed, or with a peer not asked whose link had no room. zenoh-pico ends it as it ends one whose answer is whole, so a program that got part of it takes the
 # part for the whole; no header, document or test of zenoh-pico's promises that. zenoh tells the deadline.
 "z_get 0 scene-ended-before-every-final" = "pico-defect `vendor/zenoh-pico/src/session/query.c` @ `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);` against `zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.` by crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico switched by `get-tells-cut-short` = `on`"
 

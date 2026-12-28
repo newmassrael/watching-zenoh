@@ -4769,12 +4769,12 @@ const ALIAS_LIMITS: PoolLimit = PoolLimit {
 
 /// The aliases the face of a group holds where each member's keyexprs are its own
 /// (`multicast-declarations`, on a group whose session keeps them:
-/// `GroupDeclarations::keeps_members_keyexprs`): `MAX_MEMBER_KEYEXPRS` for each of the
-/// [`GROUP_MEMBERS`] members, so the session's pool reserves at its open what every member may
-/// declare and none runs out after. The face of any other group holds one peer's.
+/// `GroupDeclarations::keeps_members_keyexprs`), where one peer's bound is not more:
+/// `KEPT_MEMBER_KEYEXPRS` for each of the [`GROUP_MEMBERS`] members, shared by all of them. The face
+/// of any other group holds one peer's.
 #[cfg(feature = "multicast-declarations")]
 pub(crate) const GROUP_FACE_ALIASES: usize =
-    GROUP_MEMBERS.saturating_mul(caps::MAX_MEMBER_KEYEXPRS);
+    GROUP_MEMBERS.saturating_mul(caps::KEPT_MEMBER_KEYEXPRS);
 
 /// The aliases `faces` faces hold together at most, `face` each, `groups` of them a group's
 /// `GROUP_FACE_ALIASES` where that is more.
