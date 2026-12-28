@@ -13045,6 +13045,33 @@
         "The lines of data an open no longer writes are an estimate, about five in the single-thread profile; the open's cells were not measured again.",
         "The mispredictions of the ask were not counted again, and the code of the many-thread build was not read."
       ]
+    },
+    "Round 8399": {
+      "decision_summary": "A pass walks its owed faces once and ends at a held port",
+      "changes_bullets": [
+        "The tables name the next owing face; one judge asks what it owes",
+        "owing_changes, tell_owing and the wrapper of tell_owed are gone",
+        "A walk of ports ends once held, no port owing its open an answer",
+        "A listened address is placed at once; only a host name walks",
+        "An accepted link's address is cut by the grammar's own reader"
+      ],
+      "verification_bullets": [
+        "57 replay, step and listen tests in the one-thread form",
+        "70 tests in the listening form with host names and gossip",
+        "32 tests with a listen set, in the background, pending ones closed",
+        "66 and 67 tests of the listening session, the new one among them",
+        "382 tests of the cooperative runtime with link settings",
+        "Clippy of both crates, default and three further feature forms",
+        "The landing preflight refuses nothing over the main it was read on"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The nostd image is unchanged, pdef grows 80 bytes and api 96, owed",
+        "One gossip test of the open is red on main, with another owner",
+        "Clippy of the engine's every feature is red on main at a test"
+      ]
     }
   },
   "inventory_entries": {
