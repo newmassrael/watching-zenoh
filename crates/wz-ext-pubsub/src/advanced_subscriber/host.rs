@@ -369,8 +369,13 @@ impl<E: SubscriberHost> Shared<E> {
                 }
                 #[cfg(any(test, feature = "cache-heap"))]
                 HoldFrom::Heap => {
-                    // SAFETY: zeroes are a span.
-                    let span = Leaked::<PendingSpan>::zeroed(|_| ());
+                    // SAFETY: zeroes are a span, as any bytes are. A test's span is none of them, as
+                    // an arena's holder promises nothing of what it held.
+                    let span = Leaked::<PendingSpan>::zeroed(|span| {
+                        if cfg!(test) {
+                            span.write_bytes(0xA5, 1);
+                        }
+                    });
                     let share = lent_table(PendingSpan::at(span.at()));
                     (share, HoldOwner::Heap { _span: span })
                 }

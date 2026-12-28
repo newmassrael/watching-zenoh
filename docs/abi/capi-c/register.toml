@@ -632,6 +632,19 @@ dropped alone.
 A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-24, is that a defect of the original is not to be followed; that a get cut short in silence is such a defect of zenoh's is the judgment of the owner's delegate, not of the owner: its program reads a part of an answer as the whole. The approval is of what a session does where its program states no value, and of nothing else.
 '''
 
+[[revision]]
+revision = 44
+major = 1
+records = ["capi-c-get-tells-link-full"]
+summary = '''
+A get, a querier's too, that asks some of its peers and leaves one out, whose link has no room for the
+request to the end of the send's wait or refuses it, calls its reply closure once more, after its
+last reply and before the drop, with an error reply: the text `Link full`, encoded as `zenoh/string`,
+as `Timeout` and `Link lost` are. Before, the closure was dropped alone, as after a whole answer. Of
+more than one cause one is told: the deadline's where it ended the get, else the first. A get no link took is refused by its call as it was.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rules: no defect of the reference is copied (2026-12-24), and an existing public contract is put right (2026-12-26). The delegate's judgement: get-tells-cut-short tells a get that a peer's answer is not whole, and a peer a full link kept from being asked is the same silence.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

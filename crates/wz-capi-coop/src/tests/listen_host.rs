@@ -4037,7 +4037,11 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
         leg.lock().unwrap().ended
     });
     let leg = leg.lock().unwrap();
-    assert_eq!(leg.replies.len(), 1, "the other face's reply");
+    assert_eq!(
+        super::get::errors_after(&leg.replies),
+        (1, vec![&b"Link full"[..]]),
+        "the other face's reply, then that a peer was not asked"
+    );
     assert_eq!(leg.minted, 1, "one callback, ended once");
     assert_eq!(
         asked
@@ -4109,7 +4113,7 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
     assert_eq!(issued, Ok(1), "the other face's leg alone is issued");
     until("the get to end", || leg.lock().unwrap().ended);
     assert_eq!(
-        leg.lock().unwrap().replies.len(),
+        super::get::errors_after(&leg.lock().unwrap().replies).0,
         1,
         "CONTROL: the other face's reply"
     );

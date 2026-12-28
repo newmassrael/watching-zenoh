@@ -90,16 +90,20 @@ pub enum GetFate {
     /// No leg is left to send a Final, and a face it was asked of ended owing its own: its callback
     /// is owed the word that its link ended after what it held.
     Lost = 6,
+    /// No leg is left to send a Final, and a face it was to be asked of was not: its link had no
+    /// room for the request, or refused it. Its callback is owed the word of that after what it
+    /// held.
+    Unasked = 7,
 }
 
 /// Beside the fate it will end with, the byte of a standing get some peer of which will send no
-/// Final ([`GetFate::Lost`]): read as standing, so the get
+/// Final ([`GetFate::Lost`], [`GetFate::Unasked`]): read as standing, so the get
 /// goes on for the others, and as that fate once none is left.
 const CUT: u8 = 0x10;
 
 /// Whether a get of this build may tell its caller that it ended short of a Final
 /// (`get-tells-cut-short`): what a build that never does keeps nothing for.
-pub(super) const MAY_TELL_CUT: bool = {
+pub const MAY_TELL_CUT: bool = {
     use crate::policy::GetTellsCutShort;
     use crate::policy_binding::PolicyValue;
     <GetTellsCutShort as PolicyValue>::DOMAIN.contains_index(GetTellsCutShort::On as usize)
@@ -115,6 +119,7 @@ impl GetFate {
             4 => Self::Refused,
             5 => Self::Closed,
             6 => Self::Lost,
+            7 => Self::Unasked,
             _ => Self::Standing,
         }
     }
@@ -124,14 +129,14 @@ impl GetFate {
     pub const fn hands(self) -> bool {
         matches!(
             self,
-            Self::Standing | Self::Answered | Self::TimedOut | Self::Lost
+            Self::Standing | Self::Answered | Self::TimedOut | Self::Lost | Self::Unasked
         )
     }
 
     /// Whether a get of this fate ended with no stop of its caller's and short of a Final of a face
-    /// it was asked of: its replies may not be all there are.
+    /// it was asked of, or was to be: its replies may not be all there are.
     pub const fn cut_short(self) -> bool {
-        matches!(self, Self::TimedOut | Self::Lost)
+        matches!(self, Self::TimedOut | Self::Lost | Self::Unasked)
     }
 
     /// Whether a get of this fate may be given `next`: an answer, a deadline, a face's end or the
@@ -141,7 +146,7 @@ impl GetFate {
     const fn takes(self, next: Self) -> bool {
         match next {
             Self::Standing => false,
-            Self::Answered | Self::TimedOut | Self::Lost | Self::Closed => {
+            Self::Answered | Self::TimedOut | Self::Lost | Self::Unasked | Self::Closed => {
                 matches!(self, Self::Standing)
             }
             Self::Cancelled | Self::Refused => self.hands(),
@@ -527,7 +532,12 @@ mod tests {
         assert!(standing.give_fate(GetFate::Closed));
         assert_eq!(standing.fate(), GetFate::Closed);
         assert!(!standing.fate().hands());
-        for ended in [GetFate::Answered, GetFate::TimedOut, GetFate::Lost] {
+        for ended in [
+            GetFate::Answered,
+            GetFate::TimedOut,
+            GetFate::Lost,
+            GetFate::Unasked,
+        ] {
             let row = row(None);
             assert!(row.give_fate(ended));
             assert!(!row.give_fate(GetFate::Closed), "{ended:?}");
@@ -555,6 +565,7 @@ mod tests {
             GetFate::Refused,
             GetFate::Closed,
             GetFate::Lost,
+            GetFate::Unasked,
         ] {
             assert_eq!(GetFate::of(fate as u8), fate);
             assert_eq!(GetFate::of(CUT | fate as u8), GetFate::Standing);
@@ -563,9 +574,10 @@ mod tests {
     }
 
     /// A get a face left owing its Final stands on for its other faces and ends lost, not answered;
-    /// a deadline that passes first ends it timed out, and a stop is written over either. The
-    /// CONTROL is the get no face left. Turned red by a cut that ends the get where others still
-    /// owe, or by an end that does not read it.
+    /// a deadline that passes first ends it timed out, and a stop is written over either. One cut
+    /// twice ends as the first cut says. The CONTROL is the get no face left. Turned red by a cut
+    /// that ends the get where others still owe, by an end that does not read it, or by a later cut
+    /// written over the first.
     #[test]
     fn a_get_a_face_left_owing_its_final_ends_lost() {
         let whole = row(None);
@@ -583,6 +595,17 @@ mod tests {
         assert!(!left.give_fate(GetFate::TimedOut));
         assert!(left.give_fate(GetFate::Cancelled));
         assert!(!left.fate().cut_short());
+        for (first, then) in [
+            (GetFate::Lost, GetFate::Unasked),
+            (GetFate::Unasked, GetFate::Lost),
+        ] {
+            let both = row(None);
+            both.cut(first);
+            both.cut(then);
+            assert_eq!(both.over(), first, "what cut it first");
+            assert!(both.give_fate(first));
+            assert!(both.fate().hands() && both.fate().cut_short());
+        }
         let due = row(None);
         due.cut(GetFate::Lost);
         assert!(due.give_fate(GetFate::TimedOut));

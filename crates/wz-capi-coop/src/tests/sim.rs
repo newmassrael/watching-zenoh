@@ -585,6 +585,10 @@ struct NetState {
     /// Whether a stream ends as a host's TCP ends it (`Sim::close_as_tcp`).
     #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
     closes_as_tcp: bool,
+    /// Whether a stream reset takes from its peer what that peer had not read, though its stack had
+    /// it (`Sim::reset_takes_unread`).
+    #[cfg(all(feature = "listen", feature = "push"))]
+    reset_takes_unread: bool,
     /// How often a stream was read, whether or not anything waited on it (`Sim::stream_reads`).
     stream_reads: usize,
     /// The stream ends whose next write reaches the other end only in the bytes beside each,
@@ -1111,6 +1115,12 @@ impl NetState {
             .get(&id)
             .map(|end| (end.ended, end.other))
             .ok_or(StreamReset)?;
+        // The stack takes the bytes, and the reset that answers them takes what this end had unread.
+        #[cfg(all(feature = "listen", feature = "push"))]
+        if self.reset_takes_unread && !self.streams.contains_key(&other) {
+            self.reset_stream(id);
+            return Ok(bytes.len());
+        }
         if ended
             || self
                 .streams
@@ -1221,6 +1231,15 @@ impl NetState {
         if let Some(end) = self.streams.get_mut(&id) {
             end.shut = true;
         }
+        #[cfg(all(feature = "listen", feature = "push"))]
+        if self.reset_takes_unread {
+            let other = self.streams.get(&id).map(|end| end.other);
+            if let Some(other) = other.and_then(|other| self.streams.get_mut(&other)) {
+                other.peer_shut = true;
+                self.moves += 1;
+            }
+            return;
+        }
         #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
         if self.closes_as_tcp {
             let other = self.streams.get(&id).map(|end| end.other);
@@ -1231,6 +1250,16 @@ impl NetState {
             return;
         }
         self.end_stream(id);
+    }
+
+    /// Reset the stream end `id`: what waited there is gone, and a read of it fails.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    fn reset_stream(&mut self, id: usize) {
+        if let Some(end) = self.streams.get_mut(&id) {
+            end.inbox.clear();
+        }
+        self.reset.insert(id);
+        self.moves += 1;
     }
 
     /// Whether the end `id` was shut by its own side ([`Self::shut_stream`]).
@@ -1269,6 +1298,17 @@ impl NetState {
 
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
     fn release_stream(&mut self, id: usize) {
+        #[cfg(all(feature = "listen", feature = "push"))]
+        if self.reset_takes_unread {
+            let unread = self
+                .streams
+                .get(&id)
+                .filter(|end| !end.inbox.is_empty())
+                .map(|end| end.other);
+            if let Some(other) = unread {
+                self.reset_stream(other);
+            }
+        }
         #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
         if self.closes_as_tcp {
             let unread = self
@@ -2115,6 +2155,37 @@ fn run_beside_stream_write() {
             *slot = Some(beside);
         }
     });
+}
+
+/// Run what the test set beside the waits of a stream for its peer's input
+/// (`Sim::beside_stream_waits`), on the waiter's thread, with nothing of the world borrowed while it
+/// runs.
+#[cfg(all(feature = "listen", feature = "push"))]
+fn run_beside_stream_wait() {
+    let Some(mut beside) = WORLD.with(|world| world.beside_waits.borrow_mut().take()) else {
+        return;
+    };
+    beside();
+    WORLD.with(|world| *world.beside_waits.borrow_mut() = Some(beside));
+}
+
+/// Have the peer whose stream end is bound at `at` send a KeepAlive, where no borrow of the
+/// simulation reaches: inside what a test set beside a wait (`Sim::beside_stream_waits`). Nothing
+/// where that end is gone.
+#[cfg(all(feature = "listen", feature = "push"))]
+pub(super) fn speak_beside(at: SocketAddr) {
+    // A stream's unit is led by its length, two bytes little-endian.
+    const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+    let net = WORLD.with(World::net);
+    let mut net = net.state();
+    let id = net
+        .streams
+        .iter()
+        .find(|(_, end)| end.local == at)
+        .map(|(&id, _)| id);
+    if let Some(id) = id {
+        let _ = uncounted(|| net.write(id, &KEEP_ALIVE));
+    }
 }
 
 /// Run what was set beside the receive of the last datagram waiting (`Sim::beside_the_last_receive`),
@@ -3442,6 +3513,15 @@ impl StreamSocket for SimStream {
     // and is counted.
     fn wait_readable(&self, _timeout_ms: c_int) {
         self.net.state().stream_waits += 1;
+        #[cfg(all(feature = "listen", feature = "push"))]
+        uncounted(run_beside_stream_wait);
+    }
+
+    // The peer's stack has every byte as it is written, where the test asks what a reset takes; and
+    // nothing tells elsewhere.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    fn holds_sent(&self) -> bool {
+        !self.net.state().reset_takes_unread
     }
 
     // A wait on an end that takes no more writes, its own side having shut it or its stream ended,
@@ -3776,6 +3856,10 @@ struct World {
     /// What the test runs after each write a stream of the world takes bytes of
     /// (`Sim::beside_stream_writes`).
     beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
+    /// What the test runs inside each wait of a stream for its peer's input
+    /// (`Sim::beside_stream_waits`).
+    #[cfg(all(feature = "listen", feature = "push"))]
+    beside_waits: RefCell<Option<Box<dyn FnMut()>>>,
     /// Whether the seat of a team the world drives is in a turn (`Sim::hand_team`).
     #[cfg(all(
         wz_owners,
@@ -5396,6 +5480,7 @@ impl Sim {
             net: self.net.clone(),
             clock: self.clock(),
             seed: self.seed,
+            lease_ms: ROUTER_LEASE_MS,
         }
     }
 
@@ -5605,6 +5690,22 @@ impl Sim {
     #[cfg(all(feature = "listen", feature = "push", not(feature = "threads")))]
     pub(super) fn close_as_tcp(&self) {
         self.net.state().closes_as_tcp = true;
+    }
+
+    /// From now on a stream of the world is one between hosts whose stack throws away, at a reset,
+    /// what it holds for its program, as Windows's does: a shutdown ends what its end sends alone,
+    /// each byte written is acknowledged at once, and what a peer sends to an end let go of resets
+    /// the peer's, whose unread bytes are gone.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn reset_takes_unread(&self) {
+        self.net.state().reset_takes_unread = true;
+    }
+
+    /// Run `beside` inside each wait a stream makes for its peer's input, which takes no time of its
+    /// own: what the rest of the world does meanwhile. What it holds is let go of with the world.
+    #[cfg(all(feature = "listen", feature = "push"))]
+    pub(super) fn beside_stream_waits(&self, beside: impl FnMut() + 'static) {
+        WORLD.with(|world| *world.beside_waits.borrow_mut() = Some(Box::new(beside)));
     }
 
     /// How many ends of streams the world's hosts hold.
@@ -6904,10 +7005,17 @@ pub(super) struct Dialler {
     net: Net,
     clock: SetClock,
     seed: u64,
+    lease_ms: u64,
 }
 
 #[cfg(feature = "listen")]
 impl Dialler {
+    /// The stand-ins it begins from here on advertise `lease_ms`.
+    #[cfg(feature = "push")]
+    pub(super) fn leasing(self, lease_ms: u64) -> Dialler {
+        Dialler { lease_ms, ..self }
+    }
+
     /// [`Sim::tcp_stand_in_dialling_with`].
     pub(super) fn tcp(
         &self,
@@ -6938,7 +7046,7 @@ impl Dialler {
                 whatami,
                 role: SessionRole::Initiator,
                 catch_all,
-                lease_ms: ROUTER_LEASE_MS,
+                lease_ms: self.lease_ms,
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -6978,7 +7086,7 @@ impl Dialler {
                 whatami,
                 role: SessionRole::Initiator,
                 catch_all: CatchAll::None,
-                lease_ms: ROUTER_LEASE_MS,
+                lease_ms: self.lease_ms,
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -7011,6 +7119,8 @@ impl Drop for Sim {
                 world.beside.borrow_mut().take(),
                 world.beside_receive.borrow_mut().take(),
                 world.beside_drop.borrow_mut().take(),
+                #[cfg(all(feature = "listen", feature = "push"))]
+                world.beside_waits.borrow_mut().take(),
             )
         });
         drop(handed);

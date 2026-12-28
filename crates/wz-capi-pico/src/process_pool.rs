@@ -56,14 +56,27 @@
 //!
 //! # Slots that wait for their pages
 //!
-//! A host's library with `commit-rows` whose build guarantees fewer slots than a pool has
-//! (`HELD_COMMITTED_SLOTS`) reserves the region's addresses and commits the head, the tail and the
-//! guaranteed slots of each pool ([`Reserved::lay_late`]); a take that finds no slot free among the
-//! ones committed commits the next chunk of its pool's (`wz_heap::chunks`), and one the
-//! system has no page for is refused as a full pool's take is. The slots are the pool's from the
-//! start: its count, the opens judged by it and the reports state them all, and the reports state
-//! apart how many of their bytes are committed. The counts a program reserves itself, and memory it
-//! provides, are committed whole.
+//! On Windows, which charges a page to the system's commit limit as it is committed and not as it is
+//! written, and with `commit-rows` on every host (`build.rs`, `wz_pools_late`), the region's
+//! addresses are reserved and its head, its tail, the guaranteed slots of each pool ([`KEPT_SLOTS`])
+//! and the first bytes of the payload arena ([`KEPT_PAYLOAD`]) are committed
+//! ([`Reserved::lay_late`]); a take that finds no slot free among the
+//! ones committed commits the next chunk of its pool's (`wz_heap::chunks`), one of the arena the
+//! pages its block needs, and one the
+//! system has no page for is refused as a full pool's take is. The slots and the bytes are the
+//! pools' from the start: their counts, the opens judged by them and the reports state them all, and
+//! the reports state apart how many of their bytes are committed. The counts a program reserves
+//! itself, and memory it provides, are committed whole.
+//!
+//! # What a program holds where memory is taken as it is written
+//!
+//! zenoh-pico keeps each value a program holds on its heap, bounded by no count, so on a host the
+//! pools of the samples, the replies and the queries and the payload arena are as large as a program
+//! may fill ([`PAGES_ON_USE`]): what no value reaches is addresses alone. They lie past every other
+//! pool ([`LAID`]). Where a reservation is memory from the start, an image's block and one a program
+//! provides, they are of the counts such a place holds ([`where_memory_is_taken_whole`]), unless the
+//! build states its own; and an open whose config states no count of one asks for no more than those,
+//! so a program that reserved its own pools opens under them as it did.
 //!
 //! # The counts and the limits of a session
 //!
@@ -99,8 +112,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::AnyMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
-#[cfg(feature = "commit-rows")]
-use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
+#[cfg(wz_pools_late)]
+use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, LateRows, OpenCommit};
 #[cfg(feature = "multi-thread")]
 use wz_platform::os::{StaticCondvar, StaticMutex};
 use wz_platform::sync::Lock;
@@ -143,7 +156,6 @@ pub(crate) type PayloadArena = wz_heap::tlsf::Tlsf<2, 1>;
 
 /// The largest message a session of the build hands a program: one rejoined from fragments, or
 /// one that arrives whole in a batch of either kind, which no rejoining ceiling measures.
-#[cfg(any(test, feature = "placed-channels"))]
 const LARGEST_MESSAGE: usize = larger(
     larger(caps::PICO_FRAG_MAX_BYTES, caps::PICO_UNICAST_BATCH_BYTES),
     caps::PICO_MULTICAST_BATCH_BYTES,
@@ -153,15 +165,13 @@ const LARGEST_MESSAGE: usize = larger(
 /// the longest key a session holds and the head of the block they lie in, as a sample kept past
 /// its callback copies its key and the message's bytes it reads into one block
 /// (`crate::pubsub::SampleParts`). A channel's default element is its room.
-#[cfg(any(test, feature = "placed-channels"))]
 pub(crate) const LARGEST_BLOCK: usize = block_of(
     LARGEST_MESSAGE
         .saturating_add(caps::MAX_KEYEXPR_BYTES)
-        .saturating_add(crate::bytes::HEAD),
+        .saturating_add(wz_capi_port::payload::HEAD),
 );
 
 /// The larger of `a` and `b`, in a constant.
-#[cfg(any(test, feature = "placed-channels"))]
 const fn larger(a: usize, b: usize) -> usize {
     if a < b {
         b
@@ -173,7 +183,6 @@ const fn larger(a: usize, b: usize) -> usize {
 /// A block of at least `bytes` bytes: rounded up to the alignment of a slot, and at least one
 /// alignment, as a free block holds the link to the next. A size the address space cannot round is
 /// held at its largest multiple, which no plan's bytes then hold.
-#[cfg(any(test, feature = "placed-channels"))]
 const fn block_of(bytes: usize) -> usize {
     match bytes.checked_next_multiple_of(SLOT_ALIGN) {
         Some(block) if block >= SLOT_ALIGN => block,
@@ -240,10 +249,61 @@ struct HeldRow {
     /// one past the pools (`config-plan`) and by the tests.
     #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
     id: &'static str,
+    /// The most the pools hold of it: the build's value, where its memory is taken as it is written.
     build: usize,
+    /// What the pools hold of it where their memory is taken whole, and what an open asks that states
+    /// none ([`where_memory_is_taken_whole`]).
+    least: usize,
     /// The pool that holds the value among a plan's, or [`POOLS`] where the build has none.
     pool: usize,
 }
+
+/// Whether the pools' own memory is a host's fresh pages ([`REGION_MEMORY`]), of which one nothing
+/// is written in takes no memory.
+const PAGES_ON_USE: bool = cfg!(all(feature = "os-host", any(unix, windows)));
+
+/// The build's default of the samples, the replies and the queries a program holds at once, and of the
+/// bytes of the payload arena: a host's, more than a place whose memory is taken whole has room for.
+const HOST_COUNT: usize = 16_384;
+const HOST_PAYLOAD_BYTES: usize = 64 << 20;
+
+/// What the pools hold of a value whose build's count is `build` where their memory is taken whole,
+/// `place` where the build is at its host's default, `host`, and else the count it states.
+const fn where_memory_is_taken_whole(build: usize, host: usize, place: usize) -> usize {
+    if build == host {
+        place
+    } else {
+        build
+    }
+}
+
+/// The most of a value the build's own pools hold.
+const fn most(build: usize, least: usize) -> usize {
+    if PAGES_ON_USE {
+        build
+    } else {
+        least
+    }
+}
+
+/// A channel of sixteen elements full, the one handed to it while it is and the one the program took
+/// (`vendor/zenoh-pico/examples/unix/c11/z_querier.c` @
+/// `z_fifo_channel_reply_new(&closure, &handler, 16);`).
+const FULL_CHANNEL: usize = 18;
+const LEAST_SAMPLES: usize =
+    where_memory_is_taken_whole(caps::HELD_SAMPLES, HOST_COUNT, FULL_CHANNEL);
+const LEAST_REPLIES: usize =
+    where_memory_is_taken_whole(caps::HELD_REPLIES, HOST_COUNT, FULL_CHANNEL);
+const LEAST_QUERIES: usize =
+    where_memory_is_taken_whole(caps::HELD_QUERIES, HOST_COUNT, FULL_CHANNEL);
+/// 256 blocks of 64 bytes, 32 of 1,040 and 20 of the largest a session hands a program.
+const LEAST_PAYLOAD_BYTES: usize = where_memory_is_taken_whole(
+    caps::HELD_PAYLOAD_BYTES,
+    HOST_PAYLOAD_BYTES,
+    LARGEST_BLOCK
+        .saturating_mul(20)
+        .saturating_add(256 * 64 + 32 * 1_040),
+);
 
 /// How many values a program holds apart from any session.
 pub(crate) const HELD: usize = 6;
@@ -256,37 +316,43 @@ const HELD_ROWS: [HeldRow; HELD] = [
     HeldRow {
         #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_SAMPLES",
-        build: caps::HELD_SAMPLES,
+        build: most(caps::HELD_SAMPLES, LEAST_SAMPLES),
+        least: LEAST_SAMPLES,
         pool: Kind::Sample as usize,
     },
     HeldRow {
         #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_REPLIES",
-        build: caps::HELD_REPLIES,
+        build: most(caps::HELD_REPLIES, LEAST_REPLIES),
+        least: LEAST_REPLIES,
         pool: REPLY_POOL,
     },
     HeldRow {
         #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_QUERIES",
-        build: caps::HELD_QUERIES,
+        build: most(caps::HELD_QUERIES, LEAST_QUERIES),
+        least: LEAST_QUERIES,
         pool: QUERY_POOL,
     },
     HeldRow {
         #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_ENCODINGS",
         build: caps::HELD_ENCODINGS,
+        least: caps::HELD_ENCODINGS,
         pool: Kind::Encoding as usize,
     },
     HeldRow {
         #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_HELLOS",
         build: caps::HELD_HELLOS,
+        least: caps::HELD_HELLOS,
         pool: HELLO_POOL,
     },
     HeldRow {
         #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_PAYLOAD_BYTES",
-        build: caps::HELD_PAYLOAD_BYTES,
+        build: most(caps::HELD_PAYLOAD_BYTES, LEAST_PAYLOAD_BYTES),
+        least: LEAST_PAYLOAD_BYTES,
         pool: PAYLOAD_POOL,
     },
 ];
@@ -325,18 +391,25 @@ const HELLO_POOL: usize = {
 pub(crate) struct Held([usize; HELD]);
 
 impl Held {
-    /// The build's values.
-    pub(crate) const BUILD: Self = {
+    /// The build's values: what its own pools hold, and the most a config may state.
+    pub(crate) const BUILD: Self = Self::of_rows(true);
+
+    /// What an open asks of each value its config states no count of, and what the pools hold where
+    /// their memory is taken whole.
+    pub(crate) const LEAST: Self = Self::of_rows(false);
+
+    /// Each row's `build`, or its `least`.
+    const fn of_rows(build: bool) -> Self {
         let mut counts = [0; HELD];
         let mut rows: &[HeldRow] = &HELD_ROWS;
         let mut at: usize = 0;
         while let [row, rest @ ..] = rows {
-            put(&mut counts, at, row.build);
+            put(&mut counts, at, if build { row.build } else { row.least });
             at = at.saturating_add(1);
             rows = rest;
         }
         Self(counts)
-    };
+    }
 
     /// Set the count of the held value at `at` among [`HELD_ROWS`] to `count`: `false`, with
     /// nothing set, for a count past the build's value of it or a place past the last row. The
@@ -953,7 +1026,8 @@ const fn mark_bytes(slots: usize) -> usize {
 /// The pools in the order they lie in the region, each by its kind's number, which the ABI fixes
 /// (`ZEXT_OBJECT_POOL_KIND_*`): the configs' first, right past the head and the arena's control,
 /// so the one object an open writes in the pools shares their page; the rest in the order of their
-/// numbers.
+/// numbers, but for the wide ones last ([`WIDE`]), so the pools of few slots lie on the pages of one
+/// another.
 const LAID: [u8; POOLS] = {
     let mut order = [Kind::Config as u8; POOLS];
     let mut rest: &mut [u8] = &mut order;
@@ -961,16 +1035,44 @@ const LAID: [u8; POOLS] = {
         rest = tail;
     }
     let mut number = 0;
+    let mut wide: &[u8] = &WIDE;
     while let [slot, tail @ ..] = rest {
-        if number == Kind::Config as u8 {
+        while number == Kind::Config as u8 || is_wide(number) {
             number += 1;
         }
-        *slot = number;
-        number += 1;
+        if (number as usize) < POOLS {
+            *slot = number;
+            number += 1;
+        } else if let [first, more @ ..] = wide {
+            *slot = *first;
+            wide = more;
+        }
         rest = tail;
     }
     order
 };
+
+/// The pools whose counts a host's memory is taken for as it is written ([`PAGES_ON_USE`]): the
+/// samples', the replies' and the queries', by the numbers they keep in a build without the kind.
+const WIDE: [u8; 3] = [6, 7, 8];
+
+/// Whether `number` is among [`WIDE`].
+const fn is_wide(number: u8) -> bool {
+    let mut rest: &[u8] = &WIDE;
+    while let [wide, tail @ ..] = rest {
+        if *wide == number {
+            return true;
+        }
+        rest = tail;
+    }
+    false
+}
+
+const _: () = assert!(is_wide(Kind::Sample as u8));
+#[cfg(feature = "query")]
+const _: () = assert!(is_wide(Kind::Reply as u8));
+#[cfg(feature = "queryable")]
+const _: () = assert!(is_wide(Kind::Query as u8));
 
 // The order names every pool once and the configs' first: a plan of it is made for pools of any
 // counts, so one of the build's is refused for its counts alone.
@@ -1071,7 +1173,7 @@ enum Origin {
     Memory(AnyMemory, Layout),
     /// As [`Origin::Memory`], the block's addresses alone: its pages are committed by this door,
     /// the guaranteed slots' as it is laid and the rest as they are first taken (`commit-rows`).
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_pools_late)]
     Late(AnyMemory, Layout, CommitDoor),
     /// The program's, handed back untouched when the pools are given up.
     #[cfg(any(test, feature = "object-pool-region"))]
@@ -1086,7 +1188,7 @@ impl Origin {
             Origin::Heap(_) => false,
             Origin::Memory(memory, _) => memory.reserves_zeroed(),
             // A memory hands a door out only for pages that read zero once they are committed.
-            #[cfg(feature = "commit-rows")]
+            #[cfg(wz_pools_late)]
             Origin::Late(..) => true,
             #[cfg(any(test, feature = "object-pool-region"))]
             Origin::Program => false,
@@ -1103,7 +1205,7 @@ impl Origin {
             #[cfg(any(test, feature = "object-pool"))]
             Origin::Heap(layout) => unsafe { crate::object::give(base, layout) },
             Origin::Memory(memory, layout) => memory.release(base, layout),
-            #[cfg(feature = "commit-rows")]
+            #[cfg(wz_pools_late)]
             Origin::Late(memory, layout, _) => memory.release(base, layout),
             #[cfg(any(test, feature = "object-pool-region"))]
             Origin::Program => {}
@@ -1176,6 +1278,9 @@ pub(crate) struct Pools {
     /// The bytes of the arena's span the plan states, its control among them: what the doors report
     /// the arena against and admit an open's statement of it by.
     arena_bytes: usize,
+    /// How far the arena's blocks are committed ([`Reserved::lay_late`]).
+    #[cfg(wz_pools_late)]
+    arena_late: LateRows,
     #[cfg(any(test, feature = "object-pool"))]
     counts: [ClassCount; CLASSES + 1],
     /// What each pool has done, the same counts as [`Self::counts`] kept pool by pool, so a
@@ -1289,6 +1394,29 @@ impl Pools {
         }
     }
 
+    /// Commit the first `kept` bytes of the arena's blocks, `at` bytes into the block `walk` commits,
+    /// the rest as a take needs them ([`Self::take_waiting`]): `false` when the system has no page
+    /// for them.
+    ///
+    /// # Safety
+    /// The pools were laid over that block, which reads zero once committed and stands with its
+    /// account as long as they do, the table's columns were walked before, and the arena handed out no block.
+    #[cfg(wz_pools_late)]
+    unsafe fn commit_arena(&mut self, at: usize, kept: usize, walk: &mut OpenCommit) -> bool {
+        let room = self.arena_area();
+        let Some(arena) = self.arena.as_mut() else {
+            return true;
+        };
+        // SAFETY: the caller's: the blocks are one column of bytes past the table's.
+        let Some(late) = (unsafe { walk.column(at, 1, room, kept) }) else {
+            return false;
+        };
+        // SAFETY: the column is the arena's blocks, none of them reached.
+        unsafe { arena.end_at_committed((arena.area(), room), &late) };
+        self.arena_late = late;
+        true
+    }
+
     /// The first byte of the marks of `pool`'s slots ([`marks_in`]).
     fn marks_of(&self, pool: usize) -> Option<NonNull<u8>> {
         marks_in(&self.table, pool)
@@ -1361,8 +1489,38 @@ impl Pools {
             .arena
             .as_mut()
             .and_then(|arena| arena.take_holding(bytes, holder));
+        #[cfg(wz_pools_late)]
+        let taken = match taken {
+            None if self.arena_late.waiting() != 0 => self.take_waiting(bytes, holder),
+            taken => taken,
+        };
         self.payload_counted(taken.map(|(_, size)| size));
         taken
+    }
+
+    /// The bytes of the arena's blocks, committed or not: its span less its control, in whole
+    /// granules.
+    #[cfg(any(test, feature = "object-pool", wz_pools_late))]
+    fn arena_area(&self) -> usize {
+        let area = self
+            .arena_bytes
+            .saturating_sub(arena_control(self.arena_bytes));
+        area.saturating_sub(area % wz_heap::tlsf::GRANULE)
+    }
+
+    /// [`Self::take_payload`] where no block committed holds the bytes: the pages one past them
+    /// needs are committed here; `None` where the arena has no room for it or the system no page.
+    #[cfg(wz_pools_late)]
+    #[cold]
+    #[inline(never)]
+    fn take_waiting(&mut self, bytes: usize, holder: usize) -> Option<(NonNull<u8>, usize)> {
+        let room = self.arena_area();
+        let arena = self.arena.as_mut()?;
+        let column = (arena.area(), room);
+        // SAFETY: the column is the arena's blocks, which start on a granule, so at its first
+        // block; what is kept of it is its own walk's answer ([`Reserved::lay_late`]) and what
+        // this left, and the pools are reached by one holder at a time.
+        unsafe { arena.take_reaching(bytes, holder, column, &mut self.arena_late) }
     }
 
     /// Count a payload's take of a block of `taken` bytes, or a refusal for none, in the pool of
@@ -1541,14 +1699,19 @@ impl Pools {
             .fold(usize::from(payloads), usize::saturating_add)
     }
 
-    /// The bytes of the slots of the pool at `pool` reserved and not committed yet (`commit-rows`).
+    /// The bytes of the slots of the pool at `pool`, or of the payload arena's blocks, reserved and
+    /// not committed yet.
     #[cfg(any(test, feature = "object-pool"))]
     fn waiting_in(&self, _pool: usize) -> usize {
-        #[cfg(feature = "commit-rows")]
+        #[cfg(wz_pools_late)]
         {
-            self.table.waiting_in(_pool)
+            if _pool == PAYLOAD_POOL {
+                self.arena_late.waiting()
+            } else {
+                self.table.waiting_in(_pool)
+            }
         }
-        #[cfg(not(feature = "commit-rows"))]
+        #[cfg(not(wz_pools_late))]
         {
             0
         }
@@ -1574,21 +1737,28 @@ impl Pools {
         }
     }
 
-    /// The payload arena, in bytes: the bytes reserved for it, its control among them and all of
-    /// them committed, the bytes its blocks hold now and at most, the takes it refused and its
-    /// largest free block.
+    /// The payload arena, in bytes: the bytes reserved for it, its control among them, and how many
+    /// of them are committed, the bytes its blocks hold now and at most, the takes it refused and
+    /// its largest free block, the pages that block waits for among it.
     #[cfg(any(test, feature = "object-pool"))]
     fn payload_report(&mut self) -> ClassReport {
         let count = self.by_pool.get(PAYLOAD_POOL).copied().unwrap_or_default();
+        let area = self.arena_area();
         ClassReport {
             slot_bytes: 1,
             slots: self.arena_bytes,
             bytes: self.arena_bytes,
-            committed: self.arena_bytes,
+            committed: self
+                .arena_bytes
+                .saturating_sub(self.waiting_in(PAYLOAD_POOL)),
             in_use: count.in_use,
             high_water: count.high_water,
             refused: count.refused,
-            largest_free: self.arena.as_mut().map_or(0, PayloadArena::largest_free),
+            largest_free: self.arena.as_mut().map_or(0, |arena| {
+                arena
+                    .largest_free()
+                    .max(area.saturating_sub(arena.reached_bytes()))
+            }),
         }
     }
 
@@ -1648,7 +1818,7 @@ struct Context {
     stated: core::mem::MaybeUninit<ChunkPlan<POOLS>>,
     /// The account of the block's pages, where its memory commits them in parts ([`Origin::Late`]),
     /// which each pool commits its next slots by.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_pools_late)]
     late: Option<LateBlock>,
     /// The library's own log, which a sink the program sets is handed (`log-sink`).
     #[cfg(feature = "log-sink")]
@@ -1715,8 +1885,11 @@ struct Reserved {
     #[cfg(all(test, feature = "log-sink"))]
     attached: &'static crate::log_sink::Attached,
     /// The slots of each pool a test's region commits as it is laid.
-    #[cfg(all(test, feature = "commit-rows"))]
+    #[cfg(all(test, wz_pools_late))]
     kept: usize,
+    /// The bytes of the payload arena's blocks it commits then.
+    #[cfg(all(test, wz_pools_late))]
+    kept_payload: usize,
 }
 
 impl Reserved {
@@ -1730,8 +1903,10 @@ impl Reserved {
         memory: build_memory,
         #[cfg(all(test, feature = "log-sink"))]
         attached: &crate::log_sink::ATTACHED,
-        #[cfg(all(test, feature = "commit-rows"))]
-        kept: caps::HELD_COMMITTED_SLOTS,
+        #[cfg(all(test, wz_pools_late))]
+        kept: KEPT_SLOTS,
+        #[cfg(all(test, wz_pools_late))]
+        kept_payload: KEPT_PAYLOAD,
     };
 
     /// None reserved, its region to open instruments of its own rather than the process's: a
@@ -1753,8 +1928,10 @@ impl Reserved {
             attached: alloc::boxed::Box::leak(alloc::boxed::Box::new(
                 crate::log_sink::Attached::new(),
             )),
-            #[cfg(feature = "commit-rows")]
-            kept: caps::HELD_COMMITTED_SLOTS,
+            #[cfg(wz_pools_late)]
+            kept: KEPT_SLOTS,
+            #[cfg(wz_pools_late)]
+            kept_payload: KEPT_PAYLOAD,
         }
     }
 
@@ -1898,7 +2075,7 @@ impl Reserved {
             let plan = first_plan()?;
             let tail = Tail::taken();
             let (block, origin) = region_bytes(plan, tail).ok().and_then(memory)?;
-            #[cfg(feature = "commit-rows")]
+            #[cfg(wz_pools_late)]
             if let Origin::Late(_, layout, door) = origin {
                 // SAFETY: the block is the origin's, of the region's bytes, which `plan` and `tail`
                 // sized, its pages the door's to commit and none used yet.
@@ -1982,7 +2159,7 @@ impl Reserved {
             if !zeroed {
                 core::ptr::addr_of_mut!((*at).pools).write_bytes(0, 1);
             }
-            #[cfg(feature = "commit-rows")]
+            #[cfg(wz_pools_late)]
             core::ptr::addr_of_mut!((*at).late).write(None);
             #[cfg(all(feature = "advanced", feature = "os-host", any(unix, windows)))]
             core::ptr::addr_of_mut!((*at).c_locale).write(crate::os::CLocale::made());
@@ -2029,7 +2206,7 @@ impl Reserved {
     /// # Safety
     /// As [`Self::lay`]'s, the block's bytes readable and writable once the door has answered for
     /// them, and no context is held.
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_pools_late)]
     #[cold]
     unsafe fn lay_late(
         &mut self,
@@ -2039,24 +2216,29 @@ impl Reserved {
         (origin, bytes, door): (Origin, usize, CommitDoor),
     ) -> bool {
         #[cfg(test)]
-        let kept = self.kept;
+        let (kept, kept_payload) = (self.kept, self.kept_payload);
         #[cfg(not(test))]
-        let kept = caps::HELD_COMMITTED_SLOTS;
-        // Where the table starts, past the arena's control, and the pools' end, where what the
-        // region holds after them starts.
-        let table_at = HEAD.saturating_add(arena_control(plan.arena_bytes()));
+        let (kept, kept_payload) = (KEPT_SLOTS, KEPT_PAYLOAD);
+        // Where the table starts, past the arena's control, the pools' end, where the tail starts,
+        // and the arena's blocks past it, before the places of the log's records.
+        let control = arena_control(plan.arena_bytes());
+        let table_at = HEAD.saturating_add(control);
         let pools_end = table_at.saturating_add(plan.table.bytes());
-        // SAFETY: the caller's: both spans lie in the block.
+        let area_at = pools_end.saturating_add(tail.bytes(plan).unwrap_or(0));
+        let area_end = area_at.saturating_add(plan.arena_bytes().saturating_sub(control));
+        // SAFETY: the caller's: the spans lie in the block.
         let whole = unsafe {
-            commit_span(door, block, 0, HEAD) && commit_span(door, block, pools_end, bytes)
+            commit_span(door, block, 0, HEAD)
+                && commit_span(door, block, pools_end, area_at)
+                && commit_span(door, block, area_end, bytes)
         };
         if !whole {
             // SAFETY: the caller's: the block is the origin's, and nothing was written in it.
             unsafe { origin.free(block) };
             return false;
         }
-        // SAFETY: the caller's; the head and the tail are committed, and laying the pools writes
-        // no slot of a block that reads zero.
+        // SAFETY: the caller's; the head, the tail and the log's places are committed, and laying the
+        // pools writes no slot and no block of one that reads zero.
         unsafe { self.lay(block, plan, tail, origin) };
         let context = block.cast::<Context>().as_ptr();
         // SAFETY: the context was laid at the block's first byte, reached by nothing else here: its
@@ -2067,8 +2249,10 @@ impl Reserved {
             let account = &*core::ptr::addr_of!((*context).late);
             account.as_ref().is_some_and(|account| {
                 let mut walk = OpenCommit::new(block, HEAD, LateRef::new(NonNull::from(account)));
-                let pools = core::ptr::addr_of_mut!((*context).pools.table);
-                (*pools).commit(table_at, kept, &mut walk) && walk.finish(pools_end)
+                let pools = &mut (*context).pools;
+                pools.table.commit(table_at, kept, &mut walk)
+                    && pools.commit_arena(area_at, kept_payload, &mut walk)
+                    && walk.finish(area_end)
             })
         };
         if !whole {
@@ -2442,13 +2626,12 @@ fn arena_memory(memory: AnyMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)
 /// ([`REGION_BLOCK`]), so the image reserves nothing at run time and its pools are its own RAM.
 ///
 /// A host's is reserved by its addresses where the build guarantees fewer slots than one of its
-/// pools has (`commit-rows`, `HELD_COMMITTED_SLOTS`).
+/// pools has, or fewer bytes than its payload arena ([`KEPT_SLOTS`], [`KEPT_PAYLOAD`]).
 fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_pools_late)]
     if first_plan().is_some_and(|plan| {
-        plan.classes
-            .iter()
-            .any(|class| class.count > caps::HELD_COMMITTED_SLOTS)
+        plan.arena_bytes() > KEPT_PAYLOAD
+            || plan.classes.iter().any(|class| class.count > KEPT_SLOTS)
     }) {
         return late_memory(POOLS_MEMORY, bytes);
     }
@@ -2457,7 +2640,7 @@ fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
 
 /// [`arena_memory`], the block's pages left to its owner to commit where `memory` commits them in
 /// parts ([`AnyMemory::reserve_late`]); whole where it does not.
-#[cfg(feature = "commit-rows")]
+#[cfg(wz_pools_late)]
 fn late_memory(memory: AnyMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     let layout = region_layout(bytes)?;
     let (base, door) = memory.reserve_late(layout)?;
@@ -2519,29 +2702,40 @@ pub(crate) const REGION_MEMORY: AnyMemory = AnyMemory::of(&wz_capi_coop::arena::
 static REGION_BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
     wz_capi_coop::arena::StaticBlocks::new();
 
-/// The bytes of the build's region where no instrument follows its pools: the context's head,
-/// [`BUILT_PLAN`]'s pools and the places of the log's records ([`end_past`]), worked out when the library is compiled; a build whose counts make no
-/// pools is refused there.
+/// The bytes of the region of `plan` where no instrument follows its pools: the context's head, the
+/// pools and the places of the log's records ([`end_past`]); 0 for a plan that cannot be laid.
 #[cfg(all(
     not(any(feature = "event-ring", feature = "clock-source")),
     any(test, not(all(feature = "os-host", any(unix, windows))))
 ))]
-const BUILT_REGION_BYTES: usize = match &BUILT_PLAN {
-    Ok(plan) => match plan.bytes() {
-        Ok(bytes) => match end_past(bytes) {
-            Some((_, region)) => region,
-            None => 0,
-        },
-        Err(_) => 0,
-    },
-    Err(_) => 0,
-};
+const fn static_region_bytes(plan: &Result<Plan, Unplanned>) -> usize {
+    let Ok(plan) = plan else {
+        return 0;
+    };
+    let Ok(bytes) = plan.bytes() else {
+        return 0;
+    };
+    match end_past(bytes) {
+        Some((_, region)) => region,
+        None => 0,
+    }
+}
+
+/// The bytes of the build's region in an image ([`BUILT_PLAN`]'s), worked out when the library is
+/// compiled; a build whose counts make no pools is refused there.
+#[cfg(not(any(
+    all(feature = "os-host", any(unix, windows)),
+    feature = "event-ring",
+    feature = "clock-source"
+)))]
+const BUILT_REGION_BYTES: usize = static_region_bytes(&BUILT_PLAN);
 
 // A plan that cannot be laid makes no bytes.
-#[cfg(all(
-    not(any(feature = "event-ring", feature = "clock-source")),
-    any(test, not(all(feature = "os-host", any(unix, windows))))
-))]
+#[cfg(not(any(
+    all(feature = "os-host", any(unix, windows)),
+    feature = "event-ring",
+    feature = "clock-source"
+)))]
 const _: () = assert!(
     BUILT_REGION_BYTES != 0,
     "the build's counts make no pools, or pools past the address space"
@@ -2568,10 +2762,29 @@ fn reserve_from_heap(plan: &Plan) -> Option<Reserved> {
 /// object a program makes, which reserves the region of it ([`Reserved::region`]).
 const BUILT_PLAN: Result<Plan, Unplanned> = open_plan(&Held::BUILD).checked();
 
-/// The bytes of the blocks of the build's payload arena ([`BUILT_PLAN`]'s) while it holds none:
-/// what a take from it can have at most; 0 where it states no payload bytes.
+/// The plan of the pools where their memory is taken whole ([`Held::LEAST`]).
+#[cfg(any(test, feature = "memory-provider", feature = "placed-channels"))]
+const LEAST_PLAN: Result<Plan, Unplanned> = open_plan(&Held::LEAST).checked();
+
+/// The slots of each pool whose pages are committed as the region is laid: `HELD_COMMITTED_SLOTS`,
+/// and where the build leaves that at every slot, a full channel's, whatever count the build states.
+#[cfg(wz_pools_late)]
+const KEPT_SLOTS: usize = if caps::HELD_COMMITTED_SLOTS >= u32::MAX as usize {
+    FULL_CHANNEL
+} else {
+    caps::HELD_COMMITTED_SLOTS
+};
+
+/// The bytes of the payload arena's blocks whose pages are committed as the region is laid: an
+/// image's default, whatever the build states past it.
+#[cfg(wz_pools_late)]
+const KEPT_PAYLOAD: usize = 137_024;
+
+/// The bytes of the blocks of a payload arena whose memory is taken whole ([`LEAST_PLAN`]'s) while
+/// it holds none: what a channel the program did not size is measured by, so it writes no more on a
+/// host than an image's does. 0 where it states no payload bytes.
 #[cfg(feature = "placed-channels")]
-pub(crate) const BUILT_ARENA_AREA: usize = match &BUILT_PLAN {
+pub(crate) const LEAST_ARENA_AREA: usize = match &LEAST_PLAN {
     Ok(plan) => area_of(plan.arena_bytes()),
     Err(_) => 0,
 };
@@ -2599,10 +2812,16 @@ pub(crate) const BUILT_BYTES: usize = match &BUILT_PLAN {
 };
 
 /// The plan the region is reserved from when no program's door reserved one: the build's
-/// ([`BUILT_PLAN`]), read where it lies rather than copied out.
+/// ([`BUILT_PLAN`]), read where it lies rather than copied out, or in memory a program provides,
+/// all of which is taken, the one of what such a place holds ([`LEAST_PLAN`]).
 #[cfg(not(test))]
 fn first_plan() -> Option<&'static Plan> {
     const BUILT: &Result<Plan, Unplanned> = &BUILT_PLAN;
+    #[cfg(feature = "memory-provider")]
+    if crate::memory_provider::OBJECT_POOLS.is_provided() {
+        const LEAST: &Result<Plan, Unplanned> = &LEAST_PLAN;
+        return LEAST.as_ref().ok();
+    }
     BUILT.as_ref().ok()
 }
 
@@ -2615,14 +2834,14 @@ fn first_plan() -> Option<&'static Plan> {
         .as_ref()
 }
 
-/// The counts of this crate's unit-test binary: the build's once for each test the runner runs
+/// The counts of this crate's unit-test binary: those of [`Held::LEAST`] once for each test the runner runs
 /// at once. Each test is a program of its own, which may hold what the build's counts admit, but
 /// the runner runs them on its threads in one process, which has one reservation: held to one
 /// program's counts, the tests that each hold a config while their open reads it would, started
 /// together, find the pool of configs empty, though none of them holds more than a program may.
 #[cfg(test)]
 fn test_counts() -> Option<Counts> {
-    let objects = built_counts().ok()?;
+    let objects = counts_of(&session_limits(), &Held::LEAST).ok()?;
     let programs = crate::test_heap::uncounted(test_runner::threads);
     Some(objects.times(programs))
 }
@@ -2728,46 +2947,113 @@ pub(crate) fn give_back(place: NonNull<u8>) -> bool {
             .is_some_and(|pools| pools.give_back(place))
     });
     #[cfg(feature = "multi-thread")]
-    tell_room();
+    HELD_ROOM.gave_back();
     given
 }
 
-/// How many threads wait for the pools' room ([`HeldRoomWait`]), so a give-back with none reads one
-/// word past the pools' lock.
+/// The room of the process's pools, as the pushes that wait for it are told of it.
 #[cfg(feature = "multi-thread")]
-static ROOM_WAITERS: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static HELD_ROOM: HeldRoom = HeldRoom::new();
 
-/// How often room was told of ([`tell_room`]), which a thread that waits reads before it asks the
-/// pools, so room made after that is never missed.
+/// What tells the threads that wait for room of the pools that some was given back.
+///
+/// A take a waiting thread makes again may hold a slot and then find no bytes for it: what it gives
+/// back is what it took, so counting that as room would have the thread wake itself and never wait.
+/// It is not counted. No other waiting thread misses anything by it, as they ask one at a time
+/// ([`HeldRoomWait::ask`]), so none was refused for what another's ask held meanwhile; every other
+/// thread's give-back is counted.
 #[cfg(feature = "multi-thread")]
-static ROOM_TOLD: StaticMutex<usize> = StaticMutex::new(0);
+pub(crate) struct HeldRoom {
+    /// How many threads wait, so a give-back with none reads one word past the pools' lock.
+    waiters: AtomicUsize,
+    /// The thread whose ask is under way ([`wz_platform::os::current_word`]), or 0.
+    asking: AtomicUsize,
+    /// Held by the thread that asks.
+    turn: StaticMutex<()>,
+    /// How often room was told of, which a thread reads before it asks the pools, so room made after
+    /// that is never missed.
+    told: StaticMutex<usize>,
+    came: StaticCondvar,
+}
 
 #[cfg(feature = "multi-thread")]
-static ROOM: StaticCondvar = StaticCondvar::new();
+impl HeldRoom {
+    pub(crate) const fn new() -> Self {
+        Self {
+            waiters: AtomicUsize::new(0),
+            asking: AtomicUsize::new(0),
+            turn: StaticMutex::new(()),
+            told: StaticMutex::new(0),
+            came: StaticCondvar::new(),
+        }
+    }
+
+    /// A wait for room of these pools: every give-back from here on tells of its room, and one before
+    /// is found by the ask this thread makes next, under the lock the give-back let go of.
+    pub(crate) fn wait(&'static self) -> HeldRoomWait {
+        self.waiters.fetch_add(1, Ordering::Relaxed);
+        HeldRoomWait(self)
+    }
+
+    /// Something was given back to the pools.
+    #[inline(always)]
+    pub(crate) fn gave_back(&'static self) {
+        if self.waiters.load(Ordering::Relaxed) != 0 {
+            self.tell_others();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tell_others(&'static self) {
+        // Relaxed: the word is this thread's own only where this thread wrote it.
+        if self.asking.load(Ordering::Relaxed) != wz_platform::os::current_word() {
+            self.tell();
+        }
+    }
+
+    /// Have each thread that waits ask again, whoever tells it: a channel one waits for closed.
+    pub(crate) fn tell(&'static self) {
+        if self.waiters.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut told = self.told.get().lock();
+        *told = told.wrapping_add(1);
+        drop(told);
+        self.came.get().notify_all();
+    }
+}
 
 /// A thread's wait for a slot or a block of the pools to be given back.
 #[cfg(feature = "multi-thread")]
-pub(crate) struct HeldRoomWait(());
+pub(crate) struct HeldRoomWait(&'static HeldRoom);
 
 #[cfg(feature = "multi-thread")]
 impl HeldRoomWait {
-    /// Every give-back from here on tells of its room: one before it is found by the take this
-    /// thread makes next, under the lock the give-back let go of.
-    pub(crate) fn begin() -> Self {
-        ROOM_WAITERS.fetch_add(1, Ordering::Relaxed);
-        Self(())
-    }
-
-    /// The count [`Self::past`] is asked past, read before the take it follows.
-    pub(crate) fn seen(&self) -> usize {
-        *ROOM_TOLD.get().lock()
+    /// What `take` answers of the pools, asked while no other waiting thread asks, and the count
+    /// [`Self::past`] is asked past, read before it.
+    pub(crate) fn ask<T>(&self, take: impl FnOnce() -> T) -> (usize, T) {
+        /// The ask's end, however `take` ends.
+        struct Asked(&'static AtomicUsize);
+        impl Drop for Asked {
+            fn drop(&mut self) {
+                self.0.store(0, Ordering::Relaxed);
+            }
+        }
+        let _turn = self.0.turn.get().lock();
+        self.0
+            .asking
+            .store(wz_platform::os::current_word(), Ordering::Relaxed);
+        let _asked = Asked(&self.0.asking);
+        let seen = *self.0.told.get().lock();
+        (seen, take())
     }
 
     /// Wait until room was told of since `seen`: `false` where `ms` milliseconds pass with none.
     pub(crate) fn past(&self, seen: usize, ms: u64) -> bool {
-        let mut told = ROOM_TOLD.get().lock();
+        let mut told = self.0.told.get().lock();
         while *told == seen {
-            let (held, ran_out) = ROOM.get().wait_timeout_ms(told, ms);
+            let (held, ran_out) = self.0.came.get().wait_timeout_ms(told, ms);
             told = held;
             if ran_out {
                 return *told != seen;
@@ -2780,28 +3066,8 @@ impl HeldRoomWait {
 #[cfg(feature = "multi-thread")]
 impl Drop for HeldRoomWait {
     fn drop(&mut self) {
-        ROOM_WAITERS.fetch_sub(1, Ordering::Relaxed);
+        self.0.waiters.fetch_sub(1, Ordering::Relaxed);
     }
-}
-
-/// Have each thread that waits for room ([`HeldRoomWait`]) ask again: something was given back, or a
-/// channel one waits for closed.
-#[cfg(feature = "multi-thread")]
-#[inline(always)]
-pub(crate) fn tell_room() {
-    if ROOM_WAITERS.load(Ordering::Relaxed) != 0 {
-        wake_for_room();
-    }
-}
-
-#[cfg(feature = "multi-thread")]
-#[cold]
-#[inline(never)]
-fn wake_for_room() {
-    let mut told = ROOM_TOLD.get().lock();
-    *told = told.wrapping_add(1);
-    drop(told);
-    ROOM.get().notify_all();
 }
 
 /// Whether the program holds any element or payload whose drop would give room back.
@@ -2821,11 +3087,20 @@ pub(crate) fn room_may_come() -> bool {
     })
 }
 
-/// The bytes of the build's payload arena ([`BUILT_PLAN`]'s), its control among them; 0 where it
-/// states none.
+/// The most of the held value `id` a config may state.
+#[cfg(all(test, feature = "config-limits"))]
+pub(crate) fn held_by_the_build(id: &str) -> usize {
+    HELD_ROWS
+        .iter()
+        .find(|row| row.id == id)
+        .map_or(0, |row| row.build)
+}
+
+/// The bytes of a payload arena whose memory is taken whole ([`LEAST_PLAN`]'s), its control among
+/// them; 0 where it states none.
 #[cfg(test)]
-pub(crate) fn built_arena_bytes() -> usize {
-    match &BUILT_PLAN {
+pub(crate) fn least_arena_bytes() -> usize {
+    match &LEAST_PLAN {
         Ok(plan) => plan.arena_bytes(),
         Err(_) => 0,
     }
@@ -3224,7 +3499,7 @@ mod tests {
         assert_eq!(block_of(usize::MAX) % SLOT_ALIGN, 0);
     }
 
-    /// The test binary reserves the build's counts once for each test its runner runs at once,
+    /// The test binary reserves what a program holds where its memory is taken whole once for each test its runner runs at once,
     /// every count scaled and none left out, so the tests that each hold what a program may hold,
     /// a config while their open reads it among them, find room beside one another. Turned red by
     /// a first plan of the test binary that is the build's alone (on a runner of more than one
@@ -3233,7 +3508,7 @@ mod tests {
     fn the_test_binary_reserves_the_builds_counts_for_each_test_at_once() {
         let programs = crate::test_heap::uncounted(test_runner::threads);
         assert!(programs >= 1, "a runner runs one test at least");
-        let built = BUILT_PLAN.expect("the build's counts make pools");
+        let built = LEAST_PLAN.expect("the least counts make pools");
         for kind in [Kind::Config, Kind::Sample, Kind::Encoding] {
             let first = first_plan().expect("the test binary's counts make pools");
             assert_eq!(
@@ -4004,7 +4279,7 @@ mod tests {
                   cannot call"
     )]
     fn the_context_makes_the_c_locale_as_it_is_laid() {
-        let plan = BUILT_PLAN.expect("the build's counts make pools");
+        let plan = LEAST_PLAN.expect("the least counts make pools");
         let mut reserved = reserve_from_heap(&plan).expect("the test's heap has the memory");
         let read = reserved.c_locale().map(|locale| {
             // SAFETY: a NUL-terminated literal and no end, and the locale is the context's, which
@@ -4027,7 +4302,7 @@ mod tests {
         assert!(reserved.c_locale().is_none());
     }
 
-    /// The build's default pools hold what a pico program holds when the largest channel zenoh-pico's
+    /// The default pools hold in any memory what a pico program holds when the largest channel zenoh-pico's
     /// examples and API tests open for a kind is full: its sixteen elements
     /// (`vendor/zenoh-pico/examples/unix/c11/z_querier.c` @
     /// `z_fifo_channel_reply_new(&closure, &handler, 16);`), the one handed to it while it is full
@@ -4035,7 +4310,7 @@ mod tests {
     #[test]
     fn the_default_pools_hold_a_full_channel_of_sixteen_and_two_more() {
         const HELD_BY_A_FULL_CHANNEL: usize = 16 + 1 + 1;
-        let plan = BUILT_PLAN.expect("the build's counts make pools");
+        let plan = LEAST_PLAN.expect("the least counts make pools");
         let mut reserved = reserve_from_heap(&plan).expect("the test's heap has the memory");
         let pools = reserved.pools_mut().expect("laid");
         let mut check = |kind: Kind, stated: Option<&str>| {
@@ -4120,7 +4395,7 @@ mod tests {
         }
         let mut compared = 0;
         for limits in &limits {
-            for held in [Held::BUILD, Held([0; HELD]), Held([1; HELD])] {
+            for held in [Held::BUILD, Held::LEAST, Held([0; HELD]), Held([1; HELD])] {
                 let Ok(objects) = counts_of(limits, &held) else {
                     continue;
                 };
@@ -4149,24 +4424,26 @@ mod tests {
                 objects.configs
             ),
             (
-                caps::HELD_SAMPLES,
-                caps::HELD_REPLIES,
-                caps::HELD_QUERIES,
+                most(caps::HELD_SAMPLES, LEAST_SAMPLES),
+                most(caps::HELD_REPLIES, LEAST_REPLIES),
+                most(caps::HELD_QUERIES, LEAST_QUERIES),
                 caps::HELD_CONFIGS
             )
         );
         let scouts = cfg!(any(feature = "scout", feature = "scout-mcu"));
         assert_eq!(objects.hellos, if scouts { caps::HELD_HELLOS } else { 0 });
-        assert_eq!(objects.payload_bytes, caps::HELD_PAYLOAD_BYTES);
+        assert_eq!(
+            objects.payload_bytes,
+            most(caps::HELD_PAYLOAD_BYTES, LEAST_PAYLOAD_BYTES)
+        );
         assert_eq!(objects.encodings, caps::HELD_ENCODINGS);
     }
 
-    /// Each pool of the build's plan takes as many objects as its count and refuses, counted, the
-    /// one past it; every slot given back, the pools hold nothing.
+    /// Each pool of the plan of an open that states nothing takes as many objects as its count and
+    /// refuses, counted, the one past it; every slot given back, the pools hold nothing.
     #[test]
     fn each_pool_of_the_build_takes_its_count_and_refuses_one_more() {
-        let plan = Plan::of(&built_counts().expect("the build's counts"))
-            .expect("the build's counts make pools");
+        let plan = LEAST_PLAN.expect("the least counts make pools");
         let mut reserved = reserve_from_heap(&plan).expect("the test's heap has the memory");
         let pools = reserved.pools_mut().expect("laid");
         let mut check = |kind: Kind| {
@@ -4435,7 +4712,7 @@ mod tests {
     }
 
     /// Once the region is reserved nothing more is: with every allocation refused, the region is
-    /// found again where it was, an open of the build's held values is admitted, and a config, a
+    /// found again where it was, an open that states no held value is admitted, and a config, a
     /// sample and a payload block are taken from the one region and given back. Turned red by a
     /// pool left to be reserved at its first take, or an open that reserves.
     #[test]
@@ -4447,7 +4724,7 @@ mod tests {
             .table
             .base();
         crate::test_heap::refused(|| {
-            assert_eq!(reserved.admit_open(&Held::BUILD), Ok(()));
+            assert_eq!(reserved.admit_open(&Held::LEAST), Ok(()));
             let pools = reserved.region().expect("the region is held");
             assert_eq!(pools.table.base(), base, "and not reserved again");
             for kind in [Kind::Config, Kind::Sample] {
@@ -4910,7 +5187,7 @@ mod tests {
         };
         let refused =
             |reserved: &Reserved| reserved.pools().map(|pools| pools.counts[class].refused);
-        let mut as_many = Held::BUILD;
+        let mut as_many = Held::LEAST;
         as_many.0[0] = slots;
         assert_eq!(reserved.admit_open(&as_many), Ok(()));
         assert_eq!(
@@ -4918,7 +5195,7 @@ mod tests {
             Some(0),
             "an admitted open counts nothing"
         );
-        let mut past = Held::BUILD;
+        let mut past = Held::LEAST;
         past.0[0] = slots + 1;
         assert_eq!(reserved.admit_open(&past), Err(OpenRefusal::PastCounts));
         assert_eq!(OpenRefusal::PastCounts.code(), Z_ERR_SYSTEM_OUT_OF_MEMORY);
@@ -4944,12 +5221,12 @@ mod tests {
     fn an_open_with_no_region_reserves_it_or_is_refused_for_want_of_memory() {
         let mut reserved = Reserved::apart();
         assert_eq!(
-            Reserved::admitted(reserved.region_from(|_| None), &Held::BUILD),
+            Reserved::admitted(reserved.region_from(|_| None), &Held::LEAST),
             Err(OpenRefusal::NoMemory)
         );
         assert_eq!(OpenRefusal::NoMemory.code(), Z_ERR_SYSTEM_OUT_OF_MEMORY);
         assert!(reserved.context.is_none(), "nothing is held");
-        assert_eq!(reserved.admit_open(&Held::BUILD), Ok(()));
+        assert_eq!(reserved.admit_open(&Held::LEAST), Ok(()));
         assert!(reserved.context.is_some(), "the open reserved the region");
     }
 
@@ -4959,7 +5236,7 @@ mod tests {
     #[test]
     fn an_open_that_states_fewer_leaves_the_region_as_it_is() {
         let mut reserved = Reserved::apart();
-        let mut none = Held::BUILD;
+        let mut none = Held::LEAST;
         none.0[0] = 0;
         assert_eq!(reserved.admit_open(&none), Ok(()));
         let pools = reserved.pools_mut().expect("the open reserved the region");
@@ -5003,8 +5280,8 @@ mod tests {
     /// object and no other's. Turned red by a reading of [`Held`] out of the rows' order.
     #[test]
     fn each_held_row_counts_its_own_object() {
-        for (row, count) in HELD_ROWS.iter().zip(Held::BUILD.0) {
-            assert_eq!(count, row.build, "{}", row.id);
+        for ((row, count), least) in HELD_ROWS.iter().zip(Held::BUILD.0).zip(Held::LEAST.0) {
+            assert_eq!((count, least), (row.build, row.least), "{}", row.id);
         }
         let of = |objects: &Counts, id: &str| match id {
             "HELD_SAMPLES" => objects.samples,
@@ -5113,16 +5390,226 @@ mod tests {
             reserved.region()?;
             reserved.origin()
         });
-        let Some(Origin::Memory(memory, layout)) = origin else {
-            panic!("the region is reserved from the arena's memory, not the heap");
+        let (memory, layout) = match origin {
+            Some(Origin::Memory(memory, layout)) => (memory, layout),
+            #[cfg(wz_pools_late)]
+            Some(Origin::Late(memory, layout, _)) => (memory, layout),
+            _ => panic!("the region is reserved from the arena's memory, not the heap"),
         };
         assert!(memory.reserves_zeroed(), "the system's fresh pages");
         assert_eq!(Ok(layout.size()), region_bytes(plan, Tail::taken()));
     }
 
+    /// What a waiting thread gives back of its own ask wakes no wait; what is given back beside an
+    /// ask, and a channel's close within one, do. Turned red by an ask's give-back counted as room
+    /// (`HeldRoom::tell_others`), which has the thread ask again and again and never wait.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_waiting_threads_own_give_back_is_no_room() {
+        let room: &'static HeldRoom =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(HeldRoom::new()));
+        let wait = room.wait();
+        let (seen, ()) = wait.ask(|| room.gave_back());
+        assert!(!wait.past(seen, 1), "the ask's own");
+        room.gave_back();
+        assert!(wait.past(seen, 1), "given back past the ask");
+        let (seen, ()) = wait.ask(|| room.tell());
+        assert!(wait.past(seen, 1), "closed within the ask");
+    }
+
+    /// Two threads that each need a slot and a block, and one that gives back a block and then
+    /// both, in every schedule within the model checker's bound: each takes both in the end, with no
+    /// give-back missed (a wait that runs out), and asks no more often than something was given back
+    /// by another. The last block comes with the last slot, so a take that finds a slot and no block
+    /// is met. Turned red by an ask's own give-back counted as room, and by asks made at once whose
+    /// give-backs are not.
+    #[cfg(all(feature = "multi-thread", feature = "model", feature = "os-host"))]
+    #[test]
+    fn two_waiting_threads_miss_no_room_and_never_ask_for_their_own() {
+        use alloc::boxed::Box;
+
+        /// Free slots and free blocks.
+        struct Toy {
+            free: Lock<(usize, usize)>,
+            room: HeldRoom,
+        }
+
+        /// A slot, then a block: the slot goes back where there is no block.
+        fn take(toy: &'static Toy) -> bool {
+            let slot = toy.free.with(|(slots, _)| {
+                let some = *slots > 0;
+                *slots -= usize::from(some);
+                some
+            });
+            if !slot {
+                return false;
+            }
+            let block = toy.free.with(|(_, blocks)| {
+                let some = *blocks > 0;
+                *blocks -= usize::from(some);
+                some
+            });
+            if !block {
+                toy.free.with(|(slots, _)| *slots += 1);
+                toy.room.gave_back();
+            }
+            block
+        }
+
+        /// The first take, and the asks of the wait after it: how many there were.
+        fn push(toy: &'static Toy) -> usize {
+            if take(toy) {
+                return 0;
+            }
+            let wait = toy.room.wait();
+            let mut asks = 0;
+            loop {
+                let (seen, taken) = wait.ask(|| take(toy));
+                asks += 1;
+                if taken {
+                    return asks;
+                }
+                assert!(
+                    wait.past(seen, 10_000),
+                    "room was given back and not told of"
+                );
+            }
+        }
+
+        wz_host_sync::model::check(|| {
+            let toy: &'static Toy = Box::leak(Box::new(Toy {
+                free: Lock::new((1, 0)),
+                room: HeldRoom::new(),
+            }));
+            // Three give-backs of the program, and one of the other thread's first take.
+            let pushes = move || assert!(push(toy) <= 5, "asked for its own give-back");
+            let one = wz_host_sync::spawn_fn(pushes).expect("a thread of the model");
+            let other = wz_host_sync::spawn_fn(pushes).expect("a thread of the model");
+            toy.free.with(|(_, blocks)| *blocks += 1);
+            toy.room.gave_back();
+            toy.free.with(|(_, blocks)| *blocks += 1);
+            toy.room.gave_back();
+            toy.free.with(|(slots, _)| *slots += 1);
+            toy.room.gave_back();
+            one.join();
+            other.join();
+            assert_eq!(toy.free.with(|free| *free), (0, 0));
+        });
+    }
+
+    /// A region of `plan` over a host's fresh pages, and the bytes of it that are resident.
+    #[cfg(all(feature = "os-host", any(unix, windows)))]
+    fn on_host_pages(plan: &'static Plan) -> (Reserved, impl Fn() -> Option<usize>) {
+        let tail = Tail::taken();
+        let bytes = region_bytes(plan, tail).expect("a region");
+        let (block, origin) =
+            arena_memory(REGION_MEMORY, bytes).expect("the host has the addresses");
+        let mut reserved = Reserved::apart();
+        // SAFETY: the block is of the region's bytes, aligned to a slot and no one else's; the plan
+        // stands for good and no context is held.
+        unsafe { reserved.lay(block, plan, tail, origin) };
+        let resident = move || {
+            let page = wz_host_sync::pages::page_bytes();
+            wz_host_sync::pages::resident_bytes(block, bytes.next_multiple_of(page))
+        };
+        (reserved, resident)
+    }
+
+    /// A host's pools hold as many samples, replies and queries as the build states, with the bytes of a
+    /// full channel of a thousand samples of 10 KB or of forty of 290 KB beside them, and refuse the one
+    /// past their count and a block past the arena. Turned red by a plan of the build that keeps the
+    /// counts of a memory taken whole (`most`).
+    #[cfg(all(feature = "os-host", any(unix, windows)))]
+    #[cfg_attr(
+        miri,
+        ignore = "the region is the host's pages, which the interpreter has none of"
+    )]
+    #[test]
+    fn a_hosts_pools_hold_every_count_of_the_build_and_refuse_one_more() {
+        const BUILT: &Result<Plan, Unplanned> = &BUILT_PLAN;
+        let plan = BUILT.as_ref().expect("the build's counts make pools");
+        let (mut reserved, _) = on_host_pages(plan);
+        let pools = reserved.pools_mut().expect("laid");
+        for (at, kind) in [
+            (0, Some(Kind::Sample)),
+            #[cfg(feature = "query")]
+            (1, Some(Kind::Reply)),
+            #[cfg(feature = "queryable")]
+            (2, Some(Kind::Query)),
+        ] {
+            let kind = kind.expect("a kind");
+            let size = pools.table.size(kind as usize);
+            for held in 0..HELD_ROWS[at].build {
+                assert!(pools.take(kind, size).is_some(), "{kind:?} {held}");
+            }
+            assert_eq!(pools.take(kind, size), None, "{kind:?}: one past its count");
+        }
+        if caps::HELD_PAYLOAD_BYTES < HOST_PAYLOAD_BYTES {
+            return;
+        }
+        for (count, bytes) in [(1_000, 10_240), (40, 290_000)] {
+            let blocks: alloc::vec::Vec<_> = (0..count)
+                .map(|held| {
+                    let block = pools.take_payload(bytes, 0);
+                    block.unwrap_or_else(|| panic!("{held} of {bytes} B")).0
+                })
+                .collect();
+            for block in blocks {
+                assert!(pools.give_back(block));
+            }
+        }
+        assert_eq!(pools.take_payload(HOST_PAYLOAD_BYTES, 0), None);
+    }
+
+    /// The counts a host's program may fill make no page of the region resident as it is laid and its
+    /// first config is made: as many pages are as of the counts of a memory taken whole. Turned red by a
+    /// wide pool laid before a small one (`LAID`), or an arena's control that pushes the first config off
+    /// the context's page.
+    #[cfg(all(feature = "os-host", any(unix, windows)))]
+    #[cfg_attr(miri, ignore = "the interpreter answers no page as resident")]
+    #[test]
+    fn a_hosts_counts_make_no_more_pages_resident_at_an_open() {
+        const BUILT: &Result<Plan, Unplanned> = &BUILT_PLAN;
+        const LEAST: &Result<Plan, Unplanned> = &LEAST_PLAN;
+        let opened = |plan: &'static Plan| {
+            let (mut reserved, resident) = on_host_pages(plan);
+            let pools = reserved.pools_mut().expect("laid");
+            let size = pools.table.size(Kind::Config as usize);
+            let config = pools.take(Kind::Config, size).expect("the first config");
+            // SAFETY: the slot is this test's, of `size` bytes.
+            unsafe { config.as_ptr().write_bytes(1, size) };
+            resident()
+        };
+        let built = opened(BUILT.as_ref().expect("the build's counts make pools"));
+        assert_eq!(
+            built,
+            opened(LEAST.as_ref().expect("the least counts make pools"))
+        );
+    }
+
+    /// The wide pools lie past every other, so the small ones share pages. Turned red by an order of the
+    /// kinds' numbers alone (`LAID`).
+    #[test]
+    fn the_wide_pools_lie_last() {
+        let last = &LAID[LAID.len() - WIDE.len()..];
+        assert_eq!(last, WIDE);
+    }
+
+    /// A count of memory taken whole stands for the host's default alone: a build's own number is its own.
+    /// Turned red by a build's statement read as the default.
+    #[test]
+    fn a_count_the_build_states_is_what_every_memory_holds() {
+        assert_eq!(where_memory_is_taken_whole(16_384, 16_384, 18), 18);
+        assert_eq!(where_memory_is_taken_whole(800, 16_384, 18), 800);
+        assert_eq!(where_memory_is_taken_whole(0, 16_384, 18), 0);
+        for row in HELD_ROWS {
+            assert!(row.least <= row.build, "{}", row.id);
+        }
+    }
+
     /// The host's pages through their own door, which counts what is asked of it on this thread and
     /// refuses the commit a test names.
-    #[cfg(all(feature = "commit-rows", feature = "os-host", any(unix, windows)))]
+    #[cfg(all(wz_pools_late, feature = "os-host", any(unix, windows)))]
     mod late {
         use super::*;
         use std::cell::{Cell, RefCell};
@@ -5184,6 +5671,7 @@ mod tests {
         fn one_kept() -> Reserved {
             let mut reserved = Reserved::apart_from(doored);
             reserved.kept = 1;
+            reserved.kept_payload = 1;
             reserved
         }
 
@@ -5256,6 +5744,49 @@ mod tests {
             assert_eq!(refused.committed, before.committed);
             ANSWERS.set(None);
             assert!(pools.take(kind, size).is_some(), "the system has them now");
+        }
+
+        /// The payload arena's bytes past the guaranteed ones are reserved and reported, and committed as a
+        /// block needs them: a block the system has no page for is refused, counted, with the arena
+        /// as it was, and taken once the system has them; one past the arena is refused with nothing
+        /// committed. Turned red by an arena committed as the region is laid, a block handed out
+        /// before its pages are, or a report that states what is reserved as committed.
+        #[test]
+        fn a_block_past_the_guaranteed_bytes_is_committed_as_it_is_taken() {
+            let mut reserved = one_kept();
+            let pools = reserved.region().expect("the host has the memory");
+            committed();
+            let laid = pools.payload_report();
+            let area = pools.arena_area();
+            assert!(laid.committed < laid.bytes, "CONTROL: {laid:?}");
+            assert_eq!(laid.largest_free, area);
+            let bytes = area / 2;
+            ANSWERS.set(Some(0));
+            assert_eq!(pools.take_payload(bytes, 0), None);
+            let refused = pools.payload_report();
+            assert_eq!((refused.in_use, refused.refused), (0, 1));
+            assert_eq!(
+                (refused.committed, refused.largest_free),
+                (laid.committed, area)
+            );
+            ANSWERS.set(None);
+            let (block, held) = pools
+                .take_payload(bytes, 0)
+                .expect("the system has them now");
+            let head = wz_capi_port::payload::HEAD;
+            // SAFETY: the block is this test's, of `held` bytes, the arena's words in its head.
+            unsafe { block.as_ptr().add(head).write_bytes(1, held - head) };
+            let taken = pools.payload_report();
+            assert_eq!(taken.committed, laid.committed + committed());
+            assert!(taken.committed < taken.bytes);
+            assert_eq!(pools.take_payload(area, 0), None, "past what is left");
+            assert_eq!(committed(), 0);
+            assert!(pools.give_back(block));
+            assert_eq!(pools.payload_report().largest_free, area);
+            let whole = pools.take_payload(area, 0).expect("the arena whole");
+            assert_eq!(whole.1, area);
+            let full = pools.payload_report();
+            assert_eq!((full.committed, full.largest_free), (full.bytes, 0));
         }
 
         /// A region refused any one of its commits, in their order, holds nothing and gives its block
@@ -5340,20 +5871,21 @@ mod tests {
         );
     }
 
-    /// The build's region lies in one block of static storage of the bytes worked out when the
-    /// library is compiled (`BUILT_REGION_BYTES`): its pools are laid over the block as given,
+    /// An image's region lies in one block of static storage of the bytes worked out when the
+    /// library is compiled (`static_region_bytes`): its pools are laid over the block as given,
     /// zero, a second region is refused while it is held, and the region given up gives the block
     /// back zero for the next. Turned red by a block smaller than the region, a release that keeps
     /// the block, or a block not said zero, so the pools would be laid over it slot by slot.
     #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
     #[test]
     fn the_builds_region_lies_in_one_static_block_of_its_bytes() {
-        static BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
+        const BYTES: usize = static_region_bytes(&LEAST_PLAN);
+        static BLOCK: wz_capi_coop::arena::StaticBlocks<1, BYTES> =
             wz_capi_coop::arena::StaticBlocks::new();
-        let plan = BUILT_PLAN.expect("the build's counts make pools");
+        let plan = LEAST_PLAN.expect("the least counts make pools");
         let tail = Tail::taken();
         let bytes = region_bytes(&plan, tail).expect("a region");
-        assert_eq!(bytes, BUILT_REGION_BYTES);
+        assert_eq!(bytes, BYTES);
         for _ in 0..2 {
             let (base, origin) = arena_memory(AnyMemory::of(&BLOCK), bytes)
                 .expect("the block holds the build's region");
