@@ -13,14 +13,20 @@
 //!
 //! # An answer
 //!
-//! An answer begins with a snapshot of every ring: the frames are listed in ascending (time,
-//! instance, sequence) order, over all instances, and the caller replies with them in that order,
-//! then sends the final. A frame recorded after the snapshot is not in the answer: it is live. An
-//! empty cache answers no frame, only the final. How a frame becomes replies (one reply per frame,
-//! or the pieces of a segment profile) is the caller's, by the `replay-reply-shape` policy.
+//! An answer is of the rings as they stand when it begins: every frame they hold then, in
+//! ascending (time, instance, sequence) order over all instances, and the caller replies with them
+//! in that order, then sends the final. A frame recorded after it began is not in the answer: it
+//! is live. An empty cache answers no frame, only the final. How a frame becomes replies (one reply
+//! per frame, or the pieces of a segment profile) is the caller's, by the `replay-reply-shape`
+//! policy.
 //!
-//! One answer is sent at a time, since the caller copies its snapshot into one place: a query that
-//! comes while one is under way waits for its turn ([`AnswerLine`]), and its answer begins with it.
+//! Up to [`MOST_ANSWERS`] answers are under way at once, and each goes at the pace of its own
+//! requester: nothing is copied as one begins. Each frame says in a word, a bit for each answer, who
+//! has yet to be sent it. A record that takes the place of a frame some answer still needs moves
+//! that frame out of the ring first, into the storage past what [`Shape::storage_bytes`] counts,
+//! and it goes from there once no answer needs it. Where that storage is full, the answers that need
+//! the oldest frame in it are the ones that lag behind, and they are cut ([`Next::Lost`]): one that
+//! keeps up is not.
 //!
 //! # Holding the sends while an answer is served
 //!
@@ -36,9 +42,10 @@
 //! # What is the host's
 //!
 //! The cache performs no I/O and reads no clock. Its storage is one byte area the caller gives,
-//! [`Shape::storage_bytes`] long, which the cache writes when it is made and owns for its life:
-//! the rings, the queue of deferred events and the cell of the latest periodic frame of each
-//! instance, each cell a little-endian header and room for one frame. The tables are keyed by
+//! [`Shape::storage_bytes`] long or longer, which the cache owns for its life: the rings, the queue
+//! of deferred events and the cell of the latest periodic frame of each instance, written when it is
+//! made, and past them the frames kept for the answers under way, each cell a little-endian header
+//! and room for one frame. The tables are keyed by
 //! instance and by sequence, which a statechart cannot hold; they are this sans-I/O host, and the
 //! machine says only when sends are held and when they are released.
 
@@ -57,8 +64,12 @@ pub use crate::replay_serving::ReplayServingState as Phase;
 /// constant, so the generated constructor never refuses it.
 const SERVING_SESSION_ID: SessionId = sce_rust_runtime::session_id!("replay-serving");
 
-/// The header of a ring cell: time (u64), sequence (u64), length (u32), flags (u32).
+/// The header of a ring cell: time (u64), sequence (u64), length plus one (u32, 0 for a cell that
+/// holds no frame), and the answers that have yet to send the frame (u32), a bit each.
 const RING_HEADER: usize = 24;
+/// The header of a frame kept out of its ring: a ring cell's, and the instance (u32). One no answer
+/// needs is a free cell.
+const KEPT_HEADER: usize = 28;
 /// The header of a deferred event's cell: sequence (u64), instance (u32), length plus one (u32,
 /// 0 for a free cell).
 const DEFER_HEADER: usize = 16;
@@ -119,7 +130,65 @@ impl Shape {
     fn latest_cell(&self) -> usize {
         LATEST_HEADER.saturating_add(self.frame_max)
     }
+
+    /// The bytes one frame kept for an answer takes past [`Self::storage_bytes`].
+    pub fn kept_cell(&self) -> usize {
+        KEPT_HEADER.saturating_add(self.frame_max)
+    }
 }
+
+/// The most answers under way at once: a frame says by a bit each which have yet to send it.
+pub const MOST_ANSWERS: usize = u32::BITS as usize;
+
+/// An answer under way, by its place among them ([`ReplayPublisher::begin_answer`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answer(u32);
+
+impl Answer {
+    /// Its place, below [`MOST_ANSWERS`].
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The answer at place `index`, `None` past the last.
+    pub const fn at(index: usize) -> Option<Self> {
+        if index < MOST_ANSWERS {
+            Some(Self(index as u32))
+        } else {
+            None
+        }
+    }
+
+    const fn bit(self) -> u32 {
+        1_u32.rotate_left(self.0)
+    }
+}
+
+/// What an answer has to send next ([`ReplayPublisher::next_frame`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Next {
+    /// This frame, copied out for the caller, which says once it went
+    /// ([`ReplayPublisher::frame_went`]); asked again before that, the same one.
+    Frame(NextFrame),
+    /// Nothing: every frame went.
+    Whole(EveryFrameWent),
+    /// Nothing more: a frame of it is gone, so what went is a part of the answer alone.
+    Lost,
+}
+
+/// The frame an answer sends next.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NextFrame {
+    /// Its bytes in the room it was copied into, the first ones.
+    pub len: usize,
+    /// Where it lay when it was copied, and its sequence number, which finds it again.
+    place: usize,
+    seq: u64,
+}
+
+/// Says that every frame of an answer went; the cache alone makes one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct EveryFrameWent(());
 
 /// Why a cache could not be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +323,14 @@ fn read_bytes(bytes: &[u8], at: usize, len: usize) -> &[u8] {
         .unwrap_or_default()
 }
 
+/// The `len` bytes at `from` written at `to` too.
+fn copy_bytes(bytes: &mut [u8], from: usize, to: usize, len: usize) {
+    let ends = |at: usize| at.checked_add(len).is_some_and(|end| end <= bytes.len());
+    if ends(from) && ends(to) {
+        bytes.copy_within(from..from.saturating_add(len), to);
+    }
+}
+
 /// `frame` written at `at`.
 fn write_bytes(bytes: &mut [u8], at: usize, frame: &[u8]) {
     if let Some(cell) = bytes
@@ -275,6 +352,14 @@ pub struct ReplayPublisher<'a> {
     /// Whether the sends are held now: from an answer's start to the end of the release.
     holding: bool,
     answers_in_progress: usize,
+    /// The answers under way, a bit each.
+    answering: u32,
+    /// Those of them a frame is gone of ([`Next::Lost`]).
+    lost: u32,
+    /// How many frames the storage past the shape's has room for.
+    kept_room: usize,
+    /// How many cells of that room, from the first on, may hold a frame an answer needs.
+    kept: usize,
     next_seq: u64,
     counts: Counts,
     engine: ReplayServingMachine<ServingBinding>,
@@ -283,7 +368,10 @@ pub struct ReplayPublisher<'a> {
 impl<'a> ReplayPublisher<'a> {
     /// A cache of `shape` over `storage`, empty. `depth_max` is the `REPLAY_DEPTH_MAX` of the
     /// session limits the cache is made under, and `holds_sends` the `replay-serve-holds-sends`
-    /// policy of that session's snapshot. A refusal writes none of `storage`.
+    /// policy of that session's snapshot. What `storage` has past [`Shape::storage_bytes`] keeps, a
+    /// [`Shape::kept_cell`] each, the frames an answer still needs as the rings give them up: with as
+    /// many as the rings have cells one answer that lags behind is never cut. A refusal writes none
+    /// of `storage`.
     pub fn new(
         storage: &'a mut [u8],
         shape: Shape,
@@ -307,6 +395,8 @@ impl<'a> ReplayPublisher<'a> {
             return Err(CreateRefused::StorageShort);
         };
         area.fill(0);
+        let past = storage.len().saturating_sub(need);
+        let kept_room = past.checked_div(shape.kept_cell()).unwrap_or(0);
         let mut engine =
             ReplayServingMachine::new(ReplayServingPolicy::new_with_checked_session_id(
                 SERVING_SESSION_ID,
@@ -323,6 +413,10 @@ impl<'a> ReplayPublisher<'a> {
             holds_sends,
             holding: false,
             answers_in_progress: 0,
+            answering: 0,
+            lost: 0,
+            kept_room,
+            kept: 0,
             next_seq: 0,
             counts: Counts::default(),
             engine,
@@ -394,26 +488,68 @@ impl<'a> ReplayPublisher<'a> {
             .saturating_add(instance.saturating_mul(self.shape.latest_cell()))
     }
 
-    /// The instance ring cell `cell` belongs to; `depth` is at least 1 from `new` on.
-    fn instance_of_cell(&self, cell: usize) -> usize {
-        cell.checked_div(self.shape.depth).unwrap_or(0)
-    }
-
     fn ring_full(&self, cell: usize) -> bool {
-        self.u32_at(self.ring_at(cell).saturating_add(20)) & FULL != 0
+        self.u32_at(self.ring_at(cell).saturating_add(16)) != 0
     }
 
     fn ring_seq(&self, cell: usize) -> u64 {
         self.u64_at(self.ring_at(cell).saturating_add(8))
     }
 
-    /// The key an answer orders a ring cell by: (time, instance, sequence).
-    fn order_key(&self, cell: usize) -> OrderKey {
-        (
-            self.u64_at(self.ring_at(cell)),
-            self.instance_of_cell(cell),
-            self.ring_seq(cell),
-        )
+    /// How many places a frame an answer needs may lie in: the ring cells, then the frames kept out
+    /// of them. Both headers begin as a ring cell's does.
+    fn places(&self) -> usize {
+        self.shape.ring_cells().saturating_add(self.kept)
+    }
+
+    /// Which of the frames kept out of the rings `place` is; `None` for a ring cell.
+    fn kept_of(&self, place: usize) -> Option<usize> {
+        place.checked_sub(self.shape.ring_cells())
+    }
+
+    fn place_at(&self, place: usize) -> usize {
+        match self.kept_of(place) {
+            None => self.ring_at(place),
+            Some(kept) => self
+                .latest_at(self.shape.instances)
+                .saturating_add(kept.saturating_mul(self.shape.kept_cell())),
+        }
+    }
+
+    /// The answers that have yet to send the frame at `place`, a bit each.
+    fn needed(&self, place: usize) -> u32 {
+        self.u32_at(self.place_at(place).saturating_add(20))
+    }
+
+    fn set_needed(&mut self, place: usize, answers: u32) {
+        let at = self.place_at(place).saturating_add(20);
+        write_u32(self.storage, at, answers);
+    }
+
+    fn place_seq(&self, place: usize) -> u64 {
+        self.u64_at(self.place_at(place).saturating_add(8))
+    }
+
+    /// The key an answer orders the frame at `place` by: (time, instance, sequence).
+    fn order_key(&self, place: usize) -> OrderKey {
+        let at = self.place_at(place);
+        let instance = match self.kept_of(place) {
+            // `depth` is at least 1 from `new` on.
+            None => place.checked_div(self.shape.depth).unwrap_or(0),
+            Some(_) => self.u32_at(at.saturating_add(RING_HEADER)) as usize,
+        };
+        (self.u64_at(at), instance, self.place_seq(place))
+    }
+
+    /// The frame at `place`; empty where none lies.
+    fn frame(&self, place: usize) -> &[u8] {
+        let at = self.place_at(place);
+        let header = match self.kept_of(place) {
+            None => RING_HEADER,
+            Some(_) => KEPT_HEADER,
+        };
+        let len = (self.u32_at(at.saturating_add(16)) as usize).saturating_sub(1);
+        read_bytes(self.storage, at.saturating_add(header), len)
     }
 
     /// The length of the frame a deferred slot holds; `None` for a free slot, whose word is 0.
@@ -457,15 +593,20 @@ impl<'a> ReplayPublisher<'a> {
                 .min_by_key(|&cell| self.ring_seq(cell))
                 .unwrap_or(first),
         };
+        self.keep(cell);
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
         let at = self.ring_at(cell);
         let bytes = &mut *self.storage;
         write_u64(bytes, at, time);
         write_u64(bytes, at.saturating_add(8), seq);
-        // The length is below `frame_max`, which `new` holds under 2^32 - 1.
-        write_u32(bytes, at.saturating_add(16), frame.len() as u32);
-        write_u32(bytes, at.saturating_add(20), FULL);
+        // The length is at most `frame_max`, which `new` holds under 2^32 - 1.
+        write_u32(
+            bytes,
+            at.saturating_add(16),
+            (frame.len() as u32).saturating_add(1),
+        );
+        write_u32(bytes, at.saturating_add(20), 0);
         write_bytes(bytes, at.saturating_add(RING_HEADER), frame);
         self.counts.recorded = self.counts.recorded.saturating_add(1);
         Ok(seq)
@@ -555,14 +696,97 @@ impl<'a> ReplayPublisher<'a> {
         self.len() == 0
     }
 
-    /// An answer begins: write into `order` the ring cells of every frame the cache holds, in
-    /// ascending (time, instance, sequence) order, and give how many. `order` has room for
-    /// [`Shape::ring_cells`]; a shorter one is given the first frames of that order that fit.
-    /// The frames stay readable through [`ReplayPublisher::frame`] until the next record, so a
-    /// caller that sends them after it lets go of the cache copies them first.
-    ///
-    /// Every answer that begins is ended by [`ReplayPublisher::end_answer`].
-    pub fn begin_answer(&mut self, order: &mut [usize]) -> usize {
+    /// Move the frame of the ring cell `cell`, which a record takes, to where the answers that have
+    /// yet to send it find it. With no room left the answers that need the oldest frame kept are cut,
+    /// which lag the furthest behind.
+    fn keep(&mut self, cell: usize) {
+        loop {
+            let needed = self.needed(cell);
+            if needed == 0 {
+                return;
+            }
+            let cells = self.shape.ring_cells();
+            let kept = cells..self.places();
+            let free = kept.clone().find(|&place| self.needed(place) == 0);
+            let place = match free {
+                Some(place) => place,
+                None if self.kept < self.kept_room => self.places(),
+                None => {
+                    let oldest = kept.min_by_key(|&place| self.place_seq(place));
+                    self.cut(oldest.map_or(needed, |place| self.needed(place)));
+                    continue;
+                }
+            };
+            self.kept = self.kept.max(place.saturating_sub(cells).saturating_add(1));
+            let (_, instance, _) = self.order_key(cell);
+            let len = self.frame(cell).len();
+            let (from, to) = (self.ring_at(cell), self.place_at(place));
+            copy_bytes(self.storage, from, to, RING_HEADER);
+            // The instance is below `instances`, which `new` holds to 32 bits.
+            write_u32(
+                self.storage,
+                to.saturating_add(RING_HEADER),
+                instance as u32,
+            );
+            copy_bytes(
+                self.storage,
+                from.saturating_add(RING_HEADER),
+                to.saturating_add(KEPT_HEADER),
+                len,
+            );
+            return;
+        }
+    }
+
+    /// Cut the answers of `answers`, a bit each: they are sent nothing more.
+    fn cut(&mut self, answers: u32) {
+        self.lost |= answers;
+        self.need_no_more(answers);
+    }
+
+    /// No frame is kept for the answers of `answers` any more.
+    fn need_no_more(&mut self, answers: u32) {
+        for place in 0..self.places() {
+            let needed = self.needed(place);
+            if needed & answers != 0 {
+                self.set_needed(place, needed & !answers);
+            }
+        }
+        self.give_back();
+    }
+
+    /// The cells past the last kept frame an answer needs are looked at no more.
+    fn give_back(&mut self) {
+        while let Some(last) = self.kept.checked_sub(1) {
+            if self.needed(self.shape.ring_cells().saturating_add(last)) != 0 {
+                return;
+            }
+            self.kept = last;
+        }
+    }
+
+    /// An answer begins, of every frame the rings hold now: `None`, with nothing begun, where
+    /// [`MOST_ANSWERS`] are under way. It is let go of by [`Self::leave_answer`], and is over by
+    /// [`Self::end_answer`].
+    pub fn begin_answer(&mut self) -> Option<Answer> {
+        let answer = Answer::at((!self.answering).trailing_zeros() as usize)?;
+        self.answering |= answer.bit();
+        self.begin();
+        for cell in 0..self.shape.ring_cells() {
+            if self.ring_full(cell) {
+                self.set_needed(cell, self.needed(cell) | answer.bit());
+            }
+        }
+        Some(answer)
+    }
+
+    /// An answer begins that gives no frame, for a query past [`MOST_ANSWERS`], and is over by
+    /// [`Self::end_answer`].
+    pub fn begin_no_frame(&mut self) {
+        self.begin();
+    }
+
+    fn begin(&mut self) {
         self.answers_in_progress = self.answers_in_progress.saturating_add(1);
         self.counts.answers = self.counts.answers.saturating_add(1);
         if self
@@ -571,47 +795,54 @@ impl<'a> ReplayPublisher<'a> {
         {
             self.holding = self.holds_sends;
         }
-        let mut listed = 0usize;
-        let mut last: Option<OrderKey> = None;
-        // Each pass takes the smallest key past the last one listed: at most one ring per
-        // instance, and no allocation.
-        for slot in order.iter_mut() {
-            let next = (0..self.shape.ring_cells())
-                .filter(|&cell| self.ring_full(cell))
-                .map(|cell| (self.order_key(cell), cell))
-                .filter(|(key, _)| match last {
-                    None => true,
-                    Some(last) => *key > last,
-                })
-                .min_by_key(|(key, _)| *key);
-            let Some((key, cell)) = next else {
-                break;
-            };
-            *slot = cell;
-            listed = listed.saturating_add(1);
-            last = Some(key);
-        }
-        listed
     }
 
-    /// The frame a ring cell holds; empty for a cell that holds none or a cell the cache does not
-    /// have.
-    pub fn frame(&self, cell: usize) -> &[u8] {
-        if cell >= self.shape.ring_cells() || !self.ring_full(cell) {
-            return &[];
+    /// What `answer` sends next, a frame copied into `room`, which has the bytes of the longest.
+    /// The copy is the caller's to send with the cache let go of, while a record may take the cell
+    /// the frame lay in.
+    pub fn next_frame(&self, answer: Answer, room: &mut [u8]) -> Next {
+        if self.lost & answer.bit() != 0 {
+            return Next::Lost;
         }
-        let at = self.ring_at(cell);
-        let len = self.u32_at(at.saturating_add(16)) as usize;
-        read_bytes(self.storage, at.saturating_add(RING_HEADER), len)
+        let next = (0..self.places())
+            .filter(|&place| self.needed(place) & answer.bit() != 0)
+            .min_by_key(|&place| self.order_key(place));
+        let Some(place) = next else {
+            return Next::Whole(EveryFrameWent(()));
+        };
+        let frame = self.frame(place);
+        let Some(copy) = room.get_mut(..frame.len()) else {
+            return Next::Lost;
+        };
+        copy.copy_from_slice(frame);
+        Next::Frame(NextFrame {
+            len: frame.len(),
+            place,
+            seq: self.place_seq(place),
+        })
     }
 
-    /// The instance a ring cell belongs to; `None` for a cell the cache does not have.
-    pub fn instance_of(&self, cell: usize) -> Option<usize> {
-        if cell < self.shape.ring_cells() {
-            Some(self.instance_of_cell(cell))
+    /// `frame` of `answer` went whole. It lies where it was copied from, or a record moved it since.
+    pub fn frame_went(&mut self, answer: Answer, frame: &NextFrame) {
+        let is_it = |place: usize| {
+            self.needed(place) & answer.bit() != 0 && self.place_seq(place) == frame.seq
+        };
+        let place = if frame.place < self.places() && is_it(frame.place) {
+            Some(frame.place)
         } else {
-            None
+            (0..self.places()).find(|&place| is_it(place))
+        };
+        if let Some(place) = place {
+            self.set_needed(place, self.needed(place) & !answer.bit());
+            self.give_back();
         }
+    }
+
+    /// `answer` sends nothing more, whole or not: its place is the next query's.
+    pub fn leave_answer(&mut self, answer: Answer) {
+        self.need_no_more(answer.bit());
+        self.answering &= !answer.bit();
+        self.lost &= !answer.bit();
     }
 
     /// An answer in progress was cut, or its final did not leave: counted, and ended apart
@@ -622,7 +853,7 @@ impl<'a> ReplayPublisher<'a> {
         }
     }
 
-    /// An answer that [`ReplayPublisher::begin_answer`] began is over: its final was sent, or it
+    /// An answer that [`Self::begin_answer`] or [`Self::begin_no_frame`] began is over: its final was sent, or it
     /// was given up. When it was the last one in progress the held frames start going out, through
     /// [`ReplayPublisher::next_held`]. An end with no answer in progress changes nothing.
     pub fn end_answer(&mut self) {
@@ -704,97 +935,133 @@ impl<'a> ReplayPublisher<'a> {
     }
 }
 
-/// The most queries that wait for the answer under way ([`AnswerLine`]).
-pub const MOST_WAITING: usize = 32;
-
-/// Whose turn it is to be answered: whether an answer is under way, and the queries `K` that wait
-/// for theirs, first come first.
-pub struct AnswerLine<K> {
-    busy: bool,
-    /// The first to come first and the free places last; none while no answer is under way.
-    waiting: [Option<K>; MOST_WAITING],
+/// How far into its next frame an answer stopped: `pieces` of it went under the number `transfer`,
+/// 0 where none did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Within {
+    pub transfer: u64,
+    pub pieces: u32,
 }
 
-/// Where a query that comes stands ([`AnswerLine::line_up`]).
+/// An answer under way.
+enum Row<Q> {
+    /// The thread that sends the answers has it, or it is none.
+    Sent,
+    /// It stopped with its query kept here: until its link has room where it `waits`, and else until
+    /// the thread that sends the answers comes to it. [`Within`]'s fields lie apart, so the row has no
+    /// word for the kind alone.
+    Stopped {
+        waits: bool,
+        pieces: u32,
+        transfer: u64,
+        query: Q,
+    },
+}
+
+/// The answers under way of a cache whose queries are kept as `Q`, each at its place
+/// ([`Answer::index`]). One thread at a time sends them, each as far as its link takes it, so an
+/// answer whose link has no room holds up none on another link.
+pub struct AnswerLine<Q> {
+    rows: [Row<Q>; MOST_ANSWERS],
+    /// A thread sends them.
+    sending: bool,
+}
+
+/// Where the answer to a query that came stands ([`AnswerLine::line_up`]).
 #[derive(Debug, PartialEq, Eq)]
-pub enum AnswerPlace<'a, K> {
-    /// It has the turn: its caller answers it, and asks for the next one after it
-    /// ([`AnswerLine::take_next`]).
+pub enum LinedUp<T> {
+    /// Its caller sends it, and every one that is ready behind it.
     Turn,
-    /// It waits, kept as this.
-    Waits(&'a K),
-    /// No place is left, or it could not be kept.
+    /// The thread that sends the answers comes to it: its query is kept, which gave this.
+    Ready(T),
+    /// Its query could not be kept.
     Refused,
 }
 
-impl<K> AnswerLine<K> {
-    /// No answer under way.
-    pub const fn new() -> Self {
-        Self {
-            busy: false,
-            waiting: [const { None }; MOST_WAITING],
-        }
-    }
-
-    /// The place of a query that came, which `keep` keeps where it is to wait.
-    pub fn line_up(&mut self, keep: impl FnOnce() -> Option<K>) -> AnswerPlace<'_, K> {
-        if !self.busy {
-            self.busy = true;
-            return AnswerPlace::Turn;
-        }
-        let Some(place) = self.waiting.iter_mut().find(|place| place.is_none()) else {
-            return AnswerPlace::Refused;
-        };
-        match keep() {
-            Some(kept) => AnswerPlace::Waits(place.insert(kept)),
-            None => AnswerPlace::Refused,
-        }
-    }
-
-    /// The answer under way is over: the query that waited longest, whose turn it is; with none the
-    /// next query to come has it.
-    pub fn take_next(&mut self) -> Option<K> {
-        let next = self.waiting.first_mut().and_then(Option::take);
-        self.waiting.rotate_left(1);
-        self.busy = next.is_some();
-        next
-    }
-}
-
-impl<K> Default for AnswerLine<K> {
+impl<Q> Default for AnswerLine<Q> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(test)]
-mod tests {
-    /// One query has the turn, those that come meanwhile wait in the order they came, one that
-    /// cannot be kept or finds every place taken is refused, and the turn is free once the last was
-    /// answered. Turned red by a turn given twice, one never given back, or a line served from its
-    /// other end.
-    #[test]
-    fn queries_are_answered_one_at_a_time_in_the_order_they_came() {
-        use super::{AnswerLine, AnswerPlace, MOST_WAITING};
-        let mut line = AnswerLine::new();
-        for _ in 0..2 {
-            let turn = line.line_up(|| unreachable!("the turn is not kept"));
-            assert_eq!(turn, AnswerPlace::Turn);
-            assert_eq!(line.line_up(|| None), AnswerPlace::Refused, "not kept");
-            for query in 0..MOST_WAITING {
-                assert_eq!(line.line_up(|| Some(query)), AnswerPlace::Waits(&query));
-            }
-            let past = line.line_up(|| unreachable!("no place to keep it in"));
-            assert_eq!(past, AnswerPlace::Refused);
-            assert_eq!(line.take_next(), Some(0));
-            assert_eq!(line.line_up(|| Some(99)), AnswerPlace::Waits(&99), "last");
-            for query in (1..MOST_WAITING).chain([99]) {
-                assert_eq!(line.take_next(), Some(query));
-            }
-            assert_eq!(line.take_next(), None, "the turn is free");
+impl<Q> AnswerLine<Q> {
+    /// No answer, and no thread that sends any.
+    pub const fn new() -> Self {
+        Self {
+            rows: [const { Row::Sent }; MOST_ANSWERS],
+            sending: false,
         }
     }
 
+    fn stop(&mut self, answer: Answer, waits: bool, query: Q, at: Within) {
+        if let Some(row) = self.rows.get_mut(answer.index()) {
+            *row = Row::Stopped {
+                waits,
+                pieces: at.pieces,
+                transfer: at.transfer,
+                query,
+            };
+        }
+    }
+
+    /// Where `answer` stands, a new one, whose query `keep` keeps where another thread, or this one
+    /// further up its stack, sends the answers.
+    pub fn line_up<T>(
+        &mut self,
+        answer: Answer,
+        keep: impl FnOnce() -> Option<(Q, T)>,
+    ) -> LinedUp<T> {
+        if !self.sending {
+            self.sending = true;
+            return LinedUp::Turn;
+        }
+        let Some((query, kept)) = keep() else {
+            return LinedUp::Refused;
+        };
+        self.stop(answer, false, query, Within::default());
+        LinedUp::Ready(kept)
+    }
+
+    /// The thread that sends the answers leaves `answer` at `at` until its link has room.
+    pub fn waits(&mut self, answer: Answer, query: Q, at: Within) {
+        self.stop(answer, true, query, at);
+    }
+
+    /// A link had room: each answer that waits is ready to try. Whether the caller sends them.
+    pub fn room_came(&mut self) -> bool {
+        let mut ready = false;
+        for row in &mut self.rows {
+            if let Row::Stopped { waits, .. } = row {
+                ready |= core::mem::take(waits);
+            }
+        }
+        let turn = ready && !self.sending;
+        self.sending |= turn;
+        turn
+    }
+
+    /// The next answer that is ready, for the thread that sends them; with `None` it does no more.
+    pub fn next_ready(&mut self) -> Option<(Answer, Q, Within)> {
+        let ready = |row: &&mut Row<Q>| matches!(row, Row::Stopped { waits: false, .. });
+        let mut rows = self.rows.iter_mut().zip(0..u32::BITS);
+        let next = rows
+            .find(|(row, _)| ready(row))
+            .and_then(|(row, at)| match core::mem::replace(row, Row::Sent) {
+                Row::Stopped {
+                    pieces,
+                    transfer,
+                    query,
+                    ..
+                } => Some((Answer(at), query, Within { transfer, pieces })),
+                Row::Sent => None,
+            });
+        self.sending = next.is_some();
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests {
     extern crate std;
 
     use super::*;
@@ -817,16 +1084,39 @@ mod tests {
         vec![0xA5; shape.storage_bytes().unwrap()]
     }
 
+    /// `storage` with room for `kept` frames past the shape's.
+    fn storage_keeping(shape: Shape, kept: usize) -> Vec<u8> {
+        vec![0xA5; shape.storage_bytes().unwrap() + kept * shape.kept_cell()]
+    }
+
+    /// Send up to `most` frames of `answer`: what went, and what is told once nothing is left.
+    fn send(
+        cache: &mut ReplayPublisher<'_>,
+        answer: Answer,
+        most: usize,
+    ) -> (Vec<Vec<u8>>, Option<Next>) {
+        let mut room = vec![0u8; cache.shape().frame_max];
+        let mut sent = Vec::new();
+        while sent.len() < most {
+            match cache.next_frame(answer, &mut room) {
+                Next::Frame(frame) => {
+                    sent.push(room[..frame.len].to_vec());
+                    cache.frame_went(answer, &frame);
+                }
+                ended => return (sent, Some(ended)),
+            }
+        }
+        (sent, None)
+    }
+
     /// The frames an answer gives, in order.
     fn answer(cache: &mut ReplayPublisher<'_>) -> Vec<Vec<u8>> {
-        let mut order = vec![usize::MAX; cache.shape().ring_cells()];
-        let n = cache.begin_answer(&mut order);
-        let frames = order[..n]
-            .iter()
-            .map(|&cell| cache.frame(cell).to_vec())
-            .collect();
+        let answer = cache.begin_answer().expect("a place among the answers");
+        let (sent, ended) = send(cache, answer, usize::MAX);
+        assert!(matches!(ended, Some(Next::Whole(_))));
+        cache.leave_answer(answer);
         cache.end_answer();
-        frames
+        sent
     }
 
     /// Every held frame the release hands out, until it ends.
@@ -965,45 +1255,161 @@ mod tests {
         assert_eq!(cache.counts().recorded, 1);
     }
 
-    /// The snapshot is the ring as it stood when the answer began: a frame recorded after it is
-    /// not in it, even while the answer is still being sent.
+    /// An answer is of the rings as they stand when it begins: a frame recorded after that is not in
+    /// it, even while it is still being sent, and is in the next. Turned red by a record that adds
+    /// its frame to an answer under way.
     #[test]
-    fn an_answer_is_the_snapshot_taken_when_it_began() {
+    fn an_answer_is_of_the_rings_as_they_stood_when_it_began() {
         let s = shape(4, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
         cache.record(0, 1, b"one").unwrap();
         cache.record(0, 2, b"two").unwrap();
-        let mut order = vec![0; s.ring_cells()];
-        let n = cache.begin_answer(&mut order);
-        let before: Vec<Vec<u8>> = order[..n]
-            .iter()
-            .map(|&cell| cache.frame(cell).to_vec())
-            .collect();
+        let first = cache.begin_answer().unwrap();
         cache.record(0, 3, b"thr").unwrap();
+        let (sent, _) = send(&mut cache, first, usize::MAX);
+        assert_eq!(sent, vec![b"one".to_vec(), b"two".to_vec()]);
+        cache.leave_answer(first);
         cache.end_answer();
-        assert_eq!(n, 2);
-        assert_eq!(before, vec![b"one".to_vec(), b"two".to_vec()]);
         assert_eq!(answer(&mut cache).len(), 3, "the next answer has it");
     }
 
+    /// Two answers go each at its own pace: the one that sent a frame and stopped takes nothing from
+    /// the one that goes on, and goes on from where it was, though every frame of the rings was
+    /// replaced meanwhile. The same frame is given until it went. Turned red by one place for all
+    /// answers, a replaced frame lost while there is room for it, or a frame skipped or sent again
+    /// once a record moved it.
     #[test]
-    fn a_short_order_lists_the_first_frames_of_the_order() {
-        let s = shape(3, 2, 4);
+    fn an_answer_that_stops_holds_up_no_other_and_loses_nothing() {
+        let s = shape(2, 2, 4);
+        let mut bytes = storage_keeping(s, s.ring_cells());
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
+        let frames: Vec<Vec<u8>> = (0..12u8).map(|at| vec![at; 1 + at as usize % 4]).collect();
+        let record = |cache: &mut ReplayPublisher<'_>, at: usize| {
+            cache.record(at % 2, at as u64, &frames[at]).unwrap();
+        };
+        (0..4).for_each(|at| record(&mut cache, at));
+        let stopped = cache.begin_answer().unwrap();
+        assert_eq!(send(&mut cache, stopped, 1).0, frames[..1]);
+        let mut room = [0u8; 4];
+        let Next::Frame(under_way) = cache.next_frame(stopped, &mut room) else {
+            panic!("a second frame");
+        };
+        for at in 4..12 {
+            record(&mut cache, at);
+            let other = cache.begin_answer().unwrap();
+            let (sent, ended) = send(&mut cache, other, usize::MAX);
+            assert!(matches!(ended, Some(Next::Whole(_))));
+            assert_eq!(sent, frames[at - 3..=at]);
+            cache.leave_answer(other);
+            cache.end_answer();
+        }
+        let Next::Frame(again) = cache.next_frame(stopped, &mut room) else {
+            panic!("the second frame");
+        };
+        assert_eq!(room[..again.len], frames[1], "given again until it went");
+        cache.frame_went(stopped, &under_way);
+        let (sent, ended) = send(&mut cache, stopped, usize::MAX);
+        assert!(matches!(ended, Some(Next::Whole(_))));
+        assert_eq!(sent, frames[2..4], "the rest, once each and in order");
+        assert_eq!(cache.kept, 0, "no frame is kept for no answer");
+    }
+
+    /// With no room left for the frames the rings give up, the answer that lags the furthest behind
+    /// is cut and no other: one that began later has the whole of its own. Turned red by a cut of
+    /// whoever needs the frame a record takes the place of.
+    #[test]
+    fn with_no_room_left_the_answer_furthest_behind_is_cut_alone() {
+        let s = shape(2, 1, 4);
+        let mut bytes = storage_keeping(s, 2);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
+        let record = |cache: &mut ReplayPublisher<'_>, at: u8| {
+            cache.record(0, at.into(), &[at]).unwrap();
+        };
+        (0..2).for_each(|at| record(&mut cache, at));
+        let behind = cache.begin_answer().unwrap();
+        (2..4).for_each(|at| record(&mut cache, at));
+        let later = cache.begin_answer().unwrap();
+        let mut room = [0u8; 4];
+        assert!(
+            matches!(cache.next_frame(behind, &mut room), Next::Frame(_)),
+            "CONTROL: both of its frames are kept"
+        );
+        record(&mut cache, 4);
+        assert_eq!(cache.next_frame(behind, &mut room), Next::Lost);
+        let (sent, ended) = send(&mut cache, later, usize::MAX);
+        assert_eq!(sent, [[2], [3]]);
+        assert!(matches!(ended, Some(Next::Whole(_))));
+        cache.leave_answer(behind);
+        assert_eq!(cache.begin_answer(), Some(behind), "the next query's place");
+        assert!(matches!(
+            cache.next_frame(behind, &mut room),
+            Next::Frame(_)
+        ));
+    }
+
+    /// A cache over no more than the shape's storage keeps no frame: an answer is cut by the first
+    /// record that takes the place of one it needs, and one that needs it no more is not. Turned red
+    /// by a frame written past the storage, or an answer that goes on past a frame it never sent.
+    #[test]
+    fn with_no_room_at_all_an_answer_is_cut_by_the_record_over_its_frame() {
+        let s = shape(1, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
-        cache.record(1, 5, b"b5").unwrap();
-        cache.record(0, 9, b"a9").unwrap();
-        cache.record(0, 1, b"a1").unwrap();
-        cache.record(1, 3, b"b3").unwrap();
-        let mut order = [usize::MAX; 2];
-        let n = cache.begin_answer(&mut order);
-        cache.end_answer();
-        assert_eq!(n, 2);
-        assert_eq!(cache.frame(order[0]), b"a1");
-        assert_eq!(cache.frame(order[1]), b"b3");
-        assert_eq!(cache.instance_of(order[1]), Some(1));
-        assert_eq!(cache.instance_of(s.ring_cells()), None);
+        cache.record(0, 1, b"one").unwrap();
+        let [sent, cut] = [(); 2].map(|()| cache.begin_answer().unwrap());
+        assert_eq!(send(&mut cache, sent, 1).0, [b"one"]);
+        cache.record(0, 2, b"two").unwrap();
+        let mut room = [0u8; 4];
+        assert!(matches!(cache.next_frame(sent, &mut room), Next::Whole(_)));
+        assert_eq!(cache.next_frame(cut, &mut room), Next::Lost);
+    }
+
+    /// One thread at a time sends the answers, and one whose link has no room leaves the turn: the
+    /// answer behind it goes on, the room of any link readies every one that waits, each from where it
+    /// stopped, and the turn is free once none is ready. Turned red by a turn held for an answer that
+    /// waits, one given twice or never given back, or a place another answer goes on from.
+    #[test]
+    fn an_answer_that_waits_for_room_leaves_the_turn_to_the_next() {
+        let [first, second, third] = [0, 1, MOST_ANSWERS - 1].map(|at| Answer::at(at).unwrap());
+        let mut line = AnswerLine::<u8>::new();
+        assert_eq!(line.line_up(first, || Some((1, ()))), LinedUp::Turn);
+        assert_eq!(line.line_up(second, || Some((2, 'b'))), LinedUp::Ready('b'));
+        assert_eq!(line.line_up(third, || None::<(u8, ())>), LinedUp::Refused);
+        let begun = Within::default();
+        let at = Within {
+            transfer: u64::MAX,
+            pieces: 3,
+        };
+        line.waits(first, 1, at);
+        assert_eq!(line.next_ready(), Some((second, 2, begun)));
+        assert_eq!(line.next_ready(), None, "CONTROL: the first waits");
+        assert!(line.room_came(), "the turn is the caller's");
+        assert!(!line.room_came(), "and is given once");
+        line.waits(second, 2, begun);
+        assert!(!line.room_came(), "a room that comes while they are sent");
+        assert_eq!(line.next_ready(), Some((first, 1, at)));
+        assert_eq!(line.next_ready(), Some((second, 2, begun)));
+        assert_eq!(line.next_ready(), None);
+        assert!(!line.room_came(), "nothing waits");
+        assert_eq!(line.line_up(third, || Some((3, ()))), LinedUp::Turn, "free");
+    }
+
+    /// As many answers are under way as a frame has bits for, and one more begins nothing: it is
+    /// counted once its caller answers it with no frame. Turned red by a place given twice.
+    #[test]
+    fn an_answer_past_the_most_is_refused() {
+        let s = shape(1, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
+        for at in 0..MOST_ANSWERS {
+            assert_eq!(cache.begin_answer().map(Answer::index), Some(at));
+        }
+        assert_eq!(cache.begin_answer(), None);
+        assert_eq!(cache.counts().answers, MOST_ANSWERS as u64);
+        cache.begin_no_frame();
+        assert_eq!(cache.counts().answers, MOST_ANSWERS as u64 + 1);
+        assert_eq!(Answer::at(MOST_ANSWERS), None);
     }
 
     #[test]
@@ -1011,8 +1417,7 @@ mod tests {
         let s = shape(2, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
-        let mut order = vec![0; s.ring_cells()];
-        cache.begin_answer(&mut order);
+        cache.begin_answer().unwrap();
         assert_eq!(cache.phase(), Phase::Serving);
         assert_eq!(
             cache.send(0, 1, b"p", SendKind::Periodic),
@@ -1033,10 +1438,9 @@ mod tests {
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
         assert_eq!(cache.send(0, 1, b"now", SendKind::Event), Ok(Dispatch::Now));
-        let mut order = vec![0; s.ring_cells()];
-        cache.begin_answer(&mut order);
+        cache.begin_answer().unwrap();
         // A second subscriber asks while the first answer is still out.
-        cache.begin_answer(&mut order);
+        cache.begin_answer().unwrap();
         assert_eq!(
             cache.send(0, 2, b"p0a", SendKind::Periodic),
             Ok(Dispatch::Held { replaced: false })
@@ -1090,8 +1494,7 @@ mod tests {
         let s = shape(6, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        let mut order = vec![0; s.ring_cells()];
-        cache.begin_answer(&mut order);
+        cache.begin_answer().unwrap();
         cache.send(0, 1, b"e1", SendKind::Event).unwrap();
         cache.send(0, 2, b"e2", SendKind::Event).unwrap();
         cache.end_answer();
@@ -1111,12 +1514,11 @@ mod tests {
         let s = shape(2, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        let mut order = vec![0; s.ring_cells()];
-        cache.begin_answer(&mut order);
+        cache.begin_answer().unwrap();
         cache.send(0, 1, b"e1", SendKind::Event).unwrap();
         cache.end_answer();
         assert_eq!(cache.phase(), Phase::Releasing);
-        cache.begin_answer(&mut order);
+        cache.begin_answer().unwrap();
         assert_eq!(cache.phase(), Phase::Serving);
         let mut out = [0u8; 4];
         assert_eq!(cache.next_held(&mut out), None);
@@ -1131,8 +1533,7 @@ mod tests {
         let s = shape(2, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        let mut order = vec![0; s.ring_cells()];
-        cache.begin_answer(&mut order);
+        cache.begin_answer().unwrap();
         cache.send(0, 1, b"long", SendKind::Event).unwrap();
         cache.end_answer();
         let mut out = [0u8; 2];
@@ -1149,8 +1550,7 @@ mod tests {
         let s = shape(4, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        let mut order = [0usize; 4];
-        cache.begin_answer(&mut order);
+        cache.begin_answer().unwrap();
         cache.send(0, 1, b"e1", SendKind::Event).unwrap();
         cache.send(0, 2, b"p1", SendKind::Periodic).unwrap();
         cache.send(0, 3, b"e2", SendKind::Event).unwrap();
@@ -1181,9 +1581,8 @@ mod tests {
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
         cache.answer_was_short();
         assert_eq!(cache.counts().answers_short, 0, "no answer in progress");
-        let mut order = vec![0; s.ring_cells()];
         for cut in [true, false] {
-            cache.begin_answer(&mut order);
+            cache.begin_answer().unwrap();
             if cut {
                 cache.answer_was_short();
             }
