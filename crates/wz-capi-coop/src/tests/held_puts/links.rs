@@ -652,8 +652,9 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
             sim.steps_with_time(engine, 100, "more than the wait", || {
                 sim.clock().now_us() - from_us > wait_us + wait_us / 2
             });
-            // Where each send waits in place the reply waited out its time in its call, and is not owed.
-            let ends = !stands && !cfg!(wz_in_place);
+            // Where a send of the program's waits in its call, so did the reply, and it was refused to its
+            // caller: the link owes none (`Session::send_reply`).
+            let ends = !stands && !cfg!(any(wz_in_place, wz_plans));
             assert_eq!(engine.answers_expired() != 0, ends, "seed {seed:#x}");
             if stands {
                 assert_eq!(engine.faces_up(), 2, "CONTROL: the link lives");
