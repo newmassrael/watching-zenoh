@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tokio engine leaves, and what its tests promise must stand in a test of the cooperative engine or of what the two share before it does. Of the nineteen tests of the peer planner of its accept loop sixteen are held elsewhere: by the planner itself in the session core, by the held peers and by the cooperative engine. They go. Three stay, for a connect list that is changed while the node runs, which the cooperative engine does not do yet. The test that a planner is made and dials in less stack than one planner takes moves to the system tests of the session core, whose planner it is.
+'''
+changes = '''
+- crates/wz-runtime-tokio/src/loop_peers.rs: sixteen tests go, three stay; their fixture makes its planner itself
+- crates/wz-session-core/src/peer_planner.rs: two of the tests that take their place say more
+- crates/wz-session-core/tests/system/files/peer_planner_stack.rs: the stack test, moved, and its line in mod.rs
+- scripts/lib/nondefault_test_legs.toml: the comment of the leg that runs the three
+- docs/design/tokio-engine-exit.md: the row of the twins names the file
+'''
+verification = '''
+- the tests left of loop_peers, in the build of their leg: 3 passed
+- the planner of the session core, unit and system tests: 14 passed
+- clippy of wz-runtime-tokio and of wz-session-core, each in its default form and with every feature: rc 0
+- the static gates of the lane and land_preflight --tip: rc 0
+- not run: the whole suites, Layer C1bnl; no size verdict, since only tests moved
+'''
+carry = '''
+- None.
+'''
