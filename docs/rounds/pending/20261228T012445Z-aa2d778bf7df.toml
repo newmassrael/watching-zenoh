@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The suite asks which role a router and a peer state in their InitAck
+'''
+changes = '''
+- TP-INIT-13 dials a router, and TP-INIT-14 a peer that listens. The role in the InitAck must be 0b00 and 0b01 (B-ENC-5). Another role fails the case; no InitAck gives no verdict.
+- The configuration CF-ROUTER-ONE is new: one lower tester dials a router. The cases of a router are not for zenoh-pico and wz's library of its interface, which have none.
+- The row that listed the two roles as asked by no case is gone.
+'''
+verification = '''
+- The live run over the six libraries passed on 2216656854f: TP-INIT-14 passes on all six and TP-INIT-13 on the four that have a router. After it the three records were added and main was merged in.
+- The made node that states the other role fails both cases.
+- On 1bcc29cf79e wz-conformance-run passed 91 unit tests and its 8 file tests, which replay the records, and wz-conformance-suite passed its unit tests, 171.
+'''
+carry = '''
+- No case yet reads the role a Join states.
+'''
