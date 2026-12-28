@@ -725,6 +725,13 @@ enum Command {
     /// in one frame.
     #[cfg(feature = "liveliness-get")]
     EndAndAnswer(u64, u64, &'static str),
+    /// Answer Interest `.0` with a token on the key `.1` and no DeclFinal.
+    #[cfg(feature = "liveliness-get")]
+    AnswerToken(u64, &'static str),
+    /// Answer Interest `.0` whole with a token on the key `.2` and Interest `.1` with the same token, then
+    /// put on the key `.3`, all in one frame.
+    #[cfg(all(feature = "liveliness-get", feature = "push"))]
+    AnswerBothAndPut(u64, u64, &'static str, &'static str),
     /// End the answer to Interest `.0`, as a router does once it told what it holds of it.
     #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
     EndAnswer(u64),
@@ -2404,6 +2411,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 {
                     self.seen.lock().unwrap().settled = true;
                 }
+            }
+            #[cfg(feature = "liveliness-get")]
+            Command::AnswerToken(answered, key) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.send_declare_token_reply(8, key, answered);
+            }
+            #[cfg(all(feature = "liveliness-get", feature = "push"))]
+            Command::AnswerBothAndPut(whole, begun, key, put) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.batch_start();
+                let _ = self.actions.send_declare_token_reply(7, key, whole);
+                let _ = self.actions.send_declare_final_reply(whole);
+                let _ = self.actions.send_declare_token_reply(7, key, begun);
+                let _ = self.actions.send_push_literal(put, b"v", true);
+                let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "liveliness-get")]
             Command::EndAndAnswer(ended, answered, key) => {
