@@ -6971,6 +6971,30 @@
 "wz-capi-pico:files::session_groups:::a7e1e735 session-step" = ""
 "wz-capi-pico:files::session_groups:::a7e1e735 time-base" = ""
 
+# The same tests in the one-thread library.
+"wz-capi-pico:files::session_groups:::d67eec3e" = "wz-capi-pico|lane|files::session_groups::|"
+"wz-capi-pico:files::session_groups:::d67eec3e -default" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e app-transport" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e config-drive" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e config-limits" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e lease-expiry-close" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e link-admission" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e link-tcp" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e link-udp" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e liveliness" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e liveliness-get" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e multicast-transport" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e object-pool" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e os-host" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e peer" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e query" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e queryable" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e scout" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e session-groups" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e session-step" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e single-thread" = ""
+"wz-capi-pico:files::session_groups:::d67eec3e time-base" = ""
+
 # A step of a session beside another thread's read of it (`files::session_step_beside_a_read::`), in
 # the orders the model checker's search reaches: the build of `files::local_delivery::threads::`.
 "wz-capi-pico:files::session_step_beside_a_read:::4281a391" = "wz-capi-pico|hook|files::session_step_beside_a_read::|"
