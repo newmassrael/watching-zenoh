@@ -89,6 +89,7 @@ struct Late<L: CoopLinks + 'static> {
     told: Option<Rc<StandIn>>,
     late: Rc<StandIn>,
     /// The place of the late peer's face among the session's.
+    #[cfg(feature = "link-facts")]
     late_place: usize,
     engine: EngineHold<Session<L, SetClock>>,
     /// How many declarations the late peer is told before the end.
@@ -185,6 +186,7 @@ impl<L: CoopLinks + 'static> Late<L> {
             sim,
             told,
             late,
+            #[cfg(feature = "link-facts")]
             late_place: usize::from(!alone),
             engine,
             declared: subscribers + 1,
@@ -260,6 +262,7 @@ impl<L: CoopLinks + 'static> Late<L> {
             sim,
             told: Some(late),
             late: Rc::new(back),
+            #[cfg(feature = "link-facts")]
             late_place: 0,
             engine,
             declared,
