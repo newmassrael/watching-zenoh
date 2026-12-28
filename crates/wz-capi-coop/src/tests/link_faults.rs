@@ -375,7 +375,7 @@ fn a_peer_that_ends_its_link_at_a_loss_hears_the_long_puts_behind_one_cut_for_ro
     use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy};
     use wz_session_core::qos::{CongestionControl, Priority};
     use wz_session_core::session_init_params::TxQueueConf;
-    const LONG: usize = 6_000;
+    const LONG: usize = 3_500;
     let long_put = |session: &IpEngine, of: u8, full: CongestionControl| {
         let options = PublishOptions::put()
             .with_locality(Locality::Remote)
@@ -421,25 +421,36 @@ fn a_peer_that_ends_its_link_at_a_loss_hears_the_long_puts_behind_one_cut_for_ro
         });
         sim.turns_to_rest();
 
+        let fragments = || {
+            opened_by(&sim.recorded_writes()[0], T_MID_FRAGMENT)
+                .iter()
+                .filter(|fragment| **fragment)
+                .count()
+        };
+        assert_eq!(long_put(&client, b'0', CongestionControl::Block), Ok(()));
+        sim.turns_to_rest();
+        assert_eq!(heard_of(&heard).len(), 1, "CONTROL: a long put is heard");
+        let whole = fragments();
+
         sim.withhold_room(LISTENER_AT);
         let _ = long_put(&client, b'c', CongestionControl::Drop);
         sim.give_room(LISTENER_AT);
         sim.turns_to_rest();
-        let begun = opened_by(&sim.recorded_writes()[0], T_MID_FRAGMENT);
-        assert!(begun.contains(&true), "CONTROL: a chain begun");
-        assert!(heard_of(&heard).is_empty(), "CONTROL: and cut");
+        let begun = fragments() - whole;
+        assert!(begun > 0 && begun < whole, "CONTROL: {begun} of {whole}");
+        assert_eq!(heard_of(&heard).len(), 1, "CONTROL: one was cut");
 
         for of in *b"123" {
             assert_eq!(long_put(&client, of, CongestionControl::Block), Ok(()));
             sim.turns_to_rest();
         }
-        let whole: Vec<(u8, usize)> = heard_of(&heard)
+        let heard: Vec<(u8, usize)> = heard_of(&heard)
             .iter()
             .map(|payload| (payload[0], payload.len()))
             .collect();
         assert_eq!(
-            (whole, sim.dialled(DIALLER_HOST, LISTENER_AT).made),
-            (vec![(b'1', LONG), (b'2', LONG), (b'3', LONG)], 1),
+            (heard, sim.dialled(DIALLER_HOST, LISTENER_AT).made),
+            (b"0123".iter().map(|of| (*of, LONG)).collect(), 1),
             "seed {seed:#x}: each heard whole, over the one link"
         );
     });
