@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The replay cache's cut answer is told, a slow link has the whole of it
+'''
+changes = '''
+- An answer whose link has no room past its wait ends with an error and then its Final. Both are owed while the link lives, and go with it. The cache counts the answer in answers_short.
+- A wait for room counts from when the link last took bytes, a piece of a message included, and not from the first reply held. A peer that reads slowly has the whole answer.
+- A replay subscriber's round one of whose queries was answered with an error is abandoned as its last query ends, counted once, and not said to be live. Its publisher is asked again only as it appears again.
+- sources/session/replay_round.scxml and its generated out/wz-session-core/replay_round*: the event queries.short.
+- wz-runtime-coop: the send half's word keeps whether the stream took bytes of what is owed (took_owed), in a free bit.
+- wz-capi-coop: Session::owed_until, the LATE debt of a Final, the error of a cut answer; the held queries' span without unused types in a build with no other late table.
+- wz-session-core, wz-capi-pico, wz-capi-port, wz-capi-pico-ext: after_answer, FinalTurn, ReplaySubscriber::reply_failed, counts.answers_short, ZEXT_AFTER_ANSWER_CUT, interface minor 14, zext/replay.h.
+'''
+verification = '''
+- On e97057d0cfbd, merged onto main 090a005e2d03: land_preflight --tip rc 0; wz-capi-pico files::replay_cache_doors multi-thread 21 passed.
+- On 08a953f81242, before that merge: wz-capi-pico files::replay_cache_doors single-thread 20 passed; wz-capi-coop queryable, owed and held_puts 86 passed; wz-session-core 89 passed.
+- On a0ed5eb5ee49, before that merge: wz-runtime-coop 2 passed; clippy of the default form of wz-capi-pico, wz-capi-coop, wz-session-core, wz-runtime-coop, wz-capi-port and wz-capi-pico-ext clean.
+- Not run: clippy of the other forms, the size verdict, the forms whose sends end in their call, and a run of the real program at a slow reading rate.
+'''
+carry = '''
+- A build whose sends end in their call keeps no debt: an error that finds no room in its call leaves no Final there.
+'''
