@@ -116,6 +116,46 @@ pub unsafe extern "C-unwind" fn zext_internal_sim_world_dialling(
     unsafe { world_of(world) }.dialling().into_place()
 }
 
+/// [`zext_internal_sim_world_dialling`]'s session, driven by the application: a put its link has
+/// no room for waits for none, and its link comes up in the turns that follow its open.
+///
+/// # Safety
+/// `world` is a live world of this surface.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_driven(
+    world: *const zext_internal_sim_world_t,
+) -> *mut z_owned_session_t {
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.driven().into_place()
+}
+
+/// Have the program take at most `most` bytes in one send of any link from here on, the link
+/// writable again in the next turn.
+///
+/// # Safety
+/// `world` is a live world of this surface.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_cap_sends(
+    world: *const zext_internal_sim_world_t,
+    most: usize,
+) {
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.cap_sends(most);
+}
+
+/// Move the world's time on by `ms`.
+///
+/// # Safety
+/// `world` is a live world of this surface.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn zext_internal_sim_world_advance_ms(
+    world: *const zext_internal_sim_world_t,
+    ms: u64,
+) {
+    // SAFETY: as the caller promises.
+    unsafe { world_of(world) }.advance_ms(ms);
+}
+
 /// Turn the world until `done(context)` holds, failing the test past the world's turns, or on a
 /// step refused, with `what` saying what was waited for.
 ///

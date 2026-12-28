@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-SN-2", words = ["A receiver discards a Frame", "whose sequence number ... is not zero"] },
+    { of = "B-FRAME-1", words = ["Frame: header flags R (bit 5, the reliable channel;", "Then the sequence number as a variable-length integer", "and the network messages (B-BATCH-3)."] },
+    { of = "B-ENC-7", words = ["Frame 0x05"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a reliable Frame with a Push on a/b, then a Frame of the same channel with the same sequence number and another Push."
+then = "The UT indicates the first sample only."

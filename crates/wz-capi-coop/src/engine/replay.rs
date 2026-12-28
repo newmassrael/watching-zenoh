@@ -2600,7 +2600,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.faces.placed().all(|(at, place)| {
             tables.is_told(row, at)
                 || !tables.tells(row, super::FaceRec::told_face(place))
-                || !super::FaceWires::reaches_face(self, reach, place)
+                || !super::FaceWires::reaches_face(self, reach, at, place)
                 || super::FaceRec::up_wire(place).is_none()
         })
     }

@@ -4280,7 +4280,7 @@ impl Sim {
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> EngineHold<SimEngine> {
-        self.begun_over(self.links(), config, policy)
+        self.begun_over(SESSION_HOST, self.links(), config, policy)
     }
 
     /// [`Self::open_begun`] on links bound to the session's host, under
@@ -4292,12 +4292,30 @@ impl Sim {
         config: crate::tests::Stated,
     ) -> EngineHold<IpEngine> {
         let policy = super::delivering_locally(&config);
-        self.begun_over(self.ip_links(SESSION_HOST), config, policy)
+        self.begun_over(SESSION_HOST, self.ip_links(SESSION_HOST), config, policy)
     }
 
-    /// The session [`Self::open_begun`] opens, over `links` and under `policy`.
+    /// [`Self::open_ip_begun`] on `host`, under `policy`: one node of a world of several, whose
+    /// open waits for none of the others.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn open_ip_begun_on(
+        &self,
+        host: IpAddr,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<IpEngine> {
+        self.begun_over(host, self.ip_links(host), config, policy)
+    }
+
+    /// The session [`Self::open_begun`] opens, on `host`, over `links` and under `policy`.
     fn begun_over<L>(
         &self,
+        host: IpAddr,
         links: L,
         config: crate::tests::Stated,
         policy: wz_session_core::policy::SessionPolicy,
@@ -4316,7 +4334,7 @@ impl Sim {
                 Session::assemble(
                     links,
                     self.clock(),
-                    self.entropy(),
+                    self.entropy_on(host),
                     input,
                     policy,
                     crate::OpenKeyIds::none(),
@@ -4325,7 +4343,7 @@ impl Sim {
             })
             .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
             .expect("the session opens");
-        opened_on(&engine, SESSION_HOST);
+        opened_on(&engine, host);
         engine
     }
 
@@ -4662,29 +4680,8 @@ impl Sim {
         )
     ))]
     pub(super) fn open_ip_begun(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
-        use crate::open_source::OpenSource;
-        opening(&config);
         let policy = crate::engine::resolve_policy(&config);
-        let storage = crate::arena::OpenStorage {
-            memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-            plan: crate::arena::PlanFrom::config(),
-        };
-        let engine = config
-            .open_with(|input| {
-                Session::assemble(
-                    self.ip_links(SESSION_HOST),
-                    self.clock(),
-                    self.entropy_on(SESSION_HOST),
-                    input,
-                    policy,
-                    crate::OpenKeyIds::none(),
-                    storage,
-                )
-            })
-            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
-            .expect("the session opens");
-        opened_on(&engine, SESSION_HOST);
-        engine
+        self.begun_over(SESSION_HOST, self.ip_links(SESSION_HOST), config, policy)
     }
 
     /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
@@ -6892,7 +6889,15 @@ impl HandedSession {
     /// Turn the session no more for the rest of the test, its links and its ports held: a node
     /// that reads nothing more, as a host whose program stopped reading, so a dial of its port is
     /// taken by its backlog and the dialler's InitSyn is never answered. Closed when let go of.
-    #[cfg(all(feature = "push", feature = "gossip"))]
+    #[cfg(any(
+        all(feature = "push", feature = "gossip"),
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        )
+    ))]
     pub(super) fn stand_still(&mut self) {
         drop(self.turned.take());
     }
@@ -8132,6 +8137,43 @@ fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
         assert!(
             (ends_ms..=ends_ms + 3).contains(&ended_ms),
             "{whole_ms:?} {init_phase_ms:?} {answers_init}: {ended_ms}"
+        );
+    }
+}
+
+/// An open whose handshake no one answers is told so whichever bound gives it up: the Init's or the
+/// Open's, which closes the link with a Close of its own, as the whole handshake's or the open's
+/// (the CONTROL), which closes it with none. Turned red by an exchange's bound that names no end of
+/// its own (`wz_session_core::drive`'s `end_cause_of`), the open then told of the Close.
+#[cfg(feature = "link-times")]
+#[test]
+fn an_open_is_told_no_one_answered_whichever_bound_gave_it_up() {
+    use wz_session_core::link_settings::LinkSettings;
+    use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, HandshakeLoss, Refusal};
+
+    let bare = LinkSettings::default();
+    for (stated, answers_init, bound) in [
+        (bare.with_init_phase_ms(Some(40)), false, "the Init's"),
+        (bare.with_open_phase_ms(Some(40)), true, "the Open's"),
+        (bare.with_handshake_ms(Some(40)), false, "the whole's"),
+        (bare, false, "CONTROL: the open's"),
+    ] {
+        let sim = Sim::new(0x5eed_d1a7);
+        let router = sim.stand_in(CatchAll::None);
+        if answers_init {
+            router.freeze_after_an_answer();
+        } else {
+            router.freeze();
+        }
+        let (opened, took_ms, dials) = opened_stating(&sim, DialPlan::Made, stated);
+        assert_eq!(
+            opened.err(),
+            Some(crate::OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
+            ))),
+            "{bound}: after {took_ms} ms and {} dial(s)",
+            dials.count()
         );
     }
 }

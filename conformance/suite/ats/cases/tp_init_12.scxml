@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-12 (purposes/transport.toml): an implementation sends no InitAck to an InitSyn
+  TP-INIT-12 (purposes/transport): an implementation sends no InitAck to an InitSyn
   whose zenoh id is zero.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-2 (purposes/transport.toml): the sequence number after the largest is 0.
+  TP-SN-2 (purposes/transport): the sequence number after the largest is 0.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

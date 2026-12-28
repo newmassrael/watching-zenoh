@@ -4143,10 +4143,9 @@ mod poll_framed_lowlatency_tests {
         };
         assert_eq!(first.bytes, b"ABCDEF", "the long frame reads back whole");
         // R2971 — the buffer goes home when the FRAME drops, not when the read
-        // completes: the frame is the buffer now (see
-        // `frame_arena`'s `a_completed_frame_holds_its_pooled_buffer_until_it_drops`).
-        // So the storage is inspected after the frame is gone, which is when a
-        // loop reusing it would next see it.
+        // completes: the frame is the buffer now. So the storage is inspected
+        // after the frame is gone, which is when a loop reusing it would next
+        // see it.
         drop(first);
 
         {

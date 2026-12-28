@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-1 (purposes/network.toml): a router sends a Push on to the face that declared a subscriber
+  TP-ROUTE-1 (purposes/network): a router sends a Push on to the face that declared a subscriber
   it matches, and not back on the one it came from.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

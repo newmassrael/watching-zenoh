@@ -1,0 +1,6 @@
+[[unasked]]
+because = "unobservable"
+why = '''
+A case is given the fields of a message and not its octets, so it does not see how many bytes a
+value took.
+'''

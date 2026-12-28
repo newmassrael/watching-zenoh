@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-REPLY-2", words = ["A Reply ... carries that attachment in its Put"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b, and the UT replies to the query it is indicated with a value and an attachment."
+then = "The LT reads a Response whose Reply holds a Put with an attachment extension (id 0x3) of the bytes the UT gave, and then the value."

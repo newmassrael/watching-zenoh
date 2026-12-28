@@ -1753,7 +1753,9 @@ pub struct LinkState<R: SessionRuntime> {
     /// installs before the handshake ([`SessionLinkActions::install_link_admission`]) and asks while
     /// the link is still being established. `None` for a node that decides the question after the
     /// link is up, or that holds one link in any case. On the LINK, as the handshake it guards
-    /// is. Only a build that admits its links (`link-admission`) has one.
+    /// is. Only a build that admits its links (`link-admission`) has one. The turn that reads this
+    /// link takes it and no other: the runtime's mutex may lock nothing, so a thread that turns
+    /// another link asks through [`SessionLinkActions::ask_admission_again`].
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
     pub(crate) link_lease: R::Mutex<Option<crate::link_admission::LinkLease>>,
     /// The reliability class this link declared and negotiated, zenoh's `link.config.reliability`,
@@ -1972,10 +1974,21 @@ pub(crate) fn word_stamp(word: u64) -> Option<u64> {
     (word != NO_STAMP).then_some(word)
 }
 
-/// The keep-alive's word of a link whose worker runs and whose first tick has not ended, which
-/// ends at the establishment. In that word `NO_STAMP` is no worker, and a tick's start is kept
+/// The keep-alive's word of a link this node dialled whose worker runs and whose first tick has not
+/// ended, which ends at the establishment. In that word `NO_STAMP` is no worker, and a tick's start is kept
 /// below both, so the worker's state and the tick it is in are one word, read with one load.
 const FIRST_TICK: u64 = NO_STAMP - 1;
+
+/// The start of the first tick of a link this node accepted, which the answer to its peer's OPEN
+/// begins (`LinkState::begin_tick_at_open_answer`): the clock's zero. A tick lasts from the later
+/// of its start and the establishment, and the answer and the establishment are one step of the
+/// session machine, so the start reads no clock of its own.
+#[cfg(all(
+    feature = "transport-keepalive",
+    feature = "codec-open-body",
+    feature = "session-unicast-accept"
+))]
+const OPEN_ANSWER_TICK: u64 = 0;
 
 /// What the keep-alive's word `word` holds (`LinkStamps::keepalive_tick_at`): `None` while no
 /// worker runs, `Some(None)` while its first tick has not ended, and `Some(Some(start))` while the
@@ -2330,9 +2343,31 @@ impl<R: SessionRuntime> LinkState<R> {
         keepalive_start(self.keepalive_word()).is_some()
     }
 
+    /// Begin the first keepalive tick of a link this node accepted, as it answers its peer's OPEN:
+    /// the worker armed after it ([`Self::arm_keepalive`]) keeps this tick, so the line that just
+    /// spoke is told alive again an interval later and not at once. As zenoh-pico's listener, whose
+    /// one keep-alive task runs from its session's start and is not turned by a peer it accepts
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `_z_fut_fn_result_t _zp_unicast_keep_alive_task_fn(`). A link this node dialled has no such
+    /// tick: its first ends at the establishment.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "codec-open-body",
+        feature = "session-unicast-accept"
+    ))]
+    #[inline]
+    fn begin_tick_at_open_answer(&self) {
+        crate::runtime_cell::WordCell::store(
+            &self.stamps.keepalive_tick_at,
+            OPEN_ANSWER_TICK,
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+
     /// Arm or lower the link's keepalive worker, and have the due read anew: either moves its
     /// deadline, from none to one or back. Armed, a worker that did not run begins its first tick,
-    /// which ends at the establishment, and one that runs keeps the tick it is in; lowered, the
+    /// which ends at the establishment, and one that runs keeps the tick it is in, as an accepted
+    /// link's does (`Self::begin_tick_at_open_answer`); lowered, the
     /// tick it was in is gone, so a judge that read it ends nothing.
     #[cfg(feature = "transport-keepalive")]
     pub fn set_keepalive_armed(&self, armed: bool) {
@@ -2399,8 +2434,10 @@ impl<R: SessionRuntime> LinkState<R> {
         );
     }
 
-    /// Start this link's keepalive worker. Its first tick counts from the establishment, and
-    /// nothing the link sent before (the handshake) is speech in it.
+    /// Start this link's keepalive worker. Its first tick ends at the establishment on a link this
+    /// node dialled, and an interval after it on one it accepted
+    /// (`Self::begin_tick_at_open_answer`); nothing the link sent before (the handshake) is speech
+    /// in it.
     #[cfg(feature = "transport-keepalive")]
     pub(crate) fn arm_keepalive(&self) {
         self.tx.transmitted.clear();
@@ -2432,6 +2469,22 @@ impl<R: SessionRuntime> LinkState<R> {
                 }
             })
         })
+    }
+
+    /// Whether the link brings each message its peer sends once: a stream, by the length its
+    /// batches are written behind, or a link whose protocol delivers reliably. A driver that says
+    /// neither may lose a message or bring it again.
+    #[cfg(all(
+        wz_frame_admission,
+        any(
+            feature = "codec-init-body",
+            all(feature = "session-unicast-accept", feature = "codec-open-body")
+        )
+    ))]
+    pub(crate) fn brings_each_once(&self) -> bool {
+        let facts = self.tx.facts();
+        facts.length_prefixed_for(crate::reliability::Reliability::Reliable)
+            || facts.kind().is_some_and(|kind| kind.is_reliable())
     }
 
     /// R3111 -- whether this link is reliable BY ITS PROTOCOL, which is the fact upstream hands
@@ -11446,26 +11499,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Whether this link, which its node did not admit, waits for the end of a link the node
     /// dialled to the same node in place of being refused; `false` for a link the node does not
     /// guard. See [`crate::link_admission::LinkAdmission::waits`].
-    #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
-    pub fn link_waits(&self) -> bool {
+    // Called from the link's own turn alone (`drive::decide_admitted`, `Self::take_admission_ask`):
+    // the lease is that turn's.
+    #[cfg(all(
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        wz_frame_admission
+    ))]
+    pub(crate) fn link_waits(&self) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| {
             slot.as_ref()
                 .is_some_and(crate::link_admission::LinkLease::waits)
         })
     }
 
-    /// A link the node dialled was confirmed or left its admission: where this link waits for one
-    /// ([`Self::link_waits`]), have its loop ask the node again. Whether it does, for the engine to
-    /// have the link stepped. Staged, not raised, as [`Self::request_congestion_close`] is: the
-    /// caller drives another link.
+    /// A link the node dialled was confirmed or left its admission: have the loop of this one, where
+    /// it is a link the node took off a port, ask the node again if it waits for one. Whether it is
+    /// such a link, for the engine to have it stepped. Staged, not raised, as
+    /// [`Self::request_congestion_close`] is: the caller drives another link, on another thread than
+    /// this one's perhaps, so it reads nothing of the lease, which the link's own turn holds with no
+    /// lock. That turn says whether the link waits, as it takes the request.
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
     pub fn ask_admission_again(&self) -> bool {
-        let waits = self.link_waits();
-        if waits {
+        let accepted = self.link_accepted();
+        if accepted {
             self.core.out_of_band.raise(|s| s.admission_asked = true);
             self.owe_request();
         }
-        waits
+        accepted
     }
 
     /// Take the request [`Self::ask_admission_again`] staged, if one stands and the link waits
@@ -12009,23 +12071,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// How the handshake of the session's link ended, read off the one record of why its link
     /// ended (`Self::note_end`): as the end was told, its link lost where it was told a cause
-    /// alone, and unanswered where nothing was told, as nothing ended it before the deadline it was
-    /// given up at.
-    pub fn handshake_loss(&self) -> crate::transport_refusal::HandshakeLoss {
+    /// alone; `None` where nothing was told.
+    pub fn handshake_loss(&self) -> Option<crate::transport_refusal::HandshakeLoss> {
         use crate::transport_refusal::HandshakeLoss;
         const CLOSED_BY_PEER: u8 = HandshakeLoss::ClosedByPeer as u8;
         const SIZES_REFUSED: u8 = HandshakeLoss::SizesRefused as u8;
         const MESSAGE_REFUSED: u8 = HandshakeLoss::MessageRefused as u8;
+        const PATCH_REFUSED: u8 = HandshakeLoss::PatchRefused as u8;
+        const UNANSWERED: u8 = HandshakeLoss::Unanswered as u8;
         let word = self.end_cause.load(Ordering::Acquire);
         if word == 0 {
-            return HandshakeLoss::Unanswered;
+            return None;
         }
-        match ((word & HANDSHAKE_LOSS_MASK) >> HANDSHAKE_LOSS_SHIFT) as u8 {
-            CLOSED_BY_PEER => HandshakeLoss::ClosedByPeer,
-            SIZES_REFUSED => HandshakeLoss::SizesRefused,
-            MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
-            _ => HandshakeLoss::LinkLost,
-        }
+        Some(
+            match ((word & HANDSHAKE_LOSS_MASK) >> HANDSHAKE_LOSS_SHIFT) as u8 {
+                CLOSED_BY_PEER => HandshakeLoss::ClosedByPeer,
+                UNANSWERED => HandshakeLoss::Unanswered,
+                SIZES_REFUSED => HandshakeLoss::SizesRefused,
+                MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
+                PATCH_REFUSED => HandshakeLoss::PatchRefused,
+                _ => HandshakeLoss::LinkLost,
+            },
+        )
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the
@@ -13233,6 +13300,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match told {
             LossAnswer::Untold => Ok(()),
             LossAnswer::ByPolicy => self.answer_loss(lost),
+            LossAnswer::ToClient => {
+                self.answer_loss(lost && self.params.whatami == crate::WhatAmI::Client)
+            }
             LossAnswer::Always if lost => Err(SendWireError::TransportUnavailable),
             LossAnswer::Always => Ok(()),
         }
@@ -14130,7 +14200,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let crate::network_message::NetworkMessage::Response(response) = msg {
             #[cfg(feature = "session-extshm")]
             let transaction = self.open_shm_tx(msg, reliable, priority);
-            let told = crate::transport_tx::LossAnswer::ByPolicy;
+            let told = crate::transport_tx::LossAnswer::ToClient;
             let ended = self.dispatch_response_at(DispatchStage::PROBE, response, reliable, told);
             #[cfg(feature = "session-extshm")]
             if let (Ok(Dispatched::Sent), Some(transaction)) = (&ended, transaction) {
@@ -15034,7 +15104,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "codec-response")]
             crate::network_message::NetworkMessage::Response(response) => {
                 let _ = express;
-                let told = crate::transport_tx::LossAnswer::ByPolicy;
+                let told = crate::transport_tx::LossAnswer::ToClient;
                 self.dispatch_response(*response, reliable, told)
             }
             #[cfg(feature = "codec-response-final")]
@@ -22046,6 +22116,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                     );
                 }
             }
+            #[cfg(feature = "transport-keepalive")]
+            a.link.begin_tick_at_open_answer();
         }
     }
 

@@ -9004,7 +9004,8 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A message this end's step does not wait for is
 /// pico's unexpected one too, and an answer past the sizes offered is pico's own code for it
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), as one of a newer patch than was offered is its
+/// generic one (there, `ret = _Z_ERR_GENERIC;`).
 const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) -> ZResult {
     use wz_session_core::transport_refusal::HandshakeLoss;
     match how {
@@ -9014,6 +9015,7 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
         }
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
+        HandshakeLoss::PatchRefused => Z_ERR_GENERIC,
     }
 }
 
@@ -9333,9 +9335,10 @@ mod coop_open_refusal_tests {
     /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`); a message out of its step is pico's
     /// unexpected one, and an answer past the sizes offered pico's own
     /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). A dial nothing answered in time, and a
+    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), one of a newer patch its generic one (there,
+    /// `ret = _Z_ERR_GENERIC;`). A dial nothing answered in time, and a
     /// handshake this end closed for another reason, stay a failed open (the CONTROL). Turned red
-    /// by any of the five left to the failed open's arm, or a dial unanswered read as a handshake
+    /// by any of the six left to the failed open's arm, or a dial unanswered read as a handshake
     /// unanswered.
     #[test]
     fn a_handshakes_end_answers_as_picos_open_answers_it() {
@@ -9366,6 +9369,10 @@ mod coop_open_refusal_tests {
         assert_eq!(
             first(Refusal::HandshakeEnded(HandshakeLoss::SizesRefused)),
             crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION
+        );
+        assert_eq!(
+            first(Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)),
+            crate::result::Z_ERR_GENERIC
         );
         for control in [
             Refusal::NoAnswerInTime,
@@ -9928,8 +9935,10 @@ fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -
 /// pico's is. The session reads nothing and sends no keep-alive until it is
 /// started again; a put still writes, on the caller's thread as pico's does.
 /// It returns once no callback is running, as pico's does after joining its
-/// executor's thread, and from inside one of the session's own callbacks it
-/// answers `_Z_ERR_INVALID` and stops nothing. In a build with
+/// executor's thread, a call made while another thread stops the task as well.
+/// From inside one of the session's own callbacks it answers
+/// `_Z_ERR_INVALID` while the task runs, being stopped or not, and stops
+/// nothing. In a build with
 /// `task-deadlines`, with a stop deadline stated
 /// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
 /// deadline, and a later stop, or the close, waits for the rest. A loan that holds no session is

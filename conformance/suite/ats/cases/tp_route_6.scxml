@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-6 (purposes/transport.toml): a router sends a Request to all complete to the queryables that say so and
+  TP-ROUTE-6 (purposes/transport): a router sends a Request to all complete to the queryables that say so and
   include its key expression, and to no other.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

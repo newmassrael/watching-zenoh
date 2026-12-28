@@ -3570,6 +3570,19 @@
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb queryable" = ""
 "wz-capi-coop:tests::listen_host::path_task_dispatch:e8bceebb wz-session-core/limits-zenoh" = ""
 
+# What a program states of the read task's threads (`task-attributes`) read back from each
+# thread that runs a callback, over loopback: on two sessions that state each otherwise, beside
+# one that states nothing, and beside a path's receive task (`link-tasks`); a driven team
+# (`driven-reader`), which makes no owner for such a session; and a start the host refuses.
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655" = "wz-capi-coop|hook|tests::listen_host::stated_attributes|"
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 driven-reader" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 link-tasks" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 listen" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 query" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 queryable" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 task-attributes" = ""
+"wz-capi-coop:tests::listen_host::stated_attributes:8b76c655 wz-session-core/limits-zenoh" = ""
+
 # The locators a listening session's ports are reached at through the engine (`host-locators`,
 # `SessionApi::listen_locators`), whose module only that feature compiles
 # (`tests::listen_locators::`): a port named as 0 listed as the one the host chose, a port bound
@@ -3800,6 +3813,17 @@
 # for the session and for an endpoint. NOT YET MEASURED.
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1" = "wz-capi-coop|hook|tests::on_use_is_refused_in_a_build_of_the_forms_without_it|"
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1 key-wire-forms" = ""
+
+# The end of a session's own dial read on one thread beside the turn, on another, of the link that
+# waits for it, under every schedule of the two (`model`), on a session read from several threads
+# (`concurrent-reads`).
+"wz-capi-coop:tests::one_face:::3b0ed78c" = "wz-capi-coop|hook|tests::one_face::|"
+"wz-capi-coop:tests::one_face:::3b0ed78c concurrent-reads" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c link-admission" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c listen" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c model" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c query" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c queryable" = ""
 
 # A build that holds one group refuses a second before either is joined, and joins the one a
 # session names alone (`tests::one_group::`): the carrier's refusal a build without
@@ -5660,6 +5684,21 @@
 "wz-capi-pico:additional_view_tests:::fc6e5d0e" = "wz-capi-pico|hook|additional_view_tests::|"
 "wz-capi-pico:additional_view_tests:::fc6e5d0e transfer-receiver" = ""
 
+# What a transfer endpoint's binding imports of the core, and the put's options and reports it lays
+# out, in the binding's own form.
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2" = "wz-capi-pico|hook|additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s|"
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 app-transport" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 config-drive" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 config-limits" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 config-policy" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 connectivity" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 face-send-places" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 link-peer" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 publication-fallback" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 session-step" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 time-base" = ""
+"wz-capi-pico:additional_view_tests::every_function_and_value_the_transfer_binding_imports_is_the_core_s:1e0a8cf2 transfer-endpoint" = ""
+
 # The message catalog's supervision rows (`message-catalog` with `e2e-supervision`), each added
 # by the core's own function.
 "wz-capi-pico:additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s:b1c285ac" = "wz-capi-pico|hook|additional_view_tests::every_function_the_message_catalog_adds_supervision_rows_by_is_the_core_s|"
@@ -7515,19 +7554,20 @@
 # A transfer endpoint bound to a session (`transfer_endpoint::binding::` and its doors' tests,
 # `transfer_endpoint::binding_tests::`): two endpoints moving a message over sessions of the
 # simulated world reached by its C surface, a transport closed at either end, and every refusal of
-# the binding; the binding is built only with the publication options, the link peer and the link
-# events, and its tests need the world's open and turns.
-"wz-capi-pico:transfer_endpoint::binding:e7e87092" = "wz-capi-pico|hook|transfer_endpoint::binding|"
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 app-transport" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-drive" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-limits" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 config-policy" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 connectivity" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 link-peer" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 publication-options" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 session-step" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 time-base" = ""
-"wz-capi-pico:transfer_endpoint::binding:e7e87092 transfer-endpoint" = ""
+# the binding; the binding is built only with a write's report of its links, a send place for each
+# face, the link peer and the link events, and its tests need the world's open and turns.
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2" = "wz-capi-pico|hook|transfer_endpoint::binding|"
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 app-transport" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 config-drive" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 config-limits" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 config-policy" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 connectivity" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 face-send-places" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 link-peer" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 publication-fallback" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 session-step" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 time-base" = ""
+"wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 transfer-endpoint" = ""
 
 # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
 # once with the program's time base, where the silence test runs, and once without, where any
@@ -9183,38 +9223,6 @@
 "wz-runtime-tokio:session_lifecycle_open:::e7991daf transport-link-tcp" = ""
 "wz-runtime-tokio:session_lifecycle_open:::e7991daf transport-link-tls" = ""
 "wz-runtime-tokio:session_lifecycle_open:::e7991daf transport-unicast" = ""
-
-# R2743 — the storage MANAGER's lib unit tests, and this row exists for a
-# reason none of the rows above had: the census DID NOT ASK FOR IT.
-#
-# `storage_manager_service` is `#[cfg(feature = "storage-mgr-multi-storage-host")]`
-# and that feature is not in the crate's default set, so pre-push gate 3
-# compiles the module to nothing and gate 7 compiles it without running it --
-# the familiar shape. What is DIFFERENT is that the wide
-# `wz-runtime-tokio` row further down already names that feature, so
-# `--census` reports these tests as `run by a leg` and is content. That row
-# is `lane`, i.e. hosted-only, and the census does not read the scope field
-# at all: it answers "does SOME leg run this", never "does a leg THIS MACHINE
-# runs run this". So a test can be claimed by the census and still be
-# unreachable by every gate a push passes through, which is exactly where the
-# two tests below sat when they were written.
-#
-# They are the ones that pin the Layer E12 repair -- a storage stays HOSTED
-# when its declaration cannot reach the wire, and a storage the CONFIG
-# forbids is still refused -- so leaving them to a hosted lane would leave
-# the repair regressible by any push. MEASURED before adding, on this
-# machine because that is where the hook runs it: 9 tests, 13s cold and
-# under 1s warm.
-#
-# The filter is a MODULE PATH, so a test added to that module is covered by
-# construction (the `zenoh_config::` property, not the name-prefix habit
-# R2714b had to repair). `session-reconnect` is named although it is
-# currently a default feature: the first test is `cfg`-gated on it, and a
-# leg that relies on the default set to reach its own subject loses that
-# subject silently the day the default set moves.
-"wz-runtime-tokio:storage_manager_service:::f352181b" = "wz-runtime-tokio|hook|storage_manager_service::|"
-"wz-runtime-tokio:storage_manager_service:::f352181b session-reconnect" = ""
-"wz-runtime-tokio:storage_manager_service:::f352181b storage-mgr-multi-storage-host" = ""
 
 # The reader's tests that need the tokio runtime (the link schemes a build binds, the typed
 # configuration's mapping onto the document, the key loader) stay beside that runtime.

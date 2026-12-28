@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-8 (purposes/network.toml): an expression id that was undeclared is that of the key expression
+  TP-DECL-8 (purposes/network): an expression id that was undeclared is that of the key expression
   it is declared for next.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

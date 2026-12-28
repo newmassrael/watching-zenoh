@@ -1,0 +1,18 @@
+title = "a node's clock is judged once, before it is built"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.11"
+status = "branch"
+branch = "clock-made-in-place-1228"
+change = "I804abaff94e76d4153d64d29a45ba9b5e44a209f"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# Three to five lines of a first open, read off the source and not measured on this tree; the
+# images are not measured either.
+estimate = [-400, 100]
+deletes = [
+  "the second judgement of a node's zid and role, as its clock is built",
+  "the placed clock's place for a refusal, which an open never leaves there",
+  "the placed clock's one-step constructors, for_node_by to for_node_configured_by",
+]
+after = ["OD-25"]
