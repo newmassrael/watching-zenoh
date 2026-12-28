@@ -13863,8 +13863,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The end of the sorts behind the pass's walk (`Self::end_pass`), or before a pass's wait
     /// of those behind the steps of the faces the last pass claimed (`Self::lead`): while a tell
-    /// of one is left (`Self::tell_sorted_behind`), each face whose link holds input turned at the pass's reading `pass`, or one made now over the rows `ready`
-    /// where none is given, its step owed by that input (`Self::step_owed`); a turn that sorts
+    /// of one is left (`Self::tell_sorted_behind`), each face whose link holds input turned in the pass `pass`, or one made now over the rows `ready`
+    /// where none is given, read anew before each face whose turn comes behind one that took input
+    /// (`Self::step_on`), its step owed by that input (`Self::step_owed`); a turn that sorts
     /// another's input behind leaves the tell again. A row `lent` to another read, or whose read
     /// slot another taker holds, is that read's to turn. One load where nothing was sorted behind.
     /// Whether a face was looked at.
@@ -13880,6 +13881,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.sort_told.told() {
             return Ok(false);
         }
+        let walked = pass.is_some();
         let made;
         let pass = match pass {
             Some(pass) => pass,
@@ -13895,6 +13897,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             None,
         );
+        // A pass that is over but for this has read faces since its reading, and handed out what
+        // they brought.
+        walk.heard = walked;
         while self.sort_told.take() {
             for face in self.direct.walked() {
                 let marks = &face.words.read.marks;
@@ -13914,6 +13919,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 #[cfg(not(wz_leaders))]
                 let mut held = face.hold_slot();
+                if core::mem::take(&mut walk.heard) {
+                    self.step_on(pass);
+                }
                 self.row_turn(face, &mut held.0, &mut walk, pass)?;
             }
         }
