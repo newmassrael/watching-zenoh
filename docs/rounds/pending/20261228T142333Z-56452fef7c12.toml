@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A silent udp peer's link ends though another peer keeps its port full, and a living one stands.
+'''
+changes = '''
+- a lease put off at a port not read to its end is judged once the port read, past that first look, what its socket's receive buffer holds and one datagram more, none of it the peer's: a socket hands its datagrams out in the order they came
+- the buffer is the one the socket says it has when the port is made (SO_RCVBUF on POSIX and Windows), each datagram counted as the host charges it at least; a platform that does not say is held to 224 KiB
+- the worst wait past the lease is the program's time for what that buffer held: at a Linux host's 212,992 bytes, 177 datagrams of 1,000 bytes, so 177 ms at 1 ms a value, one value to a datagram; many small values to a datagram, or a larger buffer, take longer in proportion
+- a link of a shared port is judged by the port whether or not its receive pool has a buffer free
+'''
+verification = '''
+- wz-capi-coop heard_to_end: 6 tests in one thread, 4 with every feature; a peer whose word waits behind a full buffer stands for a lease and a quarter of flood
+- wz-runtime-coop udp_link: the port alone at buffers of 16 KiB, 224 KiB and 1 MiB, the peer's word last in it
+- wz-runtime-posix: a socket says the receive buffer it has, raised or not
+'''
+carry = '''
+- a link on a socket of its own that finds no receive buffer free is put off for as long as the pool is dry: no question to a system socket tells without a buffer whether input waits
+'''
