@@ -12183,6 +12183,26 @@
         "A liveliness get ends by the same step, held for a link the peer closes (a_snapshot_ends_with_its_link) and not for the other ways.",
         "Upstream's rule read: `zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`."
       ]
+    },
+    "Round 8359": {
+      "decision_summary": "The mutation run of the liveness scope left six changes no test could tell. Four were changes of a comparison or of a bit join that answer the same value for every input. The code now asks each bound as a difference, which has no equal case to change, and sets the mantissa's top bit over the exponent, where a flipped operator gives another number that the tests see. The other two replaced the body of the growth a holder keeps apart from its policy, which stood behind a feature the oracle's build has off: no test compiled it. That growth, the one a retry period runs and the one a build fixes are one body now, and the period's own tests walk it. No image grows.",
+      "changes_bullets": [
+        "wz_session_core::lease::lease_left_us and retry_period hold no change that no input can tell",
+        "retry_period::grown_within is the one growth of a wait, in every build"
+      ],
+      "verification_bullets": [
+        "cargo test of wz-session-core's retry_period and lease tests: 35 passed, 0 failed",
+        "clippy -D warnings --all-targets of wz-session-core: exit 0 with retry-schedule; the default form on the commit before the last",
+        "size-verdict.sh against the merge base: nostd, pdef, api and ship each +0 flash and +0 RAM",
+        "land_preflight.py --tip: rc 0",
+        "not run: the mutation scope itself, and the link_life tests with retry-schedule"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the row of session-core-liveness is set from the next run of the scope"
+      ]
     }
   },
   "inventory_entries": {
