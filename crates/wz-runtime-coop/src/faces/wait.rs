@@ -1055,7 +1055,7 @@ mod tests {
                 };
                 reads.set(reads.get() + 1);
                 let mut named = FacesNamed::NO_ROW;
-                for row in faces.to_vec() {
+                for row in faces.iter().copied() {
                     if !put.put(row.entry) {
                         return None;
                     }
