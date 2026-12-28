@@ -32,9 +32,10 @@ value took.
 [[unasked]]
 requirement = "B-ENC-4"
 text = "It is written as its significant bytes in little-endian order"
-because = "unwritten"
+because = "waits"
 why = '''
-The case judges how many bytes an id has, and not that the last of them is other than zero.
+It waits for an expression or a matcher of the test profile that reads one byte of a byte string: a
+case judges how many bytes an id has, and not that the last of them is other than zero.
 '''
 
 [[unasked]]
@@ -73,33 +74,17 @@ implementation for.
 '''
 
 [[unasked]]
-requirement = "B-BATCH-5"
-text = '''
-A peer that stated none stated the default of its transport (B-INIT-2, B-JOIN-2).
-'''
-because = "unwritten"
-why = "No case watches how much is sent to a peer that stated no batch size."
-
-[[unasked]]
-requirement = "B-INIT-1"
-text = "(bits 3 and 2 reserved)"
-because = "unwritten"
-why = "No case judges the bits in an Init it reads, or sets them in one it sends."
-
-[[unasked]]
 requirement = "B-INIT-4"
 text = '''
 QoS link id 0x1 64-bit integer, shared memory id 0x2 byte sequence, authentication id 0x3 byte
 sequence, multilink id 0x4 byte sequence, low latency id 0x5 unit, compression id 0x6 unit
 '''
-because = "unwritten"
-why = "No case agrees on what these extensions offer."
-
-[[unasked]]
-requirement = "B-INIT-4"
-text = "region name id 0x8 byte sequence"
-because = "unwritten"
-why = "No case sends or reads a region name."
+because = "waits"
+why = '''
+They wait for a configuration whose session agrees on what each of these offers: links of one
+session that carry a part of the priorities each, shared memory, a user and a password, a
+second link, low latency or compression.
+'''
 
 [[unasked]]
 requirement = "B-INIT-8"
@@ -118,8 +103,11 @@ why = "A batch is at most 65535 bytes, so none holds an OpenSyn of a longer cook
 
 [[unasked]]
 requirement = "B-OPEN-3"
-because = "unwritten"
-why = "No case agrees on what these extensions carry on."
+because = "waits"
+why = '''
+They wait for a configuration whose session agrees on what each of these carries on: shared memory, a
+user and a password, and a second link.
+'''
 
 [[unasked]]
 requirement = "B-CLOSE-2"
@@ -200,50 +188,28 @@ why = "No case reads either in a Join, or sends one."
 [[unasked]]
 requirement = "B-NET-4"
 text = "(do not batch)"
-because = "unwritten"
-why = "The case reads that the bit is set, and not that the Push went out on its own."
+because = "waits"
+why = '''
+It waits for a primitive that has an implementation hold what it is given for a batch, beside which a
+Push that is express is to go out on its own.
+'''
 
 [[unasked]]
 requirement = "B-NET-4"
 text = "bit 5 (F) is block for the first message only"
-because = "unwritten"
-why = "No case asks for it, and no primitive does."
-
-[[unasked]]
-requirement = "B-NET-4"
-text = ", whatever the message's kind"
-because = "unwritten"
-why = "The case that reads it left out, and sends a message without it, does so of a Push alone."
+because = "waits"
+why = '''
+It waits for a primitive that gives a put this congestion control.
+'''
 
 [[unasked]]
 requirement = "B-DECL-4"
 text = "and whose bits 23 to 8 are its distance"
-because = "unwritten"
-why = "No primitive gives a queryable a distance, and the declarations the cases send leave it 0."
-
-[[unasked]]
-requirement = "B-DECL-6"
-text = "then the extensions when Z is set."
-because = "unwritten"
-why = "No case sends or judges one."
-
-[[unasked]]
-requirement = "B-INT-1"
-text = "bit 0 K (key expressions)"
-because = "unwritten"
-why = "The one case whose Interest sets it judges no answer by it."
-
-[[unasked]]
-requirement = "B-INT-3"
-text = "and sends a peer none."
-because = "unwritten"
-why = "The lower tester of the cases is a client."
-
-[[unasked]]
-requirement = "B-PUT-2"
-text = "source info id 0x1 byte sequence with M = 0"
-because = "unwritten"
-why = "No case sends or judges a Put with one."
+because = "waits"
+why = '''
+It waits for a primitive that gives a queryable a distance, or that says which of two an
+implementation holds to be the nearer.
+'''
 
 [[unasked]]
 requirement = "B-PUT-2"

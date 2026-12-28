@@ -163,6 +163,28 @@ when = "The LT sends an InitSyn whose zenoh id is eight bytes of zero."
 then = "The implementation sends no InitAck, and no message of a session follows on the link: a Close at most."
 
 [[purpose]]
+id = "TP-INIT-15"
+asks = [
+    { of = "B-INIT-1", words = ["(bits 3 and 2 reserved)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers with an InitAck whose bits 3 and 2 of the byte that holds the role are set."
+then = "The implementation sends an OpenSyn: it read the byte without those bits."
+
+[[purpose]]
+id = "TP-INIT-16"
+asks = [
+    { of = "B-INIT-4", words = ["The Init extensions, every one with M = 0", "region name id 0x8 byte sequence."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers with an InitAck that has the extension of the region name (id 0x8, not mandatory)."
+then = "The implementation sends an OpenSyn."
+
+[[purpose]]
 id = "TP-OPEN-1"
 asks = [
     { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },
@@ -469,6 +491,18 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
 with = "The implementation is a member of the group, and a sample has shown that it took the LT as one, whose Join states its batch size, T-BATCH-MCAST."
 when = "The UT puts a payload of 4096 bytes with an attachment of 4096 bytes on c with congestion control block."
 then = "No batch the implementation sends on the group is larger than T-BATCH-MCAST, and the put reaches the LT, in Fragments where that is 8192 bytes or less."
+
+[[purpose]]
+id = "TP-BATCH-5"
+asks = [
+    { of = "B-BATCH-5", words = ["A sender sends ... its peer stated:", "A peer that stated none stated the default of its transport (B-INIT-2, B-JOIN-2)."] },
+    { of = "B-JOIN-2", words = ["A Join without S states the defaults:", "and a batch size of 8192 bytes."] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "The implementation is a member of the group, and a sample has shown that it took the LT as one, whose Join leaves S clear."
+when = "The UT puts a payload of 4096 bytes with an attachment of 4096 bytes on c with congestion control block."
+then = "No batch the implementation sends on the group is larger than 8192 bytes, and the put reaches the LT in Fragments."
 
 [[purpose]]
 id = "TP-KA-1"

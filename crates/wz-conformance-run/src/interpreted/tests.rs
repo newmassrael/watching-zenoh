@@ -152,6 +152,8 @@ faults! {
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
+    /// It leaves what follows a final declaration in its Frame.
+    EndsFrameAtFinal,
     /// It ends a get with the first of its Requests that ends.
     EndsGetAtFirst,
     /// It ends the link before the lease its peer stated has passed.
@@ -384,7 +386,7 @@ faults! {
     RefusesNodeId,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
-    /// It refuses a Frame whose QoS extension has a reserved bit set.
+    /// It refuses an InitAck, or a Frame, that has a reserved bit set.
     RefusesReservedBits,
     /// It takes no member whose Join states no sizes.
     RefusesUnsized,
@@ -504,6 +506,8 @@ faults! {
     TakesOtherVersion,
     /// It sends a Request to all complete to a queryable that matches a part of it.
     TakesPartial,
+    /// It goes on telling a peer that ended its Interest what a client is told.
+    TakesPeerForClient,
     /// It takes no Frame more than a quarter of the sequence numbers on from the last one.
     TakesQuarterOn,
     /// It takes a Frame of a sequence number it had.
@@ -567,6 +571,8 @@ struct Implementation {
     entities: Vec<Entity>,
     /// Whether it took the OpenSyn of its peer.
     established: bool,
+    /// Whether the node that opened its session is a peer.
+    of_peer: bool,
     /// Each Interest of its peer's in what follows, by its id, with the kind it asks for and what
     /// the keys it matches begin with.
     interests: Vec<(u8, u8, String)>,
@@ -673,6 +679,7 @@ const DEL: u8 = 0x02;
 /// The encodings the made implementation has a name for. An id is of its own choice.
 const ENCODINGS: [&str; 2] = ["text/plain", "application/json"];
 
+const EXPRESSION: u8 = 0x00;
 const SUBSCRIBER: u8 = 0x02;
 const QUERYABLE: u8 = 0x04;
 const TOKEN: u8 = 0x06;
@@ -1794,7 +1801,11 @@ impl Implementation {
     /// Sends the declaration of an entity.
     fn tells(&mut self, now: Instant, declared: Declared, id: u8, keyexpr: &str) {
         let declaration = self.declaration(now, declared, id, keyexpr);
-        self.frames(now, &[&[0x1e], &declaration[..]].concat());
+        let declare: &[u8] = match self.fault {
+            Fault::SaysDefaultQos => &[0x1e | EXTENDED, 0x21, DATA as u8],
+            _ => &[0x1e],
+        };
+        self.frames(now, &[declare, &declaration[..]].concat());
     }
 
     /// Sends the declaration of an entity under the id of the Interest `interest`.
@@ -2133,12 +2144,18 @@ impl Implementation {
         // With the key expressions, whose declarations `names` makes as it needs them.
         const QUERYABLES_ON_A_KEY: u8 = 0x35;
         const TOKENS_ON_A_KEY: u8 = 0x38;
+        const EXPRESSIONS_ON_A_KEY: u8 = 0x31;
         if message[0] == FINAL {
             assert_eq!(message.len(), 2, "an id and nothing it asks for");
             if self.fault != Fault::KeepsInterest {
                 self.interests.retain(|(id, ..)| *id != message[1]);
             }
-            if self.fault == Fault::ForgetsTold {
+            let forgets = match self.fault {
+                Fault::ForgetsTold => true,
+                Fault::KeepsInterest | Fault::TakesPeerForClient => false,
+                _ => self.of_peer,
+            };
+            if forgets {
                 for entity in &mut self.entities {
                     entity.told = false;
                 }
@@ -2164,6 +2181,7 @@ impl Implementation {
             SUBSCRIBERS_ON_A_KEY | SUBSCRIBERS_UNDER_AN_ID => SUBSCRIBER,
             QUERYABLES_ON_A_KEY | QUERYABLES_ALONE_ON_A_KEY => QUERYABLE,
             TOKENS_ON_A_KEY => TOKEN,
+            EXPRESSIONS_ON_A_KEY => EXPRESSION,
             other => panic!("{other} is no kind a case asks for"),
         };
         if self.fault == Fault::SendsNothing
@@ -2247,11 +2265,12 @@ impl Implementation {
                 if self.itself && self.fault != Fault::RefusesItselfLate {
                     return self.refuses_itself(now);
                 }
+                self.of_peer = of & 0x03 == 0b01;
                 match of & 0x03 {
-                    0b10 => {}
+                    0b01 | 0b10 => {}
                     0b11 if self.fault == Fault::TakesReservedRole => {}
                     0b11 => return,
-                    other => panic!("{other} is no client's role"),
+                    other => panic!("{other} is no role a case opens a session in"),
                 }
                 let unsaid = message[0] & SIZED == 0;
                 let (sizes, extensions) = match rest {
@@ -2315,6 +2334,13 @@ impl Implementation {
         const RESPONSE_FINAL: u8 = 0x1a;
         const INTEREST: u8 = 0x19;
         const OAM: u8 = 0x1f;
+        if let Some((extended, after)) = past_final(message) {
+            return match self.fault {
+                Fault::RefusesOptional if extended => self.refuses(now),
+                Fault::EndsFrameAtFinal => {}
+                _ => self.takes(after, now),
+            };
+        }
         if message[0] & 0x1f == OAM {
             return match self.fault {
                 Fault::EndsOverOam => self.closed = true,
@@ -2648,7 +2674,9 @@ impl Implementation {
             return self.confirms(now, 1, 5);
         }
         let none = of.iter().all(|octet| *octet == 0);
+        let reserved = message[2] & 0x0c != 0;
         let refuses = (wider && self.fault != Fault::TakesWider)
+            || (reserved && self.fault == Fault::RefusesReservedBits)
             || (none && self.fault != Fault::TakesZeroId)
             || (mandatory && self.fault != Fault::TakesMandatory)
             || (extension.is_some() && self.fault == Fault::RefusesOptional);
@@ -2867,6 +2895,21 @@ fn past_encoding(body: &[u8]) -> usize {
         0 => 1,
         _ if body[1] & SCHEMED == 0 => 2,
         _ => 3 + usize::from(body[2]),
+    }
+}
+
+/// Whether the final declaration that begins `messages` has an extension, and what follows it.
+/// `None` where another message begins them.
+fn past_final(messages: &[u8]) -> Option<(bool, &[u8])> {
+    const DECLARE_TO: u8 = 0x3e;
+    const FINAL: u8 = 0x1a;
+    let [DECLARE_TO, _, of, after @ ..] = messages else {
+        return None;
+    };
+    match (of & !EXTENDED == FINAL, of & EXTENDED != 0) {
+        (false, _) => None,
+        (true, false) => Some((false, after)),
+        (true, true) => Some((true, past_extensions(after))),
     }
 }
 
@@ -3193,6 +3236,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         listens: false,
         entities: Vec::new(),
         established: false,
+        of_peer: false,
         interests: Vec::new(),
         named: Vec::new(),
         numbered: [5; PRIORITIES],
@@ -3228,7 +3272,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => {
             let stated = prepared.parameters().get("T_BATCH_MCAST");
-            let batch = stated.map_or(2048, |size| size.parse().unwrap());
+            let batch = stated.map_or(8192, |size| size.parse().unwrap());
             Box::new(Member::above(implementation, batch))
         }
         _ => Box::new(implementation),

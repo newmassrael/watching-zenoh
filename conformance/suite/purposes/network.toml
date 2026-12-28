@@ -162,6 +162,17 @@ when = "The LT sends a Push on a/b whose Put says that its payload is of 2^32 + 
 then = "The UT indicates no sample of the Push that is to be refused: that of the last Push, or none where the implementation ended the session."
 
 [[purpose]]
+id = "TP-PUT-3"
+asks = [
+    { of = "B-PUT-2", words = ["source info id 0x1 byte sequence with M = 0", "attachment id 0x3 byte sequence with M = 0."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = ["SESSION-OPEN","SUBSCRIBER-DECLARE","SAMPLE"]
+when = "The LT sends a Push on a/b whose Put has a source info (id 0x1, not mandatory) and, after it, an attachment."
+then = "The UT indicates the sample with that attachment and the payload."
+
+[[purpose]]
 id = "TP-DEL-1"
 asks = [
     { of = "B-DEL-1", words = ["and the extensions when Z is set: ... each with M = 0."] },
@@ -360,6 +371,29 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
 when = "The LT declares the key expression a under the expression id 7, in a Declare that has the extensions QoS, timestamp and node id, the last of the value 0; then it sends a Push whose key scope is 7, M set, and whose suffix is /b, and one on a/b written whole."
 then = "The UT indicates the sample of the first Push, then that of the second."
+
+[[purpose]]
+id = "TP-DECL-16"
+asks = [
+    { of = "B-DECL-6", words = ["The final declaration ... then the extensions when Z is set."] },
+    { of = "B-EXT-3", words = ["A receiver that does not know an extension whose M bit is 0 ... and goes on with the rest of the message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = ["SESSION-OPEN","SUBSCRIBER-DECLARE","SAMPLE"]
+when = "The LT sends one Frame of two messages: a final declaration for an Interest the implementation did not send, with an extension of its own that the base does not define, M clear, a byte sequence of 5 bytes, and a Push on a/b."
+then = "The UT indicates the sample of the Push."
+
+[[purpose]]
+id = "TP-DECL-17"
+asks = [
+    { of = "B-NET-4", words = ["A sender writes it exactly when the message's QoS is other than priority 5 (data), drop and not express", ", whatever the message's kind."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares a subscriber on a/b."
+then = "No Declare the LT reads, up to that of the subscriber, has the QoS extension (id 0x1) of the value 5, which is priority 5 with D and E clear."
 
 [[purpose]]
 id = "TP-REQ-1"
@@ -907,6 +941,31 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
 when = "The LT sends an Interest of mode current and future in the subscribers of a/** with the extensions QoS, timestamp and node id (id 0x3, M set, of the value 0), and in the next Frame a Push on a/b."
 then = "The UT indicates the sample of the Push."
+
+[[purpose]]
+id = "TP-INT-11"
+asks = [
+    { of = "B-INT-1", words = ["bit 0 K (key expressions)"] },
+    { of = "B-INT-2", words = ["A node that receives an Interest", "or current and future, answers with a Declare for each declaration of the kinds the Interest asks for"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a queryable on a/b and a subscriber on a/c, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current and future, restricted to a/**, for key expressions alone, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads none of a queryable or a subscriber, then the final declaration."
+
+[[purpose]]
+id = "TP-INT-12"
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode final with the same id", "and sends a peer none."] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
+with = "The UT has opened a peer session that listens, the LT has established a session with it as a peer, sent an Interest for subscribers restricted to a/**, of mode current and future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
+when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 8."
+then = "Before the ResponseFinal of request id 8 the LT reads no undeclaration of the id the subscriber was declared under."
 
 [[purpose]]
 id = "TP-KE-1"
