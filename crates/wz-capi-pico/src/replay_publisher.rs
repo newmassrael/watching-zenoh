@@ -1075,7 +1075,7 @@ impl Shared {
     /// calling one, since `from`: by the runs of its node, which wait for no room, asked for until
     /// nothing is owed or [`LAST_SENDS_MS`] passed. The runs that are asked for then give up the rest,
     /// which the session counts as lost on the link. Asking for a run
-    /// looks at the links where no other thread reads the session, and calls nothing of the program.
+    /// looks at the links where no other thread reads the session, and reads nothing.
     fn send_to_links(&self, from: Instant, thread: usize) {
         // Inside a send of an answer no other goes on, however long this waits.
         let waits = self.answering.load(Ordering::Acquire) != thread;
@@ -1374,9 +1374,11 @@ impl Shared {
         self.answering
             .store(wz_host_sync::current_thread(), Ordering::Release);
         let done = f(&mut room);
-        // A run that found the answers' splitter taken left what it had to them.
-        self.ask_due();
         self.answering.store(0, Ordering::Release);
+        drop(room);
+        // A run that found the answers' splitter taken left what it had to them. Asked for with the room
+        // let go of, which a run that goes on with an answer takes.
+        self.ask_due();
         done
     }
 
@@ -2032,7 +2034,13 @@ pub unsafe extern "C" fn zext_replay_publisher_move(
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_publisher_drop(this_: *mut zext_moved_replay_publisher_t) {
     crate::abi::owned_row!(drop zext_owned_replay_publisher_t, zext_replay_publisher_drop);
-    crate::abi::obj_drop(this_.cast(), <zext_owned_replay_publisher_t>::facts());
+    // Taken first: what is sent here may call a subscriber of this session's own, and a drop or a put on
+    // the cache from there finds the gravestone.
+    let mut taken = zext_owned_replay_publisher_t::null_value();
+    let taken = core::ptr::from_mut(&mut taken).cast::<u8>();
+    let facts = <zext_owned_replay_publisher_t>::facts();
+    crate::abi::obj_move(taken, this_.cast(), facts);
+    crate::abi::obj_drop(taken, facts);
 }
 
 /// Let go of the cache a live handle holds: its queryable is undeclared, what it held is sent, and

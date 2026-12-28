@@ -25071,10 +25071,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         node: NonNull<wz_capi_port::AfterLink>,
     ) -> Result<(), wz_capi_port::AfterRefused> {
         self.answered.run_again(node)?;
-        // Not inside a run, whose links are asked for once it is over.
-        let read_elsewhere =
-            Session::read_task_is_running(self) && !self.deliveries.delivers_here();
-        if !read_elsewhere && !self.answered.runs_here() {
+        // Not inside a run or a callback of this thread: each run asks for the others, so two whose links
+        // are full would look for each other without an end.
+        if !Session::read_task_is_running(self) && !self.deliveries.delivers_here() {
             self.send_answers_owed();
         }
         self.run_answered(None);

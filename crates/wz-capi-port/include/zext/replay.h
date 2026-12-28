@@ -281,8 +281,9 @@ ZEXT_API zext_moved_replay_publisher_t *ZEXT_CALL
 zext_replay_publisher_move(zext_owned_replay_publisher_t *this_);
 /* Undeclares the queryable; the storage is the program's again on return. An
  * answer under way is cut. What links are owed is sent first, for which this
- * waits up to 1 s for the links' room, and calls nothing of the program for what
- * a peer sent; what is left then is counted (messages_lost_this_life). */
+ * waits up to 1 s for the links' room and reads none of them, so no callback but
+ * one of a subscriber of the same session can run in it, where the cache is null
+ * already; what is left then is counted (messages_lost_this_life). */
 ZEXT_API void ZEXT_CALL
 zext_replay_publisher_drop(zext_moved_replay_publisher_t *this_);
 ZEXT_API void ZEXT_CALL
