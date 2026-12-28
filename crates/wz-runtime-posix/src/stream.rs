@@ -820,12 +820,12 @@ impl StreamSocket for PosixTcpSocket {
         }
     }
 
-    // `tcpi_bytes_acked`, which the `tcp_info` of a C library may not name: the kernel's own layout
-    // of the structure, which it only ever adds to, has it in the sixteenth eight bytes. A kernel
-    // before 4.1 writes fewer.
+    // `tcpi_bytes_acked` and `tcpi_bytes_received`, which the `tcp_info` of a C library may not name:
+    // the kernel's own layout of the structure, which it only ever adds to, has them in the sixteenth
+    // and the seventeenth eight bytes. A kernel before 4.1 writes fewer.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn acked_by_peer(&self) -> Option<u32> {
-        let mut info = [0u64; 16];
+    fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
+        let mut info = [0u64; 17];
         let size = core::mem::size_of_val(&info) as libc::socklen_t;
         let mut len = size;
         // SAFETY: `info` and `len` are live and writable, and `len` is `info`'s size.
@@ -838,7 +838,10 @@ impl StreamSocket for PosixTcpSocket {
                 &mut len,
             )
         };
-        (rc == 0 && len >= size).then_some(info[15] as u32)
+        (rc == 0 && len >= size).then_some(wz_runtime_coop::session_drive::PeerCounts {
+            acked: info[15] as u32,
+            came: info[16] as u32,
+        })
     }
 
     wz_runtime_coop::with_heap_link_seams! {

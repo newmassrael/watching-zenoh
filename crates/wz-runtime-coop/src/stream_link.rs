@@ -649,13 +649,15 @@ pub trait StreamSocket: Sized {
         true
     }
 
-    /// How many bytes of the stream its peer's stack has acknowledged, as a count that wraps: what
-    /// tells of a stream with no room whether its peer reads. A stack that filled takes nothing more
+    /// What the stack counts of the stream's peer ([`PeerCounts`]). What it acknowledged tells of a
+    /// stream with no room whether its peer reads: a stack that filled takes nothing more
     /// until a part of what it holds went, however evenly the peer reads, so no write says it
     /// meanwhile; and what the stack holds rises with each short frame it still takes, so its size
-    /// does not say it either. The provided answer is `None`, a stack that cannot tell. Asked
-    /// without waiting.
-    fn acked_by_peer(&self) -> Option<u32> {
+    /// does not say it either. What came from it tells of a stream no one reads whether its peer
+    /// still sends. The provided answer is `None`, a stack that cannot tell. Asked without waiting.
+    ///
+    /// [`PeerCounts`]: crate::session_drive::PeerCounts
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
         None
     }
 

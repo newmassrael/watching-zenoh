@@ -863,9 +863,12 @@ impl StreamSocket for WindowsTcpSocket {
 
     // What the stack sent less what of it is on its way: a peer whose window is shut is sent
     // nothing more, and what probes that window is never acknowledged.
-    fn acked_by_peer(&self) -> Option<u32> {
+    fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
         self.tcp_info()
-            .map(|info| (info.BytesOut as u32).wrapping_sub(info.BytesInFlight))
+            .map(|info| wz_runtime_coop::session_drive::PeerCounts {
+                acked: (info.BytesOut as u32).wrapping_sub(info.BytesInFlight),
+                came: info.BytesIn as u32,
+            })
     }
 
     wz_runtime_coop::with_heap_link_seams! {

@@ -639,8 +639,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "keeps-rest")]
-    fn acked_by_peer(&self) -> Option<u32> {
-        on_flow!(self, flow => flow.acked_by_peer())
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        on_flow!(self, flow => flow.peer_counts())
     }
 
     #[cfg(feature = "keeps-rest")]

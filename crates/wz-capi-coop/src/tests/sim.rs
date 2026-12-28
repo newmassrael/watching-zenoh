@@ -754,7 +754,7 @@ impl FullStack {
         if self.held.is_empty() {
             self.read_to_us = now_us;
         }
-        let took = bytes.len().min(Self::HOLDS - self.held.len());
+        let took = bytes.len().min(Self::HOLDS.saturating_sub(self.held.len()));
         self.held.extend(&bytes[..took]);
         self.full |= self.held.len() + Self::PAST_ROOM >= Self::HOLDS;
         self.took += took;
@@ -3604,13 +3604,17 @@ impl StreamSocket for SimStream {
         Ok(taken)
     }
 
+    // What came is what waits unread: a read that stands still leaves it to grow alone.
     #[cfg(wz_owes_answers)]
-    fn acked_by_peer(&self) -> Option<u32> {
+    fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
         let state = self.net.state();
         let stack = state.full_stack.as_ref();
-        stack
-            .filter(|stack| stack.at == self.peer)
-            .map(|stack| stack.read)
+        let read = stack.filter(|stack| stack.at == self.peer);
+        let end = state.streams.get(&self.id);
+        Some(wz_runtime_coop::session_drive::PeerCounts {
+            acked: read.map_or(0, |stack| stack.read),
+            came: end.map_or(0, |end| end.inbox.len() as u32),
+        })
     }
 
     // A wait of the world is its owner's, which turns the world; the stream's own takes no time,
@@ -5725,6 +5729,26 @@ impl Sim {
             took: 0,
             read: 0,
         });
+    }
+
+    /// The stack [`Self::fill_stack_of`] filled holds `bytes` more than it may, as a host's whose
+    /// bounds shrank: it takes nothing until its peer has read them.
+    #[cfg(all(feature = "queryable", wz_owes_answers, wz_runtime_link_owes))]
+    pub(super) fn overfill_stack(&self, bytes: usize) {
+        let mut state = self.net.state();
+        let stack = state.full_stack.as_mut().expect("a stack filled before");
+        let held = stack.held.len() + FullStack::PAST_ROOM + bytes;
+        stack.held.resize(held, 0);
+    }
+
+    /// The peer of the stack [`Self::fill_stack_of`] filled reads it at a byte in `us_a_byte` from
+    /// now on, or no more.
+    #[cfg(all(feature = "queryable", wz_owes_answers, wz_runtime_link_owes))]
+    pub(super) fn read_full_stack_at(&self, us_a_byte: Option<u64>) {
+        let mut state = self.net.state();
+        let now_us = state.clock.now_us();
+        let stack = state.full_stack.as_mut().expect("a stack filled before");
+        (stack.us_a_byte, stack.read_to_us) = (us_a_byte, now_us);
     }
 
     /// The bytes the stack [`Self::fill_stack_of`] filled took since.

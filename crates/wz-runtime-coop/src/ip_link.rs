@@ -623,8 +623,8 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     }
 
     #[cfg(feature = "keeps-rest")]
-    fn acked_by_peer(&self) -> Option<u32> {
-        self.0.acked_by_peer()
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.0.peer_counts()
     }
 
     #[cfg(feature = "keeps-rest")]

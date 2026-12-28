@@ -2062,6 +2062,94 @@ fn queries_past_a_batch_kept_while_the_link_has_no_room_wait_in_the_stream_and_a
     });
 }
 
+/// A link whose read stopped for room stands for as long as its peer lives, many leases with nothing
+/// of it read, by either of what tells of it: the peer still sends, or what it was sent before
+/// goes down as it reads. CONTROL: the read stays stopped meanwhile. Once the peer does neither the
+/// link ends within two of its leases, though what it sent waits unread still. Turned red by a
+/// lease judged by what was read alone, by one that hears a peer whose input waits unread
+/// (`Session::step_front`), or by a count that leaves out either
+/// (`wz_runtime_coop`'s `LinkSession::hear_counted`).
+#[cfg(all(feature = "queryable", wz_owes_answers, wz_runtime_link_owes))]
+#[test]
+fn a_link_whose_read_stopped_stands_while_its_peer_lives() {
+    use super::ROUTER_LEASE_MS;
+    use wz_session_core::session_init_params::TxQueueConf;
+    /// More queries than any batch of the build holds.
+    const MOST: u32 = 8192;
+    /// Past every span of the test: neither this session's lease nor its wait for room ends in it.
+    const LONG_MS: u64 = 100 * ROUTER_LEASE_MS;
+    const STEP_MS: u32 = 500;
+    /// More bytes than the peer reads in the test, at one in a millisecond.
+    const PAST_THE_LEASES: usize = 100_000;
+    for sends in [true, false] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xf9),
+                        lease_ms: LONG_MS,
+                        tx_queue: TxQueueConf {
+                            wait_before_close_us: LONG_MS * 1_000,
+                            ..config.tx_queue
+                        },
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
+            declare(&engine, "demo/lives/**", move |engine, query, row| {
+                let _ = reply_own(engine, query, row, b"one");
+            });
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            sim.rest(&engine);
+            if sends {
+                sim.withhold_room(STAND_IN_AT);
+            } else {
+                // Whatever its peer reads below, the stack takes nothing, so the read stays stopped.
+                sim.fill_stack_of(STAND_IN_AT, None);
+                sim.overfill_stack(PAST_THE_LEASES);
+            }
+            let mut sent = 0;
+            while !engine.reads_stopped_for_room() {
+                assert!(sent < MOST, "the read stops past a batch");
+                sent += 1;
+                router.send(Command::Query(sent, "demo/lives/a"));
+                sim.turn();
+                sim.steps_until(&engine, 0, "the query to be read", || {
+                    sim.waiting_for_the_session() == 0 || engine.reads_stopped_for_room()
+                });
+            }
+            if !sends {
+                router.freeze();
+                sim.read_full_stack_at(Some(1_000));
+            }
+            let from_us = sim.clock().now_us();
+            let leases = || (sim.clock().now_us() - from_us) / (ROUTER_LEASE_MS * 1_000);
+            sim.steps_with_time(&engine, STEP_MS, "five leases of the peer", || {
+                leases() >= 5
+            });
+            assert_eq!(engine.faces_up(), 1, "sends={sends} (seed {seed:#x})");
+            assert!(engine.reads_stopped_for_room(), "CONTROL: nothing was read");
+            router.freeze();
+            if !sends {
+                sim.read_full_stack_at(None);
+            }
+            let from_us = sim.clock().now_us();
+            sim.steps_with_time(&engine, STEP_MS, "the link of a peer that stopped", || {
+                engine.faces_up() == 0
+            });
+            let took_ms = (sim.clock().now_us() - from_us) / 1_000;
+            assert!(
+                took_ms <= 2 * ROUTER_LEASE_MS + 2 * u64::from(STEP_MS),
+                "ended {took_ms} ms after it stopped, sends={sends} (seed {seed:#x})"
+            );
+        });
+    }
+}
+
 /// A query longer than any the session keeps, read while its link has no room, is not answered with
 /// its Final alone, which would tell its requester that nothing answers: its last fragment stays in
 /// the stream, and it reaches the callback once the link has room, after the queries read before it
