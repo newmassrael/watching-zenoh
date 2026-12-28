@@ -20,6 +20,7 @@
 //! joined links is listed a row for each, read off the face's actions under the session's lock.
 
 use super::*;
+#[cfg(not(any(feature = "told-link-facts", feature = "link-accessors")))]
 use wz_runtime_coop::faces::LinkWire;
 #[cfg(feature = "link-facts")]
 use wz_runtime_coop::faces::{LinkCounts, LinkLoss};
@@ -752,9 +753,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let rows = &self.faces;
         let faces = rows.placed().filter_map(move |(index, place)| {
             let face = place;
-            // What the link says beyond its row is read off it here, with the snapshot that
-            // takes the heap anyway: kept in the facts, its names would take the heap when
-            // the link comes up, after the open.
+            // What the link said beyond its row as it came up, which nothing changes while it
+            // lives: read where the face keeps it, as its watchers are told it, and not off the
+            // link, whose place a send on another thread may hold now.
+            #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
+            let link = place.told.said.as_ref().cloned().unwrap_or_default();
+            // A build whose faces keep none reads it off the link, and one held now says nothing
+            // beyond its row.
+            #[cfg(not(any(feature = "told-link-facts", feature = "link-accessors")))]
             let link = match face.link.wire().map(|wire| {
                 wire.try_session(|session| SnapshotFacts::of_actions(&*session.actions))
             }) {
