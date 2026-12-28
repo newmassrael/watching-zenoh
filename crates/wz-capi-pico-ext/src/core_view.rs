@@ -653,7 +653,8 @@ pub mod link_peer {
 ))]
 pub mod locality {
     /// Other nodes alone (pico `Z_LOCALITY_REMOTE`).
-    pub const Z_LOCALITY_REMOTE: core::ffi::c_int = 2;
+    pub const Z_LOCALITY_REMOTE: core::ffi::c_int =
+        wz_session_core::locality::Locality::Remote as core::ffi::c_int;
 }
 
 /// The put a transfer endpoint's binding sends each sample by, to one node where the protocol

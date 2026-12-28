@@ -121,6 +121,7 @@ replay-cache = [
 [package.metadata.wz.basis]
 publication-fallback = "use: A node that sends a large message in pieces learns of each piece whether its link was full or gone, so a receiver that pauses its reads is not given up."
 face-send-places = "use: A node sends pieces to several peers on several links, and each link says apart what became of its piece."
+locality-options-sub = "upstream: zenoh-pico's local subscriber switch lays a destination out in a put's options (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`)"
 
 [dependencies]
 # The rules of the additional features (frames, judges, the catalog, instance keys), linked by
