@@ -3641,7 +3641,7 @@ pub fn hear_unread<R: SessionRuntime, T: TimeSource>(
 const LEASE_LOOK_MS: u64 = 10;
 
 /// Put the judgement of a lease of `actions`' link that has ended by `now_ms` off to a next look
-/// ([`LEASE_LOOK_MS`]), the peer not counted heard: for a driver that cannot tell now whether the
+/// (`LEASE_LOOK_MS`), the peer not counted heard: for a driver that cannot tell now whether the
 /// peer was silent (`untold`), as its link could not read what may wait. A link looked at again once
 /// it could read ends at that look where nothing of its peer's waited, and not a lease later. A
 /// lease with time left is left as it is, `untold` not asked.

@@ -113,7 +113,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and the bound of that wait, at most `most_ms`. [`DrivenTurn::Stopped`] for a run that is
     /// not armed or that a stop or a close ended, before the turn or during it. A session closed
     /// from inside a call of its own, whose close ended no run, or by the end of its links is
-    /// turned on until its links are let go of ([`Session::driven_close`]): the turns read each
+    /// turned on until its links are let go of (`Session::driven_close`): the turns read each
     /// peer to its end, and none waits for one on the driver's thread.
     pub fn driven_turn(
         &self,

@@ -2441,7 +2441,7 @@ impl Drop for OneTeller<'_> {
 }
 
 /// What the session's record of a face keeps of the link placed at the face's row while the link
-/// is up or in its handshake ([`Link::Placed`]): a handle on that row, the wait on its room, read
+/// is up or in its handshake (`Link::Placed`): a handle on that row, the wait on its room, read
 /// off the link once, as it is placed, and what it counts (`resource-snapshot`,
 /// `link-loss-count`). The link's parts and its end lie in the row, apart from the session's
 /// state, and are read through the handle ([`Self::wire`]). The wait on its input is told to the
@@ -5289,7 +5289,7 @@ impl<
     /// place's ([`FacePlaces::role_at`]): the dial role's face is never dropped
     /// ([`Self::drop_face`]). A table of the dial role's face alone reads every place in that role,
     /// and holds no other face to hold a node. `texts` are the session's endpoints, as
-    /// a dial's endpoint is read ([`Dial::endpoint_text`]). This is the one reading of a face's link for its life: every
+    /// a dial's endpoint is read (`Dial::endpoint_text`). This is the one reading of a face's link for its life: every
     /// owner that steps a face's life reads it here.
     // Always inlined: an engine reads its faces in one place, its look at a face's life, which
     // this is the body of.

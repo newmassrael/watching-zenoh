@@ -1157,7 +1157,7 @@ impl LinkKeys {
         (self.0 & (1u64 << key as u64).wrapping_sub(1)).count_ones() as usize
     }
 
-    /// Every key the build reads ([`LinkKey::TABLE`]).
+    /// Every key the build reads (`LinkKey::TABLE`).
     pub const BUILT: Self = {
         let mut keys = Self::NONE;
         let mut rows: &[LinkKey] = &LinkKey::TABLE;

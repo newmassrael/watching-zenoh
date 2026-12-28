@@ -16,16 +16,16 @@
 //! from that of the path to it.
 //!
 //! The tree is the FILTER half of filter and refine (the shape spatial indexes take, Orenstein
-//! 1986; Guttman 1984): [`KeyTree::meeting`] yields every key that can intersect the query, and may
+//! 1986; Guttman 1984): `KeyTree::meeting` yields every key that can intersect the query, and may
 //! yield more; the caller refines each with the exact matcher
 //! (`wz_session_core::keyexpr_match::keyexpr_intersects`). The walk prunes only by what holds
 //! under every keyexpr feature: a chunk with no `*` meets only the same chunk, and a `**` on either
 //! side may stand for any number of chunks. The exact rules (verbatim `@` chunks, `$*` within a
 //! chunk, a feature turned off that makes `*` a literal) stay in the matcher.
 //!
-//! A node is a row ([`Rows`]), and what it heads (the declarations on its key, the members of an
+//! A node is a row (`Rows`), and what it heads (the declarations on its key, the members of an
 //! index) is a store's: a list whose first row the node names. Several stores may stand on one
-//! tree, each under a number of its own ([`KeyTree::store`]), so a key several of them hold has one
+//! tree, each under a number of its own (`KeyTree::store`), so a key several of them hold has one
 //! node and one text. The node keeps the head of a key one store holds; of a key several hold, each
 //! has a row. A node is in the tree while it heads something or has a child, as upstream's resource
 //! is

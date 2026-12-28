@@ -121,7 +121,7 @@
 //! # The reservation is the report
 //!
 //! Each row is one span of the arena and every span starts on an [`ARENA_ALIGN`] boundary, so the
-//! arena is the sum of its rows' spans ([`ArenaPlan::reserved_bytes`]), and lending every row
+//! arena is the sum of its rows' spans ([`LaidPlan::reserved_bytes`]), and lending every row
 //! brings its high-water mark to its size and no further. The plan the open reserves by is the one
 //! a report reads.
 //!
@@ -506,7 +506,7 @@ pub enum ArenaPart {
     GroupRows,
     PortRows,
     LinkRooms,
-    /// The waits a session's read makes at once ([`PlanShape::read_waits`]).
+    /// The waits a session's read makes at once (`PlanShape::read_waits`).
     ReadWaits,
     ReassemblyBuffers,
     HandedLegPlaces,
@@ -518,7 +518,7 @@ pub enum ArenaPart {
     PeerRowDirectory,
     KeptRequests,
     /// What a plan leaves past the links' buffers of a session of one face, to say where in a page
-    /// they start ([`ArenaPlan::place_link_buffers`]).
+    /// they start (`ArenaPlan::place_link_buffers`).
     #[cfg(wz_links_lent)]
     LinkBufferRoom,
     GossipNodes,
@@ -541,24 +541,24 @@ pub enum ArenaPart {
     /// The place of the claim of each face a read that leads a pass claims
     /// (`ArenaPlan::lay_claims`).
     FaceClaims,
-    /// The rows of the engine's own tables, which no open writes ([`ArenaPlan::lay_engine_rows`]).
+    /// The rows of the engine's own tables, which no open writes (`ArenaPlan::lay_engine_rows`).
     #[cfg(wz_rows_apart)]
     EngineRows,
-    /// The cell of the session's entropy source ([`ArenaPlan::lay_entropy`]).
+    /// The cell of the session's entropy source (`ArenaPlan::lay_entropy`).
     EntropyCell,
-    /// The rows of the links over a program's transport ([`ArenaPlan::lay_program_rows`]), and
+    /// The rows of the links over a program's transport (`ArenaPlan::lay_program_rows`), and
     /// past them the queues in a build none of whose memories gives a link its own
     /// (`wz_queues_parted` off).
     #[cfg(feature = "app-transport")]
     ProgramLinkRows,
-    /// The queue of the first of those links ([`ArenaPlan::lay_program_queues`]).
+    /// The queue of the first of those links (`ArenaPlan::lay_program_queues`).
     #[cfg(wz_queues_parted)]
     FirstLinkQueue,
     /// The queues of the links past the first, which an open of a memory that gives each its own
-    /// does not reserve ([`ArenaPlan::reserved_over`]).
+    /// does not reserve ([`LaidPlan::reserved_over`]).
     #[cfg(wz_queues_parted)]
     FurtherLinkQueues,
-    /// The one wake the session's links park on ([`ArenaPlan::lay_links_wake`]).
+    /// The one wake the session's links park on (`ArenaPlan::lay_links_wake`).
     #[cfg(feature = "app-transport")]
     LinksWake,
 }
@@ -1827,7 +1827,7 @@ const fn pools_of(pools: &PeerPoolRows<Count>) -> PeerPoolRows {
     }
 }
 
-/// The rows of a session's transport ([`ArenaPlan::transport`]): its links' buffers and the
+/// The rows of a session's transport ([`LaidPlan::transport`]): its links' buffers and the
 /// cells of their drivers, the reassembly buffers its links share, and the
 /// texts of its endpoints. The transport lends its tables from them, each by its own maker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2269,7 +2269,7 @@ impl TransportRows {
     }
 }
 
-/// The rows of a session's state ([`ArenaPlan::session`]): the engine's record of its own
+/// The rows of a session's state ([`LaidPlan::session`]): the engine's record of its own
 /// declarations, the application's tables, its pending gets and what its faces' peers write and
 /// are owed, and the key arena every keyed row keeps its key in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2392,7 +2392,7 @@ impl SessionRows {
 }
 
 /// The rows of the places the engine lays out beside the session's tables
-/// ([`ArenaPlan::places`], `ArenaPlan::holding`): the lookup's sockets.
+/// ([`LaidPlan::places`], `ArenaPlan::holding`): the lookup's sockets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlaceRows {
     /// The bytes of the place of the looks ([`HeldPlaces::with_lookup`]), `0` for none.
@@ -3616,7 +3616,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), counted by `kinds`
-    /// ([`CountedRows::kinds`]): for each row one place of its layout for the session, one for the
+    /// (`CountedRows::kinds`): for each row one place of its layout for the session, one for the
     /// bytes the session gives its advanced caches, or a table of a place for each row the session
     /// keeps of its kind. A row of no bytes, of a kind the session keeps no row of, or for the caches of a
     /// session that gives them no byte takes none. Refused as past the address space for more rows

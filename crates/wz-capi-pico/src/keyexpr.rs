@@ -1432,7 +1432,7 @@ pub unsafe extern "C" fn z_keyexpr_clone(
 ///
 /// The loan of an owned key is that key, so it is MOVED, its text, its declaration and its hold of
 /// the session with it, and the source is left null, as zenoh-pico moves it. The loan of a view
-/// ([`OWN_KEY`] tells the two apart) reads text its caller keeps, so the key taken is a copy and the
+/// (`OWN_KEY` tells the two apart) reads text its caller keeps, so the key taken is a copy and the
 /// view is left empty.
 ///
 /// # Safety

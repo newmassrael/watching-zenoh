@@ -795,7 +795,7 @@ pub unsafe extern "C" fn z_encoding_from_str(
 /// Build an encoding from an explicitly-sized `id;schema` substring (pico
 /// `z_encoding_from_substr`): the one split of an `id;schema` text and its keeping. pico keeps the bytes it
 /// is handed, UTF-8 or not, and so does this. A text of a name the table holds, with a schema the
-/// encoding's own words do, is written there from here; any other is [`store_text`]'s.
+/// encoding's own words do, is written there from here; any other is `store_text`'s.
 ///
 /// Out of line: the `_from_str` door ends in this one.
 #[no_mangle]

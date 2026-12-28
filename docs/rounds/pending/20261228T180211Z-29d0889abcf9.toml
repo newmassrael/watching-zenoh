@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Public documents of ten crates linked items that their readers cannot reach. A private function, type or method is now named in plain code, and the links that named nothing are set right: the arena's documents name the methods of the laid plan where it holds them, a write filter's document names the loan of its key in place of a member the declaration's answer no longer has, the owner of a get is named by the query that states it, a slot table's document names the lookup of a live row by the address it covers as it is called, and what the rows an operation makes say of its key names the field that says the contrary. The findings the documentation build named in six of the crates are among them; the rest were found by reading every link of the public documents against where its target is defined. No line of code is changed.
+'''
+changes = '''
+- Public documents of the analyzer, the two C ABIs, the cooperative engine, the port and the capture name private items in plain code.
+- So do those of the session core, the cooperative runtime, the router core and the host test support.
+- The arena's documents link the methods of the laid plan by the type that holds them.
+- A write filter's document links the loan of its key from the filter's record.
+- A slot table's documents link the row lookup by address under its present name.
+'''
+verification = '''
+- Every changed line is a documentation line, read off the difference.
+- A reading of the links of the ten crates' public documents finds none added of late whose target is private or absent, the ones it could not settle read by hand.
+- The static gates and the landing preflight pass.
+- Not run: the documentation build, which its own lane runs.
+'''
+carry = '''
+- The documentation build of the ten crates is read again by its own lane.
+'''

@@ -1846,7 +1846,7 @@ impl KeyexprCount {
     /// holds no lock of the session: refused, taking none, when the count holds as many as such a
     /// holder may take, and when the row holds no declaration at `row`'s generation or one marked
     /// (its last holder let go of it, or a retraction or the session's close took it). The count's
-    /// last hold is left to the tables ([`Self::hold`]).
+    /// last hold is left to the tables (`Self::hold`).
     pub fn retain(&self, row: KeyexprHandle) -> Result<(), RowHoldRefused> {
         self.take_one(row, KeyexprHolds::MAX - 1)
     }
@@ -1938,7 +1938,7 @@ impl KeyexprCount {
 pub const KEY_LOAN_WORDS: usize = 5;
 
 /// The loan of an entity's key, kept in the entity's row and read by the ABI that declared it where
-/// it lies while the row stands: the key a door hands out a pointer to, laid out as [`LentKey`]
+/// it lies while the row stands: the key a door hands out a pointer to, laid out as `LentKey`
 /// says. The core writes it as the row is put ([`Self::lend`]), from the key the row keeps and
 /// the declaration the row holds, so the ABI keeps no copy of either; the owner (the fourth word) is
 /// the ABI's own, written as its declaration states it ([`Self::own`]) and never read by the core. It
@@ -3667,7 +3667,7 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
             .filter(|row| row.callback.kind() == ListenerKind::Token)
     }
 
-    /// The tokens standing, read with no walk of the table's rows ([`SessionTables::count_kind`]).
+    /// The tokens standing, read with no walk of the table's rows (`SessionTables::count_kind`).
     #[inline(always)]
     pub fn len(&self) -> usize {
         #[cfg(any(test, feature = "liveliness-token"))]

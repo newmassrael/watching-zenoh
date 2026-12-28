@@ -3065,7 +3065,7 @@ impl GroupTxLimits {
 
 /// The conduit a network message rides: its priority, whether its reliable channel, and how it rides
 /// the frame. Three bytes, passed in a register. The channel and the ride come first, in the order
-/// they are handed on in ([`PushOn`]), so a sender takes the two on as one word.
+/// they are handed on in (`PushOn`), so a sender takes the two on as one word.
 #[cfg(wz_data_send)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
