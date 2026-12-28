@@ -386,6 +386,13 @@ Each policy's declaration says who does it once a router speaks for the session
 (`on_node`, `deploy/wz-config.toml`), so a new policy is judged as it is added. A client of such a
 peer reaches that peer alone, as before.
 
+**What a node does by the session's policies**, each read by its router from the policy the session
+opened under: an Interest whose id it answered already in the frame, a query's replies held for their
+Final, the name of a declaration it takes back, whom its own writes go to, which Interests it answers
+and which keys it takes messages on. Under `interest-answer` off a peer node ends no question, so it
+tells a client unasked what it would have answered, and still answers a liveliness get, which nothing
+told unasked ends. A node of the router's own role answers whatever the policy says.
+
 **What is not passed on.** The nodes the session heard of by its peers' gossip: the router hears them
 as the peers tell their lists again.
 
