@@ -15174,6 +15174,26 @@
       "carry_forward_bullets": [
         "The build of the zenoh-pico C ABI with every extension is read whole by its own lane."
       ]
+    },
+    "Round 8494": {
+      "decision_summary": "End the simulated wait for room where a peer's end fails the write",
+      "changes_bullets": [
+        "The simulated wait for a stream's room ends once a write there fails",
+        "wz-runtime-posix holds that a poll for room ends at a peer's reset",
+        "The test reads on until a taken get's callback tells its link's end"
+      ],
+      "verification_bullets": [
+        "tests::lost_in_a_wait passes in the two red legs and the -st form",
+        "tests:: passes whole in both legs: 1494 and 1139 tests",
+        "a_wait_for_room_ends_as_the_peer_resets_the_stream passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A one-thread wait for room does not end at a peer's half-close",
+        "The peer that ends its sends alone and reads nothing costs the bound"
+      ]
     }
   },
   "inventory_entries": {
