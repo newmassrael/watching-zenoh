@@ -6329,6 +6329,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     }
 
     #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        self.0.took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
     }

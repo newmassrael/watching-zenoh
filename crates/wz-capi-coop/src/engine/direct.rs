@@ -130,6 +130,8 @@ use wz_runtime_coop::pump_rows::RowMarks;
 use wz_runtime_coop::session_drive::HeldUnit;
 #[cfg(feature = "group")]
 use wz_runtime_coop::session_drive::MadeHold;
+#[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+use wz_runtime_coop::session_drive::SessionDatagramLink;
 use wz_runtime_coop::session_drive::{InPlace, TakeRest};
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::{LinkBody, PlacedBody};
@@ -17918,7 +17920,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         now_us: u64,
     ) -> u64 {
         #[cfg(wz_runtime_link_owes)]
-        if pump_of(read).is_some_and(|pump| pump.link().took_owed()) {
+        if pump_of(read).is_some_and(|pump| SessionDatagramLink::took_owed(pump.link())) {
             face.end_owed_wait();
         }
         face.mark_owed(now_us, self.owed_wait_on(read))
