@@ -41,8 +41,8 @@
 //! - `dial`: the driver DIALS a listening demo with `auto_start_read_task` false,
 //!   which is the usual shape of the flag: a client opens, declares, then starts.
 //!
-//! - `dial-coalesced`: `dial` through a proxy that holds the demo's OPEN ack and
-//!   its burst and delivers them in one write. The frames are already in the
+//! - `dial-coalesced`: `dial` through a proxy that holds the demo's OPEN ack until
+//!   its whole burst came, and delivers them in one write. The frames are already in the
 //!   dialler's socket the moment its open is through, and its subscriber is not
 //!   declared yet: a session that reads them in the poll that announced the open
 //!   drops all five, where pico holds them for the subscriber. No ordinary peer
@@ -61,13 +61,14 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use wz_host_test_support::stall::until;
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, demo_log_filter, graceful_terminate, read_captured,
-    wait_for_substring, wz_ap_demo_binary_with, wz_capi_pico_cdylib, zenoh_pico_include_dirs,
-    zenoh_pico_library_dir, ChildGuard,
+    wz_ap_demo_binary_with, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    ChildGuard,
 };
 
 /// The driver. `argv[1]` is the endpoint, `argv[2]` the mode.
@@ -96,13 +97,10 @@ static void on_sample(z_loaned_sample_t *sample, void *ctx) {
     z_drop(z_move(value));
 }
 
-/* Wait for a counter to reach `want`, at most ~8 s, and return what it holds. */
+/* Wait for a counter to reach `want`, however long the host takes, and return what it holds. */
 static int wait_for(volatile int *counter, int want) {
-    for (int i = 0; i < 160; i++) {
-        if (__atomic_load_n(counter, __ATOMIC_SEQ_CST) >= want) {
-            break;
-        }
-        z_sleep_ms(50);
+    while (__atomic_load_n(counter, __ATOMIC_SEQ_CST) < want) {
+        z_sleep_ms(1);
     }
     return __atomic_load_n(counter, __ATOMIC_SEQ_CST);
 }
@@ -174,7 +172,8 @@ int main(int argc, char **argv) {
     /* The first peer is connecting, or has connected, now. A running task
        delivers as soon as the handshake is through, so that mode waits for the
        first sample; a held one has nothing to wait for and is given the time a
-       handshake and the demo's first burst would take. */
+       handshake and the demo's first burst would take: a session that holds reads
+       0 however slow the host is. */
     int seen;
     if (held) {
         z_sleep_ms(1500);
@@ -224,8 +223,9 @@ int main(int argc, char **argv) {
 /// to the thread that calls them. `argv[1]` is the endpoint to listen on and
 /// `argv[2]` the mode.
 ///
-/// - `sync`: the subscriber's callback takes 300 ms, and the program stops the
-///   task while one is running. pico's stop suspends its executor and joins the
+/// - `sync`: the subscriber's first callback stays until the program is about to
+///   stop the task, and 300 ms more, so the stop is called while one is running
+///   and a stop that does not wait returns before it ends. pico's stop suspends its executor and joins the
 ///   executor's thread (`vendor/zenoh-pico/src/runtime/background_executor.c` @
 ///   `_z_task_join(&task_to_join)`), so when it returns no callback is running and
 ///   none will: the two invariants are printed, and the samples still held are
@@ -242,12 +242,14 @@ const STOP_DRIVER_SRC: &str = r#"
 static z_owned_session_t s;
 static volatile int delivered = 0;
 static volatile int in_flight = 0;
+static volatile int stopping = 0;
 static volatile int fired = 0;
 
 static void on_slow(z_loaned_sample_t *sample, void *ctx) {
     (void)sample;
     (void)ctx;
     __atomic_add_fetch(&in_flight, 1, __ATOMIC_SEQ_CST);
+    while (!__atomic_load_n(&stopping, __ATOMIC_SEQ_CST)) z_sleep_ms(1);
     z_sleep_ms(300);
     __atomic_add_fetch(&delivered, 1, __ATOMIC_SEQ_CST);
     __atomic_sub_fetch(&in_flight, 1, __ATOMIC_SEQ_CST);
@@ -267,13 +269,10 @@ static void on_inside(z_loaned_sample_t *sample, void *ctx) {
     __atomic_add_fetch(&delivered, 1, __ATOMIC_SEQ_CST);
 }
 
-/* Wait for a counter to reach `want`, at most ~12 s, and return what it holds. */
+/* Wait for a counter to reach `want`, however long the host takes, and return what it holds. */
 static int wait_for(volatile int *counter, int want) {
-    for (int i = 0; i < 240; i++) {
-        if (__atomic_load_n(counter, __ATOMIC_SEQ_CST) >= want) {
-            break;
-        }
-        z_sleep_ms(50);
+    while (__atomic_load_n(counter, __ATOMIC_SEQ_CST) < want) {
+        z_sleep_ms(1);
     }
     return __atomic_load_n(counter, __ATOMIC_SEQ_CST);
 }
@@ -310,9 +309,8 @@ int main(int argc, char **argv) {
         printf("still-running running=%d\n", (int)zp_read_task_is_running(z_loan(s)));
     } else {
         /* A callback is in flight: the demo's first Put is being handled. */
-        wait_for(&in_flight, 1);
-        z_sleep_ms(50);
-        printf("callback-in-flight=%d\n", __atomic_load_n(&in_flight, __ATOMIC_SEQ_CST));
+        printf("callback-in-flight=%d\n", wait_for(&in_flight, 1));
+        __atomic_store_n(&stopping, 1, __ATOMIC_SEQ_CST);
 
         z_result_t rc = zp_stop_read_task(z_loan_mut(s));
         int running = (int)zp_read_task_is_running(z_loan(s));
@@ -369,19 +367,25 @@ fn compile_driver(
     exe
 }
 
-/// Wait until the driver's capture carries `needle`, which is how the harness
-/// knows a phase has been reached.
-fn wait_for_marker(capture: &mut File, needle: &str, budget: Duration, arm: &str) {
-    let deadline = Instant::now() + budget;
-    while Instant::now() < deadline {
-        if read_captured(capture).contains(needle) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!(
-        "{arm}: the driver never printed {needle:?}:\n{}",
-        read_captured(capture)
+/// Wait until `child`, whose words `capture` holds, says `needle`, which is how the
+/// harness knows a phase has been reached; one that ends without it fails here.
+fn wait_for_marker(child: &mut ChildGuard, capture: &mut File, needle: &str, arm: &str) {
+    until(
+        format!("{arm}: {needle:?}, or the end of who says it"),
+        || {
+            // Asked before its words are read: what an ended program printed is all there.
+            let ended = child
+                .child_mut()
+                .try_wait()
+                .expect("it is this test's child");
+            let said = read_captured(capture);
+            let came = said.contains(needle);
+            assert!(
+                came || ended.is_none(),
+                "{arm}: it ended ({ended:?}) and never said {needle:?}:\n{said}"
+            );
+            came
+        },
     );
 }
 
@@ -418,108 +422,61 @@ fn next_frame(pending: &mut Vec<u8>) -> Option<Vec<u8>> {
     Some(pending.drain(..total).collect())
 }
 
+/// How many Puts a demo publishes (`BURST_COUNT` of `crates/wz-ap-demo/src/coop_demo.rs`).
+const BURST: usize = 5;
+
 /// Carry the demo's bytes to the dialler, holding every frame after the first --
 /// the INIT ack, which the dialler must have to send its OPEN -- and delivering
-/// the held ones in ONE write once `hold` has passed since the first was held.
+/// the held ones in ONE write once they carry the demo's [`BURST`] Puts on `key`.
 /// The OPEN ack is therefore in the same write as the burst that follows it, and
 /// the dialler finds those frames already in its socket the moment its open is
 /// through, which no ordinary peer arranges: the window is the point.
-fn relay_held_then_coalesced(mut server: TcpStream, mut client: TcpStream, hold: Duration) {
-    server
-        .set_read_timeout(Some(Duration::from_millis(20)))
-        .expect("read timeout on the demo side");
+fn relay_burst_with_its_open(mut server: TcpStream, mut client: TcpStream, key: &str) {
     let mut pending: Vec<u8> = Vec::new();
     let mut held: Vec<u8> = Vec::new();
-    let mut passed = 0usize;
-    let mut first_held_at: Option<Instant> = None;
+    let mut acked = false;
     let mut released = false;
     let mut chunk = [0u8; 4096];
-    loop {
-        let eof = match server.read(&mut chunk) {
-            Ok(0) => true,
-            Ok(n) => {
-                pending.extend_from_slice(&chunk[..n]);
-                false
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                false
-            }
-            Err(_) => true,
-        };
+    while let Ok(count @ 1..) = server.read(&mut chunk) {
+        pending.extend_from_slice(&chunk[..count]);
         while let Some(frame) = next_frame(&mut pending) {
-            if released || passed < 1 {
-                passed += 1;
-                if client.write_all(&frame).is_err() {
-                    return;
-                }
-            } else {
-                first_held_at.get_or_insert_with(Instant::now);
-                held.extend_from_slice(&frame);
+            held.extend_from_slice(&frame);
+            let puts = held
+                .windows(key.len())
+                .filter(|at| *at == key.as_bytes())
+                .count();
+            released |= puts >= BURST;
+            if acked && !released {
+                continue;
             }
-        }
-        let due = first_held_at.is_some_and(|t| t.elapsed() >= hold);
-        if (due || eof) && !held.is_empty() {
-            released = true;
+            acked = true;
             if client.write_all(&held).is_err() {
                 return;
             }
             held.clear();
         }
-        if eof {
-            let _ = client.shutdown(Shutdown::Write);
-            return;
-        }
     }
+    let _ = client.shutdown(Shutdown::Write);
 }
 
-/// A proxy in front of the demo at `upstream_port` that runs
-/// [`relay_held_then_coalesced`] for the one connection it serves. Returns the
+/// A proxy in front of the demo at `upstream_port`, which publishes on `key`, that
+/// runs [`relay_burst_with_its_open`] for the one connection it serves. Returns the
 /// port the dialler is to use.
-fn spawn_coalescing_proxy(upstream_port: u16, hold: Duration) -> u16 {
+fn spawn_coalescing_proxy(upstream_port: u16, key: String) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind the proxy");
-    listener
-        .set_nonblocking(true)
-        .expect("a proxy listener that can be polled");
     let port = listener.local_addr().expect("proxy address").port();
     std::thread::spawn(move || {
-        // A driver that never dials -- it died, or was built without the option
-        // under test -- must not park this thread for the life of the process.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let client = loop {
-            match listener.accept() {
-                Ok((client, _)) => break client,
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(e) => {
-                    eprintln!("coalescing proxy: the driver never dialled it ({e})");
-                    return;
-                }
-            }
-        };
-        // The accepted socket is read and written blockingly by the relay.
-        if client.set_nonblocking(false).is_err() {
-            return;
-        }
-        let Ok(server) = TcpStream::connect(("127.0.0.1", upstream_port)) else {
-            return;
-        };
-        let (Ok(mut from_client), Ok(mut to_server)) = (client.try_clone(), server.try_clone())
-        else {
-            return;
-        };
+        let (client, _) = listener.accept().expect("the driver's dial");
+        let server = TcpStream::connect(("127.0.0.1", upstream_port)).expect("the demo's port");
+        let mut from_client = client.try_clone().expect("a second handle of the dial");
+        let mut to_server = server
+            .try_clone()
+            .expect("a second handle of the demo's link");
         std::thread::spawn(move || {
             let _ = std::io::copy(&mut from_client, &mut to_server);
             let _ = to_server.shutdown(Shutdown::Write);
         });
-        relay_held_then_coalesced(server, client, hold);
+        relay_burst_with_its_open(server, client, &key);
     });
     port
 }
@@ -531,6 +488,9 @@ fn received_from_the_driver(demo_stderr: &mut File) -> usize {
         .filter(|l| l.contains("SUBSCRIBER FIRED") && l.contains("keyexpr='demo/tx/"))
         .count()
 }
+
+/// The last chunk of the key a dialled demo publishes on.
+const DIALLED: &str = "a-dial";
 
 /// Run one arm in one mode. Returns everything the driver printed, then the one
 /// line the harness adds: what the first demo received from the driver.
@@ -547,7 +507,7 @@ fn run_arm(driver: &Path, arm: &str, mode: &str) -> String {
     let dials = mode.starts_with("dial");
     let driver_mode = if dials { "dial" } else { mode };
     let driver_port = if mode == "dial-coalesced" {
-        spawn_coalescing_proxy(port, Duration::from_millis(1500))
+        spawn_coalescing_proxy(port, format!("demo/rt/{DIALLED}"))
     } else {
         port
     };
@@ -573,21 +533,17 @@ fn run_arm(driver: &Path, arm: &str, mode: &str) -> String {
         demos.push(spawn_demo(
             &demo,
             &["--listen", &format!("127.0.0.1:{port}")],
-            "a-dial",
+            DIALLED,
             stderr,
             arm,
         ));
-        wait_for_substring(
-            &mut first_stderr,
-            "listening on 127.0.0.1:",
-            Duration::from_secs(15),
-        )
-        .unwrap_or_else(|e| panic!("{arm}: the demo never listened: {e}"));
+        let listening = "listening on 127.0.0.1:";
+        wait_for_marker(&mut demos[0], &mut first_stderr, listening, arm);
         driver_child = spawn_driver(&capture);
-        wait_for_marker(&mut capture, "DONE", Duration::from_secs(40), arm);
+        wait_for_marker(&mut driver_child, &mut capture, "DONE", arm);
     } else {
         driver_child = spawn_driver(&capture);
-        wait_for_marker(&mut capture, "READY", Duration::from_secs(15), arm);
+        wait_for_marker(&mut driver_child, &mut capture, "READY", arm);
         let endpoint = format!("tcp/127.0.0.1:{port}");
         let stderr = first_stderr.try_clone().expect("dup the demo's stderr");
         demos.push(spawn_demo(
@@ -600,7 +556,7 @@ fn run_arm(driver: &Path, arm: &str, mode: &str) -> String {
         // `held` and `default` dial a second demo into the stopped session; the
         // stop-semantics modes have one demo and one burst.
         if matches!(mode, "held" | "default") {
-            wait_for_marker(&mut capture, "STOPPED", Duration::from_secs(30), arm);
+            wait_for_marker(&mut driver_child, &mut capture, "STOPPED", arm);
             let second = tempfile::tempfile().expect("the second demo's stderr");
             demos.push(spawn_demo(
                 &demo,
@@ -610,13 +566,20 @@ fn run_arm(driver: &Path, arm: &str, mode: &str) -> String {
                 arm,
             ));
         }
-        wait_for_marker(&mut capture, "DONE", Duration::from_secs(40), arm);
+        wait_for_marker(&mut driver_child, &mut capture, "DONE", arm);
     }
 
-    // Let the demo's log catch up with what the driver put before it is counted.
-    std::thread::sleep(Duration::from_millis(500));
+    // The demo ends its run as the node it reached leaves, and the driver's put came to it ahead
+    // of the driver's Close: what an ended demo logged is all it received.
+    until(format!("{arm}: the first demo's end"), || {
+        demos[0]
+            .child_mut()
+            .try_wait()
+            .expect("it is this test's child")
+    });
     let received = received_from_the_driver(&mut first_stderr);
-    for d in &mut demos {
+    // The first ended by itself, and its process id is no longer its own.
+    for d in &mut demos[1..] {
         graceful_terminate(d.child_mut(), Duration::from_secs(5));
     }
     let status = driver_child

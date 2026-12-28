@@ -3731,32 +3731,6 @@ impl DeclaredKind {
     }
 }
 
-/// What a session under `naming` names beside the id of an entity of `kind` it retracts, in a
-/// build that links the package `P`: no key under `none`, the key as declared under `declared`,
-/// and under `package` what `P` answers for the kind. A build whose domain holds `package`
-/// links a package that answers (the generated module asserts it), so one that answers nothing
-/// names as `declared`, the policy's default.
-#[cfg(all(
-    any(feature = "key-wire-forms", feature = "declare-undeclare"),
-    any(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token"
-    )
-))]
-fn retraction_name<P: wz_package_face::Package>(
-    naming: crate::policy::RetractionNaming,
-    kind: DeclaredKind,
-) -> wz_package_face::RetractionName {
-    use crate::policy::RetractionNaming;
-    use wz_package_face::RetractionName;
-    match (naming, P::RETRACTION_NAME) {
-        (RetractionNaming::None, _) => RetractionName::NoKey,
-        (RetractionNaming::Package, Some(name_of)) => name_of(kind.entity()),
-        (RetractionNaming::Declared | RetractionNaming::Package, _) => RetractionName::AsDeclared,
-    }
-}
-
 #[cfg(all(
     test,
     feature = "declare-undeclare",
@@ -3765,7 +3739,8 @@ fn retraction_name<P: wz_package_face::Package>(
     feature = "declare-token"
 ))]
 mod retraction_name_tests {
-    use super::{retraction_name, DeclaredKind};
+    use super::DeclaredKind;
+    use crate::declare_form::retraction_name;
     use crate::policy::RetractionNaming;
     use wz_package_face::{Package, RetractedEntity, RetractionName};
 
@@ -3792,8 +3767,8 @@ mod retraction_name_tests {
     /// another value.
     #[test]
     fn under_package_each_kind_is_named_as_the_package_answers_for_it() {
-        let named =
-            KINDS.map(|kind| retraction_name::<TokensWhole>(RetractionNaming::Package, kind));
+        let named = KINDS
+            .map(|kind| retraction_name::<TokensWhole>(RetractionNaming::Package, kind.entity()));
         assert_eq!(
             named,
             [
@@ -3811,15 +3786,18 @@ mod retraction_name_tests {
     fn wzs_own_values_name_alike_whatever_the_package_answers() {
         for kind in KINDS {
             assert_eq!(
-                retraction_name::<TokensWhole>(RetractionNaming::None, kind),
+                retraction_name::<TokensWhole>(RetractionNaming::None, kind.entity()),
                 RetractionName::NoKey
             );
             assert_eq!(
-                retraction_name::<TokensWhole>(RetractionNaming::Declared, kind),
+                retraction_name::<TokensWhole>(RetractionNaming::Declared, kind.entity()),
                 RetractionName::AsDeclared
             );
             assert_eq!(
-                retraction_name::<wz_package_slot::Selected>(RetractionNaming::Package, kind),
+                retraction_name::<wz_package_slot::Selected>(
+                    RetractionNaming::Package,
+                    kind.entity()
+                ),
                 RetractionName::AsDeclared
             );
         }
@@ -7557,6 +7535,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = sender;
             false
         }
+    }
+
+    /// Have the chain a send place of this session keeps for `sender`
+    /// ([`Self::keeps_chain_for`]) be no one's: a sender that will not come back with its message
+    /// says so, and the next message its link has room for cuts it.
+    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    pub fn disown_chain(&self, sender: u64) {
+        #[cfg(feature = "tx-kept-chain")]
+        if !R::SENDS_END_IN_CALL && sender != 0 {
+            self.tx.conduits.disown_chain(sender);
+        }
+        #[cfg(not(feature = "tx-kept-chain"))]
+        let _ = sender;
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
@@ -18548,9 +18539,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     fn retraction_form(&self, kind: DeclaredKind) -> wz_package_face::RetractionName {
-        retraction_name::<wz_package_slot::Selected>(
+        crate::declare_form::retraction_name::<wz_package_slot::Selected>(
             crate::policy_binding::in_build(self.params.policy.retraction_naming()),
-            kind,
+            kind.entity(),
         )
     }
 

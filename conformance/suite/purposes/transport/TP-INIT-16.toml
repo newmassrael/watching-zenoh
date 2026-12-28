@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-INIT-4", words = ["The Init extensions, every one with M = 0", "region name id 0x8 byte sequence."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers with an InitAck that has the extension of the region name (id 0x8, not mandatory)."
+then = "The implementation sends an OpenSyn."

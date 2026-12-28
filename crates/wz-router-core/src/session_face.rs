@@ -131,6 +131,14 @@ where
             .try_send_encoded_push_qos(push, reliable, express, priority)
     }
 
+    fn hold_replies(&self) -> bool {
+        self.0.hold_replies()
+    }
+
+    fn release_replies(&self) {
+        self.0.release_replies(true);
+    }
+
     fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
         self.0.watch_link_room(waker);
     }

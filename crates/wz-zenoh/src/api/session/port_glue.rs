@@ -720,7 +720,8 @@ pub(super) fn publish_error(
             publication.key
         )
         .into(),
-        FanoutError::NoRoom => zerror!(
+        // The second is of a run behind an answer alone, which this API makes none of.
+        FanoutError::NoRoom | FanoutError::ComesBack => zerror!(
             "the publication on {} was not sent: its link had no room for it, and its \
              sender, the session's reader, may not wait for room",
             publication.key

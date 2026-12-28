@@ -43,6 +43,14 @@ const PORTS: &str = "ats/ports/";
 /// The name of the main test component of every configuration.
 const MTC: &str = "mtc";
 
+/// The type name of the messages that are their octets, which no codec writes or reads.
+const OCTETS: &str = "octets";
+
+/// The name of the messages that are their octets, at most `most` of them.
+fn octets_of(most: usize) -> String {
+    format!("{OCTETS}_{most}")
+}
+
 /// The codec of a message a system port carries.
 #[derive(Debug)]
 struct Codec {
@@ -179,9 +187,14 @@ fn decode(type_name: &str, octets: &[u8]) -> Option<Result<Message, CodecRefusal
     Some(value.map(|value| message(codec.name(), value)))
 }
 
+/// A message that is its octets is encoded as them.
 fn encode(message: &Message) -> Option<Result<Vec<u8>, CodecRefusal>> {
+    let value = message.value_as::<Datum>()?;
+    if let Datum::Octets(octets) = value {
+        return Some(Ok(octets.clone()));
+    }
     let codec = codec_named(message.type_name()).ok()?;
-    Some(codec.encode(message.value_as::<Datum>()?))
+    Some(codec.encode(value))
 }
 
 /// What a message of a record holds: the octets of a codec's, the value of any other.

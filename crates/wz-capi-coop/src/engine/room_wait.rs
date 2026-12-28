@@ -46,6 +46,12 @@ fn next_sender(count: &AtomicU64, one_thread: bool) -> u64 {
 /// past the names the count gives under `NAMED_SENDER` and every plan leg's.
 const PROGRAM_SENDER: u64 = u64::MAX;
 
+/// The one name of every send of a put of a run that puts (`answered`), which comes back for the
+/// links that had no room: one such run has its turn at a time. Past the names the count gives, as
+/// `PROGRAM_SENDER` is.
+#[cfg(feature = "replay-cache")]
+pub(super) const COMES_BACK: u64 = u64::MAX - 1;
+
 /// The program's name is of every message it sends, so a chain kept for it is told by its bytes.
 #[cfg(feature = "app-transport")]
 const _: () = assert!(PROGRAM_SENDER & wz_session_core::tx_deadline::MANY_MESSAGES != 0);
@@ -680,6 +686,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 return PassesEnded::Done;
             }
+            #[cfg(all(feature = "push", feature = "replay-cache"))]
+            if self.comes_back() {
+                #[cfg(not(wz_dial_alone))]
+                self.answered.lacks(&no_room, wait.took.get());
+                #[cfg(wz_dial_alone)]
+                self.answered.lacks_dial();
+            }
             return PassesEnded::ToReader(wz_capi_port::FanoutError::NoRoom);
         }
         #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
@@ -872,7 +885,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
     pub(super) fn behind_waiting_sends(&self) {
         let waited = self.rooms.waited();
-        if waited.is_empty() || self.is_in_program_call() {
+        if waited.is_empty() || self.is_in_program_call() || self.comes_back() {
             return;
         }
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
@@ -1101,13 +1114,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         not(wz_one_link)
     ))]
     pub(super) fn chain_sender(&self) -> u64 {
-        if let Some(program) = self.program_sender() {
-            return program;
+        if let Some(named) = self.named_sender() {
+            return named;
         }
         if self.reads_here() {
             return 0;
         }
         next_sender(&self.chain_senders, wz_host_sync::ONE_THREAD)
+    }
+
+    /// The name of a send that comes back whatever thread makes it: a put's of a run that puts
+    /// (`Self::comes_back`), and any of a session its program drives.
+    #[cfg(all(
+        any(wz_send_legs, all(wz_plans, feature = "queryable")),
+        wz_send_waits,
+        not(wz_one_link)
+    ))]
+    fn named_sender(&self) -> Option<u64> {
+        #[cfg(feature = "replay-cache")]
+        if self.comes_back() {
+            return Some(COMES_BACK);
+        }
+        self.program_sender()
+    }
+
+    /// Whether the calling thread makes a put of a run that puts what its program held back for an
+    /// answer (`answered::Answered::run`). Such a put waits for no room and is dropped for want of none:
+    /// the run comes again for the links that had none, the put then gone on with there.
+    #[cfg(any(wz_room_asks, feature = "push"))]
+    #[inline(always)]
+    pub(super) fn comes_back(&self) -> bool {
+        #[cfg(feature = "replay-cache")]
+        {
+            self.answered.comes_back()
+        }
+        #[cfg(not(feature = "replay-cache"))]
+        {
+            false
+        }
     }
 
     /// The name of every send of a session its program drives (`Self::program_drives`), `None`
@@ -1137,7 +1181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Where every send ends in its call (`wz_in_place`) each waits there, the reader's among them.
     #[cfg(wz_room_asks)]
     pub(super) fn waits_for_no_room(&self) -> bool {
-        self.program_drives() || self.reads_here()
+        self.program_drives() || self.reads_here() || self.comes_back()
     }
 
     /// What a droppable put dropped for want of room answers its caller: the drop where the queue
@@ -1201,7 +1245,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reliable: bool,
         congestion: wz_session_core::qos::CongestionControl,
     ) -> bool {
-        self.drops_for_room() && self.droppable.get().drops(reliable, congestion)
+        self.drops_for_room()
+            && self.droppable.get().drops(reliable, congestion)
+            && !self.comes_back()
     }
 
     /// Whether the program drives the session over its own transport: opened with
