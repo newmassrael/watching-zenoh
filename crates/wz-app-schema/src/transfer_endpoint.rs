@@ -108,7 +108,7 @@ pub use crate::transfer_options::{NewRefused, Options};
 #[cfg(feature = "alloc")]
 pub use parts::Parts;
 pub use receiving::{Failure, PlaceSlot};
-pub use sending::{MessageSlot, ReceiverSlot};
+pub use sending::{LastWord, MessageSlot, ReceiverSlot};
 
 use receiving::{Reply, REPLIES};
 
@@ -121,6 +121,9 @@ pub struct Storage<'s, 'w> {
     pub messages: &'s mut [Option<MessageSlot<'w>>],
     /// One for each receiver of each of them.
     pub receivers: &'s mut [Option<ReceiverSlot>],
+    /// One for each word kept for a receiver past the end of its message: as many as receivers,
+    /// for none of the messages sent at once to be without.
+    pub last_words: &'s mut [Option<LastWord>],
     /// One for each message being received at once; what they hold is let go of.
     pub places: &'s mut [PlaceSlot],
     /// The bytes of the messages being received, shared out evenly between the places.
@@ -411,6 +414,8 @@ enum Owed {
     Reply,
     /// A message of a class to a receiver.
     Said(usize, Class),
+    /// The word that a message was given up, kept past its end.
+    Last(usize),
     /// The next piece of a message, to this receiver or to the key's subscribers.
     Piece(usize, Option<usize>),
 }
@@ -424,6 +429,7 @@ pub struct Endpoint<'s, 'w> {
     options: Options,
     messages: &'s mut [Option<MessageSlot<'w>>],
     receivers: &'s mut [Option<ReceiverSlot>],
+    last_words: &'s mut [Option<LastWord>],
     places: &'s mut [PlaceSlot],
     room: &'s mut [u8],
     place_bytes: usize,
@@ -523,6 +529,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 Storage {
                     messages,
                     receivers,
+                    last_words,
                     places,
                     room,
                 },
@@ -530,6 +537,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         } = admitted;
         messages.fill_with(|| None);
         receivers.fill_with(|| None);
+        last_words.fill_with(|| None);
         places.fill_with(PlaceSlot::default);
         let place_bytes = room.len().checked_div(places.len()).unwrap_or(0);
         // Every field named, so a field added to the endpoint and not written here does not compile.
@@ -539,6 +547,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 options: _,
                 messages: _,
                 receivers: _,
+                last_words: _,
                 places: _,
                 room: _,
                 place_bytes: _,
@@ -567,6 +576,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             };
             addr_of_mut!((*at).messages).write(messages);
             addr_of_mut!((*at).receivers).write(receivers);
+            addr_of_mut!((*at).last_words).write(last_words);
             addr_of_mut!((*at).places).write(places);
             addr_of_mut!((*at).room).write(room);
             addr_of_mut!((*at).place_bytes).write(place_bytes);
@@ -696,6 +706,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             self.receiver_due(at, now_ms);
             self.put_again(at);
         }
+        self.last_words_again();
         for at in 0..self.places.len() {
             self.place_due(at, now_ms);
         }
@@ -776,6 +787,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             // An answer the session could not take is as one lost: its sender asks again.
             Some(Owed::Reply) => self.replied(),
             Some(Owed::Said(at, class)) => self.said(at, class, outcome, now_ms),
+            Some(Owed::Last(at)) => self.last_word_put(at, outcome, now_ms),
             Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome, now_ms),
         }
     }
@@ -789,7 +801,9 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         if !self.hears() {
             return None;
         }
-        self.owed_to_receivers().or_else(|| self.owed_piece())
+        // What is owed of a message that is over comes before what the next one says.
+        let owed = self.owed_last_word().or_else(|| self.owed_to_receivers());
+        owed.or_else(|| self.owed_piece())
     }
 
     /// Write `owed` into `out`.
@@ -807,6 +821,10 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 let message = self.messages.held_mut(receiver.message())?;
                 let node = message.say(receiver, class);
                 (class, node, message.numbers())
+            }
+            Owed::Last(at) => {
+                let word = self.last_words.held(at)?;
+                (Class::Abort, word.node(), word.numbers())
             }
             Owed::Piece(at, to) => {
                 let message = self.messages.held_mut(at)?;
@@ -833,6 +851,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         match owed {
             Owed::Reply => self.replied(),
             Owed::Said(at, class) => self.cannot_say(at, class),
+            Owed::Last(at) => self.forget_last_word(at),
             Owed::Piece(at, _) => self.cancel_at(at),
         }
     }

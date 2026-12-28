@@ -44,7 +44,8 @@ pub struct ReceiverSlot {
     peer: Peer,
     /// What its machine asked for and is not done.
     owed: Duties,
-    /// When what it waits for is over.
+    /// When what it waits for is over. A busy one's time is kept from its answer on, over the
+    /// transfer of another that it waits out.
     due: Option<u64>,
     /// How often the question it is at was put.
     asked: u32,
@@ -165,6 +166,40 @@ impl ReceiverSlot {
     }
 }
 
+/// The word that a message was given up, for a receiver its session took none of its puts for,
+/// kept past the message's end: the program was told of that end, and the receiver holds room for
+/// the message until it is told too.
+pub struct LastWord {
+    /// What it says.
+    numbers: Numbers,
+    /// The node it goes to, when it goes to one.
+    node: Option<Node>,
+    /// Whether it names no receiver, and so is said to every one of its message.
+    to_all: bool,
+    /// Whether it was not taken, so it is not put until the next poll.
+    waits: bool,
+}
+
+impl LastWord {
+    /// What it says.
+    #[inline]
+    pub(super) fn numbers(&self) -> &Numbers {
+        &self.numbers
+    }
+
+    /// The node it is put to.
+    #[inline]
+    pub(super) fn node(&self) -> Option<Node> {
+        self.node
+    }
+
+    /// Whether the receiver known by `number`, at `node` when that is known, is one it is for.
+    fn is_for(&self, number: u64, node: Option<Node>) -> bool {
+        let named = self.to_all || self.numbers.or_zero(Role::Receiver) == number;
+        named && (self.node.is_none() || node.is_none() || self.node == node)
+    }
+}
+
 /// How the receivers of a message stand.
 #[derive(Default)]
 struct Standing {
@@ -280,9 +315,11 @@ impl<'w> Endpoint<'_, 'w> {
             offset: 0,
             cursor: 0,
         });
+        let last_words = &*self.last_words;
         let mut empty = self.receivers.iter_mut().filter(|slot| slot.is_none());
         for (one, slot) in to.iter().zip(&mut empty) {
             let (peer, owed) = Peer::new();
+            let mut kept = last_words.iter().flatten().filter(|word| word.waits);
             *slot = Some(ReceiverSlot {
                 message: at,
                 number: one.number,
@@ -298,7 +335,7 @@ impl<'w> Endpoint<'_, 'w> {
                 told: false,
                 answer: None,
                 held: None,
-                waits: false,
+                waits: kept.any(|word| word.is_for(one.number, one.node)),
             });
         }
         if !self.is_writable(at) {
@@ -433,7 +470,7 @@ impl<'w> Endpoint<'_, 'w> {
                 to == of || (!self.names_receiver(class) && self.is_of(to, at))
             }
             Some(Owed::Piece(on, to)) => on == at && to.is_none_or(|to| to == of),
-            Some(Owed::Reply) | None => false,
+            Some(Owed::Reply | Owed::Last(_)) | None => false,
         };
         let never_put = match receiver.peer.state() {
             PeerState::Offering => receiver.asked == 0 && receiver.owed.has(Peer::SEND_OFFER),
@@ -480,7 +517,12 @@ impl<'w> Endpoint<'_, 'w> {
         let moved = receiver.peer.state() != before;
         if moved || !asked.is_empty() {
             receiver.owed = asked;
-            receiver.due = None;
+            if !matches!(
+                receiver.peer.state(),
+                PeerState::Waiting | PeerState::Deferred
+            ) {
+                receiver.due = None;
+            }
         }
         if moved {
             receiver.asked = 0;
@@ -547,7 +589,8 @@ impl<'w> Endpoint<'_, 'w> {
         self.offer(at);
     }
 
-    /// Offer the transfer the message at `at` is in to the receivers that are to have it.
+    /// Offer the transfer the message at `at` is in to the receivers that are to have it: those
+    /// that were busy in the transfer before it are asked once the time they named is over.
     fn offer(&mut self, at: usize) {
         let offers = self.plan.class(Class::Offer).is_some();
         for of in 0..self.receivers.len() {
@@ -573,15 +616,14 @@ impl<'w> Endpoint<'_, 'w> {
         let ones = u64::MAX >> (64 - u32::from(width));
         let rest = self.options.id & !(ones << lsb);
         // One of as many ids and one more is free, when there are that many.
-        for _ in 0..self.messages.len() {
+        let taken = self.messages.len().saturating_add(self.last_words.len());
+        for _ in 0..taken {
             let id = rest | ((self.count & ones) << lsb);
             self.count = self.count.wrapping_add(1);
-            if !self
-                .messages
-                .iter()
-                .flatten()
-                .any(|m| m.numbers.or_zero(Role::Id) == id)
-            {
+            let mut messages = self.messages.iter().flatten().map(|m| &m.numbers);
+            let mut words = self.last_words.iter().flatten().map(|word| &word.numbers);
+            let is = |numbers: &Numbers| numbers.or_zero(Role::Id) == id;
+            if !messages.any(is) && !words.any(is) {
                 return id;
             }
         }
@@ -725,9 +767,13 @@ impl<'w> Endpoint<'_, 'w> {
             }
             receiver.put(outcome, now_ms);
             if outcome == Outcome::Later {
-                // A receiver come to its end is told so once: its last word is not put again.
+                // The end of the message waits for no receiver that takes nothing: the word is
+                // owed on without it.
                 if receiver.peer.is_over() {
                     receiver.owed = Duties::default();
+                    if other == of {
+                        self.keep_last_word(of, to_all);
+                    }
                 }
                 continue;
             }
@@ -754,6 +800,73 @@ impl<'w> Endpoint<'_, 'w> {
             }
         }
         self.review(at);
+    }
+
+    /// Keep the word that its message was given up for the receiver at `of`, whose message is over
+    /// without it. A program that gives up more messages than the endpoint has receivers while none
+    /// of their words is taken leaves the last of them to the receiver's own lease.
+    fn keep_last_word(&mut self, of: usize, to_all: bool) {
+        let Some(receiver) = self.receivers.held(of) else {
+            return;
+        };
+        let Some(message) = self.messages.held_mut(receiver.message) else {
+            return;
+        };
+        let node = message.say(receiver, Class::Abort);
+        let word = LastWord {
+            numbers: message.numbers,
+            node,
+            to_all,
+            waits: true,
+        };
+        if let Some(empty) = self.last_words.iter_mut().find(|slot| slot.is_none()) {
+            *empty = Some(word);
+        }
+    }
+
+    /// The word kept past its message's end to put next.
+    #[inline]
+    pub(super) fn owed_last_word(&self) -> Option<Owed> {
+        let owed = |slot: &Option<LastWord>| slot.as_ref().is_some_and(|word| !word.waits);
+        self.last_words.iter().position(owed).map(Owed::Last)
+    }
+
+    /// The words kept past their messages' ends may be put again.
+    pub(super) fn last_words_again(&mut self) {
+        for word in self.last_words.iter_mut().flatten() {
+            word.waits = false;
+        }
+    }
+
+    /// The word kept at `at` was put, or is said no more.
+    pub(super) fn forget_last_word(&mut self, at: usize) {
+        if let Some(slot) = self.last_words.get_mut(at) {
+            *slot = None;
+        }
+    }
+
+    /// The word kept at `at` was put: while it is not taken, its receiver is offered nothing, which
+    /// counts as a put of the next message the session did not take.
+    #[inline(never)]
+    pub(super) fn last_word_put(&mut self, at: usize, outcome: Outcome, now_ms: u64) {
+        if outcome != Outcome::Later {
+            return self.forget_last_word(at);
+        }
+        if let Some(word) = self.last_words.held_mut(at) {
+            word.waits = true;
+        }
+        for of in 0..self.receivers.len() {
+            if !self.holds_nothing(of) {
+                continue;
+            }
+            let Some(receiver) = self.receivers.held_mut(of) else {
+                continue;
+            };
+            let word = self.last_words.held(at);
+            if word.is_some_and(|word| word.is_for(receiver.number, receiver.node)) {
+                receiver.put(outcome, now_ms);
+            }
+        }
     }
 
     /// The message of `class` to the receiver at `of` cannot be put.
@@ -906,10 +1019,23 @@ impl<'w> Endpoint<'_, 'w> {
             .position(|slot| slot.as_ref().is_some_and(is))
     }
 
-    /// No link reaches `node` any more: every receiver there of a message being sent is gone.
+    /// No link reaches `node` any more: every receiver there of a message being sent is gone, and
+    /// the words kept for it are said to no one.
     /// `false` when none was.
     pub(super) fn receivers_gone(&mut self, node: Node) -> bool {
         let mut any = false;
+        for at in 0..self.last_words.len() {
+            if self
+                .last_words
+                .held(at)
+                .is_some_and(|word| word.node == Some(node))
+            {
+                self.forget_last_word(at);
+                if self.written == Some(Owed::Last(at)) {
+                    self.written = None;
+                }
+            }
+        }
         for of in 0..self.receivers.len() {
             let Some(receiver) = self.receivers.held(of) else {
                 continue;

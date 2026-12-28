@@ -2815,7 +2815,9 @@ z_result_t wz_capi_c_transfer_endpoint_bind(
  * and every sample it owes is put; one that finds no room on a link that is
  * up is put again at the next drive, until the receiver has taken none for
  * stall_ms, and one to a node no link of the session reaches is
- * unreachable. next_ms (may be NULL) receives how many milliseconds may
+ * unreachable. A receiver that is given up is told so by the first drive
+ * that finds room for it, whose message is over by then, before it is
+ * offered the next one. next_ms (may be NULL) receives how many milliseconds may
  * pass before it is driven again, UINT64_MAX while nothing waits. Drive it
  * after the session's step, after a send or a cancel, and when next_ms has
  * passed. Z_OK; Z_ENULL for a NULL or dropped endpoint; Z_EINVAL for an

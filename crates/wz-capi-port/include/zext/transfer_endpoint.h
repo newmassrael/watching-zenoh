@@ -708,7 +708,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
  * every sample it owes is put; one that finds no room on a link that is up is
  * put again at the next drive, until the receiver has taken none for stall_ms
  * (ZEXT_TRANSFER_END_STALLED), and a receiver no link reaches ends at once
- * (ZEXT_TRANSFER_END_GONE). next_ms (may be NULL) receives how many
+ * (ZEXT_TRANSFER_END_GONE). A receiver that is given up is told so by the
+ * first drive that finds room for it, whose message is over by then, before
+ * it is offered the next one. next_ms (may be NULL) receives how many
  * milliseconds may pass before it is driven again, UINT64_MAX while nothing
  * waits. Drive it after the session's step, after a send or a cancel, and
  * when next_ms has passed. Z_OK; ZEXT_ERR_NULL for a NULL or dropped

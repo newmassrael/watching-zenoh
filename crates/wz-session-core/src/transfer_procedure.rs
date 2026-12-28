@@ -244,7 +244,12 @@ mod tests {
             PeerState::Deferred,
             "an answer too late is not taken"
         );
+        // The next transfer may begin before the time it named is over.
         let (state, asked) = after!(Peer, deferred.into_iter().chain([Pe::TransferNext]));
+        assert_eq!(state, PeerState::Waiting);
+        assert!(only(asked, Peer::ARM_RETRY));
+        let next = [Pe::TransferNext, Pe::RetryDue];
+        let (state, asked) = after!(Peer, deferred.into_iter().chain(next));
         assert_eq!(state, PeerState::Offering);
         assert!(only(asked, Peer::SEND_OFFER));
     }

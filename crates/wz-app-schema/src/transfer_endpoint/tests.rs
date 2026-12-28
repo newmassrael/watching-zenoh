@@ -138,6 +138,7 @@ fn endpoint(
     let storage = Storage {
         messages: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
         receivers: (0..messages * 4).map(|_| None).collect::<Vec<_>>().leak(),
+        last_words: (0..messages * 4).map(|_| None).collect::<Vec<_>>().leak(),
         places: no_places(places).leak(),
         room: vec![0; places * place_bytes].leak(),
     };
@@ -506,15 +507,20 @@ fn a_busy_receivers_time_is_kept_within_bounds() {
     }
 }
 
-/// Once another has taken the message, a busy receiver waits for that transfer and gets its own.
+/// Once another has taken the message, a busy receiver waits for that transfer and for its time,
+/// and gets a transfer of its own. Turned red by one offered as soon as the other's transfer is
+/// over (`transfer.next` of Deferred to Offering in `transfer_peer.scxml`).
 #[test]
 fn a_busy_receiver_gets_the_next_transfer_once_another_moves() {
     let mut net = Net::of(ASKED, 3);
     net.member(3).admissions = vec![Admission::Refuse(Refusal::Busy)];
     net.member(4).admissions = vec![Admission::Refuse(Refusal::NoRoom { room: 0 })];
     net.send(30, &[2, 3, 4]);
-    net.settle();
-    assert_eq!(net.now, 0, "it waits for the transfer, not for the time");
+    net.run(99);
+    assert_eq!(net.member(2).received.len(), 1, "the other's is over");
+    assert_eq!(net.ids(Class::Offer), [1, 1, 1], "its time is not");
+    assert_eq!(net.members[0].endpoint.next_due_ms(), Some(100));
+    net.run(1);
     assert_eq!(net.ids(Class::Offer), [1, 1, 1, 2]);
     assert_eq!(net.ids(Class::Piece), [1, 1, 1, 2, 2, 2]);
     assert_eq!(
@@ -528,6 +534,47 @@ fn a_busy_receiver_gets_the_next_transfer_once_another_moves() {
     assert_eq!(net.member(2).received.len(), 1);
     assert_eq!(net.member(3).received, [whole(30)]);
     assert!(net.member(4).received.is_empty());
+    assert!(net.is_over());
+}
+
+/// Busy receivers deferred together are each asked when the time each named is over, in the one
+/// transfer that follows; and one whose time was over before the other's transfer was is asked as
+/// soon as that is. Turned red by a time forgotten or counted anew as the transfer moves on
+/// (`drive`'s keeping of `due`), or by a receiver offered with another whose time came first.
+#[test]
+fn each_deferred_receiver_is_asked_when_its_own_time_is_over() {
+    let offered = |net: &Net| net.ids(Class::Offer);
+    let mut net = Net::of(ASKED, 3);
+    for (number, asks) in [(3, 150), (4, 250)] {
+        net.member(number).admissions = vec![Admission::Refuse(Refusal::Busy)];
+        net.member(number).endpoint.options.retry_min_ms = asks;
+    }
+    net.send(30, &[2, 3, 4]);
+    net.run(149);
+    assert_eq!(offered(&net), [1, 1, 1], "neither time is over");
+    net.run(1);
+    assert_eq!(offered(&net), [1, 1, 1, 2], "the first's is");
+    net.run(99);
+    assert_eq!(offered(&net), [1, 1, 1, 2]);
+    net.run(1);
+    assert_eq!(offered(&net).len(), 5, "the second's is");
+    for number in [2, 3, 4] {
+        assert_eq!(net.member(number).received, [whole(30)], "{number}");
+    }
+    assert!(net.is_over());
+
+    // The other's transfer outlasts the time.
+    let mut net = Net::of(ASKED, 2);
+    net.member(3).admissions = vec![Admission::Refuse(Refusal::Busy)];
+    net.send(30, &[2, 3]);
+    net.stuck = vec![(2, Class::End)];
+    net.run(300);
+    assert_eq!(offered(&net), [1, 1], "the other's is not over");
+    net.stuck.clear();
+    net.drive();
+    net.drive();
+    assert_eq!(offered(&net), [1, 1, 2]);
+    assert_eq!(net.member(3).received, [whole(30)]);
     assert!(net.is_over());
 }
 
@@ -1686,6 +1733,7 @@ fn sample_bytes(
     let storage = Storage {
         messages: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
         receivers: Vec::new().leak(),
+        last_words: Vec::new().leak(),
         places: Vec::new().leak(),
         room: Vec::new().leak(),
     };
@@ -1705,6 +1753,7 @@ fn sample_bytes(
 fn an_endpoint_is_made_in_place_only_of_what_was_judged_fit() {
     let mut messages: Vec<Option<MessageSlot<'_>>> = (0..1).map(|_| None).collect();
     let mut receivers: Vec<Option<ReceiverSlot>> = (0..4).map(|_| None).collect();
+    let mut last_words: Vec<Option<LastWord>> = (0..4).map(|_| None).collect();
     let mut places = no_places(2);
     let mut room = vec![0u8; 64];
     // What an endpoint before these left in a place shows who lays the places out.
@@ -1712,6 +1761,7 @@ fn an_endpoint_is_made_in_place_only_of_what_was_judged_fit() {
     let storage = Storage {
         messages: &mut messages,
         receivers: &mut receivers,
+        last_words: &mut last_words,
         places: &mut places,
         room: &mut room,
     };
@@ -1733,6 +1783,7 @@ fn an_endpoint_is_made_in_place_only_of_what_was_judged_fit() {
     let storage = Storage {
         messages: &mut messages,
         receivers: &mut receivers,
+        last_words: &mut last_words,
         places: &mut places,
         room: &mut room,
     };
@@ -1742,6 +1793,7 @@ fn an_endpoint_is_made_in_place_only_of_what_was_judged_fit() {
     let storage = Storage {
         messages: &mut messages,
         receivers: &mut receivers,
+        last_words: &mut last_words,
         places: &mut places,
         room: &mut room,
     };
@@ -2123,10 +2175,11 @@ fn transfers_are_told_apart_by_their_key() {
     );
 }
 
-/// A receiver none of whose puts the session takes for `stall_ms` ends stalled, and its abort
-/// is put once; the other receiver of the message gets the rest of it. Turned red by the
-/// `PeerStalled` arm of `receiver_due` in `sending.rs`, or by `owed_piece` putting to a
-/// receiver that waits.
+/// A receiver none of whose puts the session takes for `stall_ms` ends stalled, which the program
+/// is told of at once, the other receiver of the message getting the rest of it; and it is told
+/// that the message is given up once the session takes its puts again. Turned red by the
+/// `PeerStalled` arm of `receiver_due` in `sending.rs`, by `owed_piece` putting to a
+/// receiver that waits, or by a last word let go of as it is not taken (`Endpoint::said`).
 #[test]
 fn a_receiver_none_of_whose_puts_is_taken_ends_stalled() {
     let mut net = Net::of(ASKED, 2);
@@ -2143,11 +2196,79 @@ fn a_receiver_none_of_whose_puts_is_taken_ends_stalled() {
     assert_eq!(net.member(2).received, [whole(60)]);
     assert!(net.member(3).received.is_empty());
     assert!(net.is_over());
-    assert_eq!(
-        net.ids(Class::Abort).len(),
-        0,
-        "the abort was not taken, and not put again"
-    );
+    assert_eq!(net.ids(Class::Abort).len(), 0, "the abort was not taken");
+    net.stuck.clear();
+    net.drive();
+    assert_eq!(net.ids(Class::Abort).len(), 1, "put once it is taken");
+    net.drive();
+    assert_eq!(net.ids(Class::Abort).len(), 1, "and once");
+    assert!(net.is_over());
+}
+
+/// What the sender of `net` put from the `from`th put of the net on, puts alike in a row as one.
+fn said_from(net: &Net, from: usize) -> Vec<(Class, u64)> {
+    let mut said: Vec<_> = net.log[from..]
+        .iter()
+        .filter(|(who, ..)| *who == 1)
+        .map(|&(_, class, id)| (class, id))
+        .collect();
+    said.dedup();
+    said
+}
+
+/// A receiver whose last message was given up unheard hears of that before it is offered the next
+/// one, which goes through once the session takes its puts, and stalls as any does while it takes
+/// none. Turned red by an offer that goes ahead of the word (`Endpoint::last_word_put`), by a next
+/// message that waits for it without an end, or by one that is given the id the word names.
+#[test]
+fn a_last_word_not_taken_goes_before_the_next_offer() {
+    let mut net = Net::of(ASKED, 2);
+    net.stuck = vec![(3, Class::Piece), (3, Class::Abort)];
+    net.send(60, &[3]);
+    net.run(600);
+    assert_eq!(net.ends(), [(3, End::Stalled, Some(1))]);
+    assert!(net.is_over());
+    let former = net.ids(Class::Offer);
+    let before = net.log.len();
+    net.send(40, &[3]);
+    net.drive();
+    assert_eq!(said_from(&net, before), [], "nothing before the last word");
+    net.run(1200);
+    assert_eq!(net.ends()[1..], [(3, End::Stalled, None)], "none was taken");
+    assert!(net.is_over());
+    net.send(20, &[3]);
+    net.stuck.clear();
+    net.drive();
+    net.run(1300);
+    assert_eq!(net.member(3).received, [whole(20)]);
+    assert_eq!(net.ends()[2..], [(3, End::Released, Some(1))]);
+    let said = said_from(&net, before);
+    assert_eq!(said[0], (Class::Abort, former[0]));
+    assert_eq!(said[1].0, Class::Offer);
+    assert_ne!(said[1].1, former[0]);
+    let aborts = said.iter().filter(|(class, _)| *class == Class::Abort);
+    assert_eq!(aborts.count(), 1, "the second message was never offered");
+}
+
+/// The word kept for a receiver ends with the link to its node, and one for a receiver at another
+/// node does not hold its offers up. Turned red by `Endpoint::receivers_gone` leaving the word, or
+/// by a word that is for every receiver (`LastWord::is_for`).
+#[test]
+fn a_last_word_not_taken_ends_with_its_link_and_holds_no_other_up() {
+    let mut net = Net::of(ASKED, 2);
+    net.stuck = vec![(3, Class::Piece), (3, Class::Abort)];
+    net.send(60, &[3]);
+    net.run(600);
+    assert_eq!(net.ends(), [(3, End::Stalled, Some(1))]);
+    net.send(40, &[2]);
+    net.run(700);
+    assert_eq!(net.member(2).received, [whole(40)]);
+    assert_eq!(net.ends()[1..], [(2, End::Released, Some(1))]);
+    let now = net.now;
+    net.members[0].endpoint.node_gone(node(3), now);
+    net.stuck.clear();
+    net.drive();
+    assert_eq!(net.ids(Class::Abort).len(), 0, "no link to say it on");
 }
 
 /// A put the session takes before `stall_ms` is over keeps its receiver. Turned red by
@@ -2171,6 +2292,7 @@ fn a_stall_of_no_time_is_refused() {
     let storage = Storage {
         messages: Vec::new().leak(),
         receivers: Vec::new().leak(),
+        last_words: Vec::new().leak(),
         places: Vec::new().leak(),
         room: Vec::new().leak(),
     };
@@ -2562,6 +2684,7 @@ fn a_time_to_judge_of_none_is_refused() {
         let storage = Storage {
             messages: &mut [],
             receivers: &mut [],
+            last_words: &mut [],
             places: no_places(1).leak(),
             room: vec![0; 200].leak(),
         };
@@ -2588,6 +2711,7 @@ fn a_sender_that_asks_past_the_lease_is_refused() {
         let storage = Storage {
             messages: &mut [],
             receivers: &mut [],
+            last_words: &mut [],
             places: no_places(1).leak(),
             room: vec![0; 200].leak(),
         };
@@ -2617,6 +2741,7 @@ fn a_time_to_judge_past_the_lease_is_refused() {
         let storage = Storage {
             messages: &mut [],
             receivers: &mut [],
+            last_words: &mut [],
             places: no_places(1).leak(),
             room: vec![0; 200].leak(),
         };
@@ -2943,6 +3068,7 @@ fn a_time_to_judge_a_message_of_none_is_refused() {
         let storage = Storage {
             messages: &mut [],
             receivers: &mut [],
+            last_words: &mut [],
             places: no_places(1).leak(),
             room: vec![0; 200].leak(),
         };
