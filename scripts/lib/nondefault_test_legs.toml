@@ -6907,15 +6907,15 @@
 
 # A replay cache dropped again by a subscriber its own session delivers to (`local-subscriber`), which
 # the replay cache's other legs build without.
-"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658" = "wz-capi-pico|hook|files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once|"
-"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 app-transport" = ""
-"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 config-drive" = ""
-"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 config-policy" = ""
-"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 local-subscriber" = ""
-"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 object-pool" = ""
-"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 replay-cache" = ""
-"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 session-step" = ""
-"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:5a22f658 time-base" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8" = "wz-capi-pico|hook|files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once|"
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 app-transport" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 config-drive" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 config-policy" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 local-subscriber" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 object-pool" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 replay-cache" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 session-step" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 time-base" = ""
 
 # What a replay cache dropped beside a peer that reads nothing gives up, read off the link's counts
 # (`link-facts`), which the replay cache's other legs build without.
