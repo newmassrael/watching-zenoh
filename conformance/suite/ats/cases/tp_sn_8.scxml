@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-8 (purposes/transport.toml): a receiver holds the sequence numbers of each priority apart, and a
+  TP-SN-8 (purposes/transport): a receiver holds the sequence numbers of each priority apart, and a
   Frame with no QoS extension is of the priority 5.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

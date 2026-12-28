@@ -125,7 +125,8 @@ pub struct zext_session_facts_t {
 #[cfg(wz_session_facts)]
 const BINDING_READS: bool = cfg!(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ));
@@ -1114,7 +1115,8 @@ mod tests {
     /// world's listening one: what is read is the session's, not a host link's.
     #[cfg(all(
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity",
         feature = "peer",

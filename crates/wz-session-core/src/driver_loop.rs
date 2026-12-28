@@ -244,6 +244,12 @@ pub enum DriverLoopOutcome {
     /// the peer is the node itself, so no later message of it would be another.
     #[cfg(feature = "codec-init-body")]
     InitOfOwnZid,
+    /// An Init stated a batch size this session's Open does not fit in: the dispatcher has injected
+    /// `FramingError`, and the session closes with `CloseReason::Invalid` before it answers the
+    /// Init, on the wire only where that batch holds the Close. Either side refuses it, as an
+    /// InitAck past the sizes offered is refused ([`Self::InitAckCapsRejected`]).
+    #[cfg(feature = "codec-init-body")]
+    InitBatchTooSmall,
     /// An InitSyn announced a protocol version other than
     /// [`wz_codecs::wire_const::PROTOCOL_VERSION`], carried here.
     ///
@@ -2331,6 +2337,32 @@ impl AskPlace {
     pub const unsafe fn after_take(room: core::ptr::NonNull<AskRoom>) -> Self {
         // SAFETY: by the caller.
         unsafe { Self::over(room, true) }
+    }
+
+    /// A place over `room`, where the record of a place let go of by [`Self::leave_lying`] lies.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::under_walk`]; and a record a place over `room` held lies there, that place let go
+    /// of by [`Self::leave_lying`] and none made of it since.
+    pub const unsafe fn left_in(room: core::ptr::NonNull<AskRoom>) -> Self {
+        #[cfg(not(wz_asked_requests))]
+        let _ = room;
+        Self {
+            #[cfg(wz_asked_requests)]
+            room,
+            #[cfg(wz_asked_requests)]
+            left: true,
+            #[cfg(wz_asked_requests)]
+            waits: false,
+        }
+    }
+
+    /// Let go of the place alone: a record that lies here stays in the room, for the place made of it
+    /// next ([`Self::left_in`]), which hands it or lets go of it.
+    #[inline(always)]
+    pub fn leave_lying(self) {
+        let _ = core::mem::ManuallyDrop::new(self);
     }
 
     /// Whether a record lies here.

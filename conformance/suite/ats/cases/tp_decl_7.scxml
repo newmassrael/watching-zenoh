@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-7 (purposes/network.toml): what an implementation undeclares on a link, it declared there
+  TP-DECL-7 (purposes/network): what an implementation undeclares on a link, it declared there
   before under the same id, whether or not its peer asked for it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-14 (purposes/network.toml): each of 20 tokens that stand at once
+  TP-DECL-14 (purposes/network): each of 20 tokens that stand at once
   is declared.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REPLY-4 (purposes/network.toml): a get that two links answer ends with
+  TP-REPLY-4 (purposes/network): a get that two links answer ends with
   the later one.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

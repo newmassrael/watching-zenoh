@@ -346,6 +346,18 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::two_stops_of_the_read_task_both_wait_for_its_running_callback|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_callback_is_refused_the_stop_two_other_threads_wait_on|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_stop_beside_another_gives_up_at_its_own_deadline|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_start_beside_a_stop_waits_for_the_stopped_tasks_callback|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_callback_is_refused_the_start_of_the_task_being_stopped|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::two_closes_both_wait_for_the_read_tasks_running_callback|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame|\

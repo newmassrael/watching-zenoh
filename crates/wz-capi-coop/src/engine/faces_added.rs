@@ -8,6 +8,8 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::dial::Begun;
+#[cfg(feature = "link-settings")]
+use wz_runtime_coop::faces::EndpointRole;
 use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
 use wz_runtime_coop::session_drive::InPlace;
 #[cfg(any(feature = "scout-autoconnect", all(wz_face_joins, feature = "gossip")))]
@@ -555,17 +557,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
-        let made = self
-            .engine
-            .transport
-            .begin_dial(&mut dial, named.as_str(), &mut place)?;
+        let made = self.engine.transport.begin_dial(&mut dial, &mut place)?;
         let at = held.at();
         // What its dial's endpoint states of the link's life.
         #[cfg(feature = "link-settings")]
-        let times = self
-            .engine
-            .transport
-            .life_times(named.as_str(), node.as_ref());
+        let times = {
+            let transport = &self.engine.transport;
+            transport.life_times(dial.reaches(0, &transport.endpoints), node.as_ref())
+        };
         // Its life walks the one endpoint named apart, once.
         let life = (self.link_times(), LinkRole::Attached, 1);
         if !self.push_face(held, life, super::link_sets::attached()) {
@@ -610,7 +609,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let transport = &self.engine.transport;
             LinkTimes {
                 accept_timeout_ms: transport
-                    .life_times(transport.endpoints.listen_text(port), None)
+                    .life_times(transport.endpoints.on(EndpointRole::Listen, port), None)
                     .handshake_ms
                     .unwrap_or(times.accept_timeout_ms),
                 ..times

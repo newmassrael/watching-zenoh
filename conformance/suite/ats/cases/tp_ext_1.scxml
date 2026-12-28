@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-1 (purposes/transport.toml): a client reads past an extension it does not know whose M
+  TP-EXT-1 (purposes/transport): a client reads past an extension it does not know whose M
   is clear, and goes on to its OpenSyn.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

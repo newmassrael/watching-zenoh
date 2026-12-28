@@ -110,6 +110,8 @@ fn filtered_write_reaches(
         "the first router's subscriber to open the filter",
         || !engine.write_filter_active(filter),
     );
+    // Both ended their answers to the filter's Interest: the second told of nobody.
+    sim.rest(&engine);
     assert!(
         matches!(write(&engine, filter), FilteredPut::Sent(Ok(_))),
         "{scope:?}: the filter lets the write through"
@@ -145,6 +147,47 @@ fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
             });
             assert_eq!(reached, expected, "{scope:?}: (first, second) puts");
         }
+    });
+}
+
+/// Under `link` a put is sent to a face whose peer has not ended its answer to the filter's
+/// Interest too, and to it no more from the first put after it ended with nothing declared: the put
+/// kept for both faces is forgotten as the end arrives. The face whose peer subscribed is sent each.
+/// Turned red by a face asked its declarations alone (`FilterMatch::takes`), or an end that moves
+/// no version a kept put stands on (`SessionTables::filter_answered`).
+#[test]
+fn under_link_a_put_reaches_a_face_until_its_peer_ended_its_answer() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (first, second, engine) = on_two_faces(&sim, under(WriteFilterScope::Link));
+        second.send(Command::MuteInterests);
+        sim.rest(&engine);
+        let filter = publisher_filter(&engine);
+        first.send(Command::DeclareSubscriber(1, KEY));
+        sim.rest(&engine);
+        assert!(!engine.write_filter_active(filter), "the first subscribed");
+        let puts = || {
+            let before = [&first, &second].map(|router| router.seen(|s| s.pushes));
+            for _ in 0..2 {
+                let put = engine.put_as_door(
+                    filter,
+                    b"x",
+                    wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+                );
+                assert!(matches!(put, FilteredPut::Sent(Ok(_))), "{put:?}");
+            }
+            sim.rest(&engine);
+            [
+                first.seen(|s| s.pushes) - before[0],
+                second.seen(|s| s.pushes) - before[1],
+            ]
+        };
+        assert_eq!(puts(), [2, 2], "the second has not told");
+        let asked = second.seen(|s| s.interest_ids.last().copied());
+        second.send(Command::EndAnswer(asked.expect("it was asked")));
+        sim.rest(&engine);
+        assert_eq!(puts(), [2, 0], "the second told of nobody");
+        SessionDrive::close(&*engine);
     });
 }
 
@@ -538,6 +581,7 @@ fn under_link_a_put_on_a_pattern_within_a_chunk_reaches_the_face_it_takes_in() {
                 "the first router's subscriber to open the filter",
                 || !engine.write_filter_active(filter),
             );
+            sim.rest(&engine);
             let put = engine.publish_filtered(
                 filter,
                 b"x",
@@ -621,6 +665,8 @@ fn a_lifted_filter_sends_every_write_to_every_face() {
                 )),
                 wz_session_core::publish_options::WriteOwn::NONE,
             );
+            // Both ended their answers to its Interest.
+            sim.rest(&engine);
             assert_eq!(
                 engine.put_as_door(filter, b"x", bare),
                 FilteredPut::Suppressed,
@@ -692,6 +738,8 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
                 engine.write_filter_active(filter),
                 "{scope:?}: no peer declared anything, whatever the scope"
             );
+            // The router ends its answer to the filter that asked, which holds back from then on.
+            sim.rest(&engine);
             let put = engine.publish_filtered(
                 filter,
                 b"x",
@@ -752,6 +800,8 @@ fn with_the_filter_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_th
                 engine.write_filter_active(filter),
                 "{scope:?}: no peer declared anything"
             );
+            // The router ended its answer where it was asked.
+            sim.rest(&engine);
             let put = engine.publish_filtered(
                 filter,
                 b"x",
@@ -804,7 +854,11 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                     },
                     key,
                     &WireKey::literal(),
-                    None,
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(key),
+                        aggregate: false,
+                    }),
                     Locality::Remote,
                     None,
                 )
@@ -816,6 +870,8 @@ fn under_link_a_queriers_get_is_asked_only_of_the_face_whose_peer_answers() {
                 "the first router's queryable to open the filter",
                 || !engine.write_filter_active(filter),
             );
+            // Both ended their answers: the second told of nobody.
+            sim.rest(&engine);
             let issued = engine.issue_get(
                 &wz_capi_port::GetOrder {
                     filter: Some(filter),
@@ -868,12 +924,17 @@ fn under_link_a_group_the_filters_do_not_ask_opens_no_face_beside_it() {
                     FilterPlane::Subscribers,
                     KEY,
                     &WireKey::literal(),
-                    None,
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some(KEY),
+                        aggregate: false,
+                    }),
                     Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
                 .id;
+            // The router ended its answer to the filter's Interest.
             sim.rest(&engine);
             let before = (router.seen(|s| s.pushes), sim.sent_to_group(GROUP_AT));
             let put = engine.publish_filtered(

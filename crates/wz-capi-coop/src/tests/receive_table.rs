@@ -472,55 +472,52 @@ fn what_follows_a_handshake_message_in_its_batch_is_passed_over() {
     });
 }
 
+/// The InitAck `ack` with a sequence-number resolution wider than the session's.
+fn wider(mut ack: Vec<u8>) -> Vec<u8> {
+    // Behind the batch's length, the header, the version, the role and the zid of sixteen bytes.
+    const RESOLUTIONS: usize = 2 + 3 + 16;
+    assert_eq!(ack[RESOLUTIONS], 0x0a, "the byte of both resolutions");
+    ack[RESOLUTIONS] = 0x0b;
+    ack
+}
+
+/// The InitAck `ack` with a patch level above the session's.
+fn newer(mut ack: Vec<u8>) -> Vec<u8> {
+    *ack.last_mut().expect("the patch level ends the InitAck") = 2;
+    ack
+}
+
 /// The InitAcks of the peer that take more than the InitSyn offered: a sequence-number resolution
 /// wider than the session's, and a patch level above it.
 fn wider_init_acks() -> [(&'static str, Vec<u8>); 2] {
-    // Behind the batch's length, the header, the version, the role and the zid of sixteen bytes.
-    const RESOLUTIONS: usize = 2 + 3 + 16;
-    let mut resolution = init(&PEER_ZID, 1024, Some(&[0x5a]));
-    assert_eq!(
-        resolution[RESOLUTIONS], 0x0a,
-        "the byte of both resolutions"
-    );
-    resolution[RESOLUTIONS] = 0x0b;
-    let mut patch = init(&PEER_ZID, 1024, Some(&[0x5a]));
-    *patch.last_mut().expect("the patch level ends the InitAck") = 2;
+    let ack = init(&PEER_ZID, 1024, Some(&[0x5a]));
     [
-        ("a wider resolution", resolution),
-        ("a higher patch", patch),
+        ("a wider resolution", wider(ack.clone())),
+        ("a higher patch", newer(ack)),
     ]
 }
 
-/// An InitAck that takes more than the InitSyn offered is judged as a message its step does not
-/// take: under `fail` the attempt ends, as zenoh-pico ends it
+/// An InitAck that takes more than the InitSyn offered ends the attempt over a stream under either
+/// value of the policy, as zenoh-pico ends it
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`);
-/// under `ignore` it is dropped, and the attempt goes on with the InitAck behind it, which takes no
-/// more than was offered: the session comes up over the same link. Turned red by an attempt that
-/// `ignore` ends.
+/// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`):
+/// the answer to the one InitSyn came, and a stream brings no other. The InitAck behind it, which
+/// takes no more than was offered, is not read. Turned red by an attempt that waits on under
+/// `ignore` for an answer that cannot come.
 #[test]
-fn an_init_ack_wider_than_the_offer_is_dropped_under_ignore() {
+fn an_init_ack_wider_than_the_offer_ends_the_attempt_over_a_stream() {
     each_seed(|seed| {
         for stray in STRAY {
             for (name, wider) in wider_init_acks() {
                 let case = format!("seed {seed:#x} {stray:?} {name}");
                 let sim = Sim::new(seed);
-                let answers = vec![
-                    [wider, init(&PEER_ZID, 1024, Some(&[0x5a]))].concat(),
-                    [&open_ack()[..], FRAME_PUSH].concat(),
-                ];
+                let answers = vec![[wider, init(&PEER_ZID, 1024, Some(&[0x5a]))].concat()];
                 let (session, heard, peer, _beside) = dialling(&sim, stray, answers);
-                if stray == HandshakeStrayMessage::Ignore {
-                    sim.turns_with_time(10, "the Put of the open session", || {
-                        heard.counts() == (1, 0)
-                    });
-                    assert_eq!(peer.state.borrow().dials, 1, "{case}: one dial");
-                    continue;
-                }
                 sim.turns_with_time(10, "the session to end the attempt", || {
                     peer.state.borrow().ended
                 });
                 assert_eq!(session.faces_up(), 0, "{case}");
+                assert_eq!(heard.counts(), (0, 0), "{case}");
                 let state = peer.state.borrow();
                 let behind = after(&state.read, 0x01).expect("the InitSyn came");
                 assert!(after(behind, 0x03).is_some(), "{case}: a Close");
@@ -535,30 +532,71 @@ fn an_init_ack_wider_than_the_offer_is_dropped_under_ignore() {
 /// out its retry, as zenoh-pico's open tries no locator again that answered so
 /// (`vendor/zenoh-pico/src/transport/manager.c` @
 /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`). The CONTROL is an endpoint no
-/// node listens at, which the same open dials until its retry is over. Turned red by a handshake
-/// this end closed that is dialled again, or told by its Close's reason alone.
+/// node listens at, which the same open dials until its retry is over. An InitAck past the offer is
+/// refused so under `ignore` too, over a stream, and one past it in its patch and in more is told of
+/// the patch, the last zenoh-pico's open refuses it for. Turned red by a handshake this end closed
+/// that is dialled again, or told by its Close's reason alone, or by an answer that came and is waited for.
 #[test]
 fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
     each_seed(|seed| {
-        let [(_, wider), _] = wider_init_acks();
-        for (name, answer, end) in [
+        let [(_, wide), (_, patched)] = wider_init_acks();
+        for (name, stray, answer, end) in [
             (
                 "a Put",
+                HandshakeStrayMessage::Fail,
                 Some(FRAME_PUSH.to_vec()),
                 Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             ),
             (
                 "a wider InitAck",
-                Some(wider),
+                HandshakeStrayMessage::Fail,
+                Some(wide.clone()),
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             ),
             (
+                "a wider InitAck",
+                HandshakeStrayMessage::Ignore,
+                Some(wide.clone()),
+                Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
+            ),
+            (
+                "a batch no Open fits in",
+                HandshakeStrayMessage::Fail,
+                Some(init(&PEER_ZID, 0, Some(&[0x5a]))),
+                Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
+            ),
+            (
+                "an InitAck of a newer patch",
+                HandshakeStrayMessage::Fail,
+                Some(patched.clone()),
+                Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
+            ),
+            (
+                "an InitAck of a newer patch",
+                HandshakeStrayMessage::Ignore,
+                Some(patched),
+                Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
+            ),
+            (
+                "a wider InitAck of a newer patch",
+                HandshakeStrayMessage::Fail,
+                Some(newer(wide)),
+                Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
+            ),
+            (
+                "an InitAck of a newer patch in a batch no Open fits in",
+                HandshakeStrayMessage::Fail,
+                Some(newer(init(&PEER_ZID, 0, Some(&[0x5a])))),
+                Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
+            ),
+            (
                 "CONTROL: nobody",
+                HandshakeStrayMessage::Fail,
                 None,
                 Refusal::Link(LinkOpenError::Refused),
             ),
         ] {
-            let case = format!("seed {seed:#x} {name}");
+            let case = format!("seed {seed:#x} {name} {stray:?}");
             let sim = Sim::new(seed);
             // The open waits inside its own call, so its waits move the clock.
             sim.spend_idle_waits();
@@ -577,7 +615,7 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
                     ..config
                 })
                 .dial(vec![format!("tcp/{at}")]);
-            let policy = policies(&config, HandshakeStrayMessage::Fail);
+            let policy = policies(&config, stray);
             let since = sim.clock().now_us();
             let refused = sim
                 .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
@@ -660,6 +698,130 @@ fn a_link_its_session_closed_sends_and_takes_nothing() {
                 "{case}: nothing behind the Close"
             );
             assert_eq!(heard.counts(), (1, 0), "{case}: nothing handed over");
+        }
+    });
+}
+
+/// [`init`] with no sizes stated, its S flag clear.
+fn init_unsized(zid: &[u8], cookie: Option<&[u8]>) -> Vec<u8> {
+    let sized = init(zid, 0, cookie);
+    let (_, unit) = sized.split_at(2);
+    let sizes = 3 + zid.len();
+    let mut unit = [&unit[..sizes], &unit[sizes + 3..]].concat();
+    unit[0] &= !0x40;
+    batch(&unit)
+}
+
+/// The length of the message of the id `mid` in the batches of `read`, or `None` where none came.
+fn unit_len(read: &[u8], mid: u8) -> Option<usize> {
+    let rest = after(read, mid)?;
+    let mut read = read;
+    loop {
+        let (unit, next) = first_batch(read)?;
+        if next.len() == rest.len() {
+            return Some(unit.len());
+        }
+        read = next;
+    }
+}
+
+/// A peer that states a batch the session's Open does not fit in is refused at its Init, whichever
+/// side dialled and whatever `handshake-stray-message` says: no InitAck and no OpenSyn answers it.
+/// It is told within the batch it stated, a Close of two bytes with the reason INVALID, and a batch
+/// that holds no Close is told by the link's end alone, whatever else its InitAck is refused for. A
+/// stated 0 is such a batch: both upstreams take the stated size as it is
+/// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `.min(init_syn.batch_size)`,
+/// `vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `if (iam._body._init._batch_size <= param->_batch_size) {`). The CONTROLS are the smallest batch
+/// the Open fits in, answered with an Open no longer than it, and an Init that states no size.
+/// Turned red by a 0 read as no size stated, by a Close longer than the batch, or by a bound that
+/// leaves the cookie of the InitAck out.
+#[test]
+fn a_peer_whose_batch_holds_no_open_is_refused_at_its_init() {
+    // The header, a lease of ten seconds, and a number of the ring of 32 bits.
+    const OPEN_ACK: u16 = 1 + 1 + 4;
+    // And the cookie of one byte behind its length.
+    const OPEN_SYN: u16 = OPEN_ACK + 2;
+    let told = |size: u16| if size < 2 { &b""[..] } else { CLOSE_INVALID };
+    each_seed(|seed| {
+        for stray in STRAY {
+            for size in [
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(OPEN_ACK - 1),
+                Some(OPEN_ACK),
+                None,
+            ] {
+                let case = format!("seed {seed:#x} {stray:?} listening, batch {size:?}");
+                let sim = Sim::new(seed);
+                let (listener, endpoint, _heard) = listening(&sim, stray);
+                let stream = raw_dial(&endpoint, 3);
+                let mut read = Vec::new();
+                let syn = match size {
+                    Some(size) => init(&PEER_ZID, size, None),
+                    None => init_unsized(&PEER_ZID, None),
+                };
+                write_all(&stream, &syn);
+                if let Some(size) = size.filter(|size| *size < OPEN_ACK) {
+                    sim.turns_with_time(10, "the listener to refuse the peer", || {
+                        read_to_end(&stream, &mut read) || after(&read, 0x01).is_some()
+                    });
+                    assert_eq!(read, told(size), "{case}: what the peer reads");
+                    assert_eq!(listener.faces_up(), 0, "{case}");
+                    continue;
+                }
+                read_until(&sim, &stream, &mut read, 0x01, "CONTROL: the InitAck");
+                let cookie = init_ack_cookie(&read).expect("its cookie").to_vec();
+                write_all(&stream, &open_syn(&cookie));
+                read_until(&sim, &stream, &mut read, 0x02, "CONTROL: the OpenAck");
+                let open = unit_len(&read, 0x02).expect("the OpenAck came");
+                assert!(
+                    open <= usize::from(size.unwrap_or(u16::MAX)),
+                    "{case}: {open}"
+                );
+            }
+            for size in [
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(OPEN_SYN - 1),
+                Some(OPEN_SYN),
+                None,
+            ] {
+                let case = format!("seed {seed:#x} {stray:?} dialled, batch {size:?}");
+                let sim = Sim::new(seed);
+                let ack = match size {
+                    Some(size) => init(&PEER_ZID, size, Some(&[0x5a])),
+                    None => init_unsized(&PEER_ZID, Some(&[0x5a])),
+                };
+                let (_session, _heard, peer, _beside) = dialling(&sim, stray, vec![ack]);
+                sim.turns_with_time(10, "the dial to be settled", || {
+                    let state = peer.state.borrow();
+                    state.ended || after(&state.read, 0x02).is_some()
+                });
+                let state = peer.state.borrow();
+                let behind = after(&state.read, 0x01).expect("the InitSyn came");
+                if let Some(size) = size.filter(|size| *size < OPEN_SYN) {
+                    assert_eq!(behind, told(size), "{case}: what the peer reads");
+                    continue;
+                }
+                let open = unit_len(behind, 0x02).expect("CONTROL: the OpenSyn");
+                assert!(
+                    open <= usize::from(size.unwrap_or(u16::MAX)),
+                    "{case}: {open}"
+                );
+            }
+            for (name, over_the_offer) in [("a wider", wider as fn(_) -> _), ("a newer", newer)] {
+                let case = format!("seed {seed:#x} {stray:?} dialled, {name} InitAck of batch 1");
+                let sim = Sim::new(seed);
+                let ack = over_the_offer(init(&PEER_ZID, 1, Some(&[0x5a])));
+                let (_session, _heard, peer, _beside) = dialling(&sim, stray, vec![ack]);
+                sim.turns_with_time(10, "the dial to be settled", || peer.state.borrow().ended);
+                let state = peer.state.borrow();
+                let behind = after(&state.read, 0x01).expect("the InitSyn came");
+                assert_eq!(behind, b"", "{case}: what the peer reads");
+            }
         }
     });
 }

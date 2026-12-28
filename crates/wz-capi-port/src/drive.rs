@@ -171,11 +171,13 @@ pub trait SessionDrive: Send + Sync + 'static {
 
     /// Start the read task (zenoh-pico `zp_start_read_task`); idempotent. A system that gives
     /// no thread is an answer, never a panic: the task is not running and a later start tries
-    /// again. A closed session starts none, and says so.
+    /// again. A closed session starts none, and says so. While another thread's stop of the task is
+    /// under way it waits for the stop's end, or, with `task-deadlines`, is refused.
     fn start_read_task(&self) -> Result<(), ReadTaskStartRefused>;
 
     /// Stop the read task (zenoh-pico `zp_stop_read_task`); idempotent. It returns once no
-    /// callback is running, or at the stop's deadline where the program stated one.
+    /// callback is running, whether this call or another thread's stops the task, or at the stop's
+    /// deadline where the program stated one.
     fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused>;
 
     /// Whether the read task runs (zenoh-pico `zp_read_task_is_running`).

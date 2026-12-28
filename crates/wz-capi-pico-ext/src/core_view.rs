@@ -289,7 +289,8 @@ pub mod ext_interface {
                 feature = "query",
                 all(
                     feature = "transfer-endpoint",
-                    feature = "publication-options",
+                    feature = "publication-fallback",
+                    feature = "face-send-places",
                     feature = "link-peer",
                     feature = "connectivity"
                 )
@@ -394,7 +395,8 @@ pub mod zid {
     feature = "transfer-sender",
     all(
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity"
     )
@@ -510,7 +512,8 @@ pub mod pubsub {
 /// (`crate::connectivity`).
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -602,7 +605,8 @@ pub mod connectivity {
 /// receives from (`crate::link_peer`).
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
@@ -621,13 +625,18 @@ pub mod link_peer {
 /// says so (`crate::publication`).
 #[cfg(all(
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "connectivity"
 ))]
 pub mod publication {
     /// What became of one write (`zext_send_outcome_t`).
     pub type zext_send_outcome_t = u8;
+    /// Handed to the links it may reach.
+    pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
+    /// Held back by its publisher's filter.
+    pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
     /// Addressed to a node no established link reached: nothing was sent.
     pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
     /// Dropped for congestion.
@@ -642,62 +651,43 @@ pub mod publication {
         pub reserved: [u8; 7],
     }
 
-    /// The QoS one write states (`zext_qos_t`): all zero states nothing.
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct zext_qos_t {
-        pub stated: u32,
-        pub congestion_control: u8,
-        pub priority: u8,
-        pub reliability: u8,
-        pub is_express: u8,
-    }
-
-    /// A set of the session's links (`zext_link_set_t`): no slot for every link.
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct zext_link_set_t {
-        pub slots: u64,
-    }
-
-    /// A bounded retry of a write (`zext_retry_t`): all zero for none.
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct zext_retry_t {
-        pub attempts: u32,
-        pub delay_us: u32,
-    }
-
-    /// What a put states beside its upstream options (`zext_put_options_t`): the members every
-    /// build of the core reads, which end where the members of its optional capabilities begin.
-    /// The core reads a struct this long whatever capabilities it was built with, the members past
-    /// it as zero (the sized-struct rule), so the view states none of theirs.
+    /// What a put states beside its upstream options (`zext_put_options_t`), up to the report of
+    /// its links, which every build of the core with the binding reads; a member past the struct
+    /// the core reads as zero (the sized-struct rule). The members the binding states are named,
+    /// and those it leaves at zero, nothing stated, are the bytes between them.
     #[repr(C)]
     pub struct zext_put_options_t {
         pub struct_size: usize,
         pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-        pub qos: zext_qos_t,
-        pub links: zext_link_set_t,
-        pub retry: zext_retry_t,
+        /// `qos`, `links` and `retry`.
+        pub how_unstated: [u64; 3],
         pub destination: *const super::zid::z_id_t,
         pub attachment: *mut super::abi::z_moved_bytes_t,
         pub report: *mut zext_send_report_t,
         pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
+        /// `targets` and `target_count`.
+        pub set_unstated: [usize; 2],
+        /// `fallback` and what is reserved behind it.
+        pub fallback_unstated: [u8; 8],
+        pub link_report: *mut crate::link_report::zext_link_report_t,
+        pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
     }
 
     impl Default for zext_put_options_t {
-        /// Nothing stated, in a struct of the members every core reads.
+        /// Nothing stated.
         fn default() -> Self {
             Self {
                 struct_size: core::mem::size_of::<Self>(),
                 reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-                qos: zext_qos_t::default(),
-                links: zext_link_set_t::default(),
-                retry: zext_retry_t::default(),
+                how_unstated: [0; 3],
                 destination: core::ptr::null(),
                 attachment: core::ptr::null_mut(),
                 report: core::ptr::null_mut(),
                 reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+                set_unstated: [0; 2],
+                fallback_unstated: [0; 8],
+                link_report: core::ptr::null_mut(),
+                reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
             }
         }
     }

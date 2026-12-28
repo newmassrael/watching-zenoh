@@ -104,55 +104,29 @@ impl BoxedLinkDriver for RecordingLinkDriver {
 
 /// R2943 — [`recording_actions`] over a recorder that stands for a link of
 /// `kind`, so egress selection sees that link's intrinsic reliability class.
-/// Gated like its consumers: `multilink`'s `joined_qos_pair` and the forwarder's tests of a link
-/// joined to a session (`router_forward::joined_link_tests`, which needs `transport-multilink`
-/// alone, so a build with that feature and nothing else must still find this), and (R3111) the
-/// auth segment's test of what a session declares on a link of each kind.
+/// Gated like its consumers: the forwarder's tests of a link joined to a session
+/// (`router_forward::joined_link_tests`) and (R3111) the auth segment's test of what a session
+/// declares on a link of each kind (`shm_link_handoff_tests`).
 ///
-/// The gate is the union of those three consumers' own gates, each spelled as its module and
+/// The gate is the union of those two consumers' own gates, each spelled as its module and
 /// test spell it: wider, and a build that compiles none of them (`transport-multilink` without
-/// `transport-qos` or the router, the multilink lanes of Layer C1) fails on dead code.
+/// the router, the multilink lanes of Layer C1) fails on dead code.
 #[cfg(any(
-    all(
-        feature = "transport-multilink",
-        feature = "transport-qos",
-        feature = "codec-push",
-        feature = "codec-close"
-    ),
     all(feature = "transport-multilink", feature = "routing-router-hat"),
     all(feature = "session-extshm", unix)
 ))]
 pub(crate) fn recording_actions_over(
     kind: wz_session_core::link::LinkKind,
 ) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
-    let driver = recording_driver_over(kind);
-    let actions = established_actions(driver.clone(), fixture_session_init_params());
-    (actions, driver)
-}
-
-/// The recorder [`recording_actions_over`] builds its session on, alone, for a
-/// test that puts another driver layer in front of it (a lending one, in
-/// `multilink`'s batch tests). Gated as that function is, its first caller.
-#[cfg(any(
-    all(
-        feature = "transport-multilink",
-        feature = "transport-qos",
-        feature = "codec-push",
-        feature = "codec-close"
-    ),
-    all(feature = "transport-multilink", feature = "routing-router-hat"),
-    all(feature = "session-extshm", unix)
-))]
-pub(crate) fn recording_driver_over(
-    kind: wz_session_core::link::LinkKind,
-) -> Arc<RecordingLinkDriver> {
-    Arc::new(RecordingLinkDriver {
+    let driver = Arc::new(RecordingLinkDriver {
         frames: Mutex::new(Vec::new()),
         subject: Some(wz_session_core::link::LinkSubject {
             kind: Some(kind),
             ..wz_session_core::link::LinkSubject::UNKNOWN
         }),
-    })
+    });
+    let actions = established_actions(driver.clone(), fixture_session_init_params());
+    (actions, driver)
 }
 
 /// Build a [`SessionLinkActions`] backed by a fresh [`RecordingLinkDriver`]

@@ -181,7 +181,6 @@
 "axis_reachable wz-runtime-coop group" = ""
 "axis_reachable wz-runtime-coop growing-chains" = ""
 "axis_reachable wz-runtime-coop held-sessions" = ""
-"axis_reachable wz-runtime-coop key-wire-forms" = ""
 "axis_reachable wz-runtime-coop lifetime-counts" = ""
 
 # `link-expiry` joins with its OFF_AXIS row: its sites are methods
@@ -724,6 +723,12 @@
 # `zext_event_emit`, `zext_event_read`, `zext_event_advance` and
 # `zext_event_get_dropped`, declared in `zext.h`, off by default as `clock-source` is.
 "off_axis wz-capi-pico event-ring" = ""
+
+# `face-send-places` gates, beside `publication-fallback`, `link-peer` and `connectivity`, the
+# doors of `pub mod transfer_endpoint` that bind an endpoint to a session
+# (`zext_transfer_endpoint_bind`, `_drive`, `zext_transfer_binding_options_default`), whose puts
+# read a report of their links that no other build fills.
+"off_axis wz-capi-pico face-send-places" = ""
 "off_axis wz-capi-pico get-options" = ""
 
 # `get-to-peer` gates the end of a get and its options of `pub mod get_end` (`zext_get`,
@@ -990,12 +995,13 @@
 "off_axis wz-capi-pico-ext e2e-sender" = ""
 "off_axis wz-capi-pico-ext e2e-supervision" = ""
 "off_axis wz-capi-pico-ext event-ring" = ""
+"off_axis wz-capi-pico-ext face-send-places" = ""
 "off_axis wz-capi-pico-ext instance-key" = ""
 "off_axis wz-capi-pico-ext link-peer" = ""
 "off_axis wz-capi-pico-ext message-catalog" = ""
 "off_axis wz-capi-pico-ext message-payload" = ""
 "off_axis wz-capi-pico-ext proto-text" = ""
-"off_axis wz-capi-pico-ext publication-options" = ""
+"off_axis wz-capi-pico-ext publication-fallback" = ""
 "off_axis wz-capi-pico-ext replay-cache" = ""
 "off_axis wz-capi-pico-ext time-base" = ""
 "off_axis wz-capi-pico-ext transfer-endpoint" = ""
@@ -1228,7 +1234,6 @@
 # inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop growing-chains" = ""
 "off_axis wz-runtime-coop held-sessions" = ""
-"off_axis wz-runtime-coop key-wire-forms" = ""
 
 # `lifetime-counts` joins: each link's transport counters and losses (`faces::LinkTotals`,
 # `MessageCount::stats`) and the supervisor's totals of its links, kept past each link it lets go

@@ -454,6 +454,8 @@ faults! {
     StatesNoSizes,
     /// Its puts carry the default priority.
     StatesOtherQos,
+    /// Its InitAck states the role of a peer as a router, and that of a router as a peer.
+    StatesOtherRole,
     /// Its InitAck states its own request id resolution, whatever the InitSyn did.
     StatesOwnIds,
     /// Its InitAck states its own resolutions, whatever the InitSyn did.
@@ -555,6 +557,8 @@ struct Implementation {
     handle: u8,
     /// Whether it listens, and the lower tester opens the session.
     listens: bool,
+    /// Whether the session that listens is a router's, and not a peer's.
+    is_router: bool,
     /// Its subscribers, queryables and tokens.
     entities: Vec<Entity>,
     /// Whether it took the OpenSyn of its peer.
@@ -1485,7 +1489,9 @@ impl Implementation {
             let record: [&[u8]; 5] = [&[0xa2], &version, &[5], &name, &text("made")];
             self.answers(now, "hello_reply", &record);
         } else if holds("listen_on") {
+            const ROUTER: u8 = 2;
             self.listens = true;
+            self.is_router = after("session_mode").unwrap()[0] == ROUTER;
             self.handle = 1;
             self.confirms_made(now, number, 1);
         } else if holds("SESSION_OPEN") {
@@ -2264,7 +2270,9 @@ impl Implementation {
                     let syn: [&[u8]; 3] = [&[0x41, 9, 0x31], &ZID, &sizes];
                     return self.puts(now, &syn.concat());
                 }
-                let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &sizes, &[COOKIE as u8], cookie];
+                let as_router = self.is_router != (self.fault == Fault::StatesOtherRole);
+                let of = if as_router { 0x30 } else { 0x31 };
+                let ack: [&[u8]; 5] = [&[0x61, 9, of], &ZID, &sizes, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());
             }
             of if of & !IN_SECONDS == OPEN_SYN && self.itself => self.refuses_itself(now),
@@ -3127,6 +3135,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         sent: Vec::new(),
         handle: 0,
         listens: false,
+        is_router: false,
         entities: Vec::new(),
         established: false,
         interests: Vec::new(),

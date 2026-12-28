@@ -1674,7 +1674,7 @@ fn a_row_given_as_many_runs_later_as_its_mark_tells_apart_is_not_the_earlier_run
 /// under the path `groups`, gives both groups' rows to that path's task and none to the pool,
 /// as a path of a listener's port or of dialled endpoints holds their links. CONTROL: the same
 /// session with no path gives the rows to the pool. Turned red by a group's row placed with no
-/// path (`PathTasks::place` given the group's endpoint), or a path task that takes one group of
+/// path (`PathTaskTable::place` given the group's endpoint), or a path task that takes one group of
 /// its path alone.
 #[cfg(all(
     wz_owners,
