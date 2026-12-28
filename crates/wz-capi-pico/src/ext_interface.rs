@@ -436,6 +436,13 @@ pub const ZEXT_AFTER_ANSWER_PUTS: u32 = wz_capi_port::PUTS;
 /// final left behind the whole of it, and cleared where one did.
 #[cfg(feature = "replay-cache")]
 pub const ZEXT_AFTER_ANSWER_CUT: u32 = wz_capi_port::CUT;
+/// Added to an end of an answer with `ZEXT_AFTER_ANSWER_PUTS`: the struct is a
+/// `zext_after_answer_link_t`, which stands for the link the query came by.
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_LINK: u32 = wz_capi_port::LINK;
+/// Set by the library in `awaits` of a struct with `ZEXT_AFTER_ANSWER_LINK` once the answer is over.
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_ENDED: u32 = wz_capi_port::ENDED;
 
 /// What runs once an answer is over, and what of it the library keeps while it waits
 /// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest. Added
@@ -455,6 +462,24 @@ pub struct zext_after_answer_t {
     /// The library sets and clears `ZEXT_AFTER_ANSWER_CUT` in it as it runs an end, since minor
     /// version 14.
     pub awaits: u32,
+}
+
+/// What stands for the link a query came by (`zext_after_answer_link_t`): the caller sets `after` with
+/// `ZEXT_AFTER_ANSWER_LINK` in its `awaits` and `publisher`, and zeroes the rest. Added in minor
+/// version 15.
+#[cfg(feature = "replay-cache")]
+#[repr(C)]
+pub struct zext_after_answer_link_t {
+    pub after: zext_after_answer_t,
+    /// The publisher whose puts pass the link over, declared on the query's session.
+    pub publisher: *const crate::pubsub::z_loaned_publisher_t,
+    /// Written by the library as it takes the struct: the link, by a number of its own, which another
+    /// link never has in that session, one at the same address after it among them.
+    pub link: u64,
+    /// Zero, then the library's.
+    pub reserved_words: [u32; 4],
+    /// Zero, then the library's.
+    pub reserved: [*mut c_void; 2],
 }
 
 // The struct a program lends is the engine's node.
@@ -501,8 +526,37 @@ const _: () = {
 /// `ZEXT_AFTER_ANSWER_PUTS` reads it, by a load of the word no smaller than it: no other run changes
 /// it meanwhile, though the same `after` may be handed over for another query then.
 ///
+/// Since minor version 15 an end with `ZEXT_AFTER_ANSWER_PUTS` may have `ZEXT_AFTER_ANSWER_LINK` added,
+/// where `after` is the first field of a `zext_after_answer_link_t`: it stands for the link `query` came
+/// by from the moment it is taken, whose number is in `link` then, until it is let go of. While it
+/// stands, a put of its `publisher` made outside its run passes that link over: it is not counted nor
+/// waited for, and goes everywhere else as ever, `Z_OK` where nothing else is left. Every other put
+/// goes to that link as ever. A put of the `publisher` made by its run goes to that link alone, where
+/// a put made outside a run would go there: to no other link, no group and no subscriber of the
+/// session. It waits for no room and is not dropped for want of it, and answers `ZEXT_ERR_BUSY` where
+/// there is none, as does every one of the run after it; the run then returns, and runs again once the
+/// session looked at the link again, first making the same put again. No such `after` holds the turn of
+/// another up. The 32 queries waited for are not counted for it.
+///
+/// It runs: once the answer is over, `awaits` then having `ZEXT_AFTER_ANSWER_ENDED` set from there on,
+/// and `ZEXT_AFTER_ANSWER_CUT` beside it as said above; once more after each `ZEXT_ERR_BUSY`; whenever
+/// it is asked to; and a last time once the link or the session is gone, both bits set, its puts
+/// refused, after which the library lets go of it by itself and touches it no more. No two runs of one
+/// are under way at once.
+///
+/// A null `query` names no answer, but the struct itself. With `ZEXT_AFTER_ANSWER_LINK` in `awaits` it
+/// asks for one more run, on this thread before the call returns or by whoever runs it now or once
+/// its link has room; its `publisher` is read for that. `Z_ERR_ENTITY_UNKNOWN` where it stands no
+/// more. With that one bit cleared, the rest of `awaits` left as it is, the struct is let go of: as the
+/// call returns `Z_OK` the link is passed over no more for it, and the library touches it no more.
+/// Made by its own run, on that run's thread, that call takes no lock and calls nothing of the
+/// program's, and what the run puts after is put as outside a run. Made elsewhere it reads
+/// `publisher` as well, and answers `ZEXT_ERR_BUSY` while another thread runs the struct, which it
+/// leaves as it is, or `Z_ERR_ENTITY_UNKNOWN` where it stands no more.
+///
 /// Returns `Z_OK` once it is to run for `query`. Every refusal runs nothing for it, and leaves what
-/// `after` waits for besides: `Z_ERR_NULL` for a null `query` or `after`, or no `run`;
+/// `after` waits for besides: `ZEXT_ERR_UNSUPPORTED` where `ZEXT_AFTER_ANSWER_LINK` asks for the link
+/// of a query no link brought, or of a session whose puts a router sends, `link` zero then; `Z_ERR_NULL` for a null `query` or `after`, or no `run`;
 /// `Z_ERR_GENERIC` for a query no session answers; `Z_ERR_SESSION_CLOSED` for a session closed or
 /// gone; `Z_ERR_ENTITY_UNKNOWN` for a query whose answer is over already; `Z_EINVAL` where `after`
 /// waits for `query` already or its `awaits` names nothing; `ZEXT_ERR_BUSY` where 32 other queries
@@ -521,9 +575,7 @@ pub unsafe extern "C" fn zext_interface_after_answer(
 ) -> ZResult {
     guarded(|| {
         // SAFETY: the caller's.
-        let Some(query) = (unsafe { crate::query::query_marshal(query) }) else {
-            return Z_ERR_NULL;
-        };
+        let query = unsafe { crate::query::query_marshal(query) };
         let Some(node) = core::ptr::NonNull::new(after) else {
             return Z_ERR_NULL;
         };
@@ -536,6 +588,12 @@ pub unsafe extern "C" fn zext_interface_after_answer(
         if run.is_none() {
             return Z_ERR_NULL;
         }
+        if awaits & ZEXT_AFTER_ANSWER_LINK != 0 {
+            return crate::result::ZEXT_ERR_UNSUPPORTED;
+        }
+        let Some(query) = query else {
+            return Z_ERR_NULL;
+        };
         if wz_capi_port::Awaited::from_number(awaits).is_none() {
             return Z_EINVAL;
         }

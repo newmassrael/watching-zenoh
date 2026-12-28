@@ -49,6 +49,14 @@ pub const PUTS: u32 = 4;
 /// node that puts, no other run of which is taken meanwhile.
 pub const CUT: u32 = 8;
 
+/// Added to the number of an answer's end with [`PUTS`] by a node that stands for the link its query
+/// came by: while it stands, the puts of its publisher pass that link over, and those of its run go
+/// there alone.
+pub const LINK: u32 = 16;
+
+/// Set in the number of a node with [`LINK`] once its run is told that the answer ended.
+pub const ENDED: u32 = 32;
+
 impl Awaited {
     /// The one `number` names, an end with [`PUTS`] and the [`CUT`] of its last run added or not: a
     /// run that goes on with its answer puts nothing the answer held back, and is told no end.

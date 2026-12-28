@@ -1,0 +1,8 @@
+summary = '''
+A library of the additional features built apart may have the puts of one publisher pass a link over
+while it answers a query that link brought, and put to that link alone behind the answer:
+ZEXT_AFTER_ANSWER_LINK in the awaits of zext_after_answer_t, as the first field of the new struct
+zext_after_answer_link_t, and ZEXT_AFTER_ANSWER_ENDED, which tells its run that the answer is over.
+Extension interface 1.15. No function of a program changes.
+'''
+change = "addition"

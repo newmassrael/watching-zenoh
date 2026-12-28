@@ -122,6 +122,7 @@ mod replay_types {
 
     stands_for!(
         view::ext_interface::zext_after_answer_t => crate::ext_interface::zext_after_answer_t,
+        view::ext_interface::zext_after_answer_link_t => crate::ext_interface::zext_after_answer_link_t,
         view::zid::z_id_t => crate::zid::z_id_t,
         view::pubsub::z_loaned_publisher_t => crate::pubsub::z_loaned_publisher_t,
         view::pubsub::z_publisher_put_options_t => crate::pubsub::z_publisher_put_options_t,
@@ -760,6 +761,15 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         view::ext_interface::zext_after_answer_t,
         crate::ext_interface::zext_after_answer_t;
         run, context, reserved_next, reserved_waits, awaits
+    );
+    same_size!(
+        view::ext_interface::zext_after_answer_link_t,
+        crate::ext_interface::zext_after_answer_link_t
+    );
+    same_fields!(
+        view::ext_interface::zext_after_answer_link_t,
+        crate::ext_interface::zext_after_answer_link_t;
+        after, publisher, link, reserved_words, reserved
     );
     same_size!(view::query::z_owned_query_t, crate::query::z_owned_query_t);
     same_size!(

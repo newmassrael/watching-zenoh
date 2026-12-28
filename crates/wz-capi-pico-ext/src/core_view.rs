@@ -274,6 +274,12 @@ pub mod ext_interface {
     /// Set by the core in `awaits` as it runs an end no final left behind the whole answer of.
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_CUT: u32 = wz_session_core::after_answer::CUT;
+    /// Added to an end with `ZEXT_AFTER_ANSWER_PUTS`: it stands for the link the query came by.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_LINK: u32 = wz_session_core::after_answer::LINK;
+    /// Set by the core in `awaits` with `ZEXT_AFTER_ANSWER_LINK` once the answer is over.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_ENDED: u32 = wz_session_core::after_answer::ENDED;
 
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
@@ -284,6 +290,17 @@ pub mod ext_interface {
         pub reserved_next: *mut core::ffi::c_void,
         pub reserved_waits: u32,
         pub awaits: u32,
+    }
+
+    /// What stands for the link a query came by (`zext_after_answer_link_t`).
+    #[cfg(feature = "replay-cache")]
+    #[repr(C)]
+    pub struct zext_after_answer_link_t {
+        pub after: zext_after_answer_t,
+        pub publisher: *const super::pubsub::z_loaned_publisher_t,
+        pub link: u64,
+        pub reserved_words: [u32; 4],
+        pub reserved: [*mut core::ffi::c_void; 2],
     }
 
     core_imports! {
