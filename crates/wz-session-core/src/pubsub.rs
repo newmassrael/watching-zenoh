@@ -634,10 +634,11 @@ pub struct Moved<'a> {
 ))]
 impl Moved<'_> {
     /// Whether a peer told `told` of the queryables on a key may be owed another word for this one:
-    /// not where it came and adds nothing to what was told, nor where it went and nothing was.
+    /// not where it stands as what was told, which it leaves true, nor where it went and nothing was.
+    /// One that is not complete may be the one whose completeness was told (`entity-change`).
     fn may_change(&self, told: Option<bool>) -> bool {
         match (self.stands, told) {
-            (Some(complete), Some(told)) => complete && !told,
+            (Some(complete), Some(told)) => complete != told,
             (Some(_), None) => true,
             (None, told) => told.is_some(),
         }

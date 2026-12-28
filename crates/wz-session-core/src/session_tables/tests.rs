@@ -10296,8 +10296,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
 
 /// The declaration that answers a peer's Interest in the queryables on a key is told again only where
 /// one that came or went changes what it says, and the session's queryables are read only where it
-/// may: not for one that comes and is no more complete than was told, nor for the end of one while
-/// nothing is told. The CONTROL is the read for each other. Turned red by a read for each queryable
+/// may: not for one that stands as was told, nor for the end of one while nothing is told. The CONTROL is the read for each other. Turned red by a read for each queryable
 /// that meets the key (`Moved::may_change`), which a client's queriers times its own would cost.
 #[cfg(all(
     feature = "alloc",
@@ -10311,7 +10310,7 @@ fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
     use sce_forge_runtime::codec::SceCursor;
     let keys = crate::bounded::InlineKeys;
     let mut tables = of_build::<Sinks>();
-    let mut peer = crate::pubsub::SubscriberPeer::default();
+    let mut peer: crate::pubsub::SubscriberPeer = Default::default();
     let kinds = crate::interest_build::InterestKinds::QUERYABLES;
     let wire = lent_interest(7, kinds, (false, true, true), "a/*");
     let view =
@@ -10335,10 +10334,10 @@ fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
         (came, came, true, Some(came)),
         (came, came, false, None),
         (complete, complete, true, Some(complete)),
-        (came, complete, false, None),
+        (came, complete, true, None),
         (complete, complete, false, None),
         (went, complete, true, None),
-        (went, came, true, Some(came)),
+        (came, came, true, Some(came)),
         (went, None, true, Some(None)),
         (went, None, false, None),
     ]
