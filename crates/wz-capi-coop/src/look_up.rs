@@ -324,9 +324,7 @@ impl Lookup {
             return false;
         };
         let (at, state) = held.parts();
-        state
-            .record
-            .read_chains_by(ask.scout.chains, ask.scout.chain_rules);
+        state.record.read_chains_by(ask.scout.chains);
         let sockets = AskSockets {
             interface: ask.sockets.interface.as_deref(),
             ttl: ask.sockets.ttl,

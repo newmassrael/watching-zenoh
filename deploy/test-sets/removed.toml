@@ -2442,6 +2442,7 @@
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::static_listen_accepts_a_dialing_peer_and_announces_peer_mode" = "wz-session-core scout_static::tests::listen_forces_peer_mode_and_connect_only_does_not proves it"
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::static_listen_with_connect_is_refused_before_any_socket" = "a rule of the one-link open; wz-capi-pico files::listen_and_connect holds the two halves together"
 "C1k :: wz-runtime-tokio|tests/it/main.rs|files::static_scout_open::the_zenoh_peer_default_retries" = "wz-capi-coop open_plan::tests::a_peers_endpoints_that_may_fail_are_dialled_behind_its_open proves it"
+"C1ns :: wz-capi-pico|src/lib.rs|scout::tests::a_scout_judges_a_hellos_chain_by_the_rules_its_policy_states" = "a scout states no chain rules: no body rule has an entry to judge in a Hello, and every build refuses the reserved encoding"
 "C1o :: wz-keyexpr-match|src/lib.rs|tests::inclusion_answers_with_its_bits_over_the_covering_side" = "the rows of bits are gone; a_key_of_any_depth_is_covered_or_not asks the same pairs and one more"
 "C1o :: wz-keyexpr-match|src/lib.rs|tests::the_matchers_measured_on_the_shapes_a_router_meets" = "a measurement, now tests::benches of the same crate"
 "C1o :: wz-keyexpr-match|src/lib.rs|tests::the_one_programme_answers_what_the_matcher_answered_before" = "the matcher from before is gone; the_walk_answers_what_the_table_answers_under_every_switch asks the same pairs of a table"

@@ -316,30 +316,23 @@ pub fn answer_scout_from(
     datagram: &[u8],
     asker: Option<IpAddr>,
 ) -> ScoutDecision {
-    answer_scout_under(
-        identity,
-        datagram,
-        asker,
-        ScoutingExtRule::BUILD,
-        crate::ext_admit::ChainRules::BUILD,
-    )
+    answer_scout_under(identity, datagram, asker, ScoutingExtRule::BUILD)
 }
 
-/// [`answer_scout_from`] under the scouting rule `rule` and the chain rules `rules`: a Scout
-/// whose chain `rules` judge so that `rule` refuses it is not answered, before any gate reads
-/// its body.
+/// [`answer_scout_from`] under the scouting rule `rule`: a Scout whose chain it refuses is not
+/// answered, before any gate reads its body.
 fn answer_scout_under(
     identity: &ResponderIdentity,
     datagram: &[u8],
     asker: Option<IpAddr>,
     rule: ScoutingExtRule,
-    rules: crate::ext_admit::ChainRules,
 ) -> ScoutDecision {
     let frame = match parse_scouting(datagram) {
         Ok(f) => f,
         Err(_) => return ScoutDecision::Ignored(ScoutIgnored::Undecodable),
     };
-    let verdict = frame.ext_admission(rules);
+    // No chain rule of the build's own has an entry to judge in a Scout: the namespace declares none.
+    let verdict = frame.ext_admission(crate::ext_admit::ChainRules::PICO);
     let body = match frame {
         ScoutingFrame::Scout { body, .. } => body,
         _ => return ScoutDecision::Ignored(ScoutIgnored::NotAScout),
@@ -602,7 +595,7 @@ mod tests {
         assert_eq!(frame.ext_admission(ChainRules::PICO), refused);
         for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
             assert_eq!(
-                answer_scout_under(&me, &reserved, None, rule, ChainRules::PICO),
+                answer_scout_under(&me, &reserved, None, rule),
                 ScoutDecision::Ignored(ScoutIgnored::ChainRefused { verdict: refused }),
                 "{rule:?}"
             );
@@ -618,13 +611,7 @@ mod tests {
     fn a_scouts_unknown_mandatory_extension_is_the_presets_to_refuse() {
         let me = peer_identity();
         for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
-            let hello = answered(answer_scout_under(
-                &me,
-                &scout_with_ext(0x05),
-                None,
-                rule,
-                crate::ext_admit::ChainRules::BUILD,
-            ));
+            let hello = answered(answer_scout_under(&me, &scout_with_ext(0x05), None, rule));
             assert!(!hello.is_empty(), "{rule:?} answered with no Hello");
         }
         let mandatory = scout_with_ext(0x15);
@@ -633,17 +620,10 @@ mod tests {
             &mandatory,
             None,
             ScoutingExtRule::ReadPast,
-            crate::ext_admit::ChainRules::BUILD,
         ));
         assert!(!hello.is_empty());
         assert_eq!(
-            answer_scout_under(
-                &me,
-                &mandatory,
-                None,
-                ScoutingExtRule::Refuse,
-                crate::ext_admit::ChainRules::BUILD,
-            ),
+            answer_scout_under(&me, &mandatory, None, ScoutingExtRule::Refuse),
             ScoutDecision::Ignored(ScoutIgnored::ChainRefused {
                 verdict: ExtAdmission::UnknownMandatory { eid: 0x15 },
             })

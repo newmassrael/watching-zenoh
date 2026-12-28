@@ -164,7 +164,8 @@ impl<'a> ChainAdmission<'a> {
     }
 
     /// The chain of the scouting message `mid`, whose unknown mandatory entries `rule` refuses or
-    /// reads past.
+    /// reads past. No body rule ([`ChainRules`]) has an entry to judge there: the namespace
+    /// declares none.
     #[cfg(all(
         feature = "scouting-active",
         feature = "alloc",
@@ -172,10 +173,10 @@ impl<'a> ChainAdmission<'a> {
         feature = "codec-hello",
         target_has_atomic = "ptr"
     ))]
-    pub(crate) fn scouting(rules: ChainRules, rule: ScoutingExtRule, mid: u8) -> Self {
+    pub(crate) fn scouting(rule: ScoutingExtRule, mid: u8) -> Self {
         Self {
             scouting: rule,
-            ..Self::new(rules, ExtCarrier::Scouting(mid))
+            ..Self::new(ChainRules::PICO, ExtCarrier::Scouting(mid))
         }
     }
 
@@ -1082,18 +1083,16 @@ mod tests {
         use wz_codecs::scouting_hello::ScoutingHelloView;
         let mid = wz_codecs::wire_const::S_MID_HELLO;
         let wire = [mid | wz_codecs::wire_const::FLAG_T_Z, 9, 0x01, 0x07, 0x1f];
-        for &rules in every_rules() {
-            for (rule, taken) in [
-                (ScoutingExtRule::ReadPast, true),
-                (ScoutingExtRule::Refuse, false),
-            ] {
-                let mut hook = ChainAdmission::scouting(rules, rule, mid);
-                let mut view = ScoutingHelloView::default();
-                let read = hook.judged(&mut SceCursor::new(&wire), |cursor, hook| {
-                    ScoutingHelloView::decode_with(cursor, &mut view, hook)
-                });
-                assert_eq!(read.is_ok(), taken, "{rules:?} {rule:?}");
-            }
+        for (rule, taken) in [
+            (ScoutingExtRule::ReadPast, true),
+            (ScoutingExtRule::Refuse, false),
+        ] {
+            let mut hook = ChainAdmission::scouting(rule, mid);
+            let mut view = ScoutingHelloView::default();
+            let read = hook.judged(&mut SceCursor::new(&wire), |cursor, hook| {
+                ScoutingHelloView::decode_with(cursor, &mut view, hook)
+            });
+            assert_eq!(read.is_ok(), taken, "{rule:?}");
         }
     }
 }

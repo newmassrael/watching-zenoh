@@ -95,12 +95,8 @@ fn hello_with_ext(ext: u8) -> Vec<u8> {
 }
 
 /// The role [`read_hello`] reads of `bytes`, the view it fills let go.
-fn role_read(
-    bytes: &[u8],
-    rule: ScoutingExtRule,
-    rules: crate::ext_admit::ChainRules,
-) -> Option<WhatAmI> {
-    read_hello(bytes, rule, rules, &mut ScoutingHelloView::default())
+fn role_read(bytes: &[u8], rule: ScoutingExtRule) -> Option<WhatAmI> {
+    read_hello(bytes, rule, &mut ScoutingHelloView::default())
 }
 
 /// A Hello whose chain carries an unknown extension, under each preset's rule: one not marked
@@ -115,27 +111,17 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     let mandatory = hello_with_ext(0x15);
     for &rule in ScoutingExtRule::HELD {
         assert!(
-            role_read(&plain, rule, crate::ext_admit::ChainRules::BUILD).is_some(),
+            role_read(&plain, rule).is_some(),
             "{rule:?} refused a Hello whose extension is not mandatory"
         );
     }
     assert_eq!(
-        role_read(
-            &mandatory,
-            ScoutingExtRule::ReadPast,
-            crate::ext_admit::ChainRules::BUILD
-        )
-        .is_some(),
+        role_read(&mandatory, ScoutingExtRule::ReadPast).is_some(),
         cfg!(feature = "scouting-ext-read-past"),
         "the zenoh preset reads past a mandatory extension of a Hello"
     );
     assert!(
-        role_read(
-            &mandatory,
-            ScoutingExtRule::Refuse,
-            crate::ext_admit::ChainRules::BUILD
-        )
-        .is_none(),
+        role_read(&mandatory, ScoutingExtRule::Refuse).is_none(),
         "the zenoh-pico preset refuses a Hello carrying a mandatory extension"
     );
 }
@@ -162,7 +148,7 @@ fn a_windows_reads_of_a_hello_follow_their_rule() {
         "zenoh-pico's rule until asked"
     );
     for &rule in ScoutingExtRule::HELD {
-        marks.read_chains_by(rule, crate::ext_admit::ChainRules::BUILD);
+        marks.read_chains_by(rule);
         // A survey: the Hellos advertise no locator, which a lookup would not take.
         let reads_past = rule == ScoutingExtRule::ReadPast;
         for (wire, takes) in [(&mandatory, reads_past), (&plain, true)] {
@@ -189,24 +175,20 @@ fn a_hello_carrying_the_reserved_encoding_is_refused_by_every_read() {
     use self::held_hello::HelloMarks;
     use self::hello_list::HelloList;
     use self::window::HelloRecord;
-    use crate::ext_admit::ChainRules;
 
     let reserved = hello_with_ext(0x6F);
     let mut marks = HelloMarks::new();
     let mut list = HelloList::new();
     for &rule in ScoutingExtRule::HELD {
-        assert!(
-            role_read(&reserved, rule, ChainRules::PICO).is_none(),
-            "{rule:?}"
-        );
-        marks.read_chains_by(rule, ChainRules::PICO);
+        assert!(role_read(&reserved, rule).is_none(), "{rule:?}");
+        marks.read_chains_by(rule);
         assert!(!marks.stage(&reserved, false), "{rule:?}");
-        list.read_chains_by(rule, ChainRules::PICO);
+        list.read_chains_by(rule);
         assert!(!list.stage(&reserved, false), "{rule:?}");
     }
 }
 
-/// A heap list reads each Hello by the build's rules until its host asks, and by the rules it is
+/// A heap list reads each Hello by the build's rule until its host asks, and by the one it is
 /// handed from then on: a Hello carrying an unknown mandatory extension is staged exactly when its
 /// rule reads past it. Turned red by a list that stages by `ScoutingExtRule::BUILD` after its host
 /// asked for another.
@@ -214,7 +196,6 @@ fn a_hello_carrying_the_reserved_encoding_is_refused_by_every_read() {
 fn a_heap_lists_reads_of_a_hello_follow_the_rules_asked() {
     use self::hello_list::HelloList;
     use self::window::HelloRecord;
-    use crate::ext_admit::ChainRules;
 
     let mandatory = hello_with_ext(0x15);
     let mut list = HelloList::new();
@@ -224,7 +205,7 @@ fn a_heap_lists_reads_of_a_hello_follow_the_rules_asked() {
         "the build's until asked"
     );
     for &rule in ScoutingExtRule::HELD {
-        list.read_chains_by(rule, ChainRules::PICO);
+        list.read_chains_by(rule);
         assert_eq!(
             list.stage(&mandatory, false),
             rule == ScoutingExtRule::ReadPast,
