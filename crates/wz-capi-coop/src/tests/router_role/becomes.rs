@@ -570,9 +570,10 @@ fn a_node_answers_an_id_asked_twice_in_a_frame_as_its_policy_says() {
 }
 
 /// The client that has the hub become a node is told as the hub's `interest-answer` says: under
-/// `off` the subscriber A holds as it comes, ended by the end of the initial interest, and A's
-/// next as A declares it, with no answer to what it asks; under `on` nothing before it asks, and
-/// then what it asked for alone. What it puts reaches A under either. Turned red by a peer the
+/// `off` the subscriber A holds as it comes, and A's next as A declares it, with no answer to what
+/// it asks; under `on` nothing before it asks, and then what it asked for alone. The hub's session
+/// ended its own push to the client before there was a node (`initial-push-remote`), and the node
+/// ends it no second time. What it puts reaches A under either. Turned red by a peer the
 /// policy keeps from a node (`SessionPolicy::kept_from_node`: A hears nothing of C's), or by one
 /// that answers whatever the policy says (`OnTables::answers_interests` of wz-router-core).
 #[cfg(feature = "interest-answer")]
@@ -596,10 +597,10 @@ fn a_client_is_told_unasked_what_its_node_answers_no_interest_for() {
             });
             sim.turns_to_rest();
             let unasked = value == InterestAnswer::Off;
-            let ends = || c.seen(|seen| seen.initial_finals.len());
             let held = usize::from(unasked);
             assert_eq!(held_subscribers(&c).len(), held, "{value:?}: as it came");
-            assert_eq!(ends(), held, "{value:?}: and the end of it");
+            let ends = c.seen(|seen| seen.initial_finals.len());
+            assert_eq!(ends, 1, "{value:?}: one end of the initial interest");
 
             c.send(Command::Ask(
                 ASKED,
@@ -718,6 +719,7 @@ fn a_node_passes_on_what_its_key_set_takes() {
             let engine: crate::EngineHold<IpEngine> =
                 crate::Session::open_assembled_until(engine, crate::OpenUntil::LinkUp)
                     .expect("the hub opens");
+            crate::tests::sim::opened_on(&engine, hub_host());
             let (hub, at) = handed_hub(&sim, engine);
             let at = at.trim_start_matches("tcp/").parse().expect("an address");
             let a = peer_beside(&sim, &hub, at);
