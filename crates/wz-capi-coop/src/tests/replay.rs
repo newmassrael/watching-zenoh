@@ -6,12 +6,12 @@
 //! A replay to a peer the session meets as the peer hat's two north-bound peers ends, when the
 //! config says so, with the `DeclareFinal` of the initial interest, once and after the last turn,
 //! in a build that answers Interests (`interest-answer`); a build that answers none sends it to
-//! no face.
+//! no face. The sessions and the stand-ins they dial run in the simulated world, so a turn comes
+//! when the test moves the clock to it, and an absence is read once the world rests.
 
 use crate::EngineHold;
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 use core::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 use wz_capi_port::{EntityRow, PeerLists, SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
@@ -20,8 +20,15 @@ use wz_session_core::replay_pacing::ReplayPacing;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::{config, open_with, router_port, until, CatchAll, Command, Engine, Router, ROUTER_ZID};
+use super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
+use super::{CatchAll, Command, Stated, ROUTER_ZID};
 use crate::{CoopConfig, CoopLinks, Session};
+
+/// The interval between two turns of a paced replay.
+const INTERVAL_MS: u64 = 10;
+
+/// The seed of a world whose schedule decides nothing a test reads.
+const SEED: u64 = 0x5eed_4e91;
 
 /// Declare a subscriber on `key` that hears nothing, for the declaration it makes.
 fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
@@ -43,65 +50,106 @@ fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
 }
 
 /// How many declarations the router has been told.
-fn told(router: &Router) -> usize {
+fn told(router: &StandIn) -> usize {
     router.seen(|seen| seen.declares)
 }
 
 /// The ids of the subscribers `router` was declared, in the order the declarations arrived.
-fn told_subscribers(router: &Router) -> Vec<u64> {
+fn told_subscribers(router: &StandIn) -> Vec<u64> {
     router.seen(|seen| seen.subscribers.clone())
+}
+
+/// A stand-in announcing itself as `whatami` where the world's sessions dial.
+fn stand_in(sim: &Sim, whatami: WhatAmI) -> StandIn {
+    sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, whatami, CatchAll::None)
+}
+
+/// The session `config` opens under `policy`.
+fn open_under(
+    sim: &Sim,
+    config: Stated,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> EngineHold<IpEngine> {
+    sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+        .expect("the session opens")
+}
+
+/// A client's config that dials the stand-in, and dials it again when the link is lost.
+fn redialling(sim: &Sim) -> Stated {
+    sim.config().with(|config| CoopConfig {
+        redial_ms: core::num::NonZeroU64::new(50),
+        open_timeout_ms: 300,
+        ..config
+    })
+}
+
+/// End `router`'s session: `engine` holds no link once this returns.
+fn lose(sim: &Sim, engine: &IpEngine, router: StandIn) {
+    router.send(Command::Close);
+    drop(router);
+    sim.reads_until(engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+}
+
+/// The stand-in `engine`, its link lost, dials again, announcing itself as `whatami`: told what
+/// the link's coming up tells it, the clock at most a millisecond past that.
+fn dialled_again(sim: &Sim, engine: &IpEngine, whatami: WhatAmI) -> StandIn {
+    let router = stand_in(sim, whatami);
+    sim.steps_with_time(engine, 1, "the link to be dialled again", || {
+        !engine.peer_identities().is_empty()
+    });
+    sim.rest(engine);
+    router
+}
+
+/// Pace `engine`'s next replays as `pacing` says.
+fn pace(engine: &IpEngine, pacing: Option<ReplayPacing>) {
+    engine
+        .set_replay_pacing(pacing)
+        .expect("a test states a pace only where the build reaches one");
+}
+
+/// Move the clock to the next turn of a paced replay, which is due a millisecond after a turn's
+/// interval at the latest: `router` is told nothing until then.
+fn next_turn(sim: &Sim, engine: &IpEngine, router: &StandIn) {
+    let before = told(router);
+    sim.advance_ms(INTERVAL_MS - 2);
+    sim.rest(engine);
+    assert_eq!(told(router), before, "the next turn is an interval away");
+    sim.advance_ms(2);
+    sim.rest(engine);
 }
 
 /// A session that holds `keys` as subscribers, whose link is lost and dialled again with the
 /// declarations paced as `pacing` says: the new router, the session, and the subscribers' ids, as
-/// soon as the new link is established and its first turn is sent.
+/// soon as the new link is established and its first turn has arrived.
 fn reconnected(
+    sim: &Sim,
     keys: &[&str],
     pacing: Option<ReplayPacing>,
-) -> (Router, EngineHold<Engine>, Vec<EntityRow>) {
-    let (router, engine, ids, _) = reconnected_after(keys, pacing);
+) -> (StandIn, EngineHold<IpEngine>, Vec<EntityRow>) {
+    let (router, engine, ids, _) = reconnected_after(sim, keys, pacing);
     (router, engine, ids)
 }
 
 /// [`reconnected`], and the ids of the subscribers the first router was declared as the session
 /// made them, in the order it made them.
 fn reconnected_after(
+    sim: &Sim,
     keys: &[&str],
     pacing: Option<ReplayPacing>,
-) -> (Router, EngineHold<Engine>, Vec<EntityRow>, Vec<u64>) {
-    let first = Router::start(CatchAll::None);
-    let port = first.port;
-    let engine = open_with(config(&first).with(|config| CoopConfig {
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..config
-    }));
+) -> (StandIn, EngineHold<IpEngine>, Vec<EntityRow>, Vec<u64>) {
+    let first = stand_in(sim, WhatAmI::Router);
+    let engine = sim.open_ip(redialling(sim));
     let ids: Vec<EntityRow> = keys.iter().map(|key| subscribe(&engine, key)).collect();
-    until(&engine, "the router to be told every subscriber", || {
-        told(&first) == keys.len()
-    });
+    sim.rest(&engine);
+    assert_eq!(told(&first), keys.len(), "the router is told each");
     let live = told_subscribers(&first);
-    first.send(Command::Close);
-    drop(first);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
-    });
-    engine
-        .set_replay_pacing(pacing)
-        .expect("a test states a pace only where the build reaches one");
-    let second = Router::start_on(port, CatchAll::None);
-    until(&engine, "the first turn of the replay", || {
-        told(&second) >= 1
-    });
+    lose(sim, &engine, first);
+    pace(&engine, pacing);
+    let second = dialled_again(sim, &engine, WhatAmI::Router);
     (second, engine, ids, live)
-}
-
-/// Step `engine` for `span`, so what the router is going to be told by then has been sent.
-fn step_for(engine: &Engine, span: Duration) {
-    let until = Instant::now() + span;
-    while Instant::now() < until {
-        let _ = SessionDrive::read(engine, false);
-    }
 }
 
 /// A paced replay tells a burst, then waits the interval: five subscribers at two a turn reach the
@@ -113,37 +161,28 @@ fn a_paced_replay_tells_a_burst_a_turn_and_waits_between_turns() {
     if !ReplayPacing::REACHABLE {
         return;
     }
-    let interval_ms = 400;
-    let pace = ReplayPacing::new(2, interval_ms);
-    let (router, engine, _) = reconnected(&["a/1", "a/2", "a/3", "a/4", "a/5"], pace);
-    let first_seen = Instant::now();
-    assert!(
-        told(&router) <= 2,
-        "the first turn is a burst of two, not the five the session holds"
-    );
-    assert!(
-        !engine.declarations_synced(),
-        "three declarations are still owed"
-    );
-    // Well inside the first interval nothing more has gone out.
-    step_for(&engine, Duration::from_millis(interval_ms / 2));
-    assert_eq!(told(&router), 2, "the second turn is an interval away");
-    until(&engine, "the replay to finish", || {
-        engine.declarations_synced()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine, _) = reconnected(
+            &sim,
+            &["a/1", "a/2", "a/3", "a/4", "a/5"],
+            ReplayPacing::new(2, INTERVAL_MS),
+        );
+        assert_eq!(told(&router), 2, "the first turn is a burst of two");
+        assert!(
+            !engine.declarations_synced(),
+            "three declarations are still owed"
+        );
+        next_turn(&sim, &engine, &router);
+        assert_eq!(told(&router), 4, "the second turn is another burst");
+        assert!(!engine.declarations_synced(), "one is still owed");
+        next_turn(&sim, &engine, &router);
+        assert_eq!(told(&router), 5, "the third turn is what is left");
+        assert!(engine.declarations_synced(), "the last turn is told");
+        sim.advance_ms(INTERVAL_MS);
+        sim.rest(&engine);
+        assert_eq!(told(&router), 5, "each was told once");
     });
-    // Three turns are two intervals long; the first turn was sent before the router was seen to
-    // hold it, so the span measured from there is shorter by that detection, which is a
-    // fraction of an interval. One interval would be two turns and none would be an unpaced one.
-    assert!(
-        first_seen.elapsed() >= Duration::from_millis(interval_ms + interval_ms / 2),
-        "three turns take two intervals, took {:?}",
-        first_seen.elapsed()
-    );
-    until(&engine, "every declaration to arrive", || {
-        told(&router) == 5
-    });
-    step_for(&engine, Duration::from_millis(interval_ms));
-    assert_eq!(told(&router), 5, "each was told once");
 }
 
 /// A declaration made while the replay goes on is told once, in its turn: it is stored behind the
@@ -154,24 +193,25 @@ fn a_declaration_made_during_the_replay_is_told_once_in_its_turn() {
     if !ReplayPacing::REACHABLE {
         return;
     }
-    let pace = ReplayPacing::new(1, 300);
-    let (router, engine, _) = reconnected(&["b/1", "b/2", "b/3"], pace);
-    assert_eq!(told(&router), 1, "one declaration a turn");
-    subscribe(&engine, "b/4");
-    step_for(&engine, Duration::from_millis(100));
-    assert_eq!(
-        told(&router),
-        1,
-        "the new subscriber waits for its turn behind the ones not yet told"
-    );
-    until(&engine, "the replay to finish", || {
-        engine.declarations_synced()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine, _) = reconnected(
+            &sim,
+            &["b/1", "b/2", "b/3"],
+            ReplayPacing::new(1, INTERVAL_MS),
+        );
+        assert_eq!(told(&router), 1, "one declaration a turn");
+        subscribe(&engine, "b/4");
+        // Told nothing till the next turn, as each later turn asserts.
+        for turn in 2..=4 {
+            next_turn(&sim, &engine, &router);
+            assert_eq!(told(&router), turn, "one declaration a turn");
+        }
+        assert!(engine.declarations_synced(), "the last turn is told");
+        sim.advance_ms(2 * INTERVAL_MS);
+        sim.rest(&engine);
+        assert_eq!(told(&router), 4, "three held and one made, each told once");
     });
-    until(&engine, "every declaration to arrive", || {
-        told(&router) == 4
-    });
-    step_for(&engine, Duration::from_millis(600));
-    assert_eq!(told(&router), 4, "three held and one made, each told once");
 }
 
 /// A retraction made while the replay goes on is sent only if the peer was told of the entry: the
@@ -183,25 +223,28 @@ fn a_retraction_during_the_replay_is_sent_only_if_the_peer_was_told() {
     if !ReplayPacing::REACHABLE {
         return;
     }
-    let pace = ReplayPacing::new(1, 300);
-    let (router, engine, ids) = reconnected(&["c/1", "c/2", "c/3", "c/4"], pace);
-    assert_eq!(told(&router), 1, "only c/1 was told");
-    // The one the peer was told of: its retraction goes out at once.
-    engine.undeclare_entity(ids[0]);
-    until(&engine, "the retraction of the told subscriber", || {
-        told(&router) == 2
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine, ids) = reconnected(
+            &sim,
+            &["c/1", "c/2", "c/3", "c/4"],
+            ReplayPacing::new(1, INTERVAL_MS),
+        );
+        assert_eq!(told(&router), 1, "only c/1 was told");
+        // One the peer was told of, and one the replay has not reached.
+        engine.undeclare_entity(ids[0]);
+        engine.undeclare_entity(ids[3]);
+        sim.steps_with_time(&engine, 1, "the replay to finish", || {
+            engine.declarations_synced()
+        });
+        sim.advance_ms(2 * INTERVAL_MS);
+        sim.rest(&engine);
+        assert_eq!(
+            (told_subscribers(&router).len(), told(&router)),
+            (3, 4),
+            "c/1, c/2 and c/3, and c/1's retraction; c/4 was never told"
+        );
     });
-    // The one the replay has not reached: nothing is sent, now or later.
-    engine.undeclare_entity(ids[3]);
-    until(&engine, "the replay to finish", || {
-        engine.declarations_synced()
-    });
-    step_for(&engine, Duration::from_millis(600));
-    assert_eq!(
-        told(&router),
-        4,
-        "c/1 and its retraction, then c/2 and c/3; c/4 was never told, so is not retracted"
-    );
 }
 
 /// A replay is not resumed on another link: one cut short by a lost link begins again from the
@@ -212,31 +255,27 @@ fn a_replay_cut_short_by_a_lost_link_begins_again_on_the_next() {
     if !ReplayPacing::REACHABLE {
         return;
     }
-    let pace = ReplayPacing::new(1, 500);
-    let (router, engine, _) = reconnected(&["d/1", "d/2", "d/3"], pace);
-    let port = router.port;
-    assert_eq!(told(&router), 1);
-    router.send(Command::Close);
-    drop(router);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine, _) = reconnected(
+            &sim,
+            &["d/1", "d/2", "d/3"],
+            ReplayPacing::new(1, INTERVAL_MS),
+        );
+        assert_eq!(told(&router), 1);
+        lose(&sim, &engine, router);
+        assert!(
+            engine.declarations_synced(),
+            "a session with no link established owes nothing yet"
+        );
+        let next = dialled_again(&sim, &engine, WhatAmI::Router);
+        for turn in 1..=3 {
+            assert_eq!(told(&next), turn, "the new peer is told from the first");
+            next_turn(&sim, &engine, &next);
+        }
+        assert!(engine.declarations_synced(), "the last turn is told");
+        assert_eq!(told(&next), 3, "the new peer was told all three, once");
     });
-    assert!(
-        engine.declarations_synced(),
-        "a session with no link established owes nothing yet"
-    );
-    let next = Router::start_on(port, CatchAll::None);
-    until(&engine, "the first turn on the new link", || {
-        told(&next) >= 1
-    });
-    until(&engine, "the replay to finish", || {
-        engine.declarations_synced()
-    });
-    until(&engine, "every declaration to reach the new peer", || {
-        told(&next) == 3
-    });
-    step_for(&engine, Duration::from_millis(600));
-    assert_eq!(told(&next), 3, "the new peer was told all three, once");
 }
 
 /// A session opened under a snapshot holds that snapshot and replays at the pace it states, not
@@ -255,15 +294,9 @@ fn a_session_replays_at_the_pace_of_the_snapshot_it_is_handed() {
         // The build allows one value: there is no other snapshot to hand.
         return;
     }
-    let router = Router::start(CatchAll::None);
-    let engine = Engine::open_stated_under(
-        super::host_links(super::LOOPBACK, super::host::TcpDial::DEFAULT).waited_by_owner(),
-        super::host::Clock,
-        super::host::Entropy,
-        config(&router),
-        handed,
-    )
-    .expect("the session opens");
+    let sim = Sim::new(SEED);
+    let _router = stand_in(&sim, WhatAmI::Router);
+    let engine = open_under(&sim, sim.config(), handed);
     let limits = wz_session_core::limits::SessionLimits::defaults();
     let (pacing, held) = engine.policy_in_force().expect("the session is open");
     assert_eq!(held, handed);
@@ -272,8 +305,9 @@ fn a_session_replays_at_the_pace_of_the_snapshot_it_is_handed() {
     SessionDrive::close(&*engine);
 
     // Control: the open that resolves its own snapshot holds the build's and its pace.
-    let second = Router::start(CatchAll::None);
-    let own = open_with(config(&second));
+    let sim = Sim::new(SEED);
+    let _router = stand_in(&sim, WhatAmI::Router);
+    let own = sim.open_ip(sim.config());
     let (pacing, held) = own.policy_in_force().expect("the session is open");
     assert_eq!(held, build);
     assert_eq!(pacing, ReplayPacing::of_snapshot(&build, &limits));
@@ -298,15 +332,9 @@ fn a_session_replays_at_the_pace_limits_of_the_snapshot_it_is_handed() {
         // A build of one value refuses another: there is no other snapshot to hand.
         return;
     }
-    let router = Router::start(CatchAll::None);
-    let engine = Engine::open_stated_under(
-        super::host_links(super::LOOPBACK, super::host::TcpDial::DEFAULT).waited_by_owner(),
-        super::host::Clock,
-        super::host::Entropy,
-        config(&router).under(limits),
-        paced,
-    )
-    .expect("the session opens");
+    let sim = Sim::new(SEED);
+    let _router = stand_in(&sim, WhatAmI::Router);
+    let engine = open_under(&sim, sim.config().under(limits), paced);
     let (pacing, _) = engine.policy_in_force().expect("the session is open");
     assert_eq!(pacing.map(|pace| pace.burst()), Some(3));
     SessionDrive::close(&*engine);
@@ -316,11 +344,13 @@ fn a_session_replays_at_the_pace_limits_of_the_snapshot_it_is_handed() {
 /// comes up, and the session is synced at once.
 #[test]
 fn an_unpaced_replay_is_one_turn() {
-    let (router, engine, _) = reconnected(&["e/1", "e/2", "e/3", "e/4"], None);
-    until(&engine, "every declaration to arrive", || {
-        told(&router) == 4
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        // The clock at the link's coming up: no later turn is due.
+        let (router, engine, _) = reconnected(&sim, &["e/1", "e/2", "e/3", "e/4"], None);
+        assert_eq!(told(&router), 4, "every declaration arrived");
+        assert!(engine.declarations_synced());
     });
-    assert!(engine.declarations_synced());
 }
 
 /// Each form of the replay tells the new peer the declarations the first peer was told as the
@@ -333,30 +363,35 @@ fn every_form_of_the_replay_tells_the_new_peer_the_same_declarations_in_the_same
     let keys = ["f/1", "f/2", "f/3", "f/4", "f/5"];
     let mut forms = vec![None];
     if ReplayPacing::REACHABLE {
-        forms.push(ReplayPacing::new(2, 50));
+        forms.push(ReplayPacing::new(2, INTERVAL_MS));
     }
-    for pacing in forms {
-        let (router, engine, ids, live) = reconnected_after(&keys, pacing);
-        assert_eq!(
-            live.len(),
-            keys.len(),
-            "{pacing:?}: the first peer was told each"
-        );
-        until(&engine, "the replay to finish", || {
-            engine.declarations_synced() && told(&router) == keys.len()
-        });
-        assert_eq!(
-            told_subscribers(&router),
-            live,
-            "{pacing:?}: the new peer is told what the first was, in its order"
-        );
-        let held: Vec<u64> = ids
-            .iter()
-            .map(|&id| u64::from(engine.entity_id_of(id).expect("the subscriber stands")))
-            .collect();
-        assert_eq!(live, held, "{pacing:?}: the order the session made them in");
-        SessionDrive::close(&*engine);
-    }
+    each_seed(|seed| {
+        for &pacing in &forms {
+            let sim = Sim::new(seed);
+            let (router, engine, ids, live) = reconnected_after(&sim, &keys, pacing);
+            assert_eq!(
+                live.len(),
+                keys.len(),
+                "{pacing:?}: the first peer was told each"
+            );
+            sim.steps_with_time(&engine, 1, "the replay to finish", || {
+                engine.declarations_synced()
+            });
+            sim.rest(&engine);
+            assert_eq!(
+                told_subscribers(&router),
+                live,
+                "{pacing:?}: the new peer is told what the first was, in its order"
+            );
+            assert_eq!(told(&router), keys.len(), "{pacing:?}: and nothing else");
+            let held: Vec<u64> = ids
+                .iter()
+                .map(|&id| u64::from(engine.entity_id_of(id).expect("the subscriber stands")))
+                .collect();
+            assert_eq!(live, held, "{pacing:?}: the order the session made them in");
+            SessionDrive::close(&*engine);
+        }
+    });
 }
 
 /// The replay to a new peer tells a key expression declaration before a subscriber that names it,
@@ -366,69 +401,60 @@ fn every_form_of_the_replay_tells_the_new_peer_the_same_declarations_in_the_same
 /// expressions, which names the subscriber by an id its new peer does not hold yet.
 #[test]
 fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
-    let first = Router::start(CatchAll::None);
-    let port = first.port;
-    let engine = open_with(config(&first).with(|config| CoopConfig {
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..config
-    }));
-    let literal = subscribe(&engine, "k/before");
-    let hold = engine
-        .acquire_keyexpr("k/named")
-        .expect("room for a key expression declaration");
-    let id = crate::tests::held_mapping(&hold);
-    let named = engine
-        .declare_entity_on_wire(
-            "k/named/a",
-            WireKey::aliased_tail(id, "/a".len()),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        )
-        .expect("a session with ids left declares")
-        .id;
-    until(
-        &engine,
-        "the router to be told the three declarations",
-        || told(&first) == 3,
-    );
-    assert_eq!(
-        first.seen(|seen| seen.declared_kinds.clone()),
-        ["subscriber", "keyexpr", "subscriber"],
-        "CONTROL: the live link is told each as the session makes it"
-    );
-    first.send(Command::Close);
-    drop(first);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = stand_in(&sim, WhatAmI::Router);
+        let engine = sim.open_ip(redialling(&sim));
+        let literal = subscribe(&engine, "k/before");
+        let hold = engine
+            .acquire_keyexpr("k/named")
+            .expect("room for a key expression declaration");
+        let id = crate::tests::held_mapping(&hold);
+        let named = engine
+            .declare_entity_on_wire(
+                "k/named/a",
+                WireKey::aliased_tail(id, "/a".len()),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.rest(&engine);
+        assert_eq!(
+            first.seen(|seen| seen.declared_kinds.clone()),
+            ["subscriber", "keyexpr", "subscriber"],
+            "CONTROL: the live link is told each as the session makes it"
+        );
+        lose(&sim, &engine, first);
+        let second = dialled_again(&sim, &engine, WhatAmI::Router);
+        sim.steps_with_time(&engine, 1, "the replay to finish", || {
+            engine.declarations_synced()
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            second.seen(|seen| seen.declared_kinds.clone()),
+            ["keyexpr", "subscriber", "subscriber"],
+            "the key expression is told before every subscriber"
+        );
+        engine.undeclare_entity(named);
+        engine.undeclare_entity(literal);
+        hold.release(&*engine);
+        SessionDrive::close(&*engine);
     });
-    let second = Router::start_on(port, CatchAll::None);
-    until(&engine, "the replay to finish", || {
-        engine.declarations_synced() && told(&second) == 3
-    });
-    assert_eq!(
-        second.seen(|seen| seen.declared_kinds.clone()),
-        ["keyexpr", "subscriber", "subscriber"],
-        "the key expression is told before every subscriber"
-    );
-    engine.undeclare_entity(named);
-    engine.undeclare_entity(literal);
-    hold.release(&*engine);
-    SessionDrive::close(&*engine);
 }
 
 /// A session that holds three key expression declarations, whose link is lost and dialled again
-/// with its replay paced at one declaration a turn and `interval_ms` between turns, opened under
+/// with its replay paced at one declaration a turn and [`INTERVAL_MS`] between turns, opened under
 /// the build's own resolution of its policies as `select` changes it: the new router, the
 /// session, the holds, and the id and key of the last declaration, which the replay has not told
 /// the new link yet, as soon as its first turn arrived.
 #[cfg(feature = "push")]
 struct Owing {
-    router: Router,
-    engine: EngineHold<Engine>,
+    router: StandIn,
+    engine: EngineHold<IpEngine>,
     holds: Vec<wz_capi_port::KeyHold>,
     id: wz_session_core::wire_id::ExprId,
     key: &'static str,
@@ -436,20 +462,12 @@ struct Owing {
 
 #[cfg(feature = "push")]
 impl Owing {
-    fn on_a_new_link(
-        interval_ms: u64,
-        select: fn(&mut wz_session_core::policy::SessionPolicy),
-    ) -> Self {
-        let first = Router::start(CatchAll::None);
-        let port = first.port;
-        let config = config(&first).with(|config| CoopConfig {
-            redial_ms: core::num::NonZeroU64::new(50),
-            open_timeout_ms: 300,
-            ..config
-        });
+    fn on_a_new_link(sim: &Sim, select: fn(&mut wz_session_core::policy::SessionPolicy)) -> Self {
+        let first = stand_in(sim, WhatAmI::Router);
+        let config = redialling(sim);
         let mut policy = crate::engine::resolve_policy(&config);
         select(&mut policy);
-        let engine = super::open_with_under(config, policy);
+        let engine = open_under(sim, config, policy);
         let keys = ["owed/a", "owed/b", "owed/c"];
         let holds: Vec<_> = keys
             .iter()
@@ -459,21 +477,16 @@ impl Owing {
                     .expect("room for a key expression declaration")
             })
             .collect();
-        until(&engine, "the router to be told every declaration", || {
-            first.seen(|seen| seen.keyexprs.len()) == keys.len()
-        });
-        first.send(Command::Close);
-        drop(first);
-        until(&engine, "the link to be lost", || {
-            engine.peer_identities().is_empty()
-        });
-        engine
-            .set_replay_pacing(ReplayPacing::new(1, interval_ms))
-            .expect("a build that reaches a pace takes one");
-        let router = Router::start_on(port, CatchAll::None);
-        until(&engine, "the first turn of the replay", || {
-            told(&router) >= 1
-        });
+        sim.rest(&engine);
+        assert_eq!(
+            first.seen(|seen| seen.keyexprs.len()),
+            keys.len(),
+            "CONTROL: the first router is told every declaration"
+        );
+        lose(sim, &engine, first);
+        pace(&engine, ReplayPacing::new(1, INTERVAL_MS));
+        let router = dialled_again(sim, &engine, WhatAmI::Router);
+        assert_eq!(told(&router), 1, "the first turn of the replay");
         let id = crate::tests::held_mapping(&holds[keys.len() - 1]);
         assert!(
             !router.seen(|seen| seen.keyexprs.contains(&u64::from(id))),
@@ -489,22 +502,38 @@ impl Owing {
     }
 
     /// Put on the last declaration's id as `options` say, with nothing for the session's own
-    /// subscribers: what the put was answered.
-    fn put(
+    /// subscribers: the put `way` names is sent, and the router receives it with its key whole,
+    /// the clock where it was, so no turn of the replay came.
+    fn puts_whole(
         &self,
+        sim: &Sim,
+        way: &str,
         options: wz_session_core::publish_options::PublishOptions<'_>,
-    ) -> Result<usize, wz_capi_port::FanoutError> {
-        self.engine.publish_on_wire_all(
+    ) {
+        let asked = sim.clock().now_us();
+        let answer = self.engine.publish_on_wire_all(
             self.key,
             &WireKey::aliased(self.id, None),
             b"after",
             &options.with_locality(Locality::Remote),
-        )
-    }
-
-    /// The Pushes that named an id the router had not been told when they arrived.
-    fn undeclared(&self) -> Vec<wz_session_core::wire_id::ExprId> {
-        self.router.seen(|seen| seen.undeclared_pushes.clone())
+        );
+        assert_eq!(answer.map(drop), Ok(()), "{way}: the put was sent");
+        sim.rest(&self.engine);
+        assert_eq!(
+            sim.clock().now_us(),
+            asked,
+            "{way}: the put waited for a declaration it does not wait for"
+        );
+        assert_eq!(
+            self.router.seen(|seen| seen.undeclared_pushes.clone()),
+            [] as [wz_session_core::wire_id::ExprId; 0],
+            "{way}: the put named a declaration the link was not told yet"
+        );
+        assert_eq!(
+            self.router.seen(|seen| seen.push_keys.clone()),
+            [(0, Some(self.key.to_owned()))],
+            "{way}: the put names its key whole while the link was not told the declaration"
+        );
     }
 
     fn close(self) {
@@ -534,24 +563,16 @@ fn a_put_on_a_new_link_not_told_its_declaration_names_its_key_whole() {
     if !ReplayPacing::REACHABLE {
         return;
     }
-    let owing = Owing::on_a_new_link(300, |_| {});
-    owing
-        .put(PublishOptions::put().with_congestion_control(CongestionControl::Block))
-        .expect("a put the link carries");
-    until(&owing.engine, "the router to receive the put", || {
-        owing.router.seen(|seen| seen.pushes) == 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let owing = Owing::on_a_new_link(&sim, |_| {});
+        owing.puts_whole(
+            &sim,
+            "blocking",
+            PublishOptions::put().with_congestion_control(CongestionControl::Block),
+        );
+        owing.close();
     });
-    assert_eq!(
-        owing.undeclared(),
-        [] as [wz_session_core::wire_id::ExprId; 0],
-        "the put named a declaration the link was not told yet"
-    );
-    assert_eq!(
-        owing.router.seen(|seen| seen.push_keys.clone()),
-        [(0, Some(owing.key.to_owned()))],
-        "the put names its key whole while the link was not told the declaration"
-    );
-    owing.close();
 }
 
 /// A blocking put sent by each of the ways that pass the faces apart from a plain put's, an
@@ -622,70 +643,42 @@ fn a_put_by_each_way_of_its_own_names_its_key_whole_on_a_new_link_not_told_it() 
         ),
         |_| {},
     ));
-    for (way, options, select) in ways {
-        let owing = Owing::on_a_new_link(300, select);
-        let answer = owing.put(options);
-        assert_eq!(answer.map(drop), Ok(()), "{way}: the put was sent");
-        until(&owing.engine, "the router to receive the put", || {
-            owing.router.seen(|seen| seen.pushes) == 1
-        });
-        assert_eq!(
-            owing.undeclared(),
-            [] as [wz_session_core::wire_id::ExprId; 0],
-            "{way}: the put named a declaration the link was not told yet"
-        );
-        assert_eq!(
-            owing.router.seen(|seen| seen.push_keys.clone()),
-            [(0, Some(owing.key.to_owned()))],
-            "{way}: the put names its key whole"
-        );
-        owing.close();
-    }
+    each_seed(|seed| {
+        for (way, options, select) in &ways {
+            let sim = Sim::new(seed);
+            let owing = Owing::on_a_new_link(&sim, *select);
+            owing.puts_whole(&sim, way, options.clone());
+            owing.close();
+        }
+    });
 }
 
 /// A droppable put made while a new link does not hold the declaration it names yet goes on that
 /// link at once, its key named whole, as a blocking put does
 /// (`a_put_on_a_new_link_not_told_its_declaration_names_its_key_whole`): the caller is answered
-/// well inside the interval before the replay's next turn, and the router receives the put. CONTROL:
+/// with no time passed, and the router receives the put. CONTROL:
 /// the declaration was owed when the put was made. Turned red by a droppable put that waits for the
 /// declaration, which a replay paced over seconds would hold for each of its turns, or by one
 /// dropped for want of it.
 #[cfg(feature = "push")]
 #[test]
 fn a_droppable_put_on_a_new_link_not_told_its_declaration_goes_whole_at_once() {
-    use std::time::{Duration, Instant};
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
 
     if !ReplayPacing::REACHABLE {
         return;
     }
-    let interval_ms = 1_000;
-    let owing = Owing::on_a_new_link(interval_ms, |_| {});
-    let started = Instant::now();
-    let answer = owing.put(PublishOptions::put().with_congestion_control(CongestionControl::Drop));
-    let took = started.elapsed();
-    assert_eq!(
-        answer.map(drop),
-        Ok(()),
-        "a drop of a droppable put is no failure"
-    );
-    assert!(
-        took < Duration::from_millis(interval_ms / 2),
-        "the put waited {took:?} for a declaration it does not wait for"
-    );
-    step_for(&owing.engine, Duration::from_millis(100));
-    assert_eq!(
-        owing.router.seen(|seen| seen.push_keys.clone()),
-        [(0, Some(owing.key.to_owned()))],
-        "what the link was sent"
-    );
-    assert_eq!(
-        owing.undeclared(),
-        [] as [wz_session_core::wire_id::ExprId; 0],
-        "no Push named an id the link does not hold"
-    );
-    owing.close();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let owing = Owing::on_a_new_link(&sim, |_| {});
+        owing.puts_whole(
+            &sim,
+            "droppable",
+            PublishOptions::put().with_congestion_control(CongestionControl::Drop),
+        );
+        owing.close();
+    });
 }
 
 /// A pace the build cannot reach is refused as a snapshot that selects the policy's `on` is
@@ -700,8 +693,9 @@ fn a_pace_the_build_cannot_reach_is_refused_and_changes_nothing() {
     let selectable = policy
         .select_declaration_sync_pacing(DeclarationSyncPacing::On)
         .is_ok();
-    let router = Router::start(CatchAll::None);
-    let engine = open_with(config(&router));
+    let sim = Sim::new(SEED);
+    let _router = stand_in(&sim, WhatAmI::Router);
+    let engine = sim.open_ip(sim.config());
     let (before, _) = engine.policy_in_force().expect("the session is open");
     let pace = ReplayPacing::new(2, 50);
     let stated = engine.set_replay_pacing(pace);
@@ -728,20 +722,14 @@ fn a_pace_the_build_cannot_reach_is_refused_and_changes_nothing() {
 
 /// The places among the declarations `router` was told of each `DeclareFinal` of the initial
 /// interest, in the order they arrived.
-fn initial_finals(router: &Router) -> Vec<usize> {
+fn initial_finals(router: &StandIn) -> Vec<usize> {
     router.seen(|seen| seen.initial_finals.clone())
 }
 
-/// A stand-in on `port` that announces itself a peer, which a peer session meets as the peer hat's
-/// two north-bound peers.
-fn peer_on(port: u16) -> Router {
-    Router::start_announcing(port, ROUTER_ZID, WhatAmI::Peer, CatchAll::None)
-}
-
-/// A peer session's config for `router` that ends a new face's replay with the Final of the
-/// initial interest where `ends_with_final` says, over every peer link as zenoh's peer does.
-fn peer_config(router: &Router, ends_with_final: bool) -> crate::tests::Stated {
-    config(router).with(|config| CoopConfig {
+/// A peer session's config that ends a new face's replay with the Final of the initial interest
+/// where `ends_with_final` says, over every peer link as zenoh's peer does.
+fn peer_config(config: Stated, ends_with_final: bool) -> Stated {
+    config.with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
         initial_final: if ends_with_final {
             crate::InitialFinal::EVERY_PEER_LINK
@@ -757,39 +745,25 @@ fn peer_config(router: &Router, ends_with_final: bool) -> crate::tests::Stated {
 /// peer and the session, as soon as the new link's first turn is sent. The CONTROL is that the
 /// first peer was told every subscriber and one Final.
 #[cfg(wz_initial_final)]
-fn reconnected_peer(keys: &[&str], pacing: Option<ReplayPacing>) -> (Router, EngineHold<Engine>) {
-    let first = peer_on(router_port());
-    let port = first.port;
-    let engine = open_with(peer_config(&first, true).with(|config| CoopConfig {
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..config
-    }));
+fn reconnected_peer(
+    sim: &Sim,
+    keys: &[&str],
+    pacing: Option<ReplayPacing>,
+) -> (StandIn, EngineHold<IpEngine>) {
+    let first = stand_in(sim, WhatAmI::Peer);
+    let engine = sim.open_ip(peer_config(redialling(sim), true));
     for key in keys {
         subscribe(&engine, key);
     }
-    until(
-        &engine,
-        "the first peer to be told every subscriber and the Final",
-        || told(&first) == keys.len() + 1,
-    );
+    sim.rest(&engine);
     assert_eq!(
-        initial_finals(&first).len(),
-        1,
-        "the first peer was sent one Final"
+        (told(&first), initial_finals(&first).len()),
+        (keys.len() + 1, 1),
+        "the first peer was told every subscriber and one Final"
     );
-    first.send(Command::Close);
-    drop(first);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
-    });
-    engine
-        .set_replay_pacing(pacing)
-        .expect("a test states a pace only where the build reaches one");
-    let second = peer_on(port);
-    until(&engine, "the first turn of the replay", || {
-        told(&second) >= 1
-    });
+    lose(sim, &engine, first);
+    pace(&engine, pacing);
+    let second = dialled_again(sim, &engine, WhatAmI::Peer);
     (second, engine)
 }
 
@@ -801,23 +775,23 @@ fn reconnected_peer(keys: &[&str], pacing: Option<ReplayPacing>) -> (Router, Eng
 #[cfg(wz_initial_final)]
 #[test]
 fn a_peer_face_is_sent_the_initial_final_once_after_its_replay() {
-    let (router, engine) = reconnected_peer(&["g/1", "g/2"], None);
-    until(&engine, "the replay and its Final", || told(&router) == 3);
-    step_for(&engine, Duration::from_millis(100));
-    assert_eq!(
-        initial_finals(&router),
-        vec![3],
-        "the Final follows both subscribers, once"
-    );
-    subscribe(&engine, "g/3");
-    until(&engine, "the later subscriber", || told(&router) == 4);
-    step_for(&engine, Duration::from_millis(100));
-    assert_eq!(
-        initial_finals(&router),
-        vec![3],
-        "a later declaration is followed by no second Final"
-    );
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = reconnected_peer(&sim, &["g/1", "g/2"], None);
+        assert_eq!(
+            (told(&router), initial_finals(&router)),
+            (3, vec![3]),
+            "the Final follows both subscribers, once"
+        );
+        subscribe(&engine, "g/3");
+        sim.rest(&engine);
+        assert_eq!(
+            (told(&router), initial_finals(&router)),
+            (4, vec![3]),
+            "a later declaration is followed by no second Final"
+        );
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// A session assembled with its links held back and declared into before they open tells the
@@ -829,51 +803,36 @@ fn a_peer_face_is_sent_the_initial_final_once_after_its_replay() {
 #[cfg(any(wz_interest_answer, feature = "listen"))]
 #[test]
 fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before_the_final() {
-    use crate::open_source::OpenSource;
-    use wz_runtime_posix::host;
     use wz_session_core::policy::SessionPolicy;
 
-    let router = peer_on(router_port());
-    let config = peer_config(&router, true);
-    let engine = config
-        .open_with(|input| {
-            Engine::assemble(
-                super::host_links(super::LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-                host::Clock,
-                host::Entropy,
-                input,
-                SessionPolicy::defaults(),
-                crate::OpenKeyIds::none(),
-                crate::arena::OpenStorage {
-                    memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
-                    plan: crate::arena::PlanFrom::config(),
-                },
-            )
-        })
-        .expect("the session is assembled");
-    let drive = Engine::into_drive(engine.clone());
-    subscribe(&engine, "h/1");
-    subscribe(&engine, "h/2");
-    assert!(
-        engine.peer_identities().is_empty(),
-        "CONTROL: no link is up while the session is declared into"
-    );
-    drive
-        .open_links(crate::OpenUntil::LinkUp)
-        .expect("the links open");
-    until(&engine, "the replay and its Final", || told(&router) == 3);
-    step_for(&engine, Duration::from_millis(100));
-    assert_eq!(
-        initial_finals(&router),
-        vec![3],
-        "the Final follows both subscribers, once"
-    );
-    assert_eq!(
-        told_subscribers(&router).len(),
-        2,
-        "each subscriber told once"
-    );
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = stand_in(&sim, WhatAmI::Peer);
+        let engine =
+            sim.assembled_under(peer_config(sim.config(), true), SessionPolicy::defaults());
+        let drive = Session::into_drive(engine.clone());
+        subscribe(&engine, "h/1");
+        subscribe(&engine, "h/2");
+        assert!(
+            engine.peer_identities().is_empty(),
+            "CONTROL: no link is up while the session is declared into"
+        );
+        drive
+            .open_links(crate::OpenUntil::LinkUp)
+            .expect("the links open");
+        sim.rest(&engine);
+        assert_eq!(
+            (told(&router), initial_finals(&router)),
+            (3, vec![3]),
+            "the Final follows both subscribers, once"
+        );
+        assert_eq!(
+            told_subscribers(&router).len(),
+            2,
+            "each subscriber told once"
+        );
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// A paced replay sends the Final only in the turn that tells its last declaration: none while
@@ -886,22 +845,31 @@ fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
     if !ReplayPacing::REACHABLE {
         return;
     }
-    let (router, engine) = reconnected_peer(&["h/1", "h/2", "h/3"], ReplayPacing::new(1, 300));
-    assert!(
-        initial_finals(&router).is_empty(),
-        "two turns are still owed"
-    );
-    until(&engine, "the replay to finish", || {
-        engine.declarations_synced()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = reconnected_peer(
+            &sim,
+            &["h/1", "h/2", "h/3"],
+            ReplayPacing::new(1, INTERVAL_MS),
+        );
+        for turn in 1..=2 {
+            assert_eq!(
+                (told(&router), initial_finals(&router)),
+                (turn, Vec::new()),
+                "a turn is still owed"
+            );
+            next_turn(&sim, &engine, &router);
+        }
+        assert!(engine.declarations_synced(), "the last turn is told");
+        sim.advance_ms(2 * INTERVAL_MS);
+        sim.rest(&engine);
+        assert_eq!(
+            (told(&router), initial_finals(&router)),
+            (4, vec![4]),
+            "the Final follows the last turn, once"
+        );
+        SessionDrive::close(&*engine);
     });
-    until(&engine, "the Final", || told(&router) == 4);
-    step_for(&engine, Duration::from_millis(400));
-    assert_eq!(
-        initial_finals(&router),
-        vec![4],
-        "the Final follows the last turn, once"
-    );
-    SessionDrive::close(&*engine);
 }
 
 /// No Final goes to a face the session's rules leave out: not from a client, which pushes to
@@ -970,39 +938,42 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
             NorthBoundPeer,
         ),
     ];
-    for (what, role, remote, rule, dialect, push) in cases {
-        let router = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
-        let opening = config(&router)
-            .with(|config| CoopConfig {
-                whatami: role,
-                initial_final: rule,
-                ..config
-            })
-            .spoken_in(dialect);
-        let mut policy = crate::engine::resolve_policy(&opening);
-        policy
-            .select_initial_push_remote(push)
-            .expect("policy-selection keeps every value in the test build's domain");
-        let engine = super::open_with_under(opening, policy);
-        subscribe(&engine, "i/1");
-        until(&engine, "the subscriber", || told(&router) >= 1);
-        step_for(&engine, Duration::from_millis(100));
-        let owed = role == WhatAmI::Peer
-            && rule == InitialFinal::EVERY_PEER_LINK
-            && (remote == WhatAmI::Peer || push == InitialPushRemote::AnyRole);
-        assert_eq!(
-            initial_finals(&router).len(),
-            usize::from(owed),
-            "{what}: a Final only where the rule tells the link one and the session pushes to \
-             its remote"
-        );
-        assert_eq!(
-            told(&router),
-            1 + usize::from(owed),
-            "{what}: the subscriber, and the Final where it is owed"
-        );
-        SessionDrive::close(&*engine);
-    }
+    each_seed(|seed| {
+        for (what, role, remote, rule, dialect, push) in cases {
+            let sim = Sim::new(seed);
+            let router = stand_in(&sim, remote);
+            let opening = sim
+                .config()
+                .with(|config| CoopConfig {
+                    whatami: role,
+                    initial_final: rule,
+                    ..config
+                })
+                .spoken_in(dialect);
+            let mut policy = crate::engine::resolve_policy(&opening);
+            policy
+                .select_initial_push_remote(push)
+                .expect("policy-selection keeps every value in the test build's domain");
+            let engine = open_under(&sim, opening, policy);
+            subscribe(&engine, "i/1");
+            sim.rest(&engine);
+            let owed = role == WhatAmI::Peer
+                && rule == InitialFinal::EVERY_PEER_LINK
+                && (remote == WhatAmI::Peer || push == InitialPushRemote::AnyRole);
+            assert_eq!(
+                initial_finals(&router).len(),
+                usize::from(owed),
+                "{what}: a Final only where the rule tells the link one and the session pushes \
+                 to its remote"
+            );
+            assert_eq!(
+                told(&router),
+                1 + usize::from(owed),
+                "{what}: the subscriber, and the Final where it is owed"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
 }
 
 /// A build that neither listens nor answers an Interest, a client that only dials, owes no face the
@@ -1013,22 +984,24 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
 #[cfg(not(wz_initial_final))]
 #[test]
 fn a_build_that_answers_no_interest_sends_no_initial_final() {
-    let router = peer_on(router_port());
-    let engine = open_with(peer_config(&router, true));
-    subscribe(&engine, "k/1");
-    until(&engine, "the subscriber", || told(&router) >= 1);
-    step_for(&engine, Duration::from_millis(100));
-    assert_eq!(
-        told_subscribers(&router).len(),
-        1,
-        "CONTROL: the replay told the subscriber"
-    );
-    assert!(
-        initial_finals(&router).is_empty(),
-        "no Final from a build that answers no Interest"
-    );
-    assert_eq!(told(&router), 1, "the subscriber alone");
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = stand_in(&sim, WhatAmI::Peer);
+        let engine = sim.open_ip(peer_config(sim.config(), true));
+        subscribe(&engine, "k/1");
+        sim.rest(&engine);
+        assert_eq!(
+            told_subscribers(&router).len(),
+            1,
+            "CONTROL: the replay told the subscriber"
+        );
+        assert!(
+            initial_finals(&router).is_empty(),
+            "no Final from a build that answers no Interest"
+        );
+        assert_eq!(told(&router), 1, "the subscriber alone");
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// A session that listens tells a face it took off its port, whose peer dialled it as a peer,
@@ -1053,7 +1026,6 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
     use wz_session_core::policy::{InitialPushRemote, SessionPolicy};
     use wz_session_core::wire_dialect::WireDialect;
 
-    use super::sim::{each_seed, Sim, SESSION_HOST};
     use super::{client_config, config_zid};
 
     /// Where the listener takes its peers.
@@ -1212,10 +1184,9 @@ fn finals_over_a_dialled_link(
     seed: u64,
     rule: crate::InitialFinal,
     dialect: wz_session_core::wire_dialect::WireDialect,
-    given: impl FnOnce(&super::sim::Sim, &mut crate::tests::Stated) -> Option<super::sim::StandIn>,
+    given: impl FnOnce(&Sim, &mut crate::tests::Stated) -> Option<StandIn>,
     opened: impl FnOnce(&super::sim::HandedSession),
 ) -> (usize, usize) {
-    use super::sim::{Sim, SESSION_HOST, STAND_IN_AT};
     use super::{client_config, config_zid};
 
     let sim = Sim::new(seed);
@@ -1272,7 +1243,7 @@ fn a_pico_peer_tells_its_first_transport_no_initial_final() {
             true,
         ),
     ];
-    super::sim::each_seed(|seed| {
+    each_seed(|seed| {
         for (what, rule, dialect, owed) in cases {
             let (finals, declares) =
                 finals_over_a_dialled_link(seed, rule, dialect, |_, _| None, |_| {});
@@ -1310,8 +1281,6 @@ fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
     use std::net::SocketAddr;
     use wz_session_core::wire_dialect::WireDialect;
 
-    use super::sim::SESSION_HOST;
-
     /// The port the session is given.
     const PORT_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 
@@ -1327,7 +1296,7 @@ fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
             false,
         ),
     ];
-    super::sim::each_seed(|seed| {
+    each_seed(|seed| {
         for (what, refused, owed) in cases {
             let (finals, declares) = finals_over_a_dialled_link(
                 seed,
@@ -1376,45 +1345,36 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    let first = Router::start(CatchAll::None);
-    let port = first.port;
-    let engine = open_with(config(&first).with(|config| CoopConfig {
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..config
-    }));
-    subscribe(&engine, "e/1");
-    until(&engine, "the router to be told the subscriber", || {
-        told(&first) == 1
-    });
-    first.send(Command::Close);
-    drop(first);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
-    });
-    let made = Arc::new(AtomicBool::new(false));
-    let session = EngineHold::downgrade(&engine);
-    engine.takes.after_bring_up.set(Box::new({
-        let made = made.clone();
-        move || {
-            if let Some(engine) = session.upgrade() {
-                subscribe(&engine, "e/2");
-                made.store(true, Ordering::SeqCst);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = stand_in(&sim, WhatAmI::Router);
+        let engine = sim.open_ip(redialling(&sim));
+        subscribe(&engine, "e/1");
+        sim.rest(&engine);
+        assert_eq!(told(&first), 1, "the router is told the subscriber");
+        lose(&sim, &engine, first);
+        let made = Arc::new(AtomicBool::new(false));
+        let session = EngineHold::downgrade(&engine);
+        engine.takes.after_bring_up.set(Box::new({
+            let made = made.clone();
+            move || {
+                if let Some(engine) = session.upgrade() {
+                    subscribe(&engine, "e/2");
+                    made.store(true, Ordering::SeqCst);
+                }
             }
-        }
-    }));
-    let second = Router::start_on(port, CatchAll::None);
-    until(&engine, "the replay's lap", || told(&second) >= 2);
-    step_for(&engine, Duration::from_millis(300));
-    assert!(
-        made.load(Ordering::SeqCst),
-        "CONTROL: the subscriber was made between the link coming up and the lap"
-    );
-    assert_eq!(told(&second), 2, "e/1 and e/2, each told once");
-    let mut ids = told_subscribers(&second);
-    ids.sort_unstable();
-    ids.dedup();
-    assert_eq!(ids.len(), 2, "two subscribers, neither told twice");
+        }));
+        let second = dialled_again(&sim, &engine, WhatAmI::Router);
+        assert!(
+            made.load(Ordering::SeqCst),
+            "CONTROL: the subscriber was made between the link coming up and the lap"
+        );
+        assert_eq!(told(&second), 2, "e/1 and e/2, each told once");
+        let mut ids = told_subscribers(&second);
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 2, "two subscribers, neither told twice");
+    });
 }
 
 /// A declaration and a retraction made while the session's link is lost fail nothing, and the next
@@ -1425,40 +1385,31 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
 /// that says no link is lent while one is (`FaceTx::lends_no_link`).
 #[test]
 fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_stands() {
-    let first = Router::start(CatchAll::None);
-    let port = first.port;
-    let engine = open_with(config(&first).with(|config| CoopConfig {
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..config
-    }));
-    let retracted = subscribe(&engine, "g/1");
-    until(&engine, "the router to be told the subscriber", || {
-        told(&first) == 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = stand_in(&sim, WhatAmI::Router);
+        let engine = sim.open_ip(redialling(&sim));
+        let retracted = subscribe(&engine, "g/1");
+        sim.rest(&engine);
+        let first_told = told_subscribers(&first);
+        assert_eq!(first_told.len(), 1, "the router is told the subscriber");
+        assert_eq!(
+            engine.hold_lends_no_link(),
+            Some(false),
+            "CONTROL: a link is lent"
+        );
+        lose(&sim, &engine, first);
+        subscribe(&engine, "g/2");
+        engine.undeclare_entity(retracted);
+        let second = dialled_again(&sim, &engine, WhatAmI::Router);
+        assert_eq!(told(&second), 1, "g/2 alone, once");
+        let second_told = told_subscribers(&second);
+        assert_eq!(second_told.len(), 1, "one subscriber stands");
+        assert!(
+            !first_told.contains(&second_told[0]),
+            "the retracted subscriber is not told to the new peer"
+        );
     });
-    let first_told = told_subscribers(&first);
-    assert_eq!(
-        engine.hold_lends_no_link(),
-        Some(false),
-        "CONTROL: a link is lent"
-    );
-    first.send(Command::Close);
-    drop(first);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
-    });
-    subscribe(&engine, "g/2");
-    engine.undeclare_entity(retracted);
-    let second = Router::start_on(port, CatchAll::None);
-    until(&engine, "the lap of the new link", || told(&second) >= 1);
-    step_for(&engine, Duration::from_millis(300));
-    assert_eq!(told(&second), 1, "g/2 alone, once");
-    let second_told = told_subscribers(&second);
-    assert_eq!(second_told.len(), 1, "one subscriber stands");
-    assert!(
-        !first_told.contains(&second_told[0]),
-        "the retracted subscriber is not told to the new peer"
-    );
 }
 
 /// A query a callback keeps on one link, whose link is lost and dialled again, is answered on no
@@ -1473,77 +1424,55 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     use wz_capi_port::{QueryRow, QueryableSink};
     use wz_session_core::query_sink::ReplyError;
 
-    let first = Router::start(CatchAll::None);
-    let port = first.port;
-    let engine = open_with(config(&first).with(|config| CoopConfig {
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..config
-    }));
-    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
-    let slot = kept.clone();
-    let session = crate::EngineHold::downgrade(&engine);
-    engine
-        .declare_entity_on_wire(
-            "demo/stale/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::queryable(
-                Locality::Remote,
-                false,
-                false,
-                QueryableSink::shared(move |_query, row, _queryable| {
-                    let engine = session.upgrade().expect("the session answering its query");
-                    *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
-                }),
-            ),
-        )
-        .expect("the engine has queryables in this build");
-    until(&engine, "the router to see the queryable", || {
-        told(&first) >= 1
-    });
-    first.send(Command::Query(31, "demo/stale/a"));
-    until(&engine, "the callback to keep the query", || {
-        kept.lock().unwrap().is_some()
-    });
-    first.send(Command::Close);
-    drop(first);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
-    });
-    let second = Router::start_on(port, CatchAll::None);
-    until(&engine, "the new link", || {
-        !engine.peer_identities().is_empty()
-    });
-    let held = kept.lock().unwrap().take().expect("the kept query");
-    let answered = engine.reply_query(
-        held,
-        "demo/stale/a",
-        &(&wz_session_core::query_sink::AnswerParts::keyed("demo/stale/a", b"late")).into(),
-        wz_session_core::query_sink::ReplyFrom::default(),
-    );
-    assert_eq!(
-        answered,
-        Err(ReplyError::NoRoom),
-        "the late reply is told as one that went nowhere"
-    );
-    engine.release_query(held);
-    step_for(&engine, Duration::from_millis(200));
-    assert!(
-        second.seen(|s| s.answers.is_empty()),
-        "the new link's peer never asked the query"
-    );
-    assert!(engine.queries_stale() >= 1, "the dropped answer is counted");
-}
-
-/// Step `engine` until the event `what` names came.
-#[cfg(all(feature = "std", not(wz_told_at_once)))]
-fn until_stepped(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
-    wz_host_test_support::stall::until(what, || {
-        done() || {
-            let _ = SessionDrive::read(engine, false);
-            false
-        }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = stand_in(&sim, WhatAmI::Router);
+        let engine = sim.open_ip(redialling(&sim));
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        let session = crate::EngineHold::downgrade(&engine);
+        engine
+            .declare_entity_on_wire(
+                "demo/stale/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, row, _queryable| {
+                        let engine = session.upgrade().expect("the session answering its query");
+                        *slot.lock().unwrap() =
+                            engine.keep_query(row).expect("room to keep the query");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.rest(&engine);
+        first.send(Command::Query(31, "demo/stale/a"));
+        sim.rest(&engine);
+        let held = kept.lock().unwrap().take();
+        let held = held.expect("CONTROL: the callback kept the query");
+        lose(&sim, &engine, first);
+        let second = dialled_again(&sim, &engine, WhatAmI::Router);
+        let answered = engine.reply_query(
+            held,
+            "demo/stale/a",
+            &(&wz_session_core::query_sink::AnswerParts::keyed("demo/stale/a", b"late")).into(),
+            wz_session_core::query_sink::ReplyFrom::default(),
+        );
+        assert_eq!(
+            answered,
+            Err(ReplyError::NoRoom),
+            "the late reply is told as one that went nowhere"
+        );
+        engine.release_query(held);
+        sim.rest(&engine);
+        assert!(
+            second.seen(|s| s.answers.is_empty()),
+            "the new link's peer never asked the query"
+        );
+        assert!(engine.queries_stale() >= 1, "the dropped answer is counted");
     });
 }
 
@@ -1561,39 +1490,37 @@ fn a_paced_turn_is_its_faces_alone() {
     if !ReplayPacing::REACHABLE {
         return;
     }
-    let pace = ReplayPacing::new(1, 400);
-    let (router, engine, _) = reconnected(&["t/1", "t/2", "t/3"], pace);
-    // What the link's coming up left the bookkeeping is served before the turns are read.
-    let _ = SessionDrive::read(&*engine, false);
-    let first = engine
-        .next_replay_turn_ms()
-        .expect("CONTROL: the replay waits on its next turn");
-    let turns = || engine.takes.replay_holds.load(Ordering::SeqCst);
-    let read = || (engine.link_moves(), engine.services(), engine.link_polls());
-    let (told, made, before) = (told_subscribers(&router).len(), turns(), read());
-    until_stepped(&engine, "CONTROL: the next turn", || {
-        told_subscribers(&router).len() > told
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine, _) = reconnected(
+            &sim,
+            &["t/1", "t/2", "t/3"],
+            ReplayPacing::new(1, INTERVAL_MS),
+        );
+        let next = || engine.next_replay_turn_ms();
+        let first = next().expect("CONTROL: the replay waits on its next turn");
+        let turns = || engine.takes.replay_holds.load(Ordering::SeqCst);
+        let read = || (engine.link_moves(), engine.services(), engine.link_polls());
+        let (made, before) = (turns(), read());
+        sim.advance_ms(INTERVAL_MS);
+        sim.reads_until(&engine, "CONTROL: the next turn", || told(&router) == 2);
+        assert_eq!(turns(), made + 1, "CONTROL: a turn of the replay");
+        assert!(
+            next().is_some_and(|next| next > first),
+            "CONTROL: the turn after it is later"
+        );
+        assert_eq!(read(), before, "a turn moved, served or looked at more");
+        sim.advance_ms(INTERVAL_MS);
+        sim.reads_until(&engine, "the last turn", || told(&router) == 3);
+        assert!(engine.declarations_synced(), "the last turn is told");
+        assert_eq!(next(), None, "no turn is waited on");
+        assert_eq!(read(), before, "the last turn moved, served or looked");
+        subscribe(&engine, "t/after");
+        sim.reads_until(&engine, "CONTROL: the declaration to be told", || {
+            told(&router) == 4
+        });
+        assert_eq!(engine.link_moves(), before.0, "a change told as it is made");
     });
-    assert_eq!(turns(), made + 1, "CONTROL: a turn of the replay");
-    assert!(
-        engine
-            .next_replay_turn_ms()
-            .is_some_and(|next| next > first),
-        "CONTROL: the turn after it is later"
-    );
-    assert_eq!(read(), before, "a turn moved, served or looked at more");
-    until_stepped(&engine, "the replay to finish", || {
-        engine.declarations_synced()
-    });
-    assert_eq!(engine.next_replay_turn_ms(), None, "no turn is waited on");
-    assert_eq!(read(), before, "the last turn moved, served or looked");
-    let told = told_subscribers(&router).len();
-    let moves = engine.link_moves();
-    subscribe(&engine, "t/after");
-    until_stepped(&engine, "CONTROL: the declaration to be told", || {
-        told_subscribers(&router).len() > told
-    });
-    assert_eq!(engine.link_moves(), moves, "a change told as it is made");
 }
 
 /// The end of a transfer its link refused, owed by a face whose replay is done, is written by the
@@ -1602,17 +1529,18 @@ fn a_paced_turn_is_its_faces_alone() {
 #[cfg(all(feature = "std", not(wz_told_at_once), wz_initial_final))]
 #[test]
 fn an_end_owed_by_a_face_whose_replay_is_done_is_told_and_counts_no_reach() {
-    let (router, engine) = reconnected_peer(&["e/1", "e/2"], None);
-    until_stepped(&engine, "the replay and its Final", || told(&router) == 3);
-    until_stepped(&engine, "the replay to finish", || {
-        engine.declarations_synced()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = reconnected_peer(&sim, &["e/1", "e/2"], None);
+        assert_eq!(initial_finals(&router), vec![3], "the replay and its Final");
+        assert!(engine.declarations_synced(), "the replay is done");
+        let moves = engine.link_moves();
+        engine.owe_ends_again();
+        sim.reads_until(&engine, "CONTROL: the end to be told", || {
+            initial_finals(&router) == vec![3, 4]
+        });
+        assert_eq!(engine.link_moves(), moves, "the end counted a reach");
     });
-    let moves = engine.link_moves();
-    engine.owe_ends_again();
-    until_stepped(&engine, "CONTROL: the end to be told", || {
-        initial_finals(&router) == vec![3, 4]
-    });
-    assert_eq!(engine.link_moves(), moves, "the end counted a reach");
 }
 
 /// Each of a session's faces read for changes owed in one walk, and place by place, with every face
@@ -1621,7 +1549,11 @@ fn an_end_owed_by_a_face_whose_replay_is_done_is_told_and_counts_no_reach() {
 /// finds no face owed once the write is done. The places the tables mark after the marked read and
 /// after the write, and how many places the face table has.
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
-fn owed_walk_round(engine: &Engine, router: &Router) -> (Vec<usize>, Vec<usize>, usize) {
+fn owed_walk_round(
+    sim: &Sim,
+    engine: &IpEngine,
+    router: &StandIn,
+) -> (Vec<usize>, Vec<usize>, usize) {
     let (walked, each) = engine.owing_read_both_ways(false);
     assert_eq!(
         walked, each,
@@ -1636,9 +1568,12 @@ fn owed_walk_round(engine: &Engine, router: &Router) -> (Vec<usize>, Vec<usize>,
     );
     let (marked, places) = engine.marked_owed();
     subscribe(engine, "owed/walk");
-    until(engine, "the router to be told the subscriber", || {
-        told_subscribers(router).len() == 1
-    });
+    sim.rest(engine);
+    assert_eq!(
+        told_subscribers(router).len(),
+        1,
+        "the router is told the subscriber"
+    );
     let (walked, each) = engine.owing_read_both_ways(false);
     assert_eq!(
         walked, each,
@@ -1661,14 +1596,17 @@ fn owed_walk_round(engine: &Engine, router: &Router) -> (Vec<usize>, Vec<usize>,
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
 fn the_faces_owed_are_the_same_read_in_one_walk_or_place_by_place() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_with(config(&router));
-    let (_, written, _) = owed_walk_round(&engine, &router);
-    assert_eq!(
-        written,
-        Vec::<usize>::new(),
-        "the write took the face's mark"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = stand_in(&sim, WhatAmI::Router);
+        let engine = sim.open_ip(sim.config());
+        let (_, written, _) = owed_walk_round(&sim, &engine, &router);
+        assert_eq!(
+            written,
+            Vec::<usize>::new(),
+            "the write took the face's mark"
+        );
+    });
 }
 
 /// A listening session's table has places no face holds; once every face is marked owed, the walk
@@ -1678,41 +1616,44 @@ fn the_faces_owed_are_the_same_read_in_one_walk_or_place_by_place() {
 #[cfg(all(feature = "std", feature = "listen", not(wz_told_at_once)))]
 #[test]
 fn a_walk_of_the_faces_owed_takes_the_marks_of_places_with_no_face() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_with(
-        config(&router)
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                ..config
-            })
-            .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
-    );
-    let (marked, written, places) = owed_walk_round(&engine, &router);
-    assert!(
-        places > 1,
-        "CONTROL: the table has a place no face holds ({places} places)"
-    );
-    assert_eq!(
-        marked.len(),
-        1,
-        "the walk kept the router's face's mark alone: {marked:?}"
-    );
-    assert_eq!(
-        written,
-        Vec::<usize>::new(),
-        "the write took the face's mark"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = stand_in(&sim, WhatAmI::Router);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .listen(vec![format!("tcp/{SESSION_HOST}:7447")]),
+        );
+        let (marked, written, places) = owed_walk_round(&sim, &engine, &router);
+        assert!(
+            places > 1,
+            "CONTROL: the table has a place no face holds ({places} places)"
+        );
+        assert_eq!(
+            marked.len(),
+            1,
+            "the walk kept the router's face's mark alone: {marked:?}"
+        );
+        assert_eq!(
+            written,
+            Vec::<usize>::new(),
+            "the write took the face's mark"
+        );
+    });
 }
 
 /// The Interest the envelope of each subscriber declaration `router` was told names (`None` for
 /// none), in the order they arrived.
 #[cfg(wz_initial_final)]
-fn subscriber_envelopes(router: &Router) -> Vec<Option<u64>> {
+fn subscriber_envelopes(router: &StandIn) -> Vec<Option<u64>> {
     router.seen(|seen| seen.subscriber_envelopes.clone())
 }
 
 /// The id and suffix each subscriber declaration `router` was told names its key by.
-fn subscriber_names(router: &Router) -> Vec<(u16, Option<String>)> {
+fn subscriber_names(router: &StandIn) -> Vec<(u16, Option<String>)> {
     router.seen(|seen| seen.subscriber_names.clone())
 }
 
@@ -1731,57 +1672,49 @@ fn subscriber_names(router: &Router) -> Vec<(u16, Option<String>)> {
 #[test]
 fn a_replay_names_a_subscriber_by_its_own_declaration() {
     use wz_session_core::session_tables::{own_key::RowAsk, ListenerAsk};
-    let first = Router::start(CatchAll::None);
-    let port = first.port;
-    let engine = open_with(config(&first).with(|config| CoopConfig {
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
-        ..config
-    }));
-    let keys = ["m/1", "m/*/x"];
-    for key in keys {
-        let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
-        engine
-            .declare_row(
-                key,
-                super::own_key(wz_capi_port::OwnPrefix::NonWild, None),
-                wz_session_core::link_restriction::EntityLinks::ANY,
-                RowAsk::Listener(&mut Some(ListenerAsk::subscriber(Locality::Any, sink))),
-            )
-            .expect("a session with ids left declares");
-    }
-    until(&engine, "the first router to hear every subscriber", || {
-        told_subscribers(&first).len() == keys.len()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = stand_in(&sim, WhatAmI::Router);
+        let engine = sim.open_ip(redialling(&sim));
+        for key in ["m/1", "m/*/x"] {
+            let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+            engine
+                .declare_row(
+                    key,
+                    super::own_key(wz_capi_port::OwnPrefix::NonWild, None),
+                    wz_session_core::link_restriction::EntityLinks::ANY,
+                    RowAsk::Listener(&mut Some(ListenerAsk::subscriber(Locality::Any, sink))),
+                )
+                .expect("a session with ids left declares");
+        }
+        sim.rest(&engine);
+        assert_eq!(
+            subscriber_names(&first),
+            [(0, Some("m/1".to_owned())), (0, Some("m/*/x".to_owned()))],
+            "CONTROL: announced on the key the program handed, whole"
+        );
+        let own = |text: &str| {
+            engine
+                .keyexpr_declarations()
+                .into_iter()
+                .find(|(_, declared)| declared == text)
+                .map(|(id, _)| id)
+                .expect("the subscriber's own declaration")
+        };
+        let (whole, prefix) = (own("m/1"), own("m"));
+        lose(&sim, &engine, first);
+        let second = dialled_again(&sim, &engine, WhatAmI::Router);
+        sim.steps_with_time(&engine, 1, "the replay to finish", || {
+            engine.declarations_synced()
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            subscriber_names(&second),
+            [(whole, None), (prefix, Some("/*/x".to_owned()))],
+            "told again by each one's own declaration"
+        );
+        SessionDrive::close(&*engine);
     });
-    assert_eq!(
-        subscriber_names(&first),
-        [(0, Some("m/1".to_owned())), (0, Some("m/*/x".to_owned()))],
-        "CONTROL: announced on the key the program handed, whole"
-    );
-    let own = |text: &str| {
-        engine
-            .keyexpr_declarations()
-            .into_iter()
-            .find(|(_, declared)| declared == text)
-            .map(|(id, _)| id)
-            .expect("the subscriber's own declaration")
-    };
-    let (whole, prefix) = (own("m/1"), own("m"));
-    first.send(Command::Close);
-    drop(first);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
-    });
-    let second = Router::start_on(port, CatchAll::None);
-    until(&engine, "the replay of every subscriber", || {
-        told_subscribers(&second).len() == keys.len()
-    });
-    assert_eq!(
-        subscriber_names(&second),
-        [(whole, None), (prefix, Some("/*/x".to_owned()))],
-        "told again by each one's own declaration"
-    );
-    SessionDrive::close(&*engine);
 }
 
 /// A session of role `role` under `initial-push-interest-id` `value` and `initial-push-remote`
@@ -1790,19 +1723,17 @@ fn a_replay_names_a_subscriber_by_its_own_declaration() {
 /// session, once the new link's replay has told it every subscriber.
 #[cfg(wz_initial_final)]
 fn replayed_under(
+    sim: &Sim,
     role: WhatAmI,
     remote: WhatAmI,
     value: wz_session_core::policy::InitialPushInterestId,
     push: wz_session_core::policy::InitialPushRemote,
     keys: &[&str],
-) -> (Router, EngineHold<Engine>) {
-    let first = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
-    let port = first.port;
-    let opening = config(&first).with(|config| CoopConfig {
+) -> (StandIn, EngineHold<IpEngine>) {
+    let first = stand_in(sim, remote);
+    let opening = redialling(sim).with(|config| CoopConfig {
         whatami: role,
         initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-        redial_ms: core::num::NonZeroU64::new(50),
-        open_timeout_ms: 300,
         ..config
     });
     let mut policy = crate::engine::resolve_policy(&opening);
@@ -1812,24 +1743,22 @@ fn replayed_under(
     policy
         .select_initial_push_remote(push)
         .expect("policy-selection keeps every value in the test build's domain");
-    let engine = super::open_with_under(opening, policy);
+    let engine = open_under(sim, opening, policy);
     for key in keys {
         subscribe(&engine, key);
     }
-    until(
-        &engine,
-        "the first stand-in to hear every subscriber",
-        || told_subscribers(&first).len() == keys.len(),
+    sim.rest(&engine);
+    assert_eq!(
+        told_subscribers(&first).len(),
+        keys.len(),
+        "the first stand-in is told every subscriber"
     );
-    first.send(Command::Close);
-    drop(first);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
+    lose(sim, &engine, first);
+    let second = dialled_again(sim, &engine, remote);
+    sim.steps_with_time(&engine, 1, "the replay to finish", || {
+        engine.declarations_synced()
     });
-    let second = Router::start_announcing(port, ROUTER_ZID, remote, CatchAll::None);
-    until(&engine, "the replay of every subscriber", || {
-        told_subscribers(&second).len() == keys.len()
-    });
+    sim.rest(&engine);
     (second, engine)
 }
 
@@ -1850,7 +1779,7 @@ fn replayed_under(
 fn the_push_to_a_peer_names_the_initial_interest_only_under_zero() {
     use wz_session_core::extbound::INITIAL_INTEREST_ID;
     use wz_session_core::policy::{InitialPushInterestId, InitialPushRemote};
-    for (what, role, remote) in [
+    let faces = [
         ("a peer meeting a peer", WhatAmI::Peer, WhatAmI::Peer),
         ("a peer meeting a router", WhatAmI::Peer, WhatAmI::Router),
         (
@@ -1858,43 +1787,46 @@ fn the_push_to_a_peer_names_the_initial_interest_only_under_zero() {
             WhatAmI::Client,
             WhatAmI::Router,
         ),
-    ] {
-        for push in [
-            InitialPushRemote::NorthBoundPeer,
-            InitialPushRemote::AnyRole,
-        ] {
-            for value in [InitialPushInterestId::None, InitialPushInterestId::Zero] {
-                let (router, engine) = replayed_under(role, remote, value, push, &["m/1", "m/2"]);
-                let pushed = role == WhatAmI::Peer
-                    && (remote == WhatAmI::Peer || push == InitialPushRemote::AnyRole);
-                if pushed {
-                    until(&engine, "the Final", || initial_finals(&router).len() == 1);
+    ];
+    let pushes = [
+        InitialPushRemote::NorthBoundPeer,
+        InitialPushRemote::AnyRole,
+    ];
+    let values = [InitialPushInterestId::None, InitialPushInterestId::Zero];
+    let judge = |seed, (what, role, remote), push, value| {
+        let sim = Sim::new(seed);
+        let (router, engine) = replayed_under(&sim, role, remote, value, push, &["m/1", "m/2"]);
+        let pushed = role == WhatAmI::Peer
+            && (remote == WhatAmI::Peer || push == InitialPushRemote::AnyRole);
+        let marked =
+            (pushed && value == InitialPushInterestId::Zero).then_some(INITIAL_INTEREST_ID);
+        assert_eq!(
+            subscriber_envelopes(&router),
+            vec![marked; 2],
+            "{what} under {push:?} and {value:?}: the push"
+        );
+        assert_eq!(
+            initial_finals(&router).len(),
+            usize::from(pushed),
+            "CONTROL: {what} under {push:?} and {value:?}: the Final ends a push alone"
+        );
+        subscribe(&engine, "m/3");
+        sim.rest(&engine);
+        assert_eq!(
+            subscriber_envelopes(&router).get(2..),
+            Some(&[None][..]),
+            "{what} under {push:?} and {value:?}: a subscriber declared after the push names no \
+             interest"
+        );
+        SessionDrive::close(&*engine);
+    };
+    each_seed(|seed| {
+        for face in faces {
+            for push in pushes {
+                for value in values {
+                    judge(seed, face, push, value);
                 }
-                step_for(&engine, Duration::from_millis(100));
-                let marked =
-                    (pushed && value == InitialPushInterestId::Zero).then_some(INITIAL_INTEREST_ID);
-                assert_eq!(
-                    subscriber_envelopes(&router),
-                    vec![marked; 2],
-                    "{what} under {push:?} and {value:?}: the push"
-                );
-                assert_eq!(
-                    initial_finals(&router).len(),
-                    usize::from(pushed),
-                    "CONTROL: {what} under {push:?} and {value:?}: the Final ends a push alone"
-                );
-                subscribe(&engine, "m/3");
-                until(&engine, "the later subscriber", || {
-                    told_subscribers(&router).len() == 3
-                });
-                assert_eq!(
-                    subscriber_envelopes(&router).get(2).copied(),
-                    Some(None),
-                    "{what} under {push:?} and {value:?}: a subscriber declared after the push \
-                     names no interest"
-                );
-                SessionDrive::close(&*engine);
             }
         }
-    }
+    });
 }
