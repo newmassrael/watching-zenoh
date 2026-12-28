@@ -1247,23 +1247,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// Whether the link this sink reads owes it answers it had no room for
-    /// (`owed::OwesMark::owes`): the read goes on, and a Request it reads is kept for its dispatch
-    /// once the link owes none (`Self::keep_request`), so a query is never refused for want of a
-    /// row its own link's Finals hold, nor a reply dropped for room, while the peer's own answers
-    /// and declarations are read as they come. A group's sink never keeps one: its answers wait on
+    /// Whether a Request of the link this sink reads waits for its dispatch
+    /// (`owed::Debts::requests_wait`): the link owes it answers it had no room for, or the end of
+    /// the declarations, which no answer in fragments goes before. The read goes on, and a Request
+    /// it reads is kept for its dispatch once the link owes neither (`Self::keep_request`), so a
+    /// query is never refused for want of a row its own link's Finals hold, nor a reply dropped for
+    /// room, while the peer's own answers and declarations are read as they come. A group's sink never keeps one: its answers wait on
     /// its row's send place or are dropped as its congestion drops them
     /// (docs/design/reader-stops-for-room.md).
     // One body for every asker, as each is a record's or a read's: copied into them it outweighs
     // the row's search it leaves out.
     #[cfg(wz_owes_answers)]
     #[inline(never)]
-    fn owes_room(&self) -> bool {
+    fn requests_wait(&self) -> bool {
         #[cfg(feature = "group")]
         if self.group.is_some() {
             return false;
         }
-        self.row.words.owes.owes()
+        self.row.words.owes.word().requests_wait()
     }
 
     /// Whether the read of this sink's link stops before its next record
@@ -1277,12 +1278,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.engine.reads_stop_for_room(self.row.words.owes.word())
     }
 
-    /// Whether the link this sink reads owes answers in a session that keeps no Request, its links
-    /// datagrams alone (`parked::KeptRequests::keeps_none`): its read stops, and a Request is left
-    /// in its datagram. Never in a session of streams, whose Requests are kept, nor of a group's.
+    /// Whether a Request of the link this sink reads waits (`Self::requests_wait`) in a session that
+    /// keeps none, its links datagrams alone (`parked::KeptRequests::keeps_none`): it is left in
+    /// its datagram. Never in a session of streams, whose Requests are kept, nor of a group's.
     #[cfg(wz_owes_answers)]
     fn owes_unkept(&self) -> bool {
-        self.engine.requests_kept.keeps_none() && self.owes_room()
+        self.engine.requests_kept.keeps_none() && self.requests_wait()
     }
 
     /// Keep `to`, the Final of a Request this sink's read refused for want of a row, in the mark of
@@ -1306,8 +1307,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .keep_refused(&self.row.words.owes, to, dropped);
     }
 
-    /// Keep the Request `record` lends, read under `held`, for its dispatch later, where the link
-    /// owes answers it had no room for or Requests read before it are kept still: its key resolved
+    /// Keep the Request `record` lends, read under `held`, for its dispatch later, where it waits
+    /// for what the link owes (`Self::requests_wait`) or Requests read before it are kept still: its key resolved
     /// now, so no declaration its peer makes or lets go of meanwhile names it another way
     /// (`parked`). The read stops before the store has no room for the next
     /// (`Self::takes_another`); one it has no room for even so, a key longer than the store is
@@ -1336,7 +1337,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // an answer owed since is one owed during its dispatch.
         if kept.keeps_none()
             || super::parked::too_long(wire.len())
-            || (!self.owes_room() && !self.row.words.owes.word().keeps_requests())
+            || (!self.requests_wait() && !self.row.words.owes.word().keeps_requests())
         {
             return Some(held);
         }
@@ -1385,7 +1386,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn hand_kept(&mut self) {
         let engine = self.engine;
         let (at, link) = (self.row.at(), self.row.words.gate.link());
-        while engine.shut().is_none() && !self.owes_room() {
+        while engine.shut().is_none() && !self.requests_wait() {
             let Some(lent) = engine.requests_kept.lend_first(at, link) else {
                 // Cleared before the store is asked again: one another read of the face kept
                 // meanwhile is handed here, or sets the bit after this.
@@ -3135,12 +3136,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !handed
     }
 
-    /// A Request of a link that owes answers stays where it lies in a session that keeps none: the
-    /// debt may have been made by another thread while the reader waited for the record, after the
-    /// read asked whether it goes on (docs/design/reader-stops-for-room.md, section 5).
+    /// A Request that waits for what its link owes stays where it lies in a session that keeps none:
+    /// the debt may have been made by another thread while the reader waited for the record, after
+    /// the read asked whether it goes on (docs/design/reader-stops-for-room.md, section 5), and the
+    /// end of the declarations stops no read before the Request it has wait.
     #[cfg(wz_owes_answers)]
     fn leaves_request(&mut self) -> bool {
-        self.owes_unkept()
+        let leaves = self.owes_unkept();
+        #[cfg(wz_holds_chains)]
+        self.row.words.owes.tell_left(leaves);
+        leaves
     }
 
     /// The last fragment of a Request too long for the store stays in the stream while the link owes
@@ -3154,8 +3159,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let owes = &self.row.words.owes;
-        let leaves = self.owes_room() || owes.word().keeps_requests();
-        owes.tell_long(leaves);
+        let leaves = self.requests_wait() || owes.word().keeps_requests();
+        owes.tell_left(leaves);
         leaves
     }
 
@@ -3227,7 +3232,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Nor is a Request there asked whether the read stops for room: a link whose read stops
         // takes no next unit (`Session::reads_stop_for_room`).
         #[cfg(wz_owes_answers)]
-        if self.owes_unkept() || self.stops_for_room() || self.row.words.owes.word().leaves_long() {
+        if self.stops_for_room() || self.row.words.owes.word().leaves_one() {
             cold_path();
             return false;
         }
@@ -6740,9 +6745,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         if left.stopped {
             told.holds_input = false;
             told.reads_stopped = true;
-            // The room it stops for is there: a wait for it would end at once, again and again.
+            // No room of the link's ends the stop: a wait for it would end at once, again and
+            // again.
             #[cfg(wz_holds_chains)]
-            if left.waits_end {
+            if left.waits_end && !left.waits_room {
                 told.waits_for_buffer = true;
             }
         }
@@ -7791,8 +7797,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.owed_since_us).write(AtomicU64::new(0));
             #[cfg(wz_owes_answers)]
             addr_of_mut!((*at).words.owed_spent).write(AtomicBool::new(false));
-            #[cfg(wz_holds_chains)]
-            addr_of_mut!((*at).words.untold).write(AtomicBool::new(false));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).words.legs));
             #[cfg(wz_runtime_room_promises)]
@@ -7988,8 +7992,8 @@ struct DebtsLeft {
     waits_holder: bool,
     /// Its read stops for that room, the input it holds left unread.
     stopped: bool,
-    /// What it owes waits for the end of its link's declarations, not for the link's room: a read
-    /// stopped for it waits on nothing of the link.
+    /// Its link owes its peer the end of the declarations, which the Requests kept wait for and not
+    /// for the link's room: a read stopped by them waits on nothing of the link.
     #[cfg(wz_holds_chains)]
     waits_end: bool,
     /// When its row is due for what it owes, `u64::MAX` where no time is.
@@ -8248,11 +8252,6 @@ pub(super) struct DirectWords<
     /// (`Self::owed_since_us`): each send of what it owes is then made past its wait.
     #[cfg(wz_owes_answers)]
     owed_spent: AtomicBool,
-    /// Whether the row's link owes its peer the end of the declarations it was told as it came up,
-    /// and so begins no chain of fragments (`Session::hold_chains_of`): written under the
-    /// session's lock, and read with nothing held by a send that waits and by the row's read.
-    #[cfg(wz_holds_chains)]
-    untold: AtomicBool,
     /// What wakes the reader of the row's link, which each link placed in the row is given
     /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
     #[cfg(any(wz_owners, feature = "udp-listen"))]
@@ -17499,14 +17498,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A link whose read stops for room has its time served alone, nothing of its input taken,
         // and is told so, so its wait is for its room (`Session::reads_stop_for_room`).
         #[cfg(wz_owes_answers)]
-        let stopped = stopped || (owes && self.reads_stop_for_room(face.words.owes.word()));
+        let after = face.words.owes.word();
+        #[cfg(wz_owes_answers)]
+        let stopped = stopped || self.reads_stop_for_room(after);
         DebtsServed {
             stopped,
             // A send past its wait may have asked the session for its close
             // (`SessionLinkActions::settle_blocking_expiry`), which its service raises.
             asked: pump_of(slot).is_some_and(|pump| pump.owes_out_of_band()),
             #[cfg(wz_owes_answers)]
-            hands_kept: !owes && debts.keeps_requests(),
+            hands_kept: !after.requests_wait() && debts.keeps_requests(),
         }
     }
 
@@ -17530,24 +17531,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = read;
         #[cfg(not(any(wz_owes_answers, feature = "interest-answer", not(wz_told_at_once))))]
         let _ = debts;
-        // What stands behind the end of the link's declarations waits for no room, which the link
-        // has, and its wait for room begins once that end left, which wakes the read
-        // (`Self::note_owing`). A link with no room for the declarations themselves is waited on
-        // for it, and the wait runs.
+        // What stands behind the end of the link's declarations, the Requests kept and a long put
+        // held back for an answer, waits for no room: that end wakes the read as it leaves
+        // (`Self::note_owing`).
         #[cfg(all(wz_owes_answers, wz_holds_chains))]
-        let waits_end = !debts.told() && face.words.untold.load(Ordering::Relaxed);
-        #[cfg(all(wz_owes_answers, wz_holds_chains))]
-        let left = DebtsLeft { waits_end, ..left };
+        let waits_end = debts.amid();
         #[cfg(all(wz_owes_answers, not(wz_holds_chains)))]
         let waits_end = false;
         #[cfg(wz_owes_answers)]
-        let left = if debts.owes() && waits_end {
-            face.end_owed_wait();
-            DebtsLeft {
-                stopped: self.reads_stop_for_room(debts),
-                ..left
-            }
-        } else if debts.owes() {
+        let left = if debts.owes() {
             DebtsLeft {
                 waits_room: true,
                 stopped: self.reads_stop_for_room(debts),
@@ -17555,14 +17547,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_place_waits)]
                 waits_holder: false,
                 #[cfg(wz_holds_chains)]
-                waits_end: false,
+                waits_end,
             }
         } else {
             if debts.waits_room() {
                 face.end_owed_wait();
             }
             DebtsLeft {
-                due_us: if debts.keeps_requests() {
+                stopped: self.reads_stop_for_room(debts),
+                #[cfg(wz_holds_chains)]
+                waits_end,
+                due_us: if debts.keeps_requests() && !waits_end {
                     pass.now_us
                 } else {
                     u64::MAX
@@ -17752,7 +17747,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 let freed = self.hold_chains_of(core, at, face);
                 #[cfg(wz_owes_answers)]
-                if freed && face.words.owes.word().looked_for() {
+                if freed && face.words.owes.word().serves() {
                     self.wake_face(face);
                 }
                 #[cfg(not(wz_owes_answers))]
@@ -17781,12 +17776,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !wired {
             return false;
         }
-        let untold = core.holds_chains(at);
-        face.words.untold.store(untold, Ordering::Relaxed);
+        let amid = core.holds_chains(at);
         // SAFETY: the session's record of the face holds its link's wire, which the record lets go
         // of under the session's lock, held here, before the row's link is dropped
         // (`DirectFace::drop_recorded_link`).
-        unsafe { face.placed_actions() }.hold_chains(untold)
+        let freed = unsafe { face.placed_actions() }.hold_chains(amid);
+        // Told after the link: a Request dispatched on the mark finds its link beginning chains.
+        face.words.owes.tell_amid(amid);
+        freed
     }
 
     /// Those of `waited` whose link begins no chain of fragments until its peer was told the end of
@@ -17797,7 +17794,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut from = 0;
         while let Some(at) = waited.next_from(from) {
             from = at.saturating_add(1);
-            let owes = |face: &DirectFace<L, C, Abi>| face.words.untold.load(Ordering::Relaxed);
+            let owes = |face: &DirectFace<L, C, Abi>| face.words.owes.word().amid();
             if self.direct.get(at).is_some_and(owes) {
                 untold.insert(at);
             }
@@ -17995,30 +17992,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the read of a link whose face owes `debts` stops before its next record, the
     /// record left in the stream (docs/design/reader-stops-for-room.md, section "The read stops
-    /// past a batch"): the link owes answers it had no room for, and the Requests the reader keeps
-    /// while links owe take more than a batch (`parked::KeptRequests::takes_another`), the
+    /// past a batch"): the Requests of the link wait for their dispatch (`owed::Debts::requests_wait`),
+    /// and those the reader keeps while links owe take more than a batch (`parked::KeptRequests::takes_another`), the
     /// Final of a Request refused there waits in the face's mark (`owed::Debts::holds_final`), or the
-    /// Request it came to is too long to keep (`owed::Debts::leaves_long`). So
+    /// Request it came to was left where the link holds it (`owed::Debts::leaves_one`). So
     /// no Request is refused for want of room among those kept, and a link's read keeps one
     /// refused Final at a time (`owed::REFUSED_FINALS`). The read goes on once the link owes nothing, or the kept
     /// Requests are let go of; two sessions that stop each other's read so are left to the expiry
     /// of their wait for room (`DirectFace::owed_spent`). A session of datagram links alone keeps
-    /// no Request, so its read stops as soon as the link owes.
+    /// no Request, so its read stops as soon as the link owes answers, and at the first Request it
+    /// leaves where the link owes the end of the declarations.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     fn reads_stop_for_room(&self, debts: owed::Debts) -> bool {
-        if !debts.owes() {
+        if !debts.requests_wait() {
             return false;
         }
         cold_path();
-        debts.holds_final() || debts.leaves_long() || self.keeps_no_other_request()
+        debts.holds_final() || debts.leaves_one() || self.keeps_no_other_request(debts)
     }
 
     /// Whether no other Request could be kept beside those kept while their links owe
     /// (`Self::reads_stop_for_room`). Out of line: asked of a link that owes alone.
     #[cfg(wz_owes_answers)]
     #[inline(never)]
-    fn keeps_no_other_request(&self) -> bool {
+    fn keeps_no_other_request(&self, debts: owed::Debts) -> bool {
+        if !debts.owes() && self.requests_kept.keeps_none() {
+            return false;
+        }
         !self
             .requests_kept
             .takes_another(|at, link| self.holds_link(at, link))
@@ -18405,6 +18406,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn ask_puts(&self, faces: &super::answered::PutFaces) {
         self.on_put_faces(faces, |face| {
             self.answers_owed.ask_puts(&face.words.owes);
+            // Woken as the end of its link's declarations leaves, which the put waits for
+            // (`Self::note_owing`).
+            #[cfg(wz_holds_chains)]
+            if face.words.owes.word().amid() {
+                return;
+            }
             // A read that waits for this link's room already comes by itself.
             if !face.site.facts().read().waits_for_room {
                 self.wake_face(face);

@@ -6,7 +6,9 @@
 //! such a link goes on, so the bytes its peer wrote leave the stream and the peer finds room for
 //! what it owes in turn; a Request it reads then is not dispatched, which would make more answers
 //! the link has no room for, but kept here, its key resolved as it was read, and dispatched in the order it came
-//! once the link owes nothing (`DirectSink::hand_kept`).
+//! once the link owes nothing (`DirectSink::hand_kept`). So is one read before the link told its peer
+//! the end of the declarations, whose answer may be one that waits for that end
+//! (`owed::Debts::requests_wait`).
 //!
 //! The read stops once the Requests kept take more than one batch of the bytes the build's
 //! sessions take (`caps::PICO_UNICAST_BATCH_BYTES`): the Request it would read next stays in the

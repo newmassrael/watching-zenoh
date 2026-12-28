@@ -167,6 +167,25 @@ as the frame held them, its key resolved as it was read, and the channel and pri
 Once the link owes nothing its walk hands the kept Requests in the order they came, before it reads
 its input, until the link owes again.
 
+### A Request read before the end of the declarations
+
+A link that comes up owes its peer the declarations the session holds and the `DeclareFinal` that
+ends them. Told at a pace (`declaration-sync-pacing`), that end leaves some time after the first of
+them. A peer may take a fragment that comes before it for a fault and end the link, so no chain of
+fragments begins there until it left (`Session::hold_chains_of`): a put that fits a frame goes, a
+longer one waits as one its link has no room for.
+
+A Request read meanwhile is kept as one read while the link owes answers is
+(`owed::Debts::requests_wait`), and handed once the end left. The length of an answer is not known
+before its query is dispatched, and a callback on the reader that made one too long would have it
+refused where it is longer than the one reply the store holds. zenoh-pico answers no query before
+that end either, as it tells a new peer all of it in one call
+(`vendor/zenoh-pico/src/session/interest.c` @
+`z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`). The link has
+its room all the while, so nothing it waits on names that end: the write that sends it wakes the
+read. A session that keeps no Request reads on until it comes to one, which it leaves in its
+datagram.
+
 ### A peer's Interest read while an answer is owed
 
 The answer to a peer's Interest is written as it is read, and stops where its link has no room or
