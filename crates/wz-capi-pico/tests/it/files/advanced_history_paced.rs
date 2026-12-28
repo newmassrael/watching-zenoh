@@ -119,8 +119,6 @@ unsafe fn put(publisher: &ze_owned_advanced_publisher_t) {
 
 /// pico's `Z_CONGESTION_CONTROL_BLOCK`.
 const CONGESTION_BLOCK: z_congestion_control_t = 1;
-/// The cache's bound on what a late subscriber asks for.
-const ASKED: usize = 20;
 /// The values put before the subscriber's node opens.
 const BEFORE: u32 = 30;
 
@@ -177,7 +175,7 @@ unsafe fn publisher(
     publisher
 }
 
-/// A subscriber on `key` that recovers what it missed and asks for the last [`ASKED`] values, of the
+/// A subscriber on `key` that recovers what it missed and asks for every value, of the
 /// publishers it `detects` later too. Where `tail`, it hears the publisher's beacon, which tells the
 /// last values the link had no room for beside what else it carried, as nothing is put after them.
 unsafe fn subscriber(
@@ -192,7 +190,6 @@ unsafe fn subscriber(
     options.recovery.is_enabled = true;
     options.history.is_enabled = true;
     options.history.detect_late_publishers = detects;
-    options.history.max_samples = ASKED;
     options.recovery.last_sample_miss_detection.is_enabled = tail;
     let mut closure = std::mem::zeroed();
     let context = told as *const Told as *mut c_void;
@@ -312,11 +309,9 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
     handed
 }
 
-/// Whether `handed` is what a subscriber that joined late asked for, of `put` values in all: the last
-/// ones before it was answered, and every one after them, each once and in order.
+/// Whether `handed` is every one of the `put` values, each once and in order.
 fn whole(handed: &[u32], put: u32) -> bool {
-    let first = handed.first().copied().unwrap_or(put);
-    handed.iter().copied().eq(first..put) && first + ASKED as u32 <= put
+    handed.iter().copied().eq(0..put)
 }
 
 /// The paces of the two nodes each case is run at.
