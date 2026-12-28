@@ -8039,9 +8039,9 @@ How long, in microseconds, a stream link's close waits for its peer once its
 own sending half has ended behind the last byte: for the peer to end its own
 stream, or, once the peer's stack has every byte, for it to say nothing for
 the lease it advertised, which is all a peer says of how long it is silent. A
-peer that dialled this node may keep its stream open and say nothing once it
-read the close, so it is listened to so only where its lease is two seconds at
-most.
+peer that read the close ends its stream at once, save a zenoh-pico peer that
+dialled this node: it keeps its socket and says nothing more, as one that is
+behind does, so the close waits for it so long.
 A connection let go of is reset by the peer's next send, which throws away the
 bytes this end's stack still holds for the peer and, on Windows, those the
 peer's program has not read yet. The close never waits less than one keep-alive

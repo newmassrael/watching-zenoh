@@ -4,9 +4,7 @@
 //! What a session's close leaves a peer whose stack has every byte and whose program has not read
 //! them, where that stack throws them away once the connection is reset, as Windows's does
 //! (`Sim::reset_takes_unread`): the close listens to the peer until it ends its stream, or was
-//! silent for longer than a live one is, by the session's clock. Beside a peer that dialled the
-//! session, which may keep its stream open and say nothing once it read the Close, it listens only
-//! where that silence is a short one.
+//! silent for longer than a live one is, by the session's clock, whichever end dialled.
 
 use std::cell::Cell;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -90,8 +88,8 @@ fn heard(router: &StandIn) -> usize {
 
 /// A peer that sends a KeepAlive after the close began, and reads only then, reads every put: the
 /// close holds the stream while the peer speaks, and returns once the peer read the end. So for the
-/// router the session dialled and for a peer that dialled it with a lease of a second. The CONTROL is
-/// the peer before the close, which had read none.
+/// router the session dialled and for a peer that dialled it, of a lease of a second and of the
+/// default one. The CONTROL is the peer before the close, which had read none.
 /// Turned red by a close that lets go of its peer once the peer's stack has every byte
 /// (`StreamFlow::read_out_by_us` in `wz-runtime-coop`): the KeepAlive is answered with a reset, and
 /// the peer's stack throws the puts away.
@@ -105,6 +103,9 @@ fn a_peer_that_speaks_before_it_reads_loses_no_put_to_the_close() {
             lease_ms: ROUTER_LEASE_MS,
         },
         Peer::Dialled { lease_ms: 1_000 },
+        Peer::Dialled {
+            lease_ms: ROUTER_LEASE_MS,
+        },
     ];
     each_seed(|seed| {
         for who in each_peer {
@@ -198,22 +199,122 @@ fn a_live_peer_is_heard_out_whatever_it_makes_of_its_lease() {
     }
 }
 
-/// A peer that hangs with every byte in its stack holds the close for the lease it said, by the
-/// session's clock: a platform whose wait of a millisecond takes twelve makes a twelfth of the waits,
-/// and no more. A peer that dialled the session holds it so where that is two seconds at most, and
-/// not at all past it: one that read the Close and keeps its socket, as zenoh-pico's does, is alike.
+/// A peer whose program is in a callback for four seconds, and says nothing meanwhile, reads every
+/// put: the close returns once the peer read the end, and no sooner. So for the router the session
+/// dialled and for a peer that dialled it, both of the default lease. The CONTROL is the time the
+/// close took, which is the callback's.
+/// Turned red by a close that lets go of a peer that dialled once its stack has every byte
+/// (`StreamState::keep_quiet` in `wz-runtime-coop`): what the peer says next is answered with a
+/// reset, and its stack throws the puts away.
+#[test]
+fn a_close_waits_for_a_peer_whose_callback_is_slow() {
+    const CALLBACK_MS: u64 = 4_000;
+    const WAIT_MS: u64 = 10;
+    for who in [
+        Peer::Router {
+            lease_ms: ROUTER_LEASE_MS,
+        },
+        Peer::Dialled {
+            lease_ms: ROUTER_LEASE_MS,
+        },
+    ] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (stand_in, engine, at) = behind(&sim, who);
+        let (clock, peer) = (sim.clock(), Rc::clone(&stand_in));
+        let passed_ms = Rc::new(Cell::new(0u64));
+        let passed = Rc::clone(&passed_ms);
+        sim.beside_stream_waits(move || {
+            clock.advance_ms(WAIT_MS);
+            passed.set(passed.get() + WAIT_MS);
+            if passed.get() >= CALLBACK_MS {
+                peer.thaw();
+                turn_beside();
+            }
+        });
+        SessionDrive::close(&*engine);
+        let took_ms = passed_ms.get();
+        // A close that did not wait let go of the stream by now.
+        speak_beside(at);
+        stand_in.thaw();
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&stand_in),
+            PUTS,
+            "{who:?}: every put reached the peer"
+        );
+        assert!(
+            (CALLBACK_MS..CALLBACK_MS + 10 * WAIT_MS).contains(&took_ms),
+            "CONTROL {who:?}: the close took {took_ms} ms"
+        );
+    }
+}
+
+/// A peer that is idle ends its stream as it reads the Close, and the close returns with it: within
+/// a few waits, in none of which the clock moves. So for the router the session dialled and for a
+/// peer that dialled it, both of the default lease. The CONTROL is the puts, which the peer had read
+/// before the close.
+/// Turned red by a close that waits out a silence beside a peer that ended its stream
+/// (`StreamFlow::read_out_by_us` in `wz-runtime-coop`).
+#[test]
+fn a_close_beside_an_idle_peer_takes_no_time() {
+    const MOST_WAITS: usize = 4;
+    for who in [
+        Peer::Router {
+            lease_ms: ROUTER_LEASE_MS,
+        },
+        Peer::Dialled {
+            lease_ms: ROUTER_LEASE_MS,
+        },
+    ] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        let (stand_in, engine, _) = behind(&sim, who);
+        stand_in.thaw();
+        sim.turns_to_rest();
+        assert_eq!(heard(&stand_in), PUTS, "CONTROL {who:?}");
+        let waits = Rc::new(Cell::new(0));
+        let made = Rc::clone(&waits);
+        sim.beside_stream_waits(move || {
+            made.set(made.get() + 1);
+            turn_beside();
+        });
+        SessionDrive::close(&*engine);
+        assert!(
+            waits.get() <= MOST_WAITS,
+            "{who:?}: the close made {} waits",
+            waits.get()
+        );
+    }
+}
+
+/// A peer that hangs with every byte in its stack holds the close for the lease it said, and for no
+/// more than the linger, by the session's clock: a platform whose wait of a millisecond takes twelve
+/// makes a twelfth of the waits. A peer that dialled the session holds it as long as one the session
+/// dialled: one that read the Close and keeps its socket, as zenoh-pico's does, is alike.
 /// Turned red by a close that counts each wait as what it asked for (`Session::let_go_links`), which
-/// holds the program twelve times as long, or by one that listens to a peer that dialled for any
-/// lease (`SessionLinkActions::peer_may_stay_open`).
+/// holds the program twelve times as long, by one that listens to a peer that dialled for less than
+/// its lease (`StreamState::keep_quiet` in `wz-runtime-coop`), or by one the linger does not bound
+/// (`StreamFlow::close_turn` there).
 #[test]
 fn a_close_over_waits_that_take_long_ends_by_the_sessions_clock() {
     const WAIT_MS: u64 = 12;
-    let each_hold: [(Peer, u64); 5] = [
+    const LINGER_MS: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64 / 1_000;
+    let each_hold: [(Peer, u64); 6] = [
         (Peer::Router { lease_ms: 4_000 }, 4_000),
         (Peer::Dialled { lease_ms: 1_000 }, 1_000),
-        (Peer::Dialled { lease_ms: 1_200 }, 1_200),
-        (Peer::Dialled { lease_ms: 2_000 }, 2_000),
-        (Peer::Dialled { lease_ms: 2_001 }, 0),
+        (Peer::Dialled { lease_ms: 2_001 }, 2_001),
+        (Peer::Dialled { lease_ms: 4_000 }, 4_000),
+        (
+            Peer::Dialled {
+                lease_ms: ROUTER_LEASE_MS,
+            },
+            LINGER_MS,
+        ),
+        (
+            Peer::Dialled {
+                lease_ms: 2 * LINGER_MS,
+            },
+            LINGER_MS,
+        ),
     ];
     for (who, held_ms) in each_hold {
         let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);

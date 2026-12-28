@@ -1438,12 +1438,10 @@ pub trait BoxedLinkDriver {
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`), and
     /// all a peer says of how long it is silent, which a close listens for ([`CloseWait::PeerEnd`]).
-    /// `stays_open` says that the peer may read the Close and then neither end its stream nor speak
-    /// again, which a close cannot tell from a live peer that has not read it.
     /// A driver that waits for neither has nothing to bound. A driver that WRAPS another must
     /// forward this.
-    fn set_lease(&self, lease_ms: u64, stays_open: bool) {
-        let _ = (lease_ms, stays_open);
+    fn set_lease(&self, lease_ms: u64) {
+        let _ = lease_ms;
     }
 
     /// Have the link's writer run `hook` whenever it is about to wait with nothing to write,
