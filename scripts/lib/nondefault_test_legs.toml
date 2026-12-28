@@ -1344,17 +1344,17 @@
 
 # What each face's mark says it is owed (`engine::owed`), a put its program held back for an
 # answer among it (`replay-cache`), in the build whose read waits for no link's room.
-"wz-capi-coop:engine::owed:::15014106" = "wz-capi-coop|hook|engine::owed::|"
-"wz-capi-coop:engine::owed:::15014106 -default" = ""
-"wz-capi-coop:engine::owed:::15014106 key-matching-listener" = ""
-"wz-capi-coop:engine::owed:::15014106 listen" = ""
-"wz-capi-coop:engine::owed:::15014106 push" = ""
-"wz-capi-coop:engine::owed:::15014106 query" = ""
-"wz-capi-coop:engine::owed:::15014106 queryable" = ""
-"wz-capi-coop:engine::owed:::15014106 reader-never-waits" = ""
-"wz-capi-coop:engine::owed:::15014106 replay-cache" = ""
-"wz-capi-coop:engine::owed:::15014106 std" = ""
-"wz-capi-coop:engine::owed:::15014106 threads" = ""
+"wz-capi-coop:engine::owed:::44be52f9" = "wz-capi-coop|hook|engine::owed::|"
+"wz-capi-coop:engine::owed:::44be52f9 -default" = ""
+"wz-capi-coop:engine::owed:::44be52f9 key-matching-listener" = ""
+"wz-capi-coop:engine::owed:::44be52f9 listen" = ""
+"wz-capi-coop:engine::owed:::44be52f9 push" = ""
+"wz-capi-coop:engine::owed:::44be52f9 query" = ""
+"wz-capi-coop:engine::owed:::44be52f9 queryable" = ""
+"wz-capi-coop:engine::owed:::44be52f9 reader-never-waits" = ""
+"wz-capi-coop:engine::owed:::44be52f9 replay-cache" = ""
+"wz-capi-coop:engine::owed:::44be52f9 std" = ""
+"wz-capi-coop:engine::owed:::44be52f9 threads" = ""
 
 # The process's pool of the threads that own faces, and each session's record of which owner
 # holds its faces (`engine::owners`), in the form the team is built in: `read-team` on a listening
@@ -3155,17 +3155,17 @@
 
 # What a program held back for an answer and puts behind its Final (`replay-cache`), on links
 # with no room for it, in the build whose read waits for none.
-"wz-capi-coop:tests::held_puts:::15014106" = "wz-capi-coop|hook|tests::held_puts::|"
-"wz-capi-coop:tests::held_puts:::15014106 -default" = ""
-"wz-capi-coop:tests::held_puts:::15014106 key-matching-listener" = ""
-"wz-capi-coop:tests::held_puts:::15014106 listen" = ""
-"wz-capi-coop:tests::held_puts:::15014106 push" = ""
-"wz-capi-coop:tests::held_puts:::15014106 query" = ""
-"wz-capi-coop:tests::held_puts:::15014106 queryable" = ""
-"wz-capi-coop:tests::held_puts:::15014106 reader-never-waits" = ""
-"wz-capi-coop:tests::held_puts:::15014106 replay-cache" = ""
-"wz-capi-coop:tests::held_puts:::15014106 std" = ""
-"wz-capi-coop:tests::held_puts:::15014106 threads" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9" = "wz-capi-coop|hook|tests::held_puts::|"
+"wz-capi-coop:tests::held_puts:::44be52f9 -default" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 key-matching-listener" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 listen" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 push" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 query" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 queryable" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 reader-never-waits" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 replay-cache" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 std" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 threads" = ""
 
 # A publisher gated on each link by its history (`link-history-gate`), in the world: the links
 # that come up after the gate, opened by an answer over the link or by the wait, and a put the
