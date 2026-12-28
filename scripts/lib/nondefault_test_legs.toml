@@ -7224,6 +7224,20 @@
 "wz-capi-pico:receive_place::tests:::22c6ce5e" = "wz-capi-pico|hook|receive_place::tests::|"
 "wz-capi-pico:receive_place::tests:::22c6ce5e app-transport-lend" = ""
 
+# Sessions of the simulated world whose policies the test states, and the replay publisher and
+# subscriber over a link that comes later: what a session tells before its links and after them.
+"wz-capi-pico:redial_world:::ae16934b" = "wz-capi-pico|hook|redial_world::|"
+"wz-capi-pico:redial_world:::ae16934b app-transport" = ""
+"wz-capi-pico:redial_world:::ae16934b config-drive" = ""
+"wz-capi-pico:redial_world:::ae16934b config-policy" = ""
+"wz-capi-pico:redial_world:::ae16934b connectivity" = ""
+"wz-capi-pico:redial_world:::ae16934b link-history-gate" = ""
+"wz-capi-pico:redial_world:::ae16934b multi-thread" = ""
+"wz-capi-pico:redial_world:::ae16934b peer" = ""
+"wz-capi-pico:redial_world:::ae16934b reconnect-pace" = ""
+"wz-capi-pico:redial_world:::ae16934b session-step" = ""
+"wz-capi-pico:redial_world:::ae16934b time-base" = ""
+
 # The id of the REQUEST a query came in (`query-request-id`): the door's answers and its refusal of
 # a null query, in the module only that feature compiles.
 "wz-capi-pico:request_id:::c981a47e" = "wz-capi-pico|hook|request_id::|"
