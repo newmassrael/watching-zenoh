@@ -1109,7 +1109,8 @@ mod tests {
                     let sent = z_put(zs, key, z_bytes_move(&mut payload()), core::ptr::null());
                     assert_eq!(sent, Z_OK);
                 });
-                let mut publisher = publisher_on(&dialler, z_keyexpr_loan(&declared), Some(&links));
+                let mut publisher =
+                    publisher_on(&dialler, &*z_keyexpr_loan(&declared), Some(&links));
                 let published = [(); 2].map(|()| {
                     bytes_of(&world, || {
                         let sent = z_publisher_put(
