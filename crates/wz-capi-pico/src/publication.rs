@@ -93,6 +93,7 @@ use crate::result::Z_ERR_NULL;
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 use crate::result::Z_OK;

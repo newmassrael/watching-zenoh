@@ -39,8 +39,7 @@
 //! `LinkRefused(NoTxSlot | Oversize)`, counted in `tx_refusals()`, with nothing
 //! on the wire, nothing allocated, and no slot lost: the next send finds one.
 //!
-//! The count is ATTRIBUTED to the measurement's own thread, as the AP datagram
-//! suites attribute theirs (`datagram_rx_pool_allocations`): a measurement owns
+//! The count is ATTRIBUTED to the measurement's own thread: a measurement owns
 //! a tally, its thread works for it, and an allocation counts only when the
 //! thread that makes it works for a measurement whose window is open. libtest
 //! starts, reports and fails tests on threads of its own, and none of those

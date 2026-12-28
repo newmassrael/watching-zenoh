@@ -270,6 +270,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_walks_records)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
+    println!("cargo:rustc-check-cfg=cfg(wz_tells_ahead)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_in_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_puts_let_go)");
@@ -983,6 +984,12 @@ fn main() {
             .any(set));
     if told_at_once {
         println!("cargo:rustc-cfg=wz_told_at_once");
+    }
+    // Whether a replay may tell its peer something ahead of its turns: a declaration a cache's
+    // replay names, or all of them before the peer's Interest is answered.
+    if !told_at_once && (set("CARGO_FEATURE_REPLAY_CACHE") || set("CARGO_FEATURE_INTEREST_ANSWER"))
+    {
+        println!("cargo:rustc-cfg=wz_tells_ahead");
     }
     // The dial role's one link lent alone to a send (`FaceTx::alone_wire`): a put's, and a change
     // of the declarations told at once where the reader waits for no room.

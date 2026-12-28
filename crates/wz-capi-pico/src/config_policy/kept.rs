@@ -92,8 +92,6 @@ fn states_a_table(tables: &DocumentTables) -> bool {
         link_sets,
         #[cfg(feature = "session-groups")]
         groups,
-        #[cfg(feature = "session-groups")]
-        listened_groups,
         #[cfg(feature = "config-e2e")]
         e2e,
     } = tables;
@@ -103,7 +101,7 @@ fn states_a_table(tables: &DocumentTables) -> bool {
     #[cfg(feature = "entity-link-table")]
     let stated = stated || !link_sets.is_empty();
     #[cfg(feature = "session-groups")]
-    let stated = stated || !groups.is_empty() || !listened_groups.is_empty();
+    let stated = stated || !groups.is_empty();
     #[cfg(feature = "config-e2e")]
     let stated = stated || e2e.is_some();
     stated

@@ -2111,6 +2111,143 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
     });
 }
 
+/// A get asked of two peers that loses the link of one before that one's Final ends as the peers
+/// left to it have answered, long before its deadline, however the link goes: closed by the peer,
+/// its stream ended or reset, or silent for its lease. Where no other peer was asked, or the other
+/// had answered whole, the loss ends the get; else the other's Final does, and not the loss. It is
+/// told each reply that came and no error, as upstream ends the query of a face that closes
+/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`). CONTROL: the get
+/// is open with its link standing. Turned red by a loss that leaves the lost face's leg owed, by one
+/// that ends the leg of the other peer, or by one that tells the get an error of its own.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_get_that_loses_one_of_its_links_ends_with_the_peers_left_to_it() {
+    use super::sim::{leave_stream_beside, Leaves};
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    /// What the peer beside the one whose link goes does.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Other {
+        NotAsked,
+        AnsweredBefore,
+        AnswersAfter,
+    }
+    const LEASE_MS: u64 = 600;
+    const DEADLINE_MS: u32 = 60_000;
+    let host = |n: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+    let answer = |peer: &StandIn, key: &'static str| {
+        let rid = peer
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the peer holds the query");
+        peer.send(Command::ReplyBatch(rid, key, 1));
+        rid
+    };
+    // `None` is a peer that hangs, its link standing.
+    let goes = [
+        Some(Leaves::Close),
+        Some(Leaves::CloseThenEnd),
+        Some(Leaves::End),
+        Some(Leaves::Reset),
+        None,
+    ];
+    each_seed(|seed| {
+        for (leaves, other) in goes.into_iter().flat_map(|leaves| {
+            [Other::NotAsked, Other::AnsweredBefore, Other::AnswersAfter]
+                .map(|other| (leaves, other))
+        }) {
+            let case = format!("seed {seed:#x}, {leaves:?}, {other:?}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = super::listen::world_listening(&sim, |config| {
+                config.max_faces = 2;
+                config.lease_ms = LEASE_MS;
+            });
+            let at: SocketAddr = endpoint
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("the endpoint names its port");
+            let lost = sim.tcp_stand_in_dialling(host(3), at, 0xc1, WhatAmI::Peer);
+            let beside = (other != Other::NotAsked)
+                .then(|| sim.tcp_stand_in_dialling(host(5), at, 0xc2, WhatAmI::Peer));
+            let faces = 1 + usize::from(beside.is_some());
+            sim.turns_until("the faces", || listener.faces_up() == faces);
+            lost.send(Command::Silence);
+            if let Some(beside) = &beside {
+                beside.send(Command::Silence);
+            }
+            sim.turns_to_rest();
+
+            let mut opts = remote_get()
+                .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+            opts.timeout_ms = DEADLINE_MS;
+            let (issued, leg) = ask(&listener, "demo/g/*", &opts, None);
+            assert_eq!(issued, Ok(faces), "{case}");
+            sim.turns_to_rest();
+            answer(&lost, "demo/g/lost");
+            let after = beside.as_ref().map(|beside| {
+                let rid = answer(beside, "demo/g/beside");
+                (beside, rid)
+            });
+            if let (Some((beside, rid)), Other::AnsweredBefore) = (after, other) {
+                beside.send(Command::EndReplies(rid));
+            }
+            sim.turns_to_rest();
+            assert!(!ended(&leg), "CONTROL: {case}: open while its link stands");
+
+            let gone_at = sim.clock().now_us();
+            match leaves {
+                Some(leaves) => {
+                    let end = sim
+                        .dialled_from(host(3), at)
+                        .expect("the peer's end of its stream");
+                    leave_stream_beside(end, leaves);
+                    sim.turns_until("the face to go", || listener.faces_up() < faces);
+                }
+                None => {
+                    lost.freeze();
+                    sim.turns_with_time(10, "the lease to run out", || listener.faces_up() < faces);
+                }
+            }
+            sim.turns_to_rest();
+            if let (Some((beside, rid)), Other::AnswersAfter) = (after, other) {
+                assert!(!ended(&leg), "{case}: the other peer owes its Final still");
+                beside.send(Command::EndReplies(rid));
+                sim.turns_to_rest();
+            }
+            assert!(
+                ended(&leg),
+                "{case}: the get outlived the peers it was asked of"
+            );
+            let took_ms = since(&sim, gone_at) / 1_000;
+            assert!(
+                took_ms < u64::from(DEADLINE_MS) / 2,
+                "{case}: the get ended {took_ms} ms after its link went"
+            );
+            let mut told = leg.lock().unwrap().replies.clone();
+            told.sort_by(|a, b| a.1.cmp(&b.1));
+            let expected: &[&str] = if beside.is_some() {
+                &["demo/g/beside", "demo/g/lost"]
+            } else {
+                &["demo/g/lost"]
+            };
+            assert!(
+                told.iter().all(|(kind, ..)| *kind == ReplyKind::Put),
+                "{case}: {told:?}"
+            );
+            assert!(
+                told.iter()
+                    .map(|(_, key, _)| key.as_str())
+                    .eq(expected.iter().copied()),
+                "{case}: {told:?}"
+            );
+        }
+    });
+}
+
 /// A get cancelled before its deadline bounds a read's wait no longer once that deadline passes:
 /// the gets' due time is a lower bound an end leaves where it was, so the read may wake once at the
 /// deadline no get holds, and the sweep that wake runs finds no get expired and settles the due
