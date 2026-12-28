@@ -171,6 +171,7 @@ const fn grown_ms(delay_ms: u64, bits: u64) -> u64 {
     const FRACTION_BITS: u32 = 52;
     const SIGNIFICANT_BITS: u32 = 53;
     const FRACTION_MASK: u64 = (1u64 << FRACTION_BITS) - 1;
+    const MANTISSA_MASK: u64 = (1u64 << SIGNIFICANT_BITS) - 1;
 
     let negative = bits >> 63 != 0;
     let biased = ((bits >> FRACTION_BITS) & 0x7ff) as i32;
@@ -190,7 +191,7 @@ const fn grown_ms(delay_ms: u64, bits: u64) -> u64 {
         return 0;
     }
     // factor = mantissa * 2^exponent, with 2^52 <= mantissa < 2^53.
-    let mantissa = fraction.saturating_add(1u64 << FRACTION_BITS) as u128;
+    let mantissa = ((bits | (1u64 << FRACTION_BITS)) & MANTISSA_MASK) as u128;
     // The biased exponent is 1 to 2046 here, so the bias comes off exactly.
     let exponent = biased.saturating_sub(1075);
 
@@ -312,10 +313,12 @@ impl RetryPeriod {
 /// (`crate::link_life::PaceRule`) and the one a build fixes ([`fixed_waits`]).
 pub(crate) const fn grown_within(delay_ms: u64, factor_bits: u64, period_max_ms: u64) -> u64 {
     let grown = grown_ms(delay_ms, factor_bits);
-    match period_max_ms {
-        0 => grown,
-        // The smaller of the two: what it grew to, less what of that is past the ceiling.
-        most => grown.saturating_sub(grown.saturating_sub(most)),
+    // Past the ceiling, asked as a difference: at the ceiling itself either answer is the same
+    // number, and no test tells one operator from the other.
+    if period_max_ms > 0 && period_max_ms.checked_sub(grown).is_none() {
+        period_max_ms
+    } else {
+        grown
     }
 }
 
