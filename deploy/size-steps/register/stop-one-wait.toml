@@ -1,0 +1,13 @@
+title = "the growth of a read task's stop that a second stop waits for paid back"
+design = "docs/design/one-drive.md"
+section = "3.3"
+status = "not-started"
+families = ["tasks"]
+cases = ["pico-peer-coop"]
+owner = "za-pin-reds"
+# The debt of fb7ea8e98bf, a defect fix: a second stop of the read task was answered while the first
+# still waited for the task's callback. Measured against 5063a937597: pdef +176, api +176, RAM 0. By
+# symbol, zp_stop_read_task -57 and one method of the engine's Session +206, whose name the verdict
+# cuts: by the change's text Session::stop_reader, to be read by name before this is paid back.
+# 19edec0fa61, which has a start wait through the same body, is not in these figures.
+estimate = [150, 200]

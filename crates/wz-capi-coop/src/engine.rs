@@ -31,7 +31,7 @@
 use crate::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::any::Any;
 use core::hint::cold_path;
-use core::num::{NonZeroU32, NonZeroU64};
+use core::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 // A 64-bit atomic where the target has one, and a critical section where it does not (a
@@ -5893,7 +5893,15 @@ enum Tried {
 impl Again {
     /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
     /// whose wait is spent stands in none, and one that has not begun to wait.
-    #[cfg(any(feature = "link-times", all(feature = "gossip", not(wz_told_at_once))))]
+    #[cfg(any(
+        feature = "link-times",
+        all(feature = "gossip", not(wz_told_at_once)),
+        all(
+            feature = "replay-cache",
+            wz_owes_answers,
+            not(any(wz_face_places, wz_send_lock, wz_dial_alone))
+        )
+    ))]
     const fn outside_the_lines(faces: DroppedOn) -> Self {
         #[cfg(not(any(wz_send_legs, feature = "link-times")))]
         let _ = faces;
@@ -18905,9 +18913,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// many links are up, and the writes refused since the last report. The due is the one the
     /// read task's wait is bounded by, so a program that sleeps for it and steps again serves each
     /// keep-alive, lease and dial again when the task would.
+    #[inline]
     pub fn step_reported(&self, most_ms: u32) -> Result<StepReport, StepRefused> {
+        self.step_reported_by(most_ms, None)
+    }
+
+    /// [`Self::step_reported`] of a program whose door read the calling thread's word
+    /// (`wz_platform::os::current_word`) already, `by`: the step reads it no more. Any other
+    /// thread's word is never handed here, as the reader's seat is noted by it.
+    pub fn step_reported_by(
+        &self,
+        most_ms: u32,
+        by: Option<NonZeroUsize>,
+    ) -> Result<StepReport, StepRefused> {
         let mut read = direct::StepRead::default();
-        match self.step_at(most_ms, &mut read) {
+        match self.step_at(most_ms, &mut read, by) {
             // What the session is due and how many links are up are reported the same.
             Ok(()) | Err(StepRefused::ReadUnderWay) => {}
             Err(refused) => {
@@ -20474,6 +20494,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     #[cfg(feature = "push")]
     fn count_unsent_drop(&self) {
+        // One that comes back is dropped nowhere.
+        #[cfg(all(feature = "transport-stats", feature = "replay-cache"))]
+        if self.comes_back() {
+            return;
+        }
         #[cfg(feature = "transport-stats")]
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);
     }
@@ -24660,17 +24685,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None if row.generation == query::LOCAL_QUERY => false,
             None => true,
         };
-        self.answered.run(&|room, row| {
-            if room {
-                #[cfg(wz_owes_answers)]
-                let asked = self.room_asked(row);
-                #[cfg(not(wz_owes_answers))]
-                let asked = false;
-                !(asked && self.answers(row))
-            } else {
-                names(row) && !self.answers(row)
-            }
-        });
+        self.answered.run(
+            &|room, row| {
+                if room {
+                    #[cfg(wz_owes_answers)]
+                    let asked = self.room_asked(row);
+                    #[cfg(not(wz_owes_answers))]
+                    let asked = false;
+                    !(asked && self.answers(row))
+                } else {
+                    names(row) && !self.answers(row)
+                }
+            },
+            #[cfg(wz_owes_answers)]
+            &|faces| self.puts_looked(faces),
+            #[cfg(wz_owes_answers)]
+            &|faces| self.ask_puts(faces),
+            #[cfg(wz_owes_answers)]
+            &|faces| self.leave_puts(faces),
+        );
     }
 
     /// Whether the query `row` names is being answered: a callback runs on it, the program keeps
@@ -28409,13 +28442,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionDrive::step_once`].
     pub fn step_once(&self, most_ms: u32) -> Result<(), StepRefused> {
-        self.step_at(most_ms, &mut direct::StepRead::default())
+        self.step_at(most_ms, &mut direct::StepRead::default(), None)
     }
 
     /// [`Self::step_once`], leaving in `at` what its read leaves the step's report
     /// (`Self::read_direct`).
     #[inline(always)]
-    fn step_at(&self, most_ms: u32, at: &mut direct::StepRead) -> Result<(), StepRefused> {
+    fn step_at(
+        &self,
+        most_ms: u32,
+        at: &mut direct::StepRead,
+        by: Option<NonZeroUsize>,
+    ) -> Result<(), StepRefused> {
         let most_us = step_bound_us(most_ms);
         #[cfg(any(feature = "listen", feature = "group"))]
         let most_us = self.program_wait_us(most_us);
@@ -28423,12 +28461,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.ends_at_door(most_us, at) {
             return Ok(());
         }
-        self.step_past_door(most_us, at)
+        self.step_past_door(most_us, at, by)
     }
 
     /// The step of a session its door found something for, or that waits, for at most `most_us`
     /// microseconds (`Self::step_at`).
-    fn step_past_door(&self, most_us: u64, at: &mut direct::StepRead) -> Result<(), StepRefused> {
+    fn step_past_door(
+        &self,
+        most_us: u64,
+        at: &mut direct::StepRead,
+        by: Option<NonZeroUsize>,
+    ) -> Result<(), StepRefused> {
         // The task steps the session itself; a step of the program's beside it would be a second
         // reader the program did not choose at the open. A start made while this step runs waits
         // for the reader's seat until the step stands up from it.
@@ -28439,7 +28482,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_direct(most_us, at).map(|_| ())
+        self.read_direct(most_us, at, by).map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
@@ -30160,19 +30203,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it steps what it claimed: it leads the next pass, or answers the close where the session
     /// closed while it waited. A read of no wait (a program's step of no bound) only tries the
     /// seat, so it waits for nothing under whatever its thread holds. `None` where the read does
-    /// not sit.
+    /// not sit. `me` is the calling thread's word (`seat::this_thread`).
     #[inline(always)]
-    fn sit_to_read(&self, most_us: u64) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
+    fn sit_to_read(&self, most_us: u64, me: usize) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
         #[cfg(wz_leaders)]
         let seat = if most_us > 0 && !self.sole_reader {
             self.seat.sit_while(self, || self.shut().is_none())
         } else {
-            self.seat.sit(self)
+            self.seat.sit_as(me, self)
         };
         #[cfg(not(wz_leaders))]
         let seat = {
             let _ = most_us;
-            self.seat.sit(self)
+            self.seat.sit_as(me, self)
         };
         #[cfg(all(test, feature = "threads"))]
         if seat.is_none() {

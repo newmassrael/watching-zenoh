@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a program held back for an answer and puts behind its Final (`AfterAnswer::putting`): none
+//! of it is lost for want of room, on whichever thread the answer ends, whatever its congestion
+//! control. A put a link has no room for is told so (`FanoutError::ComesBack`), the program's run
+//! comes again once the link has, and the same put goes to the links alone that did not take it.
+//!
+//! The tests run in the simulated world (`tests::sim`) under each seed of its list, a link with no
+//! room one whose room the world withholds, so a wait is read off the clock.
+
+use core::cell::{Cell, RefCell};
+use core::ffi::c_void;
+use core::ptr::NonNull;
+use std::collections::VecDeque;
+#[cfg(feature = "listen")]
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{AfterAnswer, Awaited, FanoutError, QueryRow, SessionDrive, WireKey};
+use wz_runtime_coop::ClockSource;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
+#[cfg(feature = "listen")]
+use wz_session_core::WhatAmI;
+
+use super::queryable::declare;
+#[cfg(feature = "listen")]
+use super::sim::StandIn;
+use super::sim::{each_seed, IpEngine, Sim, STAND_IN_AT};
+use super::{config_zid, CatchAll, Command, ROUTER_ZID};
+use crate::{CoopConfig, EngineHold};
+
+/// What the program puts on.
+const LIVE: &str = "demo/live";
+/// The queryable whose answers it holds its puts for.
+const HISTORY: &str = "demo/history";
+
+type Told = Result<usize, FanoutError>;
+
+/// The bytes of a long payload: some batches of a stand-in's link, and a chain it still rejoins.
+const LONG: usize = 3_500;
+/// More long puts than a link keeps for its peer.
+const MANY: u8 = 24;
+
+/// A program that puts `waits`, oldest first, once an answer is over.
+struct Program {
+    put: Box<dyn Fn(&[u8]) -> Told>,
+    waits: RefCell<VecDeque<Vec<u8>>>,
+    /// What each put came to, in the order they were made.
+    told: RefCell<Vec<(Vec<u8>, Told)>>,
+    /// What the put a run makes behind one that comes back is told.
+    behind: RefCell<Vec<Told>>,
+    runs: Cell<usize>,
+}
+
+impl Program {
+    /// One on `engine`, holding `waits`, whose puts ride by `congestion`.
+    fn holding(
+        engine: &EngineHold<IpEngine>,
+        waits: impl IntoIterator<Item = Vec<u8>>,
+        congestion: CongestionControl,
+    ) -> Self {
+        let session = EngineHold::downgrade(engine);
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion);
+        Self {
+            put: Box::new(move |payload| match session.upgrade() {
+                Some(engine) => {
+                    engine.publish_on_wire_all(LIVE, &WireKey::literal(), payload, &options)
+                }
+                None => Err(FanoutError::LinkLost),
+            }),
+            waits: RefCell::new(waits.into_iter().collect()),
+            told: RefCell::default(),
+            behind: RefCell::default(),
+            runs: Cell::new(0),
+        }
+    }
+
+    /// The node that runs it.
+    fn node(&self) -> AfterAnswer {
+        let context = core::ptr::from_ref(self).cast_mut().cast();
+        AfterAnswer::awaiting(Self::run, context, Awaited::Over).putting()
+    }
+
+    unsafe extern "C" fn run(context: *mut c_void) {
+        // SAFETY: the program of a test, which outlives its session.
+        let this = unsafe { &*context.cast::<Self>() };
+        this.runs.set(this.runs.get() + 1);
+        loop {
+            let Some(next) = this.waits.borrow().front().cloned() else {
+                return;
+            };
+            let told = (this.put)(&next);
+            this.told.borrow_mut().push((next, told));
+            if told == Err(FanoutError::ComesBack) {
+                let behind = (this.put)(b"behind");
+                this.behind.borrow_mut().push(behind);
+                return;
+            }
+            this.waits.borrow_mut().pop_front();
+        }
+    }
+
+    /// The puts that came back for room.
+    fn came_back(&self) -> usize {
+        let told = self.told.borrow();
+        let back = told.iter().filter(|(_, told)| is_back(told));
+        back.count()
+    }
+
+    /// That each put ended as sent, in the order of `waits`, and none was made behind one that came
+    /// back.
+    fn assert_all_sent(&self, waits: &[Vec<u8>]) {
+        let told = self.told.borrow();
+        let ended: Vec<_> = told.iter().filter(|(_, told)| !is_back(told)).collect();
+        assert!(
+            ended.iter().all(|(_, told)| told.is_ok()),
+            "refused: {:?}",
+            ended.iter().map(|(_, told)| told).collect::<Vec<_>>()
+        );
+        assert!(
+            ended.iter().map(|(payload, _)| payload).eq(waits),
+            "each put ends once, in its order"
+        );
+        assert!(self.behind.borrow().iter().all(is_back));
+        assert_eq!(self.behind.borrow().len(), self.came_back());
+        assert_eq!(self.runs.get(), self.came_back() + 1, "a run for each");
+    }
+}
+
+/// The session of a test, closed before what its node runs goes, however the test ends: what waits
+/// still runs then.
+struct Closes<'a>(&'a EngineHold<IpEngine>);
+
+impl Drop for Closes<'_> {
+    fn drop(&mut self) {
+        SessionDrive::close(&**self.0);
+    }
+}
+
+fn is_back(told: &Told) -> bool {
+    *told == Err(FanoutError::ComesBack)
+}
+
+/// `count` payloads of `len` bytes, each told from the others.
+fn payloads(count: u8, len: usize) -> Vec<Vec<u8>> {
+    (0..count).map(|n| vec![n; len]).collect()
+}
+
+type Kept = Arc<Mutex<Option<QueryRow>>>;
+
+/// A queryable of `engine` on [`HISTORY`] that keeps the query it is asked.
+fn keeping(engine: &EngineHold<IpEngine>) -> Kept {
+    let kept: Kept = Arc::default();
+    let slot = kept.clone();
+    declare(engine, HISTORY, move |engine, _query, row| {
+        *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+    });
+    kept
+}
+
+/// The query `kept` holds once it came, `node` waiting for the end of its answer.
+///
+/// # Safety
+/// `node` and what it runs outlive the session.
+unsafe fn asked(
+    sim: &Sim,
+    engine: &EngineHold<IpEngine>,
+    kept: &Kept,
+    node: &AfterAnswer,
+) -> QueryRow {
+    sim.steps_until(engine, 0, "the queryable to be asked", || {
+        kept.lock().unwrap().is_some()
+    });
+    sim.rest(engine);
+    let row = kept.lock().unwrap().take().expect("the kept query");
+    // SAFETY: the caller's.
+    assert_eq!(
+        unsafe { engine.after_answer(row, NonNull::from(node)) },
+        Ok(())
+    );
+    row
+}
+
+/// A session that dialled the stand-in, whose queryable was asked one query it keeps.
+struct Dialled {
+    sim: Sim,
+    router: super::sim::StandIn,
+    engine: EngineHold<IpEngine>,
+    kept: Kept,
+}
+
+impl Dialled {
+    fn new(seed: u64) -> Self {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf3),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let kept = keeping(&engine);
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|seen| seen.declares) >= 1
+        });
+        router.send(Command::Query(5, HISTORY));
+        Self {
+            sim,
+            router,
+            engine,
+            kept,
+        }
+    }
+
+    /// What the router received of the program's puts.
+    fn heard(&self) -> Vec<Vec<u8>> {
+        heard(&self.router)
+    }
+
+    /// Step the session some, its link taking nothing: a link that owes what it has no room for does
+    /// not rest.
+    fn steps(&self) {
+        for _ in 0..8 {
+            SessionDrive::step_once(&*self.engine, 0)
+                .expect("a session without its read task steps");
+            self.sim.turn();
+        }
+    }
+}
+
+/// What `node` received of the program's puts, in the order they came.
+fn heard(node: &super::sim::StandIn) -> Vec<Vec<u8>> {
+    node.seen(|seen| {
+        let live = seen.samples.iter().filter(|(key, _)| key == LIVE);
+        live.map(|(_, payload)| payload.clone()).collect()
+    })
+}
+
+/// The puts held for an answer whose Final took the link's last room wait for the link and go out
+/// once it has room, all of them, in order, under both congestion controls: with the answer ended by
+/// the program's thread and by the session's reader, which finds the Final gone. No wait is made of
+/// the clock's, none is taken for sent while the link has no room, and what a program puts from its thread
+/// meanwhile is behind them in a cache's own order, not the session's. Turned red by a put dropped as
+/// its congestion control says, by one refused with no run after it, or by one sent twice.
+#[test]
+fn puts_held_for_an_answer_wait_for_the_links_room_and_go_in_order() {
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            for by_reader in [false, true] {
+                let waits = payloads(MANY, LONG);
+                let world = Dialled::new(seed);
+                let (sim, engine) = (&world.sim, &world.engine);
+                let program = Program::holding(engine, waits.clone(), congestion);
+                let node = program.node();
+                let _closes = Closes(engine);
+                // SAFETY: both stand until the session is closed.
+                let row = unsafe { asked(sim, engine, &world.kept, &node) };
+                if by_reader {
+                    sim.withhold_room(STAND_IN_AT);
+                    // What the link keeps for its peer is full, so the Final has no room there.
+                    let droppable = PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Drop);
+                    // The first that waits found it so.
+                    let idle = sim.clock().now_us();
+                    while sim.clock().now_us() == idle {
+                        let _ = engine.publish_on_wire_all(
+                            "demo/other",
+                            &WireKey::literal(),
+                            &[0; 900],
+                            &droppable,
+                        );
+                    }
+                }
+                let started = sim.clock().now_us();
+                if by_reader {
+                    engine.release_query(row);
+                    world.steps();
+                    assert_eq!(program.runs.get(), 0, "CONTROL: the Final waits");
+                    sim.cut_the_next_write(STAND_IN_AT, usize::MAX);
+                    sim.give_room(STAND_IN_AT);
+                    sim.steps_until(engine, 0, "the Final to leave", || program.runs.get() > 0);
+                } else {
+                    sim.cut_the_next_write(STAND_IN_AT, usize::MAX);
+                    engine.release_query(row);
+                    assert_eq!(program.runs.get(), 1, "the answer is over");
+                }
+                world.steps();
+                assert!(program.came_back() >= 1, "CONTROL: the link filled");
+                let left = program.waits.borrow().len();
+                world.steps();
+                assert_eq!(program.waits.borrow().len(), left, "none goes with no room");
+                sim.give_room(STAND_IN_AT);
+                sim.rest(engine);
+                program.assert_all_sent(&waits);
+                assert!(world.heard() == waits, "{congestion:?} {by_reader}");
+                assert_eq!(sim.clock().now_us(), started, "no wait was made");
+                assert!(!SessionDrive::is_closed(&**engine));
+            }
+        }
+    });
+}
+
+/// A put of many fragments goes on from the one the link stopped at, each time the link has room
+/// again, and arrives whole, once. Turned red by a chain begun again from its first fragment, which
+/// never ends on a link that holds less than the put, or by a chain another send of the run cuts.
+#[cfg(all(feature = "listen", feature = "query"))]
+#[test]
+fn a_long_put_goes_on_from_the_fragment_its_link_stopped_at() {
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let waits = payloads(MANY, LONG);
+            let world = Dialled::new(seed);
+            let (sim, engine) = (&world.sim, &world.engine);
+            let program = Program::holding(engine, waits.clone(), congestion);
+            let node = program.node();
+            let _closes = Closes(engine);
+            // SAFETY: both stand until the session is closed.
+            let row = unsafe { asked(sim, engine, &world.kept, &node) };
+            sim.bound_streams(1_000);
+            engine.release_query(row);
+            sim.steps_until(engine, 0, "every put to end", || {
+                program.waits.borrow().is_empty()
+            });
+            sim.rest(engine);
+            assert!(
+                program.came_back() > waits.len(),
+                "CONTROL: the link filled"
+            );
+            program.assert_all_sent(&waits);
+            assert!(world.heard() == waits, "{congestion:?}");
+        }
+    });
+}
+
+/// A run that comes again and makes no put leaves the link to the others: what the link kept of the
+/// long put is no one's, and the next put of the program goes out whole. Turned red by a kept part
+/// that refuses every other sender for good (`Session::leave_puts`).
+#[cfg(all(feature = "listen", feature = "query"))]
+#[test]
+fn a_put_given_up_leaves_its_link_to_the_others() {
+    each_seed(|seed| {
+        // Chains of three fragments and of four: the link fills inside one of the two.
+        for len in [LONG - 1_000, LONG] {
+            let waits = payloads(MANY, len);
+            let world = Dialled::new(seed);
+            let (sim, engine) = (&world.sim, &world.engine);
+            let program = Program::holding(engine, waits.clone(), CongestionControl::Block);
+            let node = program.node();
+            let _closes = Closes(engine);
+            // SAFETY: both stand until the session is closed.
+            let row = unsafe { asked(sim, engine, &world.kept, &node) };
+            sim.bound_streams(1_000);
+            engine.release_query(row);
+            assert_eq!(program.came_back(), 1, "CONTROL: the link filled");
+            let went = waits.len() - program.waits.borrow().len();
+            program.waits.borrow_mut().clear();
+            sim.steps_until(engine, 0, "the run to come again", || {
+                program.runs.get() == 2
+            });
+            sim.rest(engine);
+            let other = Program::holding(engine, [], CongestionControl::Drop);
+            assert!((other.put)(b"other").is_ok());
+            sim.rest(engine);
+            let heard = world.heard();
+            assert!(heard[..went] == waits[..went]);
+            assert_eq!(heard[went..], [b"other"], "{len}");
+        }
+    });
+}
+
+/// The session's close ends what waits: the run comes once more, each put refused and told so, none
+/// left to wait. Turned red by a held put that waits for a link of a closed session, or whose
+/// program is told nothing.
+#[test]
+fn puts_that_wait_as_the_session_closes_are_refused_and_told() {
+    each_seed(|seed| {
+        let waits = payloads(MANY, LONG);
+        let world = Dialled::new(seed);
+        let (sim, engine) = (&world.sim, &world.engine);
+        let program = Program::holding(engine, waits.clone(), CongestionControl::Block);
+        let node = program.node();
+        let _closes = Closes(engine);
+        // SAFETY: both stand until the session is closed.
+        let row = unsafe { asked(sim, engine, &world.kept, &node) };
+        sim.cut_the_next_write(STAND_IN_AT, usize::MAX);
+        engine.release_query(row);
+        assert!(program.came_back() >= 1, "CONTROL: the link filled");
+        let left = program.waits.borrow().len();
+        assert!(left >= 1);
+        SessionDrive::close(&**engine);
+        assert!(program.waits.borrow().is_empty(), "none waits");
+        let told = program.told.borrow();
+        let (_, last) = told.split_at(told.len() - left);
+        assert!(
+            last.iter().all(|(_, told)| told.is_err() && !is_back(told)),
+            "{last:?}"
+        );
+        assert_eq!(program.runs.get(), 2, "one run as the session closed");
+        drop(told);
+    });
+}
+
+/// The host whose last number is `last`.
+#[cfg(feature = "listen")]
+const fn host(last: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
+}
+
+/// A listening session, the two nodes that dialled it and where each one's stream is bound, its
+/// queryable asked by the second.
+#[cfg(feature = "listen")]
+fn listening(sim: &Sim) -> (EngineHold<IpEngine>, [(StandIn, SocketAddr); 2], Kept) {
+    let to = SocketAddr::new(host(2), 7447);
+    let listener = sim.open_ip_on(
+        host(2),
+        super::client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa3),
+                ..config
+            })
+            .listen(vec![format!("tcp/{to}")]),
+    );
+    let kept = keeping(&listener);
+    let nodes = [(3, 0xb1), (4, 0xb2)].map(|(last, zid)| {
+        let node =
+            sim.tcp_stand_in_dialling_with(host(last), to, zid, WhatAmI::Client, CatchAll::Held);
+        sim.steps_until(&listener, 0, "the node to see the queryable", || {
+            node.seen(|seen| seen.declares) >= 1
+        });
+        let at = sim.dialled_from(host(last), to).expect("the node dialled");
+        (node, at)
+    });
+    sim.rest(&listener);
+    assert_eq!(listener.faces_up(), 2, "CONTROL: both faces");
+    nodes[1].0.send(Command::Query(6, HISTORY));
+    (listener, nodes, kept)
+}
+
+/// A put that one link takes and another has no room for comes back for that one alone: each node
+/// receives every put once, in order, the one whose link had room without waiting for the other's of
+/// the same put. Turned red by a run that sends its put to every link again, or by one that takes
+/// the first link's taking it for the whole.
+#[cfg(feature = "listen")]
+#[test]
+fn a_put_comes_back_for_the_link_alone_that_did_not_take_it() {
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let waits = payloads(MANY, LONG);
+            let sim = Sim::new(seed);
+            let (engine, [slow, asker], kept) = listening(&sim);
+            let program = Program::holding(&engine, waits.clone(), congestion);
+            let node = program.node();
+            let _closes = Closes(&engine);
+            // SAFETY: both stand until the session is closed.
+            let row = unsafe { asked(&sim, &engine, &kept, &node) };
+            sim.withhold_room(slow.1);
+            engine.release_query(row);
+            for _ in 0..8 {
+                SessionDrive::step_once(&*engine, 0)
+                    .expect("a session without its read task steps");
+                sim.turn();
+            }
+            let came = program.came_back();
+            assert!(came >= 1, "CONTROL: one link has no room");
+            let taken = heard(&asker.0);
+            assert!(!taken.is_empty(), "the other link took the put");
+            assert!(waits.starts_with(&taken));
+            sim.give_room(slow.1);
+            sim.rest(&engine);
+            program.assert_all_sent(&waits);
+            assert!(heard(&slow.0) == waits, "{congestion:?}: the slow link");
+            assert!(heard(&asker.0) == waits, "{congestion:?}: the asker's");
+        }
+    });
+}
+
+/// A link that goes while a put waits for it is waited for no more: the run comes again, and what is
+/// left goes to the links that stand, each once. Turned red by a put that waits for a link that is
+/// gone, or by one the standing link is sent twice.
+#[cfg(feature = "listen")]
+#[test]
+fn a_link_lost_while_a_put_waits_for_it_holds_the_rest_no_longer() {
+    each_seed(|seed| {
+        let waits = payloads(MANY, LONG);
+        let sim = Sim::new(seed);
+        let (engine, [slow, asker], kept) = listening(&sim);
+        let program = Program::holding(&engine, waits.clone(), CongestionControl::Block);
+        let node = program.node();
+        let _closes = Closes(&engine);
+        // SAFETY: both stand until the session is closed.
+        let row = unsafe { asked(&sim, &engine, &kept, &node) };
+        sim.withhold_room(slow.1);
+        engine.release_query(row);
+        for _ in 0..8 {
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            sim.turn();
+        }
+        assert!(!program.waits.borrow().is_empty(), "CONTROL: one waits");
+        sim.end_stream_at(slow.1);
+        sim.steps_until(&engine, 0, "the lost link's face to go", || {
+            engine.faces_up() == 1
+        });
+        sim.rest(&engine);
+        program.assert_all_sent(&waits);
+        assert!(heard(&asker.0) == waits);
+    });
+}

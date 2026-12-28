@@ -1,0 +1,22 @@
+title = "a link of one thread keeps its names in the room of its kept Push, and one body finds the row a key alone reaches"
+design = "docs/size/steps/turn-work.md"
+section = "9.12"
+status = "branch"
+branch = "st-rx3-names-1228"
+change = "I1366afc004a728eabd7c8ea90a21db54fafd5211"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Repays the RAM ST-RX3-17b left: what a link of one thread keeps of its Pushes is 160 B on main and 128 here, by the sizes of
+# the fields and not measured. A key and a front past 56 B together keep no name and are read by their plan. No image named here
+# names push-runs. The body that finds a row alone takes 5 lines off a key of the build's own list in the profile and off none in the
+# default form, and the place it answers 10 of a read team's and 5 of the profile's, by the table of that plan and not measured.
+estimate = [0, 0]
+deletes = [
+    "the names of a link kept beside its Push's room (PushRepeats::names)",
+    "the second body that writes a name (PlacedNames::keep_declared beside keep)",
+    "the second walks that find a row again (Session::learn_name and Session::keep_name)",
+    "the arm of Session::hand_named for a key one row alone hears",
+]
+adds = ["PinnedFanOut::alone", "RepeatedPush::beside", "PlacedName"]
+after = ["ST-RX3-17d"]

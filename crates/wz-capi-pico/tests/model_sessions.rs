@@ -61,6 +61,7 @@ mod models {
         Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
     };
     use wz_capi_pico::session_step::zext_session_step;
+    use wz_capi_pico::session_task::{zext_session_task_arm, zext_session_task_cancel};
     use wz_capi_pico::time_base::{
         zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
         zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
@@ -1066,10 +1067,18 @@ mod models {
         unsafe { zp_start_read_task(session, std::ptr::null()) }
     }
 
-    /// Stop the session's read task on one thread and, once that stop waits for the callback, start
-    /// it on another: what the start was told, whether the callback had returned by then, and
-    /// whether a read task runs once both have returned.
-    fn started_beside_a_stop(asks: Option<TaskDoor>) -> (ZResult, bool, bool, ZResult) {
+    /// The arm of the session's read task for a thread of the program's.
+    unsafe extern "C" fn arm_read_task(session: *mut z_loaned_session_t) -> ZResult {
+        // SAFETY: the caller's.
+        unsafe { zext_session_task_arm(session, 0) }
+    }
+
+    /// Stop the session's read task on one thread and, once that stop waits for the callback, call
+    /// `begins`, a start or an arm of it, on another, or from the callback where `inside`: what the
+    /// other thread was told, whether the callback had returned by then, whether a read task stands
+    /// once both have returned, and what the callback was told.
+    fn begun_beside_a_stop(begins: TaskDoor, inside: bool) -> (ZResult, bool, bool, ZResult) {
+        let asks = inside.then_some(begins);
         let told = Mutex::new(None);
         beside_a_held_callback(asks, |session, held| {
             let session = || session.load(Ordering::SeqCst);
@@ -1078,11 +1087,11 @@ mod models {
                 let stop = scope.spawn(|| unsafe { zp_stop_read_task(session()) });
                 // Every other thread sleeps before the clock passes this: the stop waits.
                 wz_host_sync::sleep_ms(STEP_MS);
-                let started = if asks.is_none() {
-                    // SAFETY: as above.
-                    unsafe { start_by_default(session()) }
-                } else {
+                let started = if inside {
                     Z_OK
+                } else {
+                    // SAFETY: as above.
+                    unsafe { begins(session()) }
                 };
                 let called = held.called.load(Ordering::SeqCst);
                 assert_eq!(stop.join(), Z_OK);
@@ -1090,6 +1099,9 @@ mod models {
             });
             // SAFETY: as above.
             let runs = unsafe { zp_read_task_is_running(session()) };
+            // An armed task is withdrawn, as the scene's close would wait for its run; no other is.
+            // SAFETY: as above.
+            let _ = unsafe { zext_session_task_cancel(session(), 0) };
             let answered = held.answered.load(Ordering::SeqCst);
             *told.lock() = Some((started.0, started.1, runs, answered));
         });
@@ -1105,11 +1117,29 @@ mod models {
     fn a_start_beside_a_stop_waits_for_the_stopped_tasks_callback() {
         model::check_with(SEARCH, || {
             assert_eq!(
-                started_beside_a_stop(None),
+                begun_beside_a_stop(start_by_default, false),
                 if cfg!(feature = "task-deadlines") {
                     (ZEXT_ERR_READ_TASK_RUNS, false, false, Z_OK)
                 } else {
                     (Z_OK, true, true, Z_OK)
+                }
+            );
+        });
+    }
+
+    /// An arm made while another thread's stop is under way is answered at once, the callback of the
+    /// task being stopped still running, as the header says, since that stop may wait for the thread
+    /// that arms. A build that keeps the deadlines of a stop refuses it instead. Turned red by an arm
+    /// that waits for the stop.
+    #[test]
+    fn an_arm_beside_a_stop_waits_for_nothing() {
+        model::check_with(SEARCH, || {
+            assert_eq!(
+                begun_beside_a_stop(arm_read_task, false),
+                if cfg!(feature = "task-deadlines") {
+                    (ZEXT_ERR_READ_TASK_RUNS, false, false, Z_OK)
+                } else {
+                    (Z_OK, false, true, Z_OK)
                 }
             );
         });
@@ -1126,7 +1156,7 @@ mod models {
                 Z_EINVAL
             };
             assert_eq!(
-                started_beside_a_stop(Some(start_by_default)),
+                begun_beside_a_stop(start_by_default, true),
                 (Z_OK, false, false, refused)
             );
         });

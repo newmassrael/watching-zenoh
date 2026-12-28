@@ -2561,3 +2561,31 @@ for.
 
 The two steps together, against the main they stand on (8f1bb059b0, measured): ship -96, nostd 0, pdef -112 and api -112
 bytes of code, and no RAM.
+
+## 66. A step reads its thread's word once: DRX-80
+
+With threads, a step that reads asked the platform for its thread's word at the door that refuses another thread, at the hold
+of the links, and at the seat it sits in. It is one word for all of the call.
+
+- The door hands the word it refused no one by to the engine's step (`step_reported_by`), and the read sits by it
+  (`ReaderSeat::sit_as`). Any other caller hands none, and the read asks for it as before.
+- The end of a pass flushes the log's sink only where this library installed one (`diag::install`): most processes have none,
+  and each pass called the facade's empty logger. A logger the program gives the facade itself is flushed by the program.
+
+The estimate is -16 to -24 instructions and -1 to -1.5 lines of an operation that reads, in a build with threads. Not
+measured: asked for.
+
+## 67. A declaration asks what a match needs in one place: DRX-82
+
+`SessionTables::declare` grew by 36 to 66 bytes run and 2.25 to 3.00 lines from 13f79710afe to da9076a520e (M, `decl/wtl`
+session 1). It asked whether the session holds keys back for a peer's match at four places, and looked at the caller's row as
+a second row where it is the entity's own.
+
+- What a match needs of the rows is asked behind one question, past the row's write.
+- The caller's row is read only where it is a row beside the entity's, so no step below compares the two again.
+
+The estimate is -1.3 to -2.4 lines by the bytes no longer run, and to -3 more by the arms that lay between those that are. Not
+measured: asked for.
+
+Steps 80 and 82 together, over the two steps before them (measured): ship -172, nostd -128, pdef -160 and api -128 bytes of
+code, and no RAM.
