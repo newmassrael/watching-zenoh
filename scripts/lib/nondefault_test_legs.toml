@@ -3682,6 +3682,13 @@
 "wz-capi-coop:tests::listen_names:::8a695cb7 listen-host-names" = ""
 "wz-capi-coop:tests::listen_names:::8a695cb7 listen-in-background" = ""
 
+# What the log says of a port the session goes on without (`listen-in-background`), a `tcp/` one and
+# a `udp/` one (`udp-listen`): each told at its first refusal and at each doubling, and as it is let
+# go of (`tests::listener_refused::`).
+"wz-capi-coop:tests::listener_refused:::63bbc233" = "wz-capi-coop|hook|tests::listener_refused::|"
+"wz-capi-coop:tests::listener_refused:::63bbc233 listen-in-background" = ""
+"wz-capi-coop:tests::listener_refused:::63bbc233 udp-listen" = ""
+
 # A subscriber's history handed on one thread while another reads the session, under the model
 # checker (`model`): each token told once, the session's own among them (`liveliness-to-self`), and
 # each key once where a session is told of keys (`liveliness-by-key`), and

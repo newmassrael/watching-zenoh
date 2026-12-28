@@ -700,6 +700,11 @@ struct SourceState {
     /// not asked again.
     #[cfg(feature = "advanced-recovery")]
     job: bool,
+    /// The first number of the hole the last recovery get of this sequenced source asked for whole:
+    /// one with no bound of its own, asked while a later sample was held, so all of the hole was put
+    /// by then. `None` for any other get, and once what is held went on ([`Self::unasked`]).
+    #[cfg(feature = "advanced-recovery")]
+    asked_from: Option<u32>,
     /// Whether a recovery get of this source found no row in the engine's table of gets and is asked
     /// again once there is one ([`State::owe_recovery`]); counted in `pending_queries` meanwhile, so
     /// what the source holds back waits for it as for one that is out.
@@ -754,6 +759,8 @@ impl SourceState {
             held: Chain::default(),
             #[cfg(feature = "advanced-recovery")]
             job: false,
+            #[cfg(feature = "advanced-recovery")]
+            asked_from: None,
             #[cfg(feature = "engine-host")]
             owed: false,
             #[cfg(feature = "engine-host")]
@@ -765,6 +772,27 @@ impl SourceState {
     #[cfg(feature = "advanced-recovery")]
     fn last_sn(&self) -> Option<u32> {
         self.last_delivered.map(sn_of)
+    }
+
+    /// Note a recovery get of this source, `open` or up to a number, as asked: the first number it
+    /// asks for, `None` before anything of the source was delivered.
+    #[cfg(feature = "advanced-recovery")]
+    fn asks(&mut self, open: bool) -> Option<u32> {
+        let from = self.last_sn().map(|sn| sn.wrapping_add(1));
+        self.asked_from = from.filter(|_| open && self.held.len() != 0);
+        from
+    }
+
+    /// Whether a hole lies between the last number delivered and `sn` that is not given up: a get
+    /// of the source is out, or none that ended asked for the hole from its first number on. One that
+    /// did and brought some of it moved that number, and the rest is asked for again, as its answer
+    /// may have been cut short on the way; one that brought none of it says that it is gone.
+    #[cfg(feature = "advanced-recovery")]
+    fn unasked(&self, sn: u32) -> bool {
+        let next = self.last_sn().map(|last| last.wrapping_add(1));
+        next.is_some_and(|next| {
+            sn_follows(next, sn) && (self.pending_queries != 0 || self.asked_from != Some(next))
+        })
     }
 
     /// Whether the source's first samples wait for a get of its own, which asks from no number and so
@@ -1376,6 +1404,10 @@ enum How {
     /// Every one, least key first, each that [`goes`] admits handed and the rest let go, a hole
     /// given up told (zenoh-pico's `flush_sequenced_source` and `flush_timestamped_source`).
     All,
+    /// As [`How::All`], up to the first hole no recovery get asked for ([`SourceState::unasked`]),
+    /// which is asked for next ([`State::recovery_after`]): a get of a source's history ends with
+    /// the hole its bounds left, and both upstreams give that up unasked.
+    Asked,
     /// From the number after the last delivered on, for as long as the run has no hole
     /// (zenoh-pico's `deliver_and_flush`).
     Contiguous,
@@ -1435,8 +1467,18 @@ fn next_of(
                 kept: held.chain_unlink(&mut state.held, at),
             })
         }
-        How::All => loop {
-            let (key, at) = held.chain_first(&state.held, order)?;
+        How::All | How::Asked => loop {
+            let first = held.chain_first(&state.held, order);
+            if *how == How::Asked && matches!(order, Order::Sn) {
+                let stops = first.is_none_or(|(key, _)| state.unasked(sn_of(key)));
+                if stops {
+                    if state.pending_queries == 0 {
+                        state.asked_from = None;
+                    }
+                    return None;
+                }
+            }
+            let (key, at) = first?;
             match goes(source, &mut state.last_delivered, key) {
                 Some(miss) => {
                     return Some(Out {
@@ -1491,7 +1533,7 @@ fn periodic_request(
     Some(RecoveryRequest {
         source,
         tag,
-        from_sn: state.last_sn().map(|s| s.wrapping_add(1)),
+        from_sn: state.asks(true),
         to_sn: None,
     })
 }
@@ -1973,9 +2015,28 @@ impl State {
         Some(RecoveryRequest {
             source: *source,
             tag,
-            from_sn: state.last_sn().map(|s| s.wrapping_add(1)),
+            from_sn: state.asks(true),
             to_sn: None,
         })
+    }
+
+    /// The recovery of the next source, from the slot `from` on, whose hole no get asked for, read
+    /// once the history's end handed on what it lets go ([`How::Asked`]), as
+    /// [`Self::recovery_after`] reads one source's: `None` past the last, while a history get is
+    /// still out, or where the subscriber recovers no hole.
+    #[cfg(feature = "advanced-history")]
+    pub fn next_hole(&mut self, from: &mut usize) -> Option<RecoveryRequest> {
+        if !self.retransmission || self.global_pending_queries != 0 {
+            return None;
+        }
+        loop {
+            let (tag, _) = self.sources.at_slot_mut(*from)?;
+            *from += 1;
+            let request = self.recovery_after(tag);
+            if request.is_some() {
+                return request;
+            }
+        }
     }
 
     /// Hand on what `run` says with the state borrowed: the sample callback and the miss listeners
@@ -2314,14 +2375,15 @@ impl State {
     /// A source's get completed (its terminal Final fired): a sequenced source's recovery or
     /// late-publisher GET, or a timestamped one's history GET. Decrement the in-flight count and,
     /// when it reaches 0, hand on what the source holds back in its order, reporting a [`Miss`]
-    /// for any hole the recovery did not fill (zenoh `SequencedRepliesHandler::drop` ->
+    /// for any hole a recovery asked for and did not fill (zenoh `SequencedRepliesHandler::drop` ->
     /// `flush_sequenced_source`, advanced_subscriber.rs:1362-1382 / 1266-1306, and
     /// `zenoh-ext/src/advanced_subscriber.rs` @ `impl Drop for TimestampedRepliesHandler`).
-    /// `saturating_sub` because the failed-to-issue rollback runs this too.
+    /// `saturating_sub` because the failed-to-issue rollback runs this too. The recovery of the
+    /// first hole nobody asked for, if any, is its caller's to issue: what lies behind it waits.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
-    pub fn finish_recovery(&mut self, tag: SourceTag) {
+    pub fn finish_recovery(&mut self, tag: SourceTag) -> Option<RecoveryRequest> {
         let run = self.recovery_ended(tag);
-        let _ = self.run_here(run, None);
+        self.run_here(run, None)
     }
 
     /// [`Self::finish_recovery`]'s step, what it hands on handed by its host.
@@ -2341,7 +2403,10 @@ impl State {
         #[cfg(feature = "advanced-history")]
         let may_flush = may_flush && !history_pending;
         if may_flush {
-            Run::draining(Drain::one(tag, How::All))
+            Run {
+                ask_after: self.retransmission.then_some(tag),
+                ..Run::draining(Drain::one(tag, self.at_an_end()))
+            }
         } else {
             Run::NONE
         }
@@ -2410,8 +2475,18 @@ impl State {
                 timestamped: false,
                 slot: 0,
             },
-            how: How::All,
+            how: self.at_an_end(),
         })
+    }
+
+    /// Which of a source's held records a get's end hands on: a subscriber that recovers a hole
+    /// gives up none it asked nobody for.
+    fn at_an_end(&self) -> How {
+        if self.retransmission {
+            How::Asked
+        } else {
+            How::All
+        }
     }
 
     /// R2621 — RECLAIM SOURCE STATES NOBODY HAS HEARD FROM, the sweep wz had
@@ -2665,12 +2740,12 @@ impl State {
             return None;
         }
         state.pending_queries += 1;
-        let from_sn = state.last_sn().map(|s| s.wrapping_add(1));
+        let to_sn = Some(hb_sn);
         Some(RecoveryRequest {
             source,
             tag,
-            from_sn,
-            to_sn: Some(hb_sn),
+            from_sn: state.asks(false),
+            to_sn,
         })
     }
 
@@ -2876,7 +2951,7 @@ impl State {
             let request = RecoveryRequest {
                 source: *source,
                 tag,
-                from_sn: state.last_sn().map(|s| s.wrapping_add(1)),
+                from_sn: state.asks(true),
                 to_sn: None,
             };
             return Some(Owed::Ask(request, by.wrapping_sub(now_ms as u32)));

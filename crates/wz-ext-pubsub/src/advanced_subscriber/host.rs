@@ -2064,7 +2064,7 @@ fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
 /// Ask the recovery get `request` names, over within `timeout_ms` of `now`, with the state let go
 /// of. One the engine has no row for is owed until then ([`State::owe_recovery`]), which is the
 /// answer; any other refused, or that reaches nobody, ends within its asking, which takes its mark
-/// back and gives up the hole it was asked for.
+/// back, gives up the hole it was asked for and asks for the next one nobody was asked for.
 ///
 /// # Safety
 /// As [`decide`]'s.
@@ -2073,43 +2073,55 @@ fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
 #[inline(never)]
 unsafe fn ask_recovery<E: SubscriberHost>(
     shared: &Shared<E>,
-    request: RecoveryRequest,
+    mut request: RecoveryRequest,
     now: u64,
-    timeout_ms: u32,
+    mut timeout_ms: u32,
 ) -> bool {
     let tag = request.tag;
-    let parameters = GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
-    // SAFETY: the caller's.
-    unsafe { decide(shared, |state| state.count_asking(tag)) };
-    let refused = ask(
-        shared,
-        GetOn::Source(request.source.zid(), request.source.eid()),
-        &parameters,
-        Finish::Source(tag),
-        timeout_ms,
-    );
-    // The refused get's end ran within the ask, and this walk holds the column's turn, so nothing
-    // went on between that end and this.
-    let by = now.saturating_add(u64::from(timeout_ms));
-    // SAFETY: the caller's.
-    if !(refused && unsafe { decide(shared, |state| state.owe_recovery(tag, by)) }) {
+    loop {
+        let parameters = GetParameters::recovery(shared.contract, request.from_sn, request.to_sn);
         // SAFETY: the caller's.
-        unsafe { end_recovery(shared, tag) };
+        unsafe { decide(shared, |state| state.count_asking(tag)) };
+        let refused = ask(
+            shared,
+            GetOn::Source(request.source.zid(), request.source.eid()),
+            &parameters,
+            Finish::Source(tag),
+            timeout_ms,
+        );
+        // The refused get's end ran within the ask, and this walk holds the column's turn, so
+        // nothing went on between that end and this.
+        let by = now.saturating_add(u64::from(timeout_ms));
+        // SAFETY: the caller's.
+        if refused && unsafe { decide(shared, |state| state.owe_recovery(tag, by)) } {
+            return true;
+        }
+        // SAFETY: the caller's.
+        match unsafe { end_recovery(shared, tag) } {
+            Some(next) => (request, timeout_ms) = (next, shared.timeout_ms),
+            None => return refused,
+        }
     }
-    refused
 }
 
 /// Give back one count of the gets of the source `tag` names, and hand on what it holds back where
-/// none is left.
+/// none is left. The recovery its first hole nobody asked for is owed is the answer.
 ///
 /// # Safety
 /// As [`decide`]'s.
-unsafe fn end_recovery<E: SubscriberHost>(shared: &Shared<E>, tag: SourceTag) {
+unsafe fn end_recovery<E: SubscriberHost>(
+    shared: &Shared<E>,
+    tag: SourceTag,
+) -> Option<RecoveryRequest> {
     // SAFETY: the caller's.
-    if let Some(mut drain) = unsafe { decide(shared, |state| state.recovery_ended(tag)) }.then() {
+    let mut run = unsafe { decide(shared, |state| state.recovery_ended(tag)) };
+    if let Some(mut drain) = run.then() {
         // SAFETY: the caller's.
         unsafe { hand_drain(shared, &mut drain) };
     }
+    let tag = run.ask_after()?;
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.recovery_after(tag)) }
 }
 
 /// Take up the recoveries that found no row in the engine's table of gets: where `room` came ask
@@ -2137,7 +2149,12 @@ unsafe fn pay_recoveries<E: SubscriberHost>(shared: &Shared<E>, now: u64, mut ro
                 }
             }
             // SAFETY: the caller's.
-            Owed::Over(tag) => unsafe { end_recovery(shared, tag) },
+            Owed::Over(tag) => {
+                if let Some(request) = unsafe { end_recovery(shared, tag) } {
+                    // SAFETY: the caller's.
+                    unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
+                }
+            }
         }
     }
 }
@@ -2232,6 +2249,16 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             let run = unsafe { decide(shared, |state| Finish::of_tag(tag).run(state)) };
             // SAFETY: as above.
             unsafe { hand_run(shared, run, None, now) };
+            if matches!(Finish::of_tag(tag), Finish::History) {
+                let mut from = 0;
+                // SAFETY: as above.
+                while let Some(request) =
+                    unsafe { decide(shared, |state| state.next_hole(&mut from)) }
+                {
+                    // SAFETY: as above.
+                    unsafe { ask_recovery(shared, request, now, shared.timeout_ms) };
+                }
+            }
             // One owed while this get of every history was out is asked at this end.
             // SAFETY: as above.
             unsafe { pay_history(shared, false) };

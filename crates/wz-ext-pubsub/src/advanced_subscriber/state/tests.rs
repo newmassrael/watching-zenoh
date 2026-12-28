@@ -1183,6 +1183,193 @@ fn recovery_completing_mid_history_defers_flush() {
     );
 }
 
+/// A recovering machine that delivered 0 of the source `[0x02]/7` and has met its history's end,
+/// with the first bytes it delivers and the misses it tells.
+#[cfg(feature = "advanced-history")]
+#[allow(clippy::type_complexity)]
+fn past_its_first() -> (State, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<Miss>>>) {
+    let (delivered, misses) = <(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<Miss>>>)>::default();
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        true,
+        0,
+        usize::MAX,
+    );
+    assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+    (state, delivered, misses)
+}
+
+/// The hole the bounded history of a publisher met again leaves, 20 of the 100 it put meanwhile,
+/// is asked for at that get's end and told to nobody; the 20 answered again are handed on once.
+/// Turned red by a drain that gives up a hole nobody asked for (`SourceState::unasked`).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_a_bounded_history_leaves_is_asked_for_and_not_told() {
+    for live_first in [false, true] {
+        let (mut state, delivered, misses) = past_its_first();
+        let tag = state
+            .handle_late_publisher(&[0x02], 7, NOW)
+            .expect("the token asks the history");
+        for sn in 81..=100u8 {
+            assert!(state.ingest(sequenced(sn.into(), sn), false, NOW).is_none());
+        }
+        if live_first {
+            assert!(
+                state.ingest(sequenced(101, 101), true, NOW).is_none(),
+                "the history get is out"
+            );
+        }
+        let request = state
+            .finish_recovery(tag)
+            .expect("the hole is asked for at the history's end");
+        assert_eq!((request.from_sn, request.to_sn), (Some(1), None));
+        assert_eq!(*delivered.lock().unwrap(), [0], "what follows it waits");
+        for sn in 1..=100u8 {
+            let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+        }
+        assert!(state.finish_recovery(request.tag).is_none());
+        let _ = state.ingest(sequenced(101, 101), true, NOW);
+        assert_eq!(
+            *delivered.lock().unwrap(),
+            (0..=101).collect::<Vec<u8>>(),
+            "each once and in order, live first {live_first}"
+        );
+        assert!(misses.lock().unwrap().is_empty());
+    }
+}
+
+/// What a hole's own recovery did not bring is told once and asked for no more. Turned red by an
+/// asked hole asked for again, or by one held for good.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_asked_for_and_gone_is_told_once() {
+    let (mut state, delivered, misses) = past_its_first();
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    let _ = state.ingest(sequenced(5, 5), false, NOW);
+    let request = state.finish_recovery(tag).expect("1..=4 are asked for");
+    let _ = state.ingest(sequenced(4, 4), false, NOW);
+    assert!(state.finish_recovery(request.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 4, 5]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 3)]);
+    assert!(state.ingest(sequenced(6, 6), true, NOW).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 4, 5, 6]);
+    assert_eq!(misses.lock().unwrap().len(), 1);
+}
+
+/// A recovery whose answer brought the start of its hole and no more asks for the rest, as an
+/// answer cut short on its way does, and what that one brings none of is told once. Turned red by
+/// one get taken to have asked for good.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn the_rest_of_a_hole_answered_in_part_is_asked_for_again() {
+    let (mut state, delivered, misses) = past_its_first();
+    let first = state
+        .ingest(sequenced(6, 6), true, NOW)
+        .expect("the gap asks for 1..=5");
+    for sn in [1, 2] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    let rest = state.finish_recovery(first.tag).expect("3..=5 are asked");
+    assert_eq!((rest.from_sn, rest.to_sn), (Some(3), None));
+    assert!(misses.lock().unwrap().is_empty());
+    let _ = state.ingest(sequenced(3, 3), false, NOW);
+    let rest = state.finish_recovery(rest.tag).expect("4 and 5 are asked");
+    assert!(state.finish_recovery(rest.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 6]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 2)]);
+}
+
+/// A hole that opened while a recovery was out, past what was held as it was asked, is asked for
+/// at its end, and the one it asked for is told. Turned red by a get taken to have asked past what
+/// its asker knew the publisher put.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_past_what_a_recovery_asked_for_is_asked_for_next() {
+    let (mut state, delivered, misses) = past_its_first();
+    let first = state
+        .ingest(sequenced(2, 2), true, NOW)
+        .expect("the gap asks for 1");
+    assert!(state.ingest(sequenced(4, 4), true, NOW).is_none());
+    let next = state.finish_recovery(first.tag).expect("3 is asked for");
+    assert_eq!((next.from_sn, next.to_sn), (Some(3), None));
+    assert_eq!(*delivered.lock().unwrap(), [0, 2]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
+    assert!(state.finish_recovery(next.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 2, 4]);
+    assert_eq!(misses.lock().unwrap().len(), 2);
+}
+
+/// A beacon's get asks up to the beacon's number and no further: a hole that runs past it is asked
+/// for whole, though it begins where the beacon's get did. Turned red by a hole judged by its first
+/// number alone.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_hole_past_a_beacons_get_is_asked_for() {
+    let (mut state, delivered, misses) = past_its_first();
+    let beacon = state
+        .handle_heartbeat(&[0x02], 7, 3, NOW)
+        .expect("a beacon ahead asks");
+    assert_eq!((beacon.from_sn, beacon.to_sn), (Some(1), Some(3)));
+    assert!(state.ingest(sequenced(6, 6), true, NOW).is_none());
+    let next = state
+        .finish_recovery(beacon.tag)
+        .expect("4 and 5 are asked");
+    assert_eq!((next.from_sn, next.to_sn), (Some(1), None));
+    assert!(misses.lock().unwrap().is_empty());
+    assert!(state.finish_recovery(next.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 6]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 5)]);
+}
+
+/// The holes every publisher's history leaves are asked for one source after another once the last
+/// such get ended, and none before. Turned red by a history's end that gives them up, or by a walk
+/// (`State::next_hole`) that asks while a history is out.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn the_holes_a_history_of_all_leaves_are_asked_for_at_its_end() {
+    let (mut state, delivered, misses) = past_its_first();
+    state.open_global_history_slot();
+    state.open_global_history_slot();
+    let _ = state.ingest(sequenced(3, 3), false, NOW);
+    state.finish_history();
+    assert!(state.next_hole(&mut 0).is_none(), "one is still out");
+    state.finish_history();
+    let mut from = 0;
+    let request = state.next_hole(&mut from).expect("1 and 2 are asked for");
+    assert_eq!((request.from_sn, request.to_sn), (Some(1), None));
+    assert!(state.next_hole(&mut from).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0]);
+    for sn in [1, 2] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    assert!(state.finish_recovery(request.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A subscriber that recovers no hole asks for none at a history's end: what the get brought goes
+/// on and the hole is told. Turned red by an end that holds back for a recovery it never asks.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_subscriber_with_no_recovery_gives_up_the_hole_at_its_historys_end() {
+    let (mut state, delivered, misses) = past_its_first();
+    state.retransmission = false;
+    seq_mut(&mut state, &src(&[0x02], 7)).last_delivered = None;
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    for sn in [2, 5] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    assert!(state.finish_recovery(tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 2, 5]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 2)]);
+}
+
 /// Every token of a late publisher asks its history, a get of it out or not, as both upstreams'
 /// liveliness callbacks count one more get for each; independent of `retransmission` (a history
 /// trigger). Turned red by a token that asks nothing while a get of its source is out.

@@ -1517,6 +1517,10 @@ impl DatagramSocket for PosixUdpSocket {
         matches!(error, PosixNetError::Bind(libc::EADDRINUSE))
     }
 
+    fn error_code(error: &PosixNetError) -> Option<i32> {
+        error.errno()
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = PosixWaits;
 

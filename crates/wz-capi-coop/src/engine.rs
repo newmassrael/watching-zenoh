@@ -204,6 +204,8 @@ use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+#[cfg(feature = "listen")]
+use wz_session_core::diag::Doublings;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 #[cfg(any(
@@ -1312,6 +1314,22 @@ enum PortRetry {
     /// and the session judged with what the open still opens past it (`ahead`: a port after it,
     /// the dial role's walk, or a group; nothing after the open).
     Spent { ahead: bool },
+}
+
+/// Say in the log that the session does not listen on `port`, one of its own, for `why`: the
+/// `so_far`th refusal in a row of one listened on again, and one let go of for `None`.
+#[cfg(feature = "listen")]
+#[cold]
+#[inline(never)]
+fn tell_not_listening(port: &str, why: Refusal, so_far: Option<u32>) {
+    let what = "the session does not listen on it";
+    let (port, why) = (format_args!("listener {port}"), why.told());
+    match so_far {
+        Some(so_far) => {
+            crate::host_refusal::tell(port, what, format_args!("{why}; {so_far} so far"))
+        }
+        None => crate::host_refusal::tell(port, what, format_args!("{why}; not tried again")),
+    }
 }
 
 /// What a session its program drives (opened with [`OpenUntil::DialBegun`]) keeps of that drive:
@@ -13456,12 +13474,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), TransportRefusal> {
         let TransportRefusal::Listen(EndpointRefusal {
             endpoint: EndpointAt::Listen(row),
-            ..
+            why,
         }) = &refused
         else {
             return self.judge_ports(refused, false);
         };
-        let row = *row;
+        let (row, why) = (*row, *why);
         #[cfg(all(feature = "listen-in-background", feature = "link-times"))]
         let listen_pace = self.engine.port_pace(row);
         let links = &mut self.engine.transport.links;
@@ -13483,6 +13501,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let wait_us = persistence.listen_next(listen_pace, &mut kept, now_us)?;
                     kept.map(|pace| (pace, now_us.saturating_add(wait_us)))
                 }) {
+                    if Doublings::TELLS {
+                        let so_far = links.port_refusals(row);
+                        if so_far.is_power_of_two() {
+                            let port = self.engine.transport.endpoints.listen_locator(row);
+                            tell_not_listening(port, why, Some(so_far));
+                        }
+                    }
                     return Ok(());
                 }
                 false
@@ -13497,6 +13522,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ahead
             }
         };
+        if Doublings::TELLS {
+            let port = self.engine.transport.endpoints.listen_locator(row);
+            tell_not_listening(port, why, None);
+        }
         self.judge_ports(refused, ahead)
     }
 

@@ -60,7 +60,12 @@ pub(super) fn keep() {
 }
 
 /// The warnings this thread wrote since it last asked.
-#[cfg(any(feature = "query", feature = "liveliness", wz_push_runs))]
+#[cfg(any(
+    feature = "query",
+    feature = "liveliness",
+    feature = "listen-in-background",
+    wz_push_runs
+))]
 pub(super) fn take() -> Vec<String> {
     WARNED.take()
 }

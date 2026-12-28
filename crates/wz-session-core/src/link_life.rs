@@ -691,6 +691,10 @@ pub struct RetryPace {
     over: bool,
     /// The next wait, in milliseconds.
     wait_ms: WaitMs,
+    /// The waits given so far, one after each try that failed: what the log tells of a retry at
+    /// its first failure and at each doubling. Only a build whose log is told holds it.
+    #[cfg(feature = "log")]
+    waits: u32,
     /// How the waits grow.
     rule: PaceRule,
 }
@@ -715,7 +719,22 @@ impl RetryPace {
             until_us: start_us.saturating_add(retry.us()),
             over: matches!(retry, OpenRetry::Once),
             wait_ms: rule.first_ms(),
+            #[cfg(feature = "log")]
+            waits: 0,
             rule,
+        }
+    }
+
+    /// How many waits the pace gave so far ([`Self::next_wait_us`]), one after each try that
+    /// failed; `0` always in a build without the `log` feature, which counts none.
+    pub const fn waits(&self) -> u32 {
+        #[cfg(feature = "log")]
+        {
+            self.waits
+        }
+        #[cfg(not(feature = "log"))]
+        {
+            0
         }
     }
 
@@ -739,6 +758,10 @@ impl RetryPace {
             wait_us.min(left)
         };
         self.wait_ms = self.rule.after(self.wait_ms);
+        #[cfg(feature = "log")]
+        {
+            self.waits = self.waits.saturating_add(1);
+        }
         Some(wait_us)
     }
 

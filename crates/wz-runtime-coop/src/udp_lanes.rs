@@ -523,6 +523,10 @@ where
         S::address_in_use(error)
     }
 
+    fn error_code(error: &S::Error) -> Option<i32> {
+        S::error_code(error)
+    }
+
     fn resolve(name: &crate::locator_text::NamedHost<'_>, found: &mut [SocketAddr]) -> usize {
         D::resolve(name, found)
     }

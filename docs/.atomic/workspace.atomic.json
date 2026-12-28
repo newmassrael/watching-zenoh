@@ -4914,6 +4914,74 @@
         "The size verdict of this change is open: it was still running when the change was submitted.",
         "The host-peer-ext-admin profiles build the log and not transport-stats, so there the log alone tells of the drop; a build without the log and without the counts says nothing, as before."
       ]
+    },
+    "Round 8515": {
+      "decision_summary": "A subscriber that recovers asks for a hole before it tells it as missed",
+      "changes_bullets": [
+        "When a get of a source ends, a subscriber with recovery hands on what it holds up to the first hole no recovery asked for, and asks for that hole. It handed everything on and told every hole, so what a bounded history left out after a lost link was told as missed while its publisher's cache still held it (wz-ext-pubsub advanced_subscriber)",
+        "A hole is given up only once a get that asked for it from its first number, with a later sample held, ended with none of it. A get that brought a part of it is followed by one for the rest, as its answer may have been cut short on the way. A heartbeat's bounded get, and one asked with nothing held, do not count as asking",
+        "The same at the end of a history get of every publisher, one source after another once the last such get ended",
+        "The tokio runtime issues the recoveries a get's end asks for with the state's lock let go of, and gives the hole up where its session is gone (wz-runtime-tokio advanced_subscriber)",
+        "zenoh and zenoh-pico give such a hole up unasked; a subscriber without recovery still does as they do"
+      ],
+      "verification_bullets": [
+        "The shipped threaded form, the subscriber's six tests of the C doors with a link lost and dialled again: 32 forms (paced or not, who dialled, 40 more declarations or none, 32 or 1000 bytes, a history of 2 or without bound) each hand on every value once, in order, with no miss; what the cache had let go of is told as one miss",
+        "The machine's 208 tests with every feature, the 14 of the tokio runtime and 17 of the coop engine whose names hold \"advanced\"",
+        "Without the fix, both new tests of the C doors and 8 of the machine's are red",
+        "Clippy with warnings refused: wz-ext-pubsub by default, wz-runtime-tokio with every feature, wz-capi-pico in the threaded form. The single-thread form was checked by the compiler and its tests were not run",
+        "All of the above on the tip but for the merge of main, except the C doors' tests, run on it as well",
+        "Not run at the time of writing: the other clippy forms, the size verdict, Windows, real sockets, the zenoh interop tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A recovery get that ended because its link was lost, or that reached nobody, still counts as asked: the reason of a get's end does not reach the subscriber's machine",
+        "A hold-back with no room left gives its holes up without asking, as before",
+        "A value lost at the end of what a publisher put, with no later value and no heartbeat heard, is not noticed",
+        "Each hole left behind another costs one more get, asked after the one before it ended"
+      ]
+    },
+    "Round 8516": {
+      "decision_summary": "A port a session does not listen on is told in the log by its address and why, at each doubling.",
+      "changes_bullets": [
+        "a listener the host refuses, one another program holds among them, is a warning of the session at its first refusal and at each doubling of the refusals in a row, and once more where it is tried no more; with `listen-in-background` the open went on without it and nothing said so",
+        "each port is counted on its own, by the pace of its retry; the line names its locator, without the configuration written after it",
+        "why is the word of the refusal; a tcp, udp, tls, ws, unixsock or vsock port refused for another reason than its address in use is told with the code the host left",
+        "the group's warning and the port's are written by one body; the group is told of at each try as before",
+        "a build without the log holds no count, no code and no text"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, simulated network: a tcp port another holds is told at refusals 1, 2, 4 and 8 of nine, listened on once free and a peer's link up; a udp port counted beside it on its own; a port let go of at its time's end told so: 3 tests",
+        "wz-session-core: transport_refusal 6 tests, link_life 66; wz-runtime-coop faces 149; wz-runtime-posix: the code of a refused port, 1 test"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a quic, serial or unixpipe port refused is told by its word alone, without the host's code"
+      ]
+    },
+    "Round 8517": {
+      "decision_summary": "The fuzz targets that open a session (pico_replies, pico_session, pico_links) ended at their first corpus input with a LeakSanitizer report of 120 bytes an input. The bytes are the harness's and not the library's: the far end leaked the storage of its time base at every open. A time base's storage may never be freed, and may be given to another time base once the first one's drop has run, so the far end now keeps the storages whose drop ran and lies the next time base in one of them. The pico_statements target held a stopped split's refusal to a text the door no longer writes; it holds it to what the door states: a refusal is left, and the result says which piece did not go.",
+      "changes_bullets": [
+        "crates/wz-fuzz/pico-ext/src/far_end.rs: a far end takes its time base's storage from the ones given back, and gives it back at its close.",
+        "The close waits for the time base's drop beside the transport's, under the one bound it already had.",
+        "crates/wz-fuzz/pico-ext/fuzz_targets/pico_statements.rs: a stopped split leaves a refusal; its number and pieces are held through the result.",
+        "scripts/lib/fuzz_seeds.py: a pico_statements seed stops a split after one of two pieces."
+      ],
+      "verification_bullets": [
+        "cargo test of wz-fuzz-pico-ext, filter far_end: 8 passed; far_ends_closed_in_turn_share_a_time_bases_storage is red with the give-back removed.",
+        "cargo clippy of wz-fuzz-pico-ext, all targets, warnings denied: clean.",
+        "scripts/lib/fuzz_seeds.py --selftest passes.",
+        "The targets under AddressSanitizer (scripts/fuzz.sh regress) are Layer Fz's, not run by hand."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
