@@ -1095,7 +1095,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
 fn each_lent_record_looks_its_face_up_once() {
     use wz_capi_port::{LivelinessSink, QueryableSink, ReplyCallback};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::ReplyRef;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1201,7 +1201,7 @@ fn each_lent_record_looks_its_face_up_once() {
             &wz_capi_port::GetOrder::plain(
                 "demo/snap/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+                wz_capi_port::GetOf::tokens(0),
             ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {

@@ -1217,10 +1217,7 @@ pub(crate) use state_query;
 /// get accepts any key and the caller did not write it, a bare one (pico's own guard, "extra
 /// _anyke parameter only if it's not already in the parameters list"), so the caller's parameters
 /// are not copied to append it and a flag written by hand is not sent twice. An AUTO consolidation
-/// is resolved on the parameters' time range. zenoh-pico ends a get at its deadline with no reply:
-/// the pending query is dropped and its dropper is the one call
-/// (`vendor/zenoh-pico/src/session/query.c` @ `_Z_INFO("Dropping query because of timeout");`), so
-/// the C callback sees no error.
+/// is resolved on the parameters' time range.
 // Out of line: the doors of each kind of get share this one body, as the one door did.
 #[inline(never)]
 fn write_query<'a>(query: &mut QueryAsk<'a>, parameters: &'a [u8]) {
@@ -1237,7 +1234,6 @@ fn write_query<'a>(query: &mut QueryAsk<'a>, parameters: &'a [u8]) {
         parameters_has_time_selector(parameters),
     ));
     parts.compose();
-    query.deadline_told = wz_session_core::reply_sink::DeadlineTold::Silent;
 }
 
 /// Lend `query` the value, its encoding, the source info and the attachment a get's options moved
@@ -1746,8 +1742,8 @@ pub(crate) unsafe fn get_on_querier(
 /// token its options move in is taken first, the closure adopted next, and the snapshot handed to
 /// the engine's one issue of a get ([`issue`]) under the key whole, as a declaration-plane
 /// Interest on the set of links it states. zenoh-pico's liveliness get keeps no deadline at all
-/// (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`) and never hands an
-/// error reply: the deadline wz keeps ends it with the drop alone.
+/// (`vendor/zenoh-pico/src/net/liveliness.c` @ `_ZP_UNUSED(timeout_ms);`): the one wz keeps ends it
+/// as a query's does (`get-tells-cut-short`).
 ///
 /// # Safety
 /// As [`get_on_session`], `options` a liveliness get's.
@@ -1770,10 +1766,7 @@ pub(crate) unsafe fn snapshot_on_session(
     // SAFETY: the caller's.
     let asked = or_answer!(unsafe { on.asked() });
     let wire = WireKey::literal();
-    let tokens = wz_capi_port::GetOf::tokens(
-        saturated_ms(standing_ms),
-        wz_session_core::reply_sink::DeadlineTold::Silent,
-    );
+    let tokens = wz_capi_port::GetOf::tokens(saturated_ms(standing_ms));
     #[cfg(feature = "get-to-peer")]
     let tokens = tokens.tokens_asked_of(asked.target_peer);
     let order = wz_capi_port::GetOrder {
@@ -2838,27 +2831,6 @@ mod tests {
     fn a_reply_timestamp_is_read_from_its_parts() {
         assert_eq!(sample_time(&stamped(Some(42))), Some(42), "from the parts");
         assert_eq!(sample_time(&stamped(None)), None, "none stated");
-    }
-
-    /// A pico get asks its deadline told silently, as zenoh-pico's get ends at its deadline with
-    /// its dropper alone, whatever else its options state. Turned red by `write_query` leaving
-    /// the default, upstream zenoh's timeout reply.
-    #[test]
-    fn a_pico_get_asks_its_deadline_told_silently() {
-        use wz_session_core::reply_sink::DeadlineTold;
-        assert_eq!(
-            asked(&[], defaults(), |query| query.deadline_told),
-            DeadlineTold::Silent
-        );
-        let any = stated(
-            Z_CONSOLIDATION_MODE_AUTO,
-            crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY,
-        );
-        assert_eq!(
-            asked(b"_time=[..]", any, |query| query.deadline_told),
-            DeadlineTold::Silent,
-            "with parameters and the flag appended"
-        );
     }
 
     /// pico rewrites `timeout_ms == 0` to `Z_GET_TIMEOUT_DEFAULT` before

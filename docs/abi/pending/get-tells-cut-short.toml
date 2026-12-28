@@ -1,0 +1,13 @@
+summary = '''
+A get, a liveliness get too, that ends before every peer it was asked of ended its answer calls its
+reply closure once more, after its last reply and before the drop, with an error reply:
+`Timeout` where its deadline passed, `Link lost` where a link it was asked on ended or the peer
+closed it. Before, the closure was dropped alone, as after a whole answer. A `z_close` made after
+the get ended changes nothing of it, and a get its program ended itself is still dropped alone. The
+session policy `get-tells-cut-short`, which a program can state `off`, gives back the drop alone.
+`z_liveliness_get` answers -100, as `z_get` does, where its link has no room for it to the end of
+the send's wait; before, it answered 0 and dropped its closure, handed nothing.
+'''
+change = "meaning"
+reason = '''the owner's principle, of 2026-12-24, is that a defect of zenoh-pico is not to be followed; that a get cut short in silence is such a defect is the judgment of the owner's delegate, not of the owner: its program reads a part of an answer as the whole, and zenoh tells the deadline by an error reply. The approval is of what a session does where its program states no value, and of nothing else.'''
+approved_by = "the owner's delegate, 2026-12-28"

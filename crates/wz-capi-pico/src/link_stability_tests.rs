@@ -300,13 +300,14 @@ unsafe extern "C" fn answer(query: *const z_loaned_query_t, _context: *mut c_voi
     }
 }
 
-/// A get's call: one more reply.
+/// A get's call: one more reply, or the error that says the get was cut short.
 unsafe extern "C" fn replied(reply: *mut z_loaned_reply_t, context: *mut c_void) {
     // SAFETY: the context is the get's own `OneGet`, let go of by its drop alone.
     let get = unsafe { &*context.cast::<OneGet>() };
-    get.replies.fetch_add(1, Ordering::Relaxed);
     // SAFETY: the reply is the callback's own.
-    if !unsafe { z_reply_is_ok(reply) } {
+    if unsafe { z_reply_is_ok(reply) } {
+        get.replies.fetch_add(1, Ordering::Relaxed);
+    } else {
         get.asked.error_replies.fetch_add(1, Ordering::Relaxed);
     }
 }

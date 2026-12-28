@@ -2205,7 +2205,7 @@ mod models {
         }
     }
 
-    /// What a get's closure saw: its replies, and when its drop, pico's sign that the get ended,
+    /// What a get's closure saw: its replies, an error among them, and when its drop, pico's sign that the get ended,
     /// ran on the model's clock.
     #[derive(Default)]
     struct Asked {
@@ -2363,8 +2363,8 @@ mod models {
             );
             assert_eq!(
                 asked.replies.load(Ordering::SeqCst),
-                0,
-                "a silent peer answered"
+                1,
+                "the error that says the deadline, and nothing of a silent peer"
             );
             assert!(
                 (GET_TIMEOUT_MS..2 * GET_TIMEOUT_MS).contains(&took_ms),
@@ -3095,8 +3095,7 @@ mod models {
         }
 
         /// A liveliness get whose peer reads nothing until its deadline passed ends at that deadline
-        /// with no token and no error, as zenoh-pico drops one it timed out, so its end alone does
-        /// not say that the peer holds none. The token is not lost: once the peer reads on, its late
+        /// with no token and one error that says so: its end does not say that the peer holds none. The token is not lost: once the peer reads on, its late
         /// answer is handed to nobody and the next get finds it.
         fn get_past_a_stall() {
             let streams = Streams::new();
@@ -3107,8 +3106,8 @@ mod models {
                 let (stalled, took_ms) = ask_alive(&asking);
                 assert_eq!(
                     stalled.counts(),
-                    (0, 0, 1),
-                    "a get its peer did not answer by its deadline ends with nothing (tokens, errors, ends)"
+                    (0, 1, 1),
+                    "a get its peer did not answer by its deadline is told of it (tokens, errors, ends)"
                 );
                 assert!(
                     (GET_TIMEOUT_MS..2 * GET_TIMEOUT_MS).contains(&took_ms),
@@ -3126,7 +3125,7 @@ mod models {
                 );
                 assert_eq!(
                     stalled.counts(),
-                    (0, 0, 1),
+                    (0, 1, 1),
                     "an ended get is handed no late answer (tokens, errors, ends)"
                 );
                 z_liveliness_token_drop(z_liveliness_token_move(&mut token));

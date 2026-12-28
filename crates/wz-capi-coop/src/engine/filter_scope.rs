@@ -792,11 +792,9 @@ mod query_tests {
         assert!(!addressed.reaches_peer(|| None));
         #[cfg(feature = "liveliness-get")]
         {
-            use wz_session_core::reply_sink::DeadlineTold;
             let tokens = |target_peer| {
                 Reach::every().of_snapshot(&wz_capi_port::GetOf::Tokens {
                     timeout_ms: 0,
-                    told: DeadlineTold::Reply,
                     target_peer,
                 })
             };

@@ -2432,10 +2432,7 @@ fn a_liveliness_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_name
                     ..wz_capi_port::GetOrder::plain(
                         "demo/sets/**",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::tokens(
-                            0,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
-                        ),
+                        wz_capi_port::GetOf::tokens(0),
                     )
                 },
                 None,
@@ -2520,10 +2517,7 @@ fn a_limited_liveliness_get_is_refused_by_name() {
                     ..wz_capi_port::GetOrder::plain(
                         "demo/links/**",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::tokens(
-                            0,
-                            wz_session_core::reply_sink::DeadlineTold::Reply
-                        ),
+                        wz_capi_port::GetOf::tokens(0),
                     )
                 },
                 None,

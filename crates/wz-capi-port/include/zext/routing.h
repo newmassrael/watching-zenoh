@@ -273,6 +273,22 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * callback is told nothing. A library that keeps no end of a get answers
  * ZEXT_ERR_UNSUPPORTED, nothing asked.
  *
+ * A CUT ANSWER. A get, z_get's and a liveliness get's too, that ends before
+ * every node it was asked of ended its answer calls the reply closure once
+ * more, after the last reply and before ended and the drop, with an error
+ * reply (z_reply_is_ok is false) whose payload is one of two fixed texts
+ * under the encoding zenoh/string:
+ *   "Timeout"    its deadline passed, as zenoh tells it;
+ *   "Link lost"  a link it was asked on, or whose room it waited for, ended,
+ *                by a failure or by the peer's close.
+ * Only the first that came is told, and a z_close made after it changes
+ * nothing of it. Not told: a get with no node to ask as it was made, whose
+ * closure is dropped alone; a get the call answers an error for, which that
+ * code tells; and a get the program ended itself, by z_close, its querier's
+ * undeclaration or z_cancellation_token_cancel. A node a full link kept from
+ * being asked while others were is not told of either. A session whose policy
+ * get-tells-cut-short is off ends each by the drop alone, as zenoh-pico does.
+ *
  * destination (get-to-peer): the one node the get is asked of, by its zenoh
  * id: it is asked on the link that reaches that node and on no other, not of
  * the session's own queryables and not of a multicast group. A node the
@@ -322,7 +338,8 @@ typedef struct zext_get_options_t {
 
 /* A liveliness get's options beside upstream's.
  *
- * ended as a get's (get-options); reserved and reserved_size as a get's.
+ * ended as a get's (get-options), and a cut answer is told as a get's;
+ * reserved and reserved_size as a get's.
  *
  * destination (get-to-peer): the one node the tokens are asked of, by its
  * zenoh id: they are asked on the link to that node alone, and are the

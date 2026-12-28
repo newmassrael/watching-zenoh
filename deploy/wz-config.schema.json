@@ -1273,6 +1273,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "get-tells-cut-short": {
+              "description": "Whether a get that ended before every node it was to ask had ended its answer tells its program so.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "on",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "initial-final-every-peer-link": {
               "description": "Which links a peer session tells the end of its initial declarations, the DeclareFinal of the initial interest.",
               "enum": [
