@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What a get's legs by face cost each answer is taken down first: the end of a leg is one body, and a get asked of no group reads one entry of the groups' counts and not every entry. The walk was most of the 130 instructions the legs by face had added to one get. The bytes the same change had added to the library are filed as a debt of the size register.
+'''
+changes = '''
+- crates/wz-session-core/src/get_legs.rs: one `end` in the place of `answer` and `take`, called once for a Final and for a face lost, which finds the leg's word once
+- crates/wz-session-core/src/get_legs.rs: a group's count is its place's while the bit is set, so a leg taken back and a loss write no count, and the first entry alone says whether the get was asked of a group
+- crates/wz-session-core/src/get_legs.rs: a group's count is taken and lowered in two cold bodies of their own, and the words of a column are walked by one loop that reads its width as data
+- deploy/size-steps: the rows LEG-face (what the legs by face owe, open) and LEG-face-1 (this step)
+- docs/design/query-area-one-structure.md: what those legs owe, by the register's names
+'''
+verification = '''
+- cargo test -p wz-session-core --all-features --lib get_legs session_tables: 413 passed
+- cargo test -p wz-capi-coop --all-features --lib get:: leg_tests group:: snapshot get_of best_matching ends_in_the_call: 362 passed, 10 ignored
+- cargo clippy -p wz-session-core --all-targets, default and --all-features, -D warnings: exit 0
+- size-verdict against d9bd848ef4b: nostd 0, pdef -128, RAM 0 in both; api and ship not read when this was written
+- the static gates and prose_feature_gate, facade_forward_gate, deterministic_test_layer_gate, fact_owner_gate --check: exit 0
+- land_preflight.py --tip: rc 0
+'''
+carry = '''
+- The instructions this takes off one get are read from the code and not measured: the walk of the eleven counts of the groups becomes the read of one. The pair of the get is to be run again.
+- LEG-face stays open: the library is still larger than before the legs were kept by face, by 368 bytes in pdef by the two measurements added.
+- A get asks the face of a place once, which the engine's issue keeps by its plan. A column asked twice at a place whose group had left would read the older count; no caller does it and no check refuses it.
+'''
