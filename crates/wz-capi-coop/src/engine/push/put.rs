@@ -1781,7 +1781,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (Ok(0), true)
             }
         };
-        let sent = self.answered.end_put_to_link(sent, stands);
+        // A link that ended under the put took it into nothing its peer reads, though a session that
+        // passes such a link over says it went.
+        let sent = self.answered.end_put_to_link(sent, |place, generation| {
+            stands(place, generation) && self.link_sends(place)
+        });
         // Not sent now, it goes on with no chain a run before began of it.
         if let Some((faces, sender)) = self.answered.chain_left() {
             self.leave_puts(&faces, sender);

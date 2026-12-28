@@ -998,7 +998,7 @@ mod held {
             world.until("the links to come up", || {
                 usize::from(world.faces_up(&serving)) == APART + 2
             });
-            let mut peer = Peer::shaped(serving, 2, 1, FRAME);
+            let mut peer = Peer::shaped(serving, DEPTH, 1, FRAME);
             let cache = zext_replay_publisher_loan(&peer.cache);
             let put = |at: u8| {
                 let bytes = [at; FRAME];
@@ -1007,6 +1007,12 @@ mod held {
                 let null = std::ptr::null_mut();
                 zext_replay_publisher_put(cache, 0, at.into(), bytes, len, kind, null)
             };
+            // More of an answer than a link keeps that takes nothing.
+            for _ in 0..2 {
+                let bytes = [0u8; FRAME];
+                let recorded = zext_replay_publisher_record(cache, 0, 0, bytes.as_ptr(), FRAME);
+                assert_eq!(recorded, Z_OK);
+            }
             assert_eq!(peer.serve_as(SUFFIX, LONG_SEGMENTS, CHUNK), Z_OK);
             let [apart @ .., (last, asker), (full, beside)] = &nodes;
             let mut heard = [asker, beside].map(|node| subscribe(node));
@@ -1019,7 +1025,7 @@ mod held {
             stops(*last, true);
             let past = ask(asker);
             world.for_ms(100);
-            assert_eq!([1, 2].map(put), [Z_OK; 2]);
+            assert_eq!([1, 2, 3].map(put), [Z_OK; 3]);
             stops(*full, true);
             stops(*last, false);
             world.until("the answer to end", || past.lock().unwrap().done);
@@ -1028,7 +1034,11 @@ mod held {
                 let live = heard[of].1.lock().unwrap();
                 live.bytes.iter().copied().step_by(FRAME).collect()
             };
-            assert_eq!((frames(0), frames(1)), (vec![1], vec![]), "CONTROL");
+            assert_eq!(
+                (frames(0), frames(1)),
+                (vec![1, 2], vec![]),
+                "CONTROL: it keeps one"
+            );
             zext_replay_publisher_drop(zext_replay_publisher_move(&mut peer.cache));
             stops(*full, false);
             for (at, _) in apart {
@@ -1038,7 +1048,7 @@ mod held {
                 gets.iter().all(|get| get.lock().unwrap().done)
             });
             world.for_ms(100);
-            assert_eq!(frames(0), [1, 2], "each once");
+            assert_eq!(frames(0), [1, 2, 3], "each once");
             for (subscriber, _) in &mut heard {
                 z_undeclare_subscriber(z_subscriber_move(subscriber));
             }

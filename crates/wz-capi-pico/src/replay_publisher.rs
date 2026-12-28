@@ -840,8 +840,9 @@ impl Shared {
     }
 
     /// Put each frame every link is owed, as [`Self::release_held`] says, by `thread`, the calling
-    /// one. A frame no link takes is given up, and counted. The last sends give up a frame that some
-    /// links took in a run, which no other put sends to the rest alone.
+    /// one. A frame no link takes is given up, and counted. The last sends put what some links took in
+    /// a run on none again, as only that run sends it to the rest alone: a whole frame, or a piece, which
+    /// the pieces behind it follow.
     fn send_held(&self, release: &mut Release<'_>, by: Sends, thread: usize) -> bool {
         self.releasing.store(thread, Ordering::Release);
         let comes = loop {
@@ -853,7 +854,12 @@ impl Shared {
                 break false;
             };
             let cut = release.waits.take().filter(|_| next.again).flatten();
-            let gives_up = next.again && matches!(by, Sends::Last(_));
+            let last = next.again && matches!(by, Sends::Last(_));
+            let gives_up = last && cut.is_none();
+            let cut = cut.map(|cut| Cut {
+                sent: cut.sent + usize::from(last),
+                ..cut
+            });
             let frame = release.room.get(..next.len).unwrap_or_default();
             let put = if gives_up {
                 Err((Z_EINVAL, None))
