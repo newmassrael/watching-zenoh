@@ -12689,6 +12689,51 @@
         "Four policies still keep a peer from a node: declaration-sync-pacing, entity-link-restriction, publisher-admission-retry and multi-route-atomic-tx. Each is taken in its own step.",
         "An interest on every key that asks for later declarations is answered now and not kept by the router, as before."
       ]
+    },
+    "Round 8383": {
+      "decision_summary": "The tokio engine leaves, and what its tests promise must stand in a test of the cooperative engine or of what the two share before it does. Of the eighteen tests of its startup phases sixteen are held elsewhere, by the life of a link in the session core and by the opens of the cooperative engine, and go. The test that an endpoint overrides the global schedule by its own words moves to wz-open-plan, whose reader it is. One stays: a listen phase with a time of its own goes on past a port refused once, as upstream does, where the cooperative engine fails the open.",
+      "changes_bullets": [
+        "crates/wz-runtime-tokio/src/startup_phase.rs: seventeen tests go, one stays",
+        "crates/wz-open-plan/src/startup_phase.rs: the test of an endpoint that overrides the schedule, moved",
+        "deploy/test-sets/removed.toml: a row for each test that went and each lane that recorded it, naming what holds it",
+        "docs/design/tokio-engine-exit.md: the row of the twins names the file"
+      ],
+      "verification_bullets": [
+        "the test left of startup_phase: 1 passed; wz-open-plan startup_phase: 6 passed",
+        "clippy of wz-runtime-tokio in its default form and with every feature, and of wz-open-plan: rc 0",
+        "the static gates of the lane and land_preflight --tip: rc 0",
+        "not run: the whole suites; no size verdict, since only tests moved"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8384": {
+      "decision_summary": "Thirteen more test cases ask what the base says and no case asked. Five of them send a message that no codec writes, as its octets: an extension of the reserved encoding, known or not (TP-EXT-15, TP-EXT-16), a length past 32 bits (TP-EXT-17, TP-PUT-2) and a body of another id (TP-PUSH-9), each of which a receiver refuses. The others ask the reserved bits of an Init (TP-INIT-15), an extension of the region name (TP-INIT-16), a source info before the attachment of a Put (TP-PUT-3), a final declaration with an extension (TP-DECL-16), a Declare that says no quality of service where it is the default (TP-DECL-17), an Interest in key expressions alone (TP-INT-11), the batch size of a Join that states none (TP-BATCH-5), and that a Frame between two Fragments ends their message (TP-FRAG-21, with the requirement B-FRAG-7). wz passes them but for one: its library with the interface of zenoh-pico reads an extension of the reserved encoding as one without a body, as zenoh-pico does, and TP-EXT-15 and TP-EXT-16 are expected to fail on it until that is mended. What is left unasked of six requirements says what it waits for.",
+      "changes_bullets": [
+        "conformance/suite: requirement B-FRAG-7, thirteen test cases with their purposes, components, configurations and expected verdicts, three shared states and eleven templates; the open on a group, which eight components held alike, is written once; the wire port type carries a message given as its octets",
+        "conformance/suite/ats/records: a run of zenoh-pico and of wz-zenoh-c for each of the thirteen, of the latter alone for the one that needs Interests",
+        "conformance/suite/unasked: the rows of what the cases ask are gone; those of B-ENC-4, B-INIT-4, B-OPEN-3, B-NET-4, B-DECL-4, B-INIT-8, B-INT-3 and B-SN-1 say what each waits for",
+        "crates/wz-conformance-run: a template over a number of octets builds the message as it stands, and the made implementation has new faults for what the cases are to catch"
+      ],
+      "verification_bullets": [
+        "both live groups over the six libraries at 5b11c0215890, before the last merge with main: each verdict is the expected one; what follows was run on the tip itself, but for clippy, run before the open on a group was written once, a change of documents alone",
+        "cargo test -p wz-conformance-run --lib, interpreted and catalog: 82 passed, which holds that each of the thirteen cases fails the faults it is to catch",
+        "cargo test -p wz-conformance-run --test wz_conformance_run_it records: 4 passed, the new records replay to their verdicts",
+        "cargo test -p wz-conformance-suite --lib, every module by name: 166 passed",
+        "cargo clippy of wz-conformance-run and wz-conformance-suite, all targets, -D warnings: clean"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz's library with the interface of zenoh-pico takes a message with an extension of the reserved encoding: TP-EXT-15 and TP-EXT-16 are expected to fail on it until it refuses one",
+        "a test case that asks the request ids of a session of 8 bits is written and not in the suite: each of the six libraries numbers its Requests past 255 there, and a case needs a run that passes",
+        "the last sequence number of 16 bits is not followed in what an implementation sends: the record of such a run is of up to five megabytes, and no primitive says with which number a session begins"
+      ]
     }
   },
   "inventory_entries": {
