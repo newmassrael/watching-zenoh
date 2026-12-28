@@ -4941,6 +4941,26 @@
         "A value lost at the end of what a publisher put, with no later value and no heartbeat heard, is not noticed",
         "Each hole left behind another costs one more get, asked after the one before it ended"
       ]
+    },
+    "Round 8516": {
+      "decision_summary": "A port a session does not listen on is told in the log by its address and why, at each doubling.",
+      "changes_bullets": [
+        "a listener the host refuses, one another program holds among them, is a warning of the session at its first refusal and at each doubling of the refusals in a row, and once more where it is tried no more; with `listen-in-background` the open went on without it and nothing said so",
+        "each port is counted on its own, by the pace of its retry; the line names its locator, without the configuration written after it",
+        "why is the word of the refusal; a tcp, udp, tls, ws, unixsock or vsock port refused for another reason than its address in use is told with the code the host left",
+        "the group's warning and the port's are written by one body; the group is told of at each try as before",
+        "a build without the log holds no count, no code and no text"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, simulated network: a tcp port another holds is told at refusals 1, 2, 4 and 8 of nine, listened on once free and a peer's link up; a udp port counted beside it on its own; a port let go of at its time's end told so: 3 tests",
+        "wz-session-core: transport_refusal 6 tests, link_life 66; wz-runtime-coop faces 149; wz-runtime-posix: the code of a refused port, 1 test"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a quic, serial or unixpipe port refused is told by its word alone, without the host's code"
+      ]
     }
   },
   "inventory_entries": {
