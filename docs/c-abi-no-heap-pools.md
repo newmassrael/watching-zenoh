@@ -748,7 +748,10 @@ suites (C1co, Layer Z) unchanged.
       carries a bit for each of the 32 answers that still needs it, so answers of several links go
       on side by side with no copy of the rings each. zenoh-pico answers its cache one query at a
       time (one outbox held for the whole answer); zenoh-ext replies under a read lock of its cache,
-      so its answers run side by side and a send waits for them. The `replay` row's rounds put and
+      so its answers run side by side and a send waits for them. A send here goes at once to every
+      link but those that are answered, each of which is owed it behind its own answer by a bit of
+      the same rows, and the session passes such a link over by the number of the answer it began
+      with, so a value goes to a link once and a peer that stops reading holds up its own link alone. The `replay` row's rounds put and
       do not answer, so the row does not move with it.
     - End-to-end and catalogs: the supervision's streams and the catalogs' entries are lent under
       the process's rows already (`ProcessRows`). In this crate their doors allocate the state's
