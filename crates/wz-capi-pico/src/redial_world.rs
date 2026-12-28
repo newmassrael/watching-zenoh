@@ -1662,3 +1662,65 @@ fn first_puts_are_kept(policies: &'static [(&'static CStr, &'static CStr)]) {
     );
     world.end([dials_later, dialling, listening]);
 }
+
+/// A session whose open leaves its dials to its first step (`link-activation`) and that starts
+/// before the node it dials, whose locator refuses it for 0, 1 and 5 seconds, holds its link
+/// within a second of that node's coming, a client as a peer, with no connect key stated. The
+/// CONTROL is the open that waits, a client's, which dials once and fails. Turned red by a client's
+/// one dial read into an open that no longer waits for it (`UnstatedKeys`), which ends the session.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
+    const LATE: [&[(&CStr, &CStr)]; 2] = [
+        &[(c"link-activation", c"at-first-run")],
+        &[(c"link-activation", c"dials-at-first-run")],
+    ];
+    let world = World::new();
+    let listening = world.listening();
+    world.refuse_dials();
+    let refused = world.try_dialling_by(|session, config, options| {
+        // SAFETY: the open's own arguments, handed on whole.
+        unsafe { crate::z_open(session, config, options) }
+    });
+    assert_eq!(
+        refused.err(),
+        Some(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED),
+        "CONTROL: an open that waits fails"
+    );
+    assert_eq!(world.dials(), 1, "CONTROL: dialled once");
+    world.end([listening]);
+
+    for stated in LATE {
+        for peer in [false, true] {
+            for late_ms in [0, 1_000, 5_000] {
+                let cell = format!("{stated:?}, peer {peer}, {late_ms} ms late");
+                let world = World::new();
+                let listening = world.listening();
+                world.refuse_dials();
+                if peer {
+                    world.peer_next_open();
+                }
+                policies_next_open(&world, stated);
+                let dialling = world.driven();
+                let opened_ms = world.now_ms();
+                loop {
+                    world.turn();
+                    if world.now_ms() - opened_ms >= late_ms {
+                        break;
+                    }
+                    world.advance_ms(100);
+                }
+                assert!(world.dials() >= 1, "{cell}: no dial was refused");
+                assert_eq!(faces_up(&dialling), 0, "{cell}: nobody is there");
+                world.refuse_next_dials(0);
+                let there_ms = world.now_ms();
+                world.turns_until("the link to the node that came late", || {
+                    faces_up(&dialling) == 1
+                });
+                let waited_ms = world.now_ms() - there_ms;
+                assert!(waited_ms <= 1_000, "{cell}: {waited_ms} ms");
+                world.end([dialling, listening]);
+            }
+        }
+    }
+}
