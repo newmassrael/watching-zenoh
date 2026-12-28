@@ -342,6 +342,16 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::the_advanced_probes_window_carries_what_a_live_subscriber_receives|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_of_a_get_inside_its_own_callback_returns_and_ends_it|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancels_two_sessions_callbacks_make_of_each_others_gets_both_return|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_of_another_sessions_get_inside_a_callback_returns_beside_its_callback|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_a_gets_drop_makes_inside_another_gets_callback_returns|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_made_outside_every_callback_waits_for_the_gets_running_callback|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop|\

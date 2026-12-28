@@ -23768,6 +23768,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     send.none_yet(after.held());
                     planned.owe_links(after.held());
                 }
+                // Before the session's own place is noted, which the write of the faces' notes would
+                // take back.
+                #[cfg(not(wz_request_after_take))]
+                send.none_yet(reached.words());
                 // A snapshot of a session that answers itself owes a leg on the session's own tokens,
                 // noted passed over: its tables answer it, as they do for a face it does not ask.
                 // One asked of another node owes none: the session's tokens are its own node's. Nor does
@@ -23933,8 +23937,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.note_leg(reported, at);
                     }
                 }
-                #[cfg(not(wz_request_after_take))]
-                send.none_yet(reached.words());
                 #[cfg(not(wz_request_after_take))]
                 let mut entry = None;
                 #[cfg(not(wz_request_after_take))]
