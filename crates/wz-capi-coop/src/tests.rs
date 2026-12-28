@@ -5070,10 +5070,10 @@ fn a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent() {
     });
 }
 
-/// A write filter asks the router who subscribes and suppresses until a subscriber is declared,
-/// then lets a put through; a session that is closed answers every step as closed. The router
-/// holds no subscriber of its own until the test declares one, so what opens the filter is that
-/// declaration alone.
+/// A write filter asks the router who subscribes, and once the router ended its answer suppresses
+/// until a subscriber is declared, then lets a put through; a session that is closed answers every
+/// step as closed. The router holds no subscriber of its own until the test declares one, so what
+/// opens the filter is that declaration alone.
 #[test]
 #[cfg(feature = "push")]
 fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
@@ -5094,8 +5094,8 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         )
         .expect("a session with ids left declares")
         .id;
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
+    until(&engine, "the router to end its answer", || {
+        engine.holds_back(filter)
     });
     let params = PublishOptions::put()
         .plain_put_params()
@@ -5156,8 +5156,8 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )
         .expect("a session with ids left declares")
         .id;
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
+    until(&engine, "the router to end its answer", || {
+        engine.holds_back(filter)
     });
     let opts = PublishOptions::put();
     assert_eq!(
