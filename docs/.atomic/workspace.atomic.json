@@ -13686,6 +13686,32 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8429": {
+      "decision_summary": "A client that asks more than its listener keeps is told every subscriber\n\nA listening peer whose interest-answer policy is on keeps the subscriber\nInterests of a client in at most MAX_INBOUND_SUB_INTERESTS rows, 16 by default,\nand told the client only what those rows ask for. A client declares one Interest\nfor each publisher, so from the 17th publisher on nothing remembered what it had\nasked: a subscriber declared later was not told to it, and its puts stayed at\nhome with a success. A subscriber that stood before was answered to every\nInterest, but the answers of the ones without a row all carried the id 0, and a\nclient that holds its declarations by id kept the last of them alone.\n\nA link whose future Interest finds no row is now told every subscriber that comes\nand every one that goes, until the link is lost. This is what a listener does\nwith the policy off, so no bound decides any more what is delivered. The answer\nof an Interest without a row declares each matching subscriber by its own id and\nkey, the id the later end names. An Interest that asks for the present alone is\nanswered with the id 0 as before, as upstream answers one\n(`zenoh/src/net/routing/hat/peer/interests.rs` @\n`let sub_id = if msg.mode.is_future() {`).\n\nA subscriber that stood before the link was widened, and that no Interest had\nmet, is not known to the client. zenoh-pico fails the read of the end of an id it\ndoes not know (`vendor/zenoh-pico/src/session/interest.c` @\n`if (prev_decl == NULL) {`), and its read task then closes the session. So the end\nof a subscriber goes to a widened link behind its declaration, said once more.\nzenoh-pico takes the target of an id out of its write filter before it puts it in\nagain (`vendor/zenoh-pico/src/net/filtering.c` @\n`// the message might be a redeclare - so we need to remove the previous one first`),\nupstream holds the subscribers in a map by id (`zenoh/src/api/session.rs` @\n`state.remote_subscribers.insert(m.id, expr.clone());`), and so does this client:\nnone counts the second declaration as another subscriber.\n\nWith the policy off no row is kept and nothing here is reached.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/pubsub.rs: a side whose future Interest found no row says every subscriber is told, until its link is lost; the answer of that Interest is not aggregated.",
+        "crates/wz-capi-coop/src/engine/replay.rs: a widened link is told each subscriber as itself, and its end behind its declaration.",
+        "crates/wz-capi-coop/src/tests/link_interest.rs: three tests in the simulated world, a client stand-in with 16, 17, 40 and 300 publishers and this client with 17 and 40.",
+        "crates/wz-session-core/src/session_tables/tests.rs: one test of the side at its bound, past it, and after its link was lost."
+      ],
+      "verification_bullets": [
+        "Red before the fix: with 17 publishers and the subscribers after them the 17th write filter stayed shut (seed 0x5eed0001), and a client past the bound was not told a later subscriber; 16 publishers passed.",
+        "Red under a mutation that takes away the declaration ahead of an end and leaves the answer without a row aggregated: 3 of 19 tests of tests::link_interest fail.",
+        "cargo test -p wz-capi-coop --lib --features listen,interest-answer,query,queryable,local-queryable,local-subscriber,liveliness,connectivity interest: 40 passed, 0 failed.",
+        "cargo test -p wz-capi-coop --lib --no-default-features --features std,push,declare,listen,interest-answer,query,queryable,liveliness tests::link_interest:: (the form of one thread): 18 passed, 0 failed.",
+        "cargo test -p wz-session-core --lib --all-features interest: 115 passed, 0 failed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "MAX_INBOUND_SUB_INTERESTS stays 16: past it a client is told more than it asks for, not less; raising it on hosts is a step of its own.",
+        "A publisher whose filter is shut may open between the declaration said again and the end behind it, so one put may leave that nothing hears.",
+        "A session that becomes a router while it holds a widened link hands over, as told, a subscriber that stood before the widening and that no Interest met; its end from the router could then name an id the client does not know.",
+        "The registry path of reconcile and answer_kept, which the retiring engine and the lwIP session read, keeps its bound as it was.",
+        "A real zenoh-pico client over a link against this listener was not run in this landing."
+      ]
     }
   },
   "inventory_entries": {

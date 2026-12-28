@@ -10006,6 +10006,77 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     assert_eq!(aggregates(&peer), Vec::new(), "and held no more");
 }
 
+/// A peer whose FUTURE Interest found no row is told every subscriber that comes or goes from then
+/// on, and that Interest is answered by subscriber, as nothing holds the id an aggregated
+/// declaration is retracted by; until its link is lost, whose next peer is told what it asks for.
+/// The CONTROLs are the Interests a row holds, and a CURRENT one alone past them, which nothing is
+/// to follow. Turned red by a side that counts the Interest it kept nothing of and tells no more of
+/// it, by an answer aggregated under no row, and by one that tells the next peer of its place every
+/// subscriber.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
+    let keys = crate::bounded::InlineKeys;
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::SubscriberPeer;
+    use sce_forge_runtime::codec::SceCursor;
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    // Whether the Interest was answered aggregated, and whether a row held it.
+    let mut ask = |peer: &mut SubscriberPeer, id: u64, future: bool| {
+        let wire = lent_interest(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            (true, future, true),
+            &std::format!("a/{id}"),
+        );
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        let mut answered = None;
+        peer.take_link_interest(
+            &keys,
+            &mut tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, read| {
+                answered = Some((read.aggregate, read.kept.is_some()));
+                false
+            }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
+        answered.expect("a CURRENT Interest is answered")
+    };
+    let told = |peer: &mut SubscriberPeer| {
+        let itself = peer.tells_itself(&keys, "b/x");
+        let declared = peer.ask_declared(&keys, "b/x", &mut |_, _| true);
+        assert_eq!(
+            itself, declared,
+            "what it is told is what it is held to hold"
+        );
+        declared
+    };
+    let bound = u64::try_from(crate::caps::MAX_INBOUND_SUB_INTERESTS).unwrap();
+    for id in 0..bound {
+        assert_eq!(ask(&mut peer, id, true), (true, true), "CONTROL: {id}");
+    }
+    assert_eq!(ask(&mut peer, bound, false), (true, false), "CONTROL");
+    assert!(!told(&mut peer), "CONTROL: asked by none, every one kept");
+    assert_eq!(
+        ask(&mut peer, bound + 1, true),
+        (false, false),
+        "answered by subscriber"
+    );
+    assert!(told(&mut peer), "told every subscriber");
+    peer.forget_interests(&keys);
+    assert!(!told(&mut peer), "the next peer of the place asked nothing");
+}
+
 /// Tables told to keep no peer's Interest (the `interest-future` policy off) answer a subscriber
 /// Interest as zenoh-pico's multicast answer does: an AGGREGATE one by one declaration for each
 /// subscription it reaches and its Final, with no row kept and no entity id taken, and a FUTURE one
