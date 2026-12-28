@@ -11775,6 +11775,27 @@
       "carry_forward_bullets": [
         "The requirements stay in two files, one of the transport and one of the network, and the made faults in one list in the tests. Two changes that each add a requirement or a fault can still meet there."
       ]
+    },
+    "Round 8340": {
+      "decision_summary": "The runtime adapter of the tokio engine binds the runtime trait and the clock to tokio, and its tests judged that binding. Twelve of the promises are the trait's own and the cooperative runtime's tests hold them: a task's output, an abort before, after and repeated, a sleep, a sleep of nothing, a bound met and a bound passed, the two clock readings on one epoch, and a value held elsewhere that is tried without waiting. Two are the error type's, held beside it. Seven are of tokio alone: how its panic is told from its cancel, its instant, its handles, and the items it binds for a session. The module of compile-time bounds goes as well: the trait asks the locks' bounds of every binding, and the engine's own use asks the rest.",
+      "changes_bullets": [
+        "crates/wz-runtime-tokio/src/runtime_impl.rs: 21 tests and the compile-time bounds are deleted, one test is kept",
+        "crates/wz-runtime-coop/src/runtime_impl.rs: its compile-time bounds no longer name the ones deleted",
+        "deploy/test-sets/removed.toml: 42 rows, 21 each in C1bi and C1j",
+        "docs/design/tokio-engine-exit.md: the module is named among those done"
+      ],
+      "verification_bullets": [
+        "the kept test ran by name, 1 passed",
+        "clippy -D warnings over all targets: wz-runtime-tokio in its default form, with every feature and in the form of Layer C1bi, and wz-runtime-coop in its default form",
+        "the static gates, the four gates of wz-verify and the landing preflight of the tip passed",
+        "not run: the whole suites of both crates and Layers C1bi and C1j, whose records the removals change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the kept test, a_bound_ends_a_future_that_spends_the_whole_budget_in_every_poll, goes with runtime_impl.rs: the budget it spends is the tokio scheduler's, so no test stands for it after"
+      ]
     }
   },
   "inventory_entries": {
