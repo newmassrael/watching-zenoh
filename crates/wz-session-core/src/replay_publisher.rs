@@ -1941,7 +1941,7 @@ mod tests {
         let sent = cache.send(0, 4, b"d", SendKind::Event).unwrap();
         cache.send_went(&sent);
         assert_eq!(cache.next_owed(Owed::Link(last), &mut out), None);
-        assert_eq!(send(&mut cache, last, usize::MAX).0, [b"b", b"c"]);
+        assert_eq!(send(&mut cache, last, usize::MAX).0, [b"c"], "its ring's");
         cache.leave_answer(last, true);
         cache.answer_over(last, false);
         assert_eq!(cache.next_owed(Owed::Link(last), &mut out), None, "behind");

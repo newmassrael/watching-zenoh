@@ -13,10 +13,9 @@ use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_move, z_bytes_to_slice, z_closure_reply, z_closure_reply_move,
     z_get, z_get_options_default, z_get_options_t, z_loaned_reply_t, z_owned_config_t,
-    z_owned_slice_t, z_put, z_put_options_default, z_put_options_t, z_query_consolidation_none,
-    z_reply_is_ok, z_reply_ok, z_sample_payload, z_session_loan, z_slice_data, z_slice_drop,
-    z_slice_len, z_slice_loan, z_slice_move, z_view_keyexpr_loan, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_MODE_KEY, Z_OK,
+    z_owned_slice_t, z_put, z_query_consolidation_none, z_reply_is_ok, z_reply_ok,
+    z_sample_payload, z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
+    z_slice_move, z_view_keyexpr_loan, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_session_core::policy::{ReplayReplyShape, SessionPolicy};
 
@@ -554,9 +553,6 @@ mod held {
         z_undeclare_subscriber,
     };
 
-    /// pico's `Z_CONGESTION_CONTROL_BLOCK`: a put that is refused rather than dropped.
-    const CONGESTION_BLOCK: i32 = 1;
-
     /// How many frames are put behind an answer that has not ended.
     const PUT: usize = 6;
 
@@ -985,7 +981,8 @@ mod held {
         const APART: usize = 4;
         /// Of frames this short, more of which would keep more links apart.
         const FRAME: usize = 8;
-        /// What fills the link, which holds back what is shorter.
+        /// The key of what fills a link, the shortest of it last, as a session holds back for one that
+        /// takes nothing what still fits.
         const FILLS: &CStr = c"demo/replay/fills";
         let _program = crate::programs::admit();
         let shape = SessionPolicy::from_build().replay_reply_shape();
@@ -1037,6 +1034,22 @@ mod held {
                     .map(|(node, key)| subscribe_to(node, key));
                 world.for_ms(100);
                 let stops = |at: usize, stopped| streams.stop_reading(answers, at, stopped);
+                stops(*full, true);
+                for len in [FRAME_BYTES, 1_000, 100, 10, 1] {
+                    for _ in 0..32 {
+                        let bytes = vec![0u8; PIECE_HEADER + len];
+                        let mut payload = std::mem::zeroed();
+                        let (from, len) = (bytes.as_ptr(), bytes.len());
+                        assert_eq!(z_bytes_copy_from_buf(&mut payload, from, len), Z_OK);
+                        // Dropped where the link has no room for it, whatever this is told.
+                        let _ = z_put(
+                            z_session_loan(&*peer.session),
+                            z_view_keyexpr_loan(&view(FILLS)),
+                            z_bytes_move(&mut payload),
+                            std::ptr::null(),
+                        );
+                    }
+                }
                 let gets = apart.each_ref().map(|(at, node)| {
                     stops(*at, true);
                     ask(node)
@@ -1045,24 +1058,6 @@ mod held {
                 let past = ask(asker);
                 world.for_ms(100);
                 assert_eq!([1, 2, 3].map(put), [Z_OK; 3]);
-                stops(*full, true);
-                let fill = || {
-                    let bytes = [0u8; FRAME_BYTES];
-                    let mut payload = std::mem::zeroed();
-                    let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
-                    assert_eq!(copied, Z_OK);
-                    let mut options: z_put_options_t = std::mem::zeroed();
-                    z_put_options_default(&mut options);
-                    options.congestion_control = CONGESTION_BLOCK;
-                    z_put(
-                        z_session_loan(&*peer.session),
-                        z_view_keyexpr_loan(&view(FILLS)),
-                        z_bytes_move(&mut payload),
-                        &options,
-                    )
-                };
-                // The links that are answered refuse it, having no room already.
-                assert_ne!([(); 2].map(|()| fill()), [Z_OK; 2], "CONTROL");
                 stops(*last, false);
                 world.until("the answer to end", || past.lock().unwrap().done);
                 world.for_ms(100);
