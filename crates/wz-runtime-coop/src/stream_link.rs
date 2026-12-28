@@ -3050,7 +3050,8 @@ mod tx_half {
         ))]
         locks: crate::lockset::Lockset,
         /// What the last frame written to the stream found of its room, and a question of room since:
-        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], and [`WAITS`] while one of them waits.
+        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], [`WAITS`] while one of them waits and
+        /// [`ENDED_A_WAIT`] once the link ended in such a wait.
         #[cfg(not(feature = "keeps-rest"))]
         full: AtomicU8,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
@@ -3076,6 +3077,10 @@ mod tx_half {
     /// A sender waits for the stream's room now (`TxHalf::full`).
     #[cfg(not(feature = "keeps-rest"))]
     const WAITS: u8 = 3;
+
+    /// The link ended as a sender waited for the stream's room (`TxHalf::full`).
+    #[cfg(not(feature = "keeps-rest"))]
+    const ENDED_A_WAIT: u8 = 4;
 
     /// A hold of the half stands (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
@@ -3266,6 +3271,23 @@ mod tx_half {
         #[cfg(not(feature = "keeps-rest"))]
         pub(super) fn waits(&self) -> bool {
             self.full.load(Ordering::Relaxed) == WAITS
+        }
+
+        /// Note that the link ended as a sender waited for its stream's room.
+        #[cfg(not(feature = "keeps-rest"))]
+        #[cold]
+        pub(super) fn note_ended_a_wait(&self) {
+            self.full.store(ENDED_A_WAIT, Ordering::Relaxed);
+        }
+
+        /// Whether the link ended so since this was last asked ([`Self::note_ended_a_wait`]).
+        #[cfg(not(feature = "keeps-rest"))]
+        pub(super) fn ended_a_wait(&self) -> bool {
+            let ended = self.full.load(Ordering::Relaxed) == ENDED_A_WAIT;
+            if ended {
+                self.note_full(true);
+            }
+            ended
         }
 
         /// Note whether the stream was found full ([`Self::met_full`]).
@@ -5121,6 +5143,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return Some(self.send_datagram_frame(peer, slot, start, len));
         }
         Some(self.hand_over(slot, start, len, reliability, priority))
+    }
+
+    /// Whether the link ended as a send waited in it ([`BoxedLinkDriver::ended_a_wait`]).
+    #[cfg(not(feature = "keeps-rest"))]
+    pub(crate) fn ended_a_wait(&self) -> bool {
+        self.tx.ended_a_wait()
     }
 
     /// Whether a frame handed over waits in the ring behind one the session still writes. A

@@ -29,6 +29,7 @@
 
 use std::ffi::{CStr, CString};
 
+use wz_capi_pico::result::Z_ERR_CONFIG_LOCATOR_INVALID;
 use wz_capi_pico::{
     ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_ENABLE_MTLS_KEY,
     Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
@@ -313,6 +314,49 @@ fn a_dial_locators_own_tls_keys_stand_over_the_sessions() {
         "the dial of the locator's roots",
     );
     carries(&client, &listener);
+}
+
+/// A `tls/` endpoint that states a key its link does not read refuses the open, to dial and to listen
+/// on, with the code of a locator that cannot be read: the checks it states after such a key (the
+/// listener's name, its root, a certificate of the client's) would be made by nobody, and a check
+/// whose name is misspelt is one of nobody's too. What zenoh-pico makes of such a config is the cell
+/// `z_open 0 scene-sealed-unread-key`. The CONTROLS: with no key of its own the dial opens by the session's
+/// keys, and each check stated alone is made. Turned red by an open that passes over the key.
+#[test]
+fn a_tls_endpoint_that_states_a_key_its_link_does_not_read_opens_nothing() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let (cert, key) = localhost_cert_key_pem();
+    let (stranger, _) = localhost_cert_key_pem();
+    let presents = [
+        (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, base64_of(&cert)),
+        (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, base64_of(&key)),
+    ];
+    let listener = listen_by(&time, "", &presents);
+    let at = listener.at("127.0.0.1");
+    let by_the_sessions = [roots(&cert), name_check(c"false")];
+    let other_root = format!("root_ca_certificate_base64={}", text(&base64_of(&stranger)));
+    let dialled = |own: &str| dial_with(&time, &[&format!("{at}{own}")], &by_the_sessions);
+
+    opened(dialled(""), "CONTROL: the dial by the session's keys");
+    let mut unread = vec!["#verify_names_on_connect=true".to_owned()];
+    for check in ["verify_name_on_connect=true", &other_root] {
+        refused(dialled(&format!("#{check}")), "the check it states fails");
+        unread.push(format!("#none=lo;{check}"));
+        unread.push(format!("#{check};none=lo"));
+    }
+    for own in &unread {
+        let code = dialled(own).err();
+        assert_eq!(code, Some(Z_ERR_CONFIG_LOCATOR_INVALID), "{own}");
+    }
+    for own in ["#none=lo;enable_mtls=true", "#enable_mlts=true"] {
+        let port = KeptPort::take();
+        let endpoint = format!("tls/127.0.0.1:{}{own}", port.port());
+        let mut entries = vec![(Z_CONFIG_LISTEN_KEY, value(&endpoint))];
+        entries.extend_from_slice(&presents);
+        let code = Opened::asked(config(&time, &entries)).err();
+        assert_eq!(code, Some(Z_ERR_CONFIG_LOCATOR_INVALID), "{own}");
+    }
 }
 
 /// A listen locator that states the certificate chain and key listens with them, the session

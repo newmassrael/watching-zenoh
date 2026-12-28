@@ -2007,7 +2007,7 @@ tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tl
 # without the other, a key that is not hex of 16 to 32 bytes, an identity of no bytes or past 128,
 # or either beside mutual TLS or a certificate or key of its own, is refused at `z_open` with
 # `_Z_ERR_CONFIG_INVALID_VALUE`. A wz extension, off by default (`deploy/wz-config.toml`): without
-# it the two keys are keys the link does not know, which end its reading as pico's does.
+# it the two keys are keys the link does not know, for which its open is refused.
 link-tls-psk = ["tls-mbedtls", "wz-capi-coop/link-tls-psk", "wz-platform/tls-psk"]
 # A `tls/` endpoint's pre-shared key spoken on TLS 1.2 and its one suite,
 # TLS_PSK_WITH_AES_128_GCM_SHA256, in place of TLS 1.3's exchange, for a peer that speaks no other:

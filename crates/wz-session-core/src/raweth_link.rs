@@ -693,6 +693,16 @@ impl RethRoutes {
     }
 }
 
+/// The keys a `reth/` link reads of its endpoint's config.
+pub(crate) const RETH_KEYS: crate::locator_grammar::LinkKeys = {
+    use crate::locator_grammar::{LinkKey, LinkKeys};
+    LinkKeys::NONE
+        .with(LinkKey::Iface)
+        .with(LinkKey::Ethtype)
+        .with(LinkKey::Mapping)
+        .with(LinkKey::Whitelist)
+};
+
 /// Parse a `reth/<smac>[#key=value;...]` endpoint as zenoh-pico does.
 ///
 /// The address is the link's own MAC. The config, after the endpoint's `#`
@@ -702,15 +712,14 @@ impl RethRoutes {
 /// `0x600` on the wire is [`DEFAULT_ETHTYPE`], a mapping with one malformed entry is the default
 /// one, a whitelist with one malformed MAC is none. The config is read by the one reader of a
 /// link's span (`crate::locator_grammar::read_link_config`) with pico's raweth keys by `rule`,
-/// the preset's: under zenoh-pico's a key it does not know ends the reading and a rest with no `=`
-/// is refused ([`RawEthError::MalformedConfig`]); under zenoh's it is passed over. The endpoint
-/// kept is the text up to the last pair read, held to [`RETH_ENDPOINT_LEN`]: a locator that is
-/// not `reth/`, and one whose kept text is longer, are refused.
+/// the preset's: a key it does not know is passed over, and under zenoh-pico's a word with no `=` is
+/// refused ([`RawEthError::MalformedConfig`]). The endpoint kept is the text, held to
+/// [`RETH_ENDPOINT_LEN`]: a locator that is not `reth/`, and a longer one, are refused.
 pub fn parse_reth_locator(
     locator: &str,
     rule: crate::locator_grammar::PairRule,
 ) -> Result<RethLocator, RawEthError> {
-    use crate::locator_grammar::{read_link_config, LinkKey, LinkKeys};
+    use crate::locator_grammar::{read_link_config, LinkKey};
     let rest = locator
         .strip_prefix(RAWETH_SCHEMA)
         .and_then(|r| r.strip_prefix('/'))
@@ -722,16 +731,10 @@ pub fn parse_reth_locator(
     let address = locator_part
         .split_once('?')
         .map_or(locator_part, |(a, _)| a);
-    let keys = LinkKeys::NONE
-        .with(LinkKey::Iface)
-        .with(LinkKey::Ethtype)
-        .with(LinkKey::Mapping)
-        .with(LinkKey::Whitelist);
-    let read = read_link_config(config, keys, rule);
+    let read = read_link_config(config, RETH_KEYS, rule);
     if read.malformed {
         return Err(RawEthError::MalformedConfig);
     }
-    let locator = crate::locator_grammar::read_extent(locator, config, read.taken);
     if locator.len() > RETH_ENDPOINT_LEN {
         return Err(RawEthError::TooLong);
     }
@@ -1064,32 +1067,31 @@ mod tests {
         assert_eq!(list.len(), 1);
     }
 
-    /// By zenoh-pico's rule a key its raweth link does not know ends the reading of the config
-    /// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`), the endpoint kept
-    /// up to the last pair read and its bound judged on that, and a rest with no `=` is refused;
-    /// by zenoh's the key is passed over. Turned red by a pair read past the key the reading
-    /// stopped at, or a bound judged on the text as written.
+    /// By either rule a key the raweth link does not know is passed over, the keys after it read, and
+    /// the endpoint is kept as written and held whole to its bound; by zenoh-pico's a word with no
+    /// `=` is refused. Turned red by a reading that ends at the unknown key, or a bound held to a
+    /// part of the text.
     #[test]
-    fn by_picos_rule_a_reth_endpoint_is_read_up_to_a_key_its_link_does_not_know() {
+    fn a_reth_endpoint_is_read_past_a_key_its_link_does_not_know() {
         use crate::locator_grammar::PairRule;
         let text = "reth/01:02:03:04:05:06#ethtype=1234;x=1;whitelist=11:12:13:14:15:16";
-        let pico = reth(text).expect("a reth endpoint");
-        assert_eq!(pico.ethtype, 0x1234);
-        assert!(pico.whitelist.is_empty(), "read past the unknown key");
-        assert_eq!(pico.endpoint(), "reth/01:02:03:04:05:06#ethtype=1234");
-        let zenoh = parse_reth_locator(text, PairRule::ZENOH).expect("a reth endpoint");
-        assert!(zenoh.whitelist.accepts(&B) && !zenoh.whitelist.accepts(&A));
-        assert_eq!(zenoh.endpoint(), text);
+        let long = alloc::format!(
+            "reth/01:02:03:04:05:06#iface=eth0;x={}",
+            "x".repeat(RETH_ENDPOINT_LEN)
+        );
+        for rule in [PairRule::PICO, PairRule::ZENOH] {
+            let read = parse_reth_locator(text, rule).expect("a reth endpoint");
+            assert_eq!(read.ethtype, 0x1234);
+            assert!(read.whitelist.accepts(&B) && !read.whitelist.accepts(&A));
+            assert_eq!(read.endpoint(), text);
+            assert_eq!(
+                parse_reth_locator(&long, rule).map(|_| ()),
+                Err(RawEthError::TooLong)
+            );
+        }
         assert_eq!(
             reth("reth/01:02:03:04:05:06#ethtype"),
             Err(RawEthError::MalformedConfig)
-        );
-        let tail = "x".repeat(RETH_ENDPOINT_LEN);
-        let long = alloc::format!("reth/01:02:03:04:05:06#iface=eth0;x={tail}");
-        assert_eq!(reth(&long).map(|read| read.interface().len()), Ok(4));
-        assert_eq!(
-            parse_reth_locator(&long, PairRule::ZENOH).map(|_| ()),
-            Err(RawEthError::TooLong)
         );
     }
 

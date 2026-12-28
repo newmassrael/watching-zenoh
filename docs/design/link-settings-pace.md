@@ -86,7 +86,7 @@ An endpoint states its links' batch in its config part, beside the keys of its l
 | refused | 0, a value that is no `u16`, and one past the session's batch: the open refuses the endpoint by its row, as it refuses any value of an endpoint its reader refuses, before anything is bound or dialled, and never cuts the value to the bound |
 | beside the door | a statement made through `zext_config_set_link_settings` for the same endpoint that states a batch keeps its own |
 | on the wire | a dialled link offers it in its InitSyn, a link taken on the endpoint's listener in its InitAck; the batch both ends use is the smaller of the two offers, as upstream negotiates |
-| without `link-settings` | the key is one no link of the build reads: the pico ABI's reading stops at it as pico's does, and the zenoh-c ABI and the Rust API refuse the endpoint by the key's name |
+| without `link-settings` | the key is one no link of the build reads: the pico ABI refuses a sealed endpoint for it and passes over it, told, on any other, and the zenoh-c ABI and the Rust API refuse the endpoint by the key's name |
 | the tokio engine | reads it on no link and refuses the endpoint by the key's name where it reads an endpoint to dial or listen on (`LocatorParseError::KeyNotRead`), never passing it over as an unknown key |
 
 The link reads the key with the rest of its statement (`LinkSettings::read_endpoint_config`), and
@@ -110,7 +110,7 @@ number is a `NumberKey`, a word is a `WordKey`, each read by the one reader of i
 | default | the key absent: the link batches as the session does |
 | refused | any other word, and the key with an empty value: the open refuses the endpoint by its row, as for the batch |
 | statement | `LinkSettings::unbatched`, a link's member alone: a group and a statement made for a node refuse it |
-| without `link-settings` | as the batch: the pico ABI's reading stops at it, the zenoh-c ABI and the Rust API refuse the endpoint by the key's name |
+| without `link-settings` | as the batch: the pico ABI refuses a sealed endpoint for it and passes over it, told, on any other, the zenoh-c ABI and the Rust API refuse the endpoint by the key's name |
 | the tokio engine | refuses it by the key's name, as the batch |
 
 ## 5. Order

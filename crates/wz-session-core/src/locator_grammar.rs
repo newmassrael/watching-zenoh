@@ -23,8 +23,8 @@ use crate::text_out::TextOut;
 pub(crate) const LOCATOR_METADATA_SEPARATOR: u8 = b'?';
 pub(crate) const LOCATOR_CONFIG_SEPARATOR: u8 = b'#';
 /// The separator of the pairs of a `key=value;...` span, and of a pair's key from its value.
-const PAIR_SEPARATOR: u8 = b';';
-const KEY_SEPARATOR: u8 = b'=';
+pub(crate) const PAIR_SEPARATOR: u8 = b';';
+pub(crate) const KEY_SEPARATOR: u8 = b'=';
 /// The byte between the values of a key's list (zenoh `VALUE_SEPARATOR`).
 pub(crate) const VALUE_SEPARATOR: u8 = b'|';
 
@@ -302,11 +302,9 @@ pub struct SerialLocatorText<'a> {
     pub options: SerialOptions,
     /// The `?metadata` span, empty when there is none, for a reader that honours a key of it.
     pub metadata: &'a str,
-    /// Whether the config holds no `=` where the rule looked for a key
-    /// ([`LinkConfigRead::malformed`]), which zenoh-pico refuses; never under zenoh's rule.
+    /// Whether the config holds a word with no `=` ([`LinkConfigRead::malformed`]), which
+    /// zenoh-pico refuses; never under zenoh's rule.
     pub malformed: bool,
-    /// The bytes of the config the rule read ([`LinkConfigRead::taken`]).
-    pub taken: usize,
 }
 
 /// Why a text is not a serial locator.
@@ -336,8 +334,7 @@ pub enum SerialTextError<'a> {
 ///
 /// The config is read by the one reader of a link's span ([`read_link_config`]) with `keys`, those
 /// the link reads, by `rule`, the preset's: zenoh's link reads [`ZENOH_SERIAL_KEYS`] and takes a
-/// key's first value; zenoh-pico's reads the rate alone, up to the first key it does not know, and
-/// takes its last value (`vendor/zenoh-pico/include/zenoh-pico/link/config/serial.h` @
+/// key's first value; zenoh-pico's reads the rate alone and takes its last value (`vendor/zenoh-pico/include/zenoh-pico/link/config/serial.h` @
 /// `#define SERIAL_CONFIG_BAUDRATE_STR "baudrate"`).
 pub fn read_serial_locator(
     locator: &str,
@@ -368,7 +365,6 @@ pub fn read_serial_locator(
         options,
         metadata: parts.metadata,
         malformed: read.malformed,
-        taken: read.taken,
     })
 }
 
@@ -1233,8 +1229,7 @@ pub const LINK_TIME_KEYS: LinkKeys = LinkKeys::NONE
 
 /// The twelve keys of a `tls/` link's material, in the order zenoh-pico's `tls/` link maps them
 /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/tls.h` @ `#define TLS_CONFIG_MAPPING_BUILD`):
-/// keys its link knows, so a reading that stops at the first key it does not know reads past
-/// them, and whose values the session's material is merged with, read by no row here.
+/// keys whose values the session's material is merged with, read by no row here.
 pub const TLS_MATERIAL: [LinkKey; 12] = [
     LinkKey::RootCaCertificate,
     LinkKey::RootCaCertificateBase64,
@@ -1254,8 +1249,7 @@ pub const TLS_MATERIAL: [LinkKey; 12] = [
 pub const TLS_MATERIAL_KEYS: LinkKeys = LinkKeys::of(&TLS_MATERIAL);
 
 /// The two keys of a link of a pre-shared key (RFC 4279), the key as hex and the identity it is
-/// named by: read from the endpoint's locator alone, beside the link's own keys and its material,
-/// so neither ends a reading of them.
+/// named by: read from the endpoint's locator alone, beside the link's own keys and its material.
 pub const TLS_PSK: [LinkKey; 2] = [LinkKey::Psk, LinkKey::PskIdentity];
 
 /// The key of a `tls/` endpoint of a pre-shared key that names the transport its link runs on:
@@ -1303,10 +1297,9 @@ fn key_name_at(at: usize) -> &'static str {
 
 /// Whether a group's `ttl`, `bind` and `dscp` are read: by the build's group sockets
 /// (`multicast-locator-keys`), or, where the build reads by zenoh's rule
-/// ([`PairRule::OF_THE_BUILD`], which every reader of a group passes), to be refused by name, as
-/// that reading goes past a key it does not know and would drop them unrefused.
-const GROUP_KEYS: bool = cfg!(feature = "multicast-locator-keys")
-    || matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::PassOver);
+/// ([`PairRule::OF_THE_BUILD`], which every reader of a group passes), to be refused by name.
+const GROUP_KEYS: bool =
+    cfg!(feature = "multicast-locator-keys") || !PairRule::OF_THE_BUILD.is_pico();
 
 /// Whether the links of the build place their sockets as their endpoints state
 /// ([`SOCKET_PLACE_KEYS`]).
@@ -1316,7 +1309,7 @@ const PLACE_KEYS: bool = cfg!(feature = "link-socket-place");
 const TLS_KEYS: bool = cfg!(feature = "carries-tls-material-at-link");
 
 /// Whether the build has a link made of a pre-shared key its endpoint states. A build without one
-/// reads `psk` as a key no link knows, so zenoh-pico's rule ends its reading there.
+/// reads `psk` as a key no link knows, which refuses the open of a `tls/` endpoint.
 const TLS_PSK_ROWS: bool = cfg!(feature = "carries-tls-psk-at-link");
 
 /// Whether the build has a `serial/` link. A build without one reads no key of a `serial/`
@@ -1359,41 +1352,48 @@ pub enum RepeatedKey {
     Last,
 }
 
-/// What a reader does at a pair of a key it does not read.
+/// What a word of a span with no `=` is to a reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnknownKey {
-    /// Tells it as left and reads on, each pair cut at its `;`, an empty one passed over.
-    PassOver,
-    /// Tells it as left and reads nothing after it; each key is the text up to the next `=` over
-    /// the whole rest of the span, so a pair with no `=` joins the next pair's key, an empty pair
-    /// opens one, and a rest with no `=` at all is malformed.
-    Stop,
+pub enum BareWord {
+    /// A key with an empty value.
+    Key,
+    /// No pair: the span is malformed, as is one that ends in an empty pair no text follows.
+    Malformed,
 }
 
-/// How a span's pairs are walked: a preset's rule, which the reader of a span is handed.
+/// How a span's pairs are walked: a preset's rule, which the reader of a span is handed. Under
+/// either a pair of a key not read is told as left and the walk goes on past it: a reading that
+/// ended there would drop, untold, a check a later key asks of the link's peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PairRule {
     /// Which value of a key written twice is taken.
     pub repeated: RepeatedKey,
-    /// What a pair of a key not read does to the walk.
-    pub unknown: UnknownKey,
+    /// What a word with no `=` is.
+    pub bare: BareWord,
 }
 
 impl PairRule {
-    /// Upstream's: `Parameters::get` takes a key's first value and a key no link reads is
-    /// passed over.
+    /// Upstream's: `Parameters::get` takes a key's first value, and a word with no `=` is a key
+    /// of an empty one (`commons/zenoh-protocol/src/core/parameters.rs` @
+    /// `fn split_once(s: &str, c: char) -> (&str, &str) {`).
     pub const ZENOH: Self = Self {
         repeated: RepeatedKey::First,
-        unknown: UnknownKey::PassOver,
+        bare: BareWord::Key,
     };
 
-    /// zenoh-pico's (`src/protocol/config.c` @ `z_result_t _z_str_intmap_from_strn(`): the key
-    /// is found by `memchr` of `=` over the rest of the span, a key not in the link's table
-    /// `break`s the loop, and the map's `insert` replaces a key's value.
+    /// zenoh-pico's (`src/protocol/config.c` @ `z_result_t _z_str_intmap_from_strn(`): the map's
+    /// `insert` replaces a key's value, and a rest of the span with no `=` is refused. Its loop
+    /// also `break`s at a key not in the link's table, which leaves every key after it unread and
+    /// says nothing: a defect of its, not read here.
     pub const PICO: Self = Self {
         repeated: RepeatedKey::Last,
-        unknown: UnknownKey::Stop,
+        bare: BareWord::Malformed,
     };
+
+    /// Whether this is zenoh-pico's rule, whose build reads the keys of pico's own links.
+    pub const fn is_pico(self) -> bool {
+        matches!(self.bare, BareWord::Malformed)
+    }
 
     /// The rule of the build's value of `endpoint-pair-rule`, which every reader of an endpoint
     /// reads by: no session hands a reader another, so a build's images hold one rule's readers.
@@ -1562,20 +1562,13 @@ pub struct LinkConfigRead<'a> {
     pub row: LinkConfigRow,
     /// The value taken of each key read.
     pub words: LinkWords<'a>,
-    /// Whether a pair names no key of the set read, or no key at all (no `=`, under
-    /// [`UnknownKey::PassOver`]): a pair a link of that set leaves unread, so it opens no link of
-    /// the text. Under [`UnknownKey::Stop`] the walk ended there.
+    /// Whether a pair names no key of the set read: a pair a link of that set leaves unread,
+    /// which the open refuses or tells (`crate::endpoint::EndpointView::admits_keys`).
     pub left: bool,
-    /// Whether the rest of the span holds no `=` at all where a key was looked for, under
-    /// [`UnknownKey::Stop`]: zenoh-pico's refusal of the span.
+    /// Whether a word of the span has no `=`, under [`BareWord::Malformed`]: the span is refused.
     pub malformed: bool,
     /// The first value taken of a key of the set, in the table's order, that its row refuses.
     pub bad: Option<BadStreamBuffer<'a>>,
-    /// The bytes of the span the walk read, from its start to the end of the last pair it
-    /// took, the `;` after it left out: the whole span under [`UnknownKey::PassOver`], which
-    /// reads every pair, and under [`UnknownKey::Stop`] what comes before the key the walk ended
-    /// at, the text a reader of the same rule reads the same values of again.
-    pub taken: usize,
 }
 
 /// The one reading of a link's `#config` span, for the driver's reading of an endpoint's text,
@@ -1608,30 +1601,35 @@ pub fn read_link_config_in<'a, 'p>(
     let span = read_span(config, keys, rule, read.words.at());
     read.left = span.extent.left;
     read.malformed = span.extent.malformed;
-    read.taken = span.extent.taken;
     read.row = span.row;
     read.bad = span.bad;
     read
 }
 
-/// What a walk of a span read of it apart from the values it took: how far a reader of the same
-/// rule reads and whether the rule refuses the span, as [`read_link_config`] tells them.
+/// What a walk of a span read of it apart from the values it took: whether it left a pair unread
+/// and whether the rule refuses the span, as [`read_link_config`] tells them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ConfigExtent {
     /// [`LinkConfigRead::left`].
     pub left: bool,
     /// [`LinkConfigRead::malformed`].
     pub malformed: bool,
-    /// [`LinkConfigRead::taken`].
-    pub taken: usize,
 }
 
-/// [`read_link_config`]'s walk of `config` with no value kept: for a reader that asks only where
-/// the reading ends or whether it refuses the span (an endpoint's extent, its metadata, a pair
-/// judged alone), which then holds no room for the values of every key and their rows.
+/// [`read_link_config`]'s walk of `config` with no value kept: for a reader that asks only
+/// whether the reading refuses the span or leaves a pair of it (a pair judged alone), which then
+/// holds no room for the values of every key and their rows.
 #[inline]
 pub fn config_extent(config: &str, keys: LinkKeys, rule: PairRule) -> ConfigExtent {
     walk_pairs(config, keys, rule, None)
+}
+
+impl LinkKeys {
+    /// Whether `pair` of a config names a key of the set the build reads, or by the build's rule
+    /// no pair at all, which refuses the config's form.
+    pub fn reads(self, pair: &str) -> bool {
+        !config_extent(pair, self, PairRule::OF_THE_BUILD).left
+    }
 }
 
 /// The one walk of a span's pairs by `rule`, the value taken of each key of `keys` written into
@@ -1646,29 +1644,19 @@ fn walk_pairs<'a>(
 ) -> ConfigExtent {
     let mut extent = ConfigExtent::default();
     let kept = words.as_ref().map_or(LinkKeys::NONE, |words| words.keys);
-    let stops = rule.unknown == UnknownKey::Stop;
     let mut rest = config;
     while !rest.is_empty() {
-        // The key and what follows its `=`, cut by the rule: over the whole rest, or of the pair.
-        let (pair, after) = if stops {
-            (rest, "")
-        } else {
-            split_once_byte(rest, PAIR_SEPARATOR).unwrap_or((rest, ""))
-        };
-        rest = after;
-        let Some((key, mut value)) = split_once_byte(pair, KEY_SEPARATOR) else {
-            if stops {
+        let pair;
+        (pair, rest) = split_once_byte(rest, PAIR_SEPARATOR).unwrap_or((rest, ""));
+        let (key, value) = match split_once_byte(pair, KEY_SEPARATOR) {
+            Some(cut) => cut,
+            None if rule.bare == BareWord::Malformed && (!pair.is_empty() || rest.is_empty()) => {
                 extent.malformed = true;
                 break;
             }
-            extent.left |= !pair.is_empty();
-            continue;
+            None if pair.is_empty() => continue,
+            None => (pair, ""),
         };
-        // Where the value starts: what follows it is a suffix of the span.
-        let start = config.len().wrapping_sub(value.len());
-        if stops {
-            (value, rest) = split_once_byte(value, PAIR_SEPARATOR).unwrap_or((value, ""));
-        }
         // Each name is cut out of the one text where the one before it ended, the table walked in
         // its order. The kept keys passed on the way are the row of the one found among them
         // (`LinkKeys::rank`), counted here as a core without a bit count has a body for one.
@@ -1687,9 +1675,6 @@ fn walk_pairs<'a>(
             })
         else {
             extent.left = true;
-            if stops {
-                break;
-            }
             continue;
         };
         let slot = words
@@ -1700,29 +1685,8 @@ fn walk_pairs<'a>(
         {
             *word = Some(value);
         }
-        extent.taken = start.wrapping_add(value.len());
-    }
-    if !stops {
-        extent.taken = config.len();
     }
     extent
-}
-
-/// The text of `endpoint` a reading keeps of it, where `config` is its `#config` span, the end of
-/// the text, and the reading took `taken` bytes of it ([`LinkConfigRead::taken`]): the endpoint up
-/// to the end of the last pair read, or up to its `#` where none was. A reader of the same rule
-/// reads the same values of it again, so the engine keeps this text of an endpoint and no other.
-pub fn read_extent<'a>(endpoint: &'a str, config: &str, taken: usize) -> &'a str {
-    let start = endpoint.len().saturating_sub(config.len());
-    let end = if taken != 0 {
-        start.saturating_add(taken)
-    } else {
-        start
-            .checked_sub(1)
-            .filter(|at| endpoint.as_bytes().get(*at) == Some(&LOCATOR_CONFIG_SEPARATOR))
-            .unwrap_or(start)
-    };
-    endpoint.get(..end).unwrap_or(endpoint)
 }
 
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
@@ -1796,7 +1760,7 @@ mod tests {
 
     /// The keys of a socket's place are read where the build's links place their sockets
     /// (`link-socket-place`), or where it has a group's link, whose keys two of them are; any other
-    /// build reads them as keys no link knows, which ends zenoh-pico's reading. Turned red by a row
+    /// build reads them as keys no link knows, passed over. Turned red by a row
     /// left out of a build that places sockets, or read by one that has no use for it.
     #[test]
     fn a_sockets_place_is_read_where_the_build_places_sockets() {
@@ -1809,14 +1773,14 @@ mod tests {
             let keys = SOCKET_PLACE_KEYS.with(LinkKey::Tout);
             let read = read_link_config(text, keys, PairRule::PICO);
             assert_eq!(read.words.get(key).is_some(), built, "{text}");
-            assert_eq!(read.words.get(LinkKey::Tout), built.then_some("5"));
+            assert_eq!(read.words.get(LinkKey::Tout), Some("5"));
+            assert_eq!(read.left, !built, "{text}");
         }
     }
 
     /// The keys a `quic/` link's datagrams are sized and sent by are read where the build has that
-    /// link (`quic-tuning-keys`), under zenoh-pico's rule past each to the key after it; any other
-    /// build reads the first as a key no link knows, which ends that reading. Turned red by a row
-    /// left out of a build with the link, or read by one without.
+    /// link (`quic-tuning-keys`); any other build passes over them as keys no link knows. Turned
+    /// red by a row left out of a build with the link, or read by one without.
     #[test]
     fn a_quic_links_tuning_is_read_where_the_build_has_the_link() {
         use super::{read_link_config, LinkKey, PairRule, QUIC_TUNING_KEYS};
@@ -1830,16 +1794,15 @@ mod tests {
             (LinkKey::InitialMtu, "1400"),
             (LinkKey::MtuDiscoveryIntervalSecs, "5"),
             (LinkKey::SegmentationOffload, "false"),
-            (LinkKey::Tout, "5"),
         ] {
             assert_eq!(read.words.get(key), built.then_some(value), "{key:?}");
         }
+        assert_eq!(read.words.get(LinkKey::Tout), Some("5"));
     }
 
     /// A link of a pre-shared key reads `psk`, `psk_identity` and `transport` beside its material
-    /// where the build has one (`carries-tls-psk-at-link`), so zenoh-pico's rule reads past them to
-    /// the key after; a build without one reads `psk` as a key no link knows, which ends that
-    /// reading. Turned red by a pre-shared key's row left out of a build that has the link, or read
+    /// where the build has one (`carries-tls-psk-at-link`); a build without one passes over them as
+    /// keys no link knows, and tells it left them. Turned red by a pre-shared key's row left out of a build that has the link, or read
     /// by one that has none.
     #[test]
     fn a_pre_shared_key_is_read_where_the_build_has_its_link() {
@@ -1853,7 +1816,8 @@ mod tests {
         assert_eq!(read.words.get(LinkKey::Psk), built.then_some("0a0b"));
         assert_eq!(read.words.get(LinkKey::PskIdentity), built.then_some("n"));
         assert_eq!(read.words.get(LinkKey::Transport), built.then_some("dtls"));
-        assert_eq!(read.words.get(LinkKey::Tout), built.then_some("5"));
+        assert_eq!(read.words.get(LinkKey::Tout), Some("5"));
+        assert_eq!(read.left, !built);
         assert_eq!(LinkKey::Psk.name(), "psk");
         assert_eq!(LinkKey::PskIdentity.name(), "psk_identity");
         assert_eq!(LinkKey::Transport.name(), "transport");
@@ -2095,7 +2059,7 @@ mod tests {
     }
 
     /// A reading written where its caller keeps it is the span's alone, whatever the place held:
-    /// a batch, a refusal and the bytes taken of an earlier span leave nothing behind. Turned red
+    /// a batch and a refusal of an earlier span leave nothing behind. Turned red
     /// by a reading that keeps a value, a refusal or a word of what its place held.
     #[test]
     #[cfg(feature = "link-settings")]
@@ -2111,7 +2075,7 @@ mod tests {
         assert_eq!(read.bad, None);
         assert_eq!(read.words.get(LinkKey::Batching), None);
         assert_eq!(read.words.get(LinkKey::BatchSize), Some("512"));
-        assert_eq!((read.left, read.malformed, read.taken), (false, false, 14));
+        assert_eq!((read.left, read.malformed), (false, false));
         assert_eq!(
             read,
             read_link_config("batch_size=512", BATCH_KEYS, PairRule::ZENOH)
@@ -2120,8 +2084,8 @@ mod tests {
 
     /// A link's span is read in one walk by upstream's rule: the first value of each key of the set
     /// into its member, a later one passed over unread; empty pairs passed over; a pair of a key
-    /// outside the set, one of a key no row has and one with no `=` told as left; a value its row
-    /// refuses told as bad, the first in the table's order, while the other keys are still read;
+    /// outside the set and one of a key no row has told as left, with an `=` or without; a value its
+    /// row refuses told as bad, that of a key with no `=` empty, the first in the table's order, while the other keys are still read;
     /// `tout` and `iface` taken whatever their values. Turned red by a reader that takes a later
     /// value, refuses a key it was not asked for as bad, stops at the first pair left or bad, or
     /// reads a key outside its set.
@@ -2166,7 +2130,15 @@ mod tests {
             read_link_config("", LinkKeys::NONE, PairRule::ZENOH),
             LinkConfigRead::default()
         );
-        for left in ["so_rcvbuf", "so_rcvbufx=2", "dscp=46", "batch_size=1;b"] {
+        assert_eq!(
+            walk("so_rcvbuf", every).2,
+            Some(BadStreamBuffer {
+                key: "so_rcvbuf",
+                value: ""
+            }),
+            "a key with no `=` is one with no value"
+        );
+        for left in ["so_rcvbufx=2", "dscp=46", "batch_size=1;b"] {
             assert!(walk(left, every).1, "{left}");
         }
         assert!(walk("tout=5", LinkKeys::NONE).1);
@@ -2192,49 +2164,59 @@ mod tests {
     }
 
     /// zenoh-pico's rule: the last value of a key written twice, so an earlier refused one is not
-    /// judged; the walk ends at a key outside the set, with nothing after it read; a key is the
-    /// text up to the next `=` over the rest, so a pair with no `=` joins the next pair's key and
-    /// an empty pair opens one; a rest with no `=` at all is malformed. A span of no key read (a
-    /// link's metadata) is malformed where it holds no `=` and left at its first pair otherwise.
-    /// Turned red by a walk that takes the first value, reads past an unknown key, cuts a key at
-    /// `;`, passes over an empty pair, or accepts a rest with no `=`.
+    /// judged, and a word with no `=` malformed wherever it stands, an empty pair with nothing after
+    /// it too. A key outside the set is told as left and the keys after it are read, as under
+    /// zenoh's rule: zenoh-pico's own reading ends there, and loses with no word whatever was asked
+    /// after it (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`). Turned red by
+    /// a walk that takes the first value, ends at an unknown key, or takes a word with no `=`.
     #[test]
-    fn a_span_read_by_zenoh_picos_rule_ends_at_its_first_unknown_key() {
+    fn a_span_read_by_zenoh_picos_rule_goes_on_past_an_unknown_key() {
         use super::{read_link_config, LinkKey, LinkKeys, PairRule};
         let group = LinkKeys::NONE
             .with(LinkKey::Iface)
             .with(LinkKey::Tout)
             .with(LinkKey::Join);
-        let pico = |config| read_link_config(config, group, PairRule::PICO);
         let words = |config| {
-            let read = pico(config);
+            let read = read_link_config(config, group, PairRule::PICO);
             (
                 read.words.get(LinkKey::Iface),
                 read.words.get(LinkKey::Join),
                 read.left,
-                read.malformed,
             )
         };
         for (config, read) in [
-            ("iface=lo;join=a|b", (Some("lo"), Some("a|b"), false, false)),
-            ("iface=lo;", (Some("lo"), None, false, false)),
-            ("join=a;join=b", (None, Some("b"), false, false)),
-            ("iface=lo;bare", (Some("lo"), None, false, true)),
-            ("iface=lo;bare;join=x", (Some("lo"), None, true, false)),
-            (";iface=lo", (None, None, true, false)),
-            ("iface=lo;;join=x", (Some("lo"), None, true, false)),
-            ("iface=lo;ttl=1;join=x", (Some("lo"), None, true, false)),
-            ("iface=a=b", (Some("a=b"), None, false, false)),
+            ("iface=lo;join=a|b", (Some("lo"), Some("a|b"), false)),
+            ("iface=lo;", (Some("lo"), None, false)),
+            ("join=a;join=b", (None, Some("b"), false)),
+            (";iface=lo", (Some("lo"), None, false)),
+            ("iface=lo;;join=x", (Some("lo"), Some("x"), false)),
+            ("other=1;iface=lo", (Some("lo"), None, true)),
+            ("iface=lo;other=1;join=x", (Some("lo"), Some("x"), true)),
+            ("iface=a=b", (Some("a=b"), None, false)),
         ] {
             assert_eq!(words(config), read, "{config}");
+            assert!(!read_link_config(config, group, PairRule::PICO).malformed);
         }
-        // A key the build does not read is none of its links', so the reading ends at it.
+        for word in [
+            "bare",
+            ";",
+            "iface=lo;bare",
+            "bare;iface=lo",
+            "other=1;bare",
+        ] {
+            assert!(
+                read_link_config(word, group, PairRule::PICO).malformed,
+                "{word}"
+            );
+            assert!(
+                !read_link_config(word, group, PairRule::ZENOH).malformed,
+                "{word}"
+            );
+        }
+        // A key the build does not read is none of its links'.
         let with_ttl = pico_ttl("iface=lo;ttl=1;join=x");
-        let read = if LinkKey::Ttl.read_by_the_build() {
-            (Some("1"), Some("x"), false)
-        } else {
-            (None, None, true)
-        };
+        let built = LinkKey::Ttl.read_by_the_build();
+        let read = (built.then_some("1"), Some("x"), !built);
         assert_eq!(with_ttl, read);
         #[cfg(feature = "link-settings")]
         {
@@ -2246,13 +2228,6 @@ mod tests {
             assert_eq!(first.row.batch, None);
             assert!(first.bad.is_some());
         }
-        let metadata = |text| {
-            let read = read_link_config(text, LinkKeys::NONE, PairRule::PICO);
-            (read.left, read.malformed)
-        };
-        assert_eq!(metadata(""), (false, false));
-        assert_eq!(metadata("rel=1;bare"), (true, false));
-        assert_eq!(metadata("bare"), (false, true));
         use crate::policy::EndpointPairRule;
         use crate::policy_binding::PolicyValue;
         assert_eq!(EndpointPairRule::Pico.rule(), PairRule::PICO);
@@ -2283,43 +2258,10 @@ mod tests {
         read_serial_locator(text, super::ZENOH_SERIAL_KEYS, super::PairRule::ZENOH)
     }
 
-    /// What a walk read of a span is the text up to the end of the last pair it took: under
-    /// zenoh-pico's rule the pairs before the first key the link does not know, none where that
-    /// key comes first, an empty pair opening one (`vendor/zenoh-pico/src/protocol/config.c` @
-    /// `if (found == false) {`); under zenoh's, which reads every pair, the whole span. Turned red
-    /// by a reading that counts the `;` after the last pair, or the key it stopped at.
-    #[test]
-    fn a_walk_tells_the_span_it_read() {
-        use super::{read_link_config, LinkKey, LinkKeys, PairRule};
-        let keys = LinkKeys::NONE.with(LinkKey::Tout).with(LinkKey::Join);
-        for (span, taken) in [
-            ("tout=5;iface=lo", "tout=5".len()),
-            ("tout=5;", "tout=5".len()),
-            ("tout=5;join=a|b;iface=lo;tout=6", "tout=5;join=a|b".len()),
-            ("iface=lo;tout=5", 0),
-            (";tout=5", 0),
-            ("", 0),
-        ] {
-            assert_eq!(
-                read_link_config(span, keys, PairRule::PICO).taken,
-                taken,
-                "{span}"
-            );
-        }
-        for span in ["tout=5;iface=lo;join=a", ";tout=5", "x"] {
-            assert_eq!(
-                read_link_config(span, keys, PairRule::ZENOH).taken,
-                span.len(),
-                "{span}"
-            );
-        }
-    }
-
-    /// The walk that keeps no value reads a span as far as, and refuses it where, the reading of its
+    /// The walk that keeps no value tells a pair left, and refuses a span, where the reading of its
     /// values does, under either rule, with a key set or none: a span cut at a pair with no `=`,
-    /// one ended at a key outside the set, one of a key written twice, an empty pair and an empty
-    /// span. Turned red by an extent walk that counts a pair the reading of values does not take,
-    /// reads past the key it stops at, or tells a span malformed (or left) where it is not.
+    /// one with a key outside the set, one of a key written twice, an empty pair and an empty
+    /// span. Turned red by an extent walk that tells a span malformed (or left) where it is not.
     #[test]
     fn the_extent_of_a_span_is_what_its_reading_tells() {
         use super::{config_extent, read_link_config, ConfigExtent, LinkKey, LinkKeys, PairRule};
@@ -2348,21 +2290,18 @@ mod tests {
                     let told = ConfigExtent {
                         left: read.left,
                         malformed: read.malformed,
-                        taken: read.taken,
                     };
                     assert_eq!(config_extent(span, keys, rule), told, "{span}");
                 }
             }
         }
-        // A span cut at a pair with no `=`: pico's rule refuses it and reads as far as the pair
-        // before it, zenoh's passes the pair over as left and reads the whole span.
+        // A pair with no `=`: pico's rule refuses the span, zenoh's passes the pair over as left.
         let cut = "tout=5;bare";
         assert_eq!(
             config_extent(cut, group, PairRule::PICO),
             ConfigExtent {
                 left: false,
                 malformed: true,
-                taken: "tout=5".len(),
             }
         );
         assert_eq!(
@@ -2370,7 +2309,6 @@ mod tests {
             ConfigExtent {
                 left: true,
                 malformed: false,
-                taken: cut.len(),
             }
         );
     }
@@ -2441,8 +2379,7 @@ mod tests {
 
     /// A build with none of the capabilities that read keys beyond zenoh-pico's reads the keys of
     /// pico's `tcp/` and `udp/` links and, where it reads a group's, those alone; a pair of any
-    /// other key is one no link reads, which ends a walk by zenoh-pico's rule and is passed over by
-    /// zenoh's, its value taken by neither. Turned red by a key of a capability the build does not
+    /// other key is one no link reads, passed over by either rule, its value taken by neither. Turned red by a key of a capability the build does not
     /// have laid out in its table.
     #[test]
     #[cfg(not(any(
@@ -2469,13 +2406,12 @@ mod tests {
         let rate_then_tout = LinkKeys::NONE.with(LinkKey::Baudrate).with(LinkKey::Tout);
         let pico = read_link_config("baudrate=9600;tout=5", rate_then_tout, PairRule::PICO);
         assert!(pico.left);
-        assert_eq!(pico.taken, 0);
         assert_eq!(
             (
                 pico.words.get(LinkKey::Baudrate),
                 pico.words.get(LinkKey::Tout)
             ),
-            (None, None)
+            (None, Some("5"))
         );
         let zenoh = read_link_config(
             "batch_size=512;tout=5",
@@ -2525,7 +2461,6 @@ mod tests {
                 },
                 metadata: "prio=1",
                 malformed: false,
-                taken: "baudrate=115200;tout=7".len(),
             })
         );
         assert_eq!(
@@ -2574,25 +2509,23 @@ mod tests {
         );
     }
 
-    /// By zenoh-pico's rule a serial locator is read with the rate alone: the reading ends at the
-    /// first other key, so zenoh's options keep their defaults, the last rate written before it
-    /// stands, and what it read is the text up to that key
+    /// By zenoh-pico's rule a serial locator is read with the rate alone, the last one written, so
+    /// zenoh's options keep their defaults
     /// (`vendor/zenoh-pico/include/zenoh-pico/link/config/serial.h` @
-    /// `#define SERIAL_CONFIG_BAUDRATE_STR "baudrate"`); a rest with no `=` is malformed. Turned red
+    /// `#define SERIAL_CONFIG_BAUDRATE_STR "baudrate"`); a word with no `=` is malformed. Turned red
     /// by a reader that takes a key's first value or zenoh's options under pico's rule.
     #[test]
     #[cfg(feature = "transport-link-serial")]
-    fn by_picos_rule_a_serial_locator_reads_its_last_rate_up_to_another_key() {
+    fn by_picos_rule_a_serial_locator_reads_its_last_rate_alone() {
         use super::{LinkKey, LinkKeys, PairRule};
         let pico = |text| {
             read_serial_locator(text, LinkKeys::NONE.with(LinkKey::Baudrate), PairRule::PICO)
         };
-        let read = pico("serial//dev/ttyS0#baudrate=1200;baudrate=9600;exclusive=false;tout=1")
+        let read = pico("serial//dev/ttyS0#baudrate=1200;exclusive=false;baudrate=9600;tout=1")
             .expect("a serial locator");
         assert_eq!(read.baudrate, 9600);
         assert_eq!(read.options, SerialOptions::UPSTREAM);
         assert!(!read.malformed);
-        assert_eq!(read.taken, "baudrate=1200;baudrate=9600".len());
         assert!(pico("serial//dev/ttyS0#baudrate").is_ok_and(|read| read.malformed));
         assert_eq!(
             zenoh_serial("serial//dev/ttyS0#baudrate=1200;baudrate=9600;exclusive=false")
@@ -2670,11 +2603,7 @@ mod tests {
             assert_eq!(rows, (super::LinkConfigRow::default(), None), "{config:?}");
             assert_eq!(picked, PickedWords::new(), "{config:?}");
             let whole = read_link_config(config, keys, PairRule::ZENOH);
-            assert_eq!(
-                (whole.left, whole.taken),
-                (false, config.len()),
-                "{config:?}"
-            );
+            assert!(!whole.left, "{config:?}");
         }
         // A value a row refuses is told as it is of a reading of every key, and states nothing.
         let refused = "batching=on;batch_size=0;retry_period_init_ms=5";

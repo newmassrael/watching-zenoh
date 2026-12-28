@@ -151,12 +151,13 @@ pub(super) struct SendWait {
 /// the link refused (`FanoutError::ExceedsCapacity`), no room for a sender that waits for none
 /// (`FanoutError::NoRoom`) and a chain a retried send would begin on a link whose queue is too
 /// short for it (`FanoutError::RetriedChain`). Where another link took the message it is answered
-/// as sent (`SendWait::answer`); where none did, the session's `send-without-link` policy
+/// as sent ([`folded`]); where none did, the session's `send-without-link` policy
 /// says whether its own subscribers are handed it (`Session::put_on_links`).
 #[cfg(all(
     feature = "push",
     any(
         feature = "local-subscriber",
+        feature = "group",
         all(any(wz_send_waits, wz_send_legs), not(wz_one_link), not(wz_dial_alone))
     )
 ))]
@@ -168,6 +169,32 @@ pub(in crate::engine) fn of_a_link(outcome: &Result<usize, FanoutError>) -> bool
         || *outcome == Err(FanoutError::ExceedsCapacity)
         || *outcome == Err(FanoutError::NoRoom)
         || *outcome == Err(FanoutError::RetriedChain)
+}
+
+/// What a message sent to several links answers its caller, `outcome` being the failure one of
+/// them came to, or none, and `took` whether a link took it: sent where one did, whichever failed
+/// (`of_a_link`), and the failure where none did. The one fold of several links' answers, which
+/// the faces' sends (`SendWait::answer`), a put to a set of nodes (`Session::nodes_answer`), an
+/// all-or-none put and the groups' rows (`GroupsSent::answer`) read, so a caller told of a
+/// failure sent nothing, and sends again no second copy to a link that took the first.
+// A send some links took and others lost is told apart from one every link took here, where a
+// caller is ever answered of it.
+#[cfg(all(
+    feature = "push",
+    any(
+        feature = "group",
+        all(any(wz_send_waits, wz_send_legs), not(wz_one_link), not(wz_dial_alone))
+    )
+))]
+fn folded(took: bool, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
+    if took && of_a_link(&outcome) {
+        return Ok(0);
+    }
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    if took && outcome == Err(FanoutError::RetrySpent) {
+        return Ok(0);
+    }
+    outcome
 }
 
 #[cfg(all(any(wz_send_waits, wz_send_legs), not(wz_one_link)))]
@@ -383,14 +410,7 @@ impl SendWait {
             }
             return outcome;
         }
-        if self.took.get() && of_a_link(&outcome) {
-            return Ok(0);
-        }
-        #[cfg(all(feature = "admission-retry", feature = "listen"))]
-        if self.took.get() && outcome == Err(FanoutError::RetrySpent) {
-            return Ok(0);
-        }
-        outcome
+        folded(self.took.get(), outcome)
     }
 
     /// What the message's legs on the groups beside its faces came to (`GroupsSent`), as the
@@ -481,23 +501,13 @@ impl GroupsSent {
         self.took |= row.took;
     }
 
-    /// What the put answers its caller where its groups are all it reaches: a drop told on one
-    /// group (`FanoutError::HeldConduit`), or one group's lost link (`FanoutError::LinkLost`),
-    /// is answered as sent where another group took the put, as a put on faces is
-    /// (`SendWait::answer`). A put whose send lock sends the groups beside the links reads them
-    /// through its wait (`SendWait::beside`); one kept for the groups alone
-    /// (`Session::put_prepared_group`) and an admission's retry (`Session::retry_on_links`) call
-    /// this.
+    /// What the put answers its caller where its groups are all it reaches: one group's failure is
+    /// answered as sent where another group took the put, as a put on faces is ([`folded`]). A put
+    /// whose send lock sends the groups beside the links reads them through its wait
+    /// (`SendWait::beside`); one kept for the groups alone (`Session::put_prepared_group`) and an
+    /// admission's retry (`Session::retry_on_links`) call this.
     pub(super) fn answer(self) -> Result<usize, FanoutError> {
-        // As `SendWait::answer` reads it, by two equalities.
-        let outcome = self.outcome;
-        if self.took
-            && (outcome == Err(FanoutError::HeldConduit) || outcome == Err(FanoutError::LinkLost))
-        {
-            Ok(0)
-        } else {
-            outcome
-        }
+        folded(self.took, self.outcome)
     }
 }
 
@@ -1705,9 +1715,9 @@ mod tests {
     }
 
     /// A put whose groups are all it reaches is told of a drop on one group only while no group
-    /// took it, whichever row came first, and keeps any other failure. Turned red by rows whose
-    /// took is lost as they are added (`GroupsSent::and_row`), or by an answer that tells every
-    /// drop.
+    /// took it, whichever row came first, and so of a wait one group spent, as a put on faces is.
+    /// Turned red by rows whose took is lost as they are added (`GroupsSent::and_row`), or by an
+    /// answer that tells every drop.
     #[cfg(all(
         feature = "group",
         any(feature = "multicast-beside-unicast", wz_send_lock)
@@ -1732,13 +1742,15 @@ mod tests {
             }
             assert_eq!(sent.answer(), Ok(0), "{rows:?}: another group took it");
         }
-        let mut expired = took;
-        expired.and_row(GroupsSent::row(Err(FanoutError::Expired), false));
+        let expired = GroupsSent::row(Err(FanoutError::Expired), false);
         assert_eq!(
             expired.answer(),
             Err(FanoutError::Expired),
-            "only a told drop is answered as sent"
+            "the one group's wait was spent"
         );
+        let mut sent = took;
+        sent.and_row(expired);
+        assert_eq!(sent.answer(), Ok(0), "another group took it");
     }
 
     /// A put whose groups are all it reaches is told that a group lost its link while no group

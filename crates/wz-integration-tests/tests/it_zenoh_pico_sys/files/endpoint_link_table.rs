@@ -13,8 +13,10 @@
 //! @ `z_result_t _z_listen_link(`), and by wz's reader of the link a `udp/` endpoint opens
 //! (`wz_session_core::group_locator::udp_link`) beside the reading that refuses a config pico's
 //! parser refuses (`wz_session_core::locator_grammar::read_link_config`). The answers agree row by row, but
-//! where wz goes past pico by a name: a unicast `udp/` endpoint to listen on, which pico's listen
-//! has no link for and a build with `udp-listen` opens. What each link keeps of the text, pico's
+//! in the cells `z_open 0 scene-unread-key` and `z_open 0 scene-sealed-unread-key`, and where wz goes
+//! past pico by a name: a unicast `udp/` endpoint to listen on, which pico's listen
+//! has no link for and a build with `udp-listen` opens. Pico is asked a row without
+//! the keys those cells are of ([`as_pico_is_asked`]). What each link keeps of the text, pico's
 //! `_z_endpoint_to_string`, is the text wz's reading keeps.
 //!
 //! A `tls/` endpoint's config is read by pico's `tls/` link's own reading, which the library is
@@ -30,6 +32,7 @@
 
 use std::ffi::CString;
 
+use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 use wz_session_core::endpoint::{read_endpoint, AddressText, ConfigText, EndpointText, Scheme};
 use wz_session_core::group_locator::{udp_link, OpenSide, UdpLink};
 use wz_session_core::locator_grammar::{
@@ -173,24 +176,26 @@ fn wz_link(endpoint: &str, side: OpenSide) -> Link {
     }
 }
 
-/// Whether this build reads a group's socket keys (`ttl`, `bind`, `dscp`) as keys of its `udp/`
-/// link (`multicast-locator-keys`), which zenoh-pico's link does not know.
-fn reads_socket_keys() -> bool {
-    wz_session_core::group_locator::read_udp_endpoint("udp/224.0.0.224:7447#ttl=1", PairRule::PICO)
-        .is_ok_and(|read| read.words.get(LinkKey::Ttl).is_some())
-}
-
-/// The row zenoh-pico is asked in place of `endpoint`, to answer what this build answers of it: the
-/// row without its socket key pairs where the build reads them, as pico reads past no key its link
-/// does not know.
-fn as_pico_is_asked(endpoint: &str) -> String {
-    let Some((head, config)) = endpoint.split_once('#').filter(|_| reads_socket_keys()) else {
+/// The row zenoh-pico is asked in place of `endpoint`: the row without the empty pairs and the pairs
+/// of a key its link does not know (cell `z_open 0 scene-unread-key`), and a word with no `=` last,
+/// where pico's reading finds it: before another pair pico takes the two for one key.
+pub(crate) fn as_pico_is_asked(endpoint: &str) -> String {
+    let Some((head, config)) = endpoint.split_once('#') else {
         return endpoint.to_owned();
     };
-    let kept: Vec<&str> = config
+    let keys = match read_endpoint(endpoint).scheme {
+        Scheme::Tls => &TLS_MATERIAL[..],
+        scheme => scheme.pico_config_keys().unwrap_or_default(),
+    };
+    let (pairs, words): (Vec<&str>, Vec<&str>) = config
         .split(';')
-        .filter(|pair| !matches!(pair.split('=').next(), Some("ttl" | "bind" | "dscp")))
-        .collect();
+        .filter(|pair| !pair.is_empty())
+        .partition(|pair| pair.contains('='));
+    let known = |pair: &&str| {
+        let key = pair.split('=').next();
+        keys.iter().any(|known| Some(known.name()) == key)
+    };
+    let kept: Vec<&str> = pairs.into_iter().filter(known).chain(words).collect();
     if kept.is_empty() {
         head.to_owned()
     } else {
@@ -249,16 +254,15 @@ fn group_address(endpoint: &str) -> bool {
 }
 
 /// Every row opens the link zenoh-pico's open or listen selects for it: a dialled group's address
-/// is dialled over the unicast link, from
-/// the interface it names, an endpoint to listen on that names an interface before the first key
-/// its link does not know is a group whatever its address, and a text pico's parser refuses is
-/// refused. wz goes past pico only where it listens on a unicast address whose text pico reads,
-/// and so dials, and, in a build that reads a group's socket keys, pico is asked the row without
-/// them ([`as_pico_is_asked`]). The CONTROLS count the rows pico itself answers with each link, so a pico build
-/// that refuses every row cannot agree with wz by refusing. Turned red by a dialled endpoint read
-/// as a group, by an interface read off the metadata span or past a key the link does not know, by
-/// a config or a metadata span pico refuses read as one it takes, and by a listened unicast address
-/// naming an interface read as a unicast listener.
+/// is dialled over the unicast link, from the interface it names, an endpoint to listen on that
+/// names an interface is a group whatever its address, and a text pico's parser refuses is refused.
+/// wz goes past pico only where it listens on a unicast address whose text pico reads, and so
+/// dials; pico is asked each row as [`as_pico_is_asked`] writes it. The CONTROLS count the rows pico
+/// itself answers with each link, so a pico build that refuses every row cannot agree with wz by
+/// refusing. Turned red by a dialled endpoint read as a group, by an interface read off the
+/// metadata span or lost behind a key the link does not know, by a config or a metadata span pico
+/// refuses read as one it takes, and by a listened unicast address naming an interface read as a
+/// unicast listener.
 // wz-proves: locator-udp codec-parity partial
 // wz-proves: locator-tcp codec-parity partial
 #[test]
@@ -305,19 +309,36 @@ fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
     );
 }
 
-/// The text each row's link keeps is the text zenoh-pico keeps: the locator and the keys its link
-/// read up to the first it does not know, in the link's order, the metadata left out, and none
-/// where pico's parser refuses the row. The CONTROL is a row whose kept text is not its written
-/// one, and a group's `join` list, of which pico keeps the last value. Turned red by a reading that
-/// keeps a key past one the link does not know, a key's first value, the pairs in the order
-/// written, or the metadata.
+/// The text each row's link keeps is the text zenoh-pico keeps of the row it is asked
+/// ([`as_pico_is_asked`]): the locator and the keys its link knows, in the link's order, the metadata
+/// left out, and none where pico's parser refuses the row; behind a key a link does not know each
+/// keeps its own (cell `z_open 0 scene-unread-key`). The CONTROL is a row whose kept text is not its
+/// written one, and a group's `join` list, of which pico keeps the last value. Turned red by a reading that
+/// loses a key behind one the link does not know, or keeps a key's first value, the pairs in the
+/// order written, or the metadata.
 // wz-proves: locator-udp codec-parity partial
 // wz-proves: locator-tcp codec-parity partial
 #[test]
 fn every_endpoint_keeps_the_text_zenoh_pico_keeps() {
     for endpoint in endpoints() {
-        assert_eq!(wz_kept(&endpoint), pico_kept(&endpoint), "{endpoint}");
+        assert_eq!(
+            wz_kept(&endpoint),
+            pico_kept(&as_pico_is_asked(&endpoint)),
+            "{endpoint}"
+        );
     }
+    let behind = "udp/127.0.0.1:7447#n=x;iface=lo";
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-unread-key")],
+        Answer {
+            said: pico_kept(behind).as_deref(),
+            own: Some("udp/127.0.0.1:7447"),
+        },
+        Answer {
+            said: wz_kept(behind).as_deref(),
+            own: Some("udp/127.0.0.1:7447iface=lo"),
+        },
+    );
     assert_eq!(
         pico_kept("udp/127.0.0.1:7447?rel=1#tout=5;iface=lo;ttl=1").as_deref(),
         Some("udp/127.0.0.1:7447iface=lo;tout=5"),
@@ -355,7 +376,7 @@ fn every_endpoint_zenoh_pico_refuses_unread_is_one_wz_reads_as_unread() {
                 continue;
             }
             asked += 1;
-            let pico = pico_refusal_code(&endpoint, side);
+            let pico = pico_refusal_code(&as_pico_is_asked(&endpoint), side);
             assert!(
                 pico == unread || pico == unknown,
                 "{endpoint} {side:?}: {pico}"
@@ -430,11 +451,13 @@ fn wz_tls_kept(endpoint: &str) -> Option<String> {
 }
 
 /// Every `tls/` endpoint of a table is read by zenoh-pico's own reading of its `tls/` link's config
-/// and by wz's with pico's keys, and the two keep one text and refuse the same rows: a key of each
+/// and by wz's with pico's keys, and the two keep one text and refuse the same rows, pico asked each
+/// as [`as_pico_is_asked`] writes it: a key of each
 /// of the twelve, the keys in another order than the link's, a key given twice, a key the link
 /// does not know before and after the link's keys, an empty pair before a key, a value holding an
 /// `=`, a pair with no `=`, metadata, and no config. Turned red by a key of the list misspelt or
-/// out of the link's order, or a reading that goes past a key the link does not know.
+/// out of the link's order, or a check of the link lost behind a key the link does not know, as
+/// pico's reading of that row as written loses it.
 // wz-proves: locator-tls codec-parity partial
 #[test]
 fn every_tls_endpoint_keeps_the_config_zenoh_picos_tls_link_reads() {
@@ -464,10 +487,29 @@ fn every_tls_endpoint_keeps_the_config_zenoh_picos_tls_link_reads() {
     ];
     let mut kept = 0;
     for row in &rows {
-        let pico = pico_tls_kept(row);
+        let pico = pico_tls_kept(&as_pico_is_asked(row));
         assert_eq!(wz_tls_kept(row), pico, "{row}");
         kept += usize::from(pico.as_deref().is_some_and(|text| text.contains('=')));
     }
+    // The text a link is opened with, where the endpoint's open takes its keys: pico's listener
+    // loses the check of its clients it was told to make.
+    let behind = "tls/127.0.0.1:7447#iface=lo;enable_mtls=1";
+    let admitted = |endpoint: &str| {
+        let link = LinkKeys::of(&TLS_MATERIAL);
+        read_endpoint(endpoint).admits_keys(&|pair: &str| link.reads(pair))
+    };
+    each_its_own(
+        &[JudgedCell::named("z_open 0 scene-sealed-unread-key")],
+        Answer {
+            said: pico_tls_kept(behind),
+            own: Some("tls/127.0.0.1:7447".to_owned()),
+        },
+        Answer {
+            said: wz_tls_kept(behind).filter(|_| admitted(behind)),
+            own: None,
+        },
+    );
+    assert!(admitted("tls/127.0.0.1:7447#enable_mtls=1"), "CONTROL");
     // CONTROL: pico's reading kept pairs of rows, so the table compares texts and not refusals.
     assert!(kept >= 6, "pico kept pairs of {kept} rows");
 }

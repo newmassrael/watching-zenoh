@@ -13389,9 +13389,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match told {
             LossAnswer::Untold => Ok(()),
             LossAnswer::ByPolicy => self.loss_answer(lost),
-            LossAnswer::ToClient => {
-                self.loss_answer(lost && self.params.whatami == crate::WhatAmI::Client)
-            }
+            LossAnswer::ToClient => self.loss_answer(lost && self.fails_unlinked()),
             LossAnswer::Always if lost => Err(SendWireError::TransportUnavailable),
             LossAnswer::Always => Ok(()),
         }
@@ -18223,6 +18221,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_data_send)]
     pub fn fails_unsent(&self) -> bool {
         self.params.policy.send_without_link().refuses_unlinked()
+    }
+
+    /// Whether a write made as this link had ended is answered so as well: in a client's session,
+    /// whose one link is its transport. A peer's transport stands without the link, and the write
+    /// is one made after its end, which no link was there to fail.
+    #[cfg(wz_data_send)]
+    pub fn fails_unlinked(&self) -> bool {
+        self.params.whatami == crate::WhatAmI::Client && self.fails_unsent()
+    }
+
+    /// Whether this link ended as a send waited in it, asked by the send that failed
+    /// ([`BoxedLinkDriver::ended_a_wait`]).
+    #[cfg(wz_data_send)]
+    pub fn ended_a_wait(&self) -> bool {
+        self.link.tx.hold().is_some_and(|link| link.ended_a_wait())
     }
 
     /// Whether this transport's handshake completed: from the machine's `Established` entry until

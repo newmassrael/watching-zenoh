@@ -504,9 +504,8 @@ fn a_group_endpoint_read_as_no_group_is_refused_by_its_reason() {
     SessionDrive::close(&*member);
 }
 
-/// [`GROUP`] with a key every rule reads after it, `len` bytes in all: the text a group keeps
-/// is what its reading read (`parse_group_locator`), so a key the build's rule stops at would
-/// leave the kept text short. A group's socket is opened with no `tout`.
+/// [`GROUP`] with a key every rule reads after it, `len` bytes in all. A group's socket is opened
+/// with no `tout`.
 fn padded(len: usize) -> String {
     format!("{GROUP};tout={}", "1".repeat(len - GROUP.len() - 6))
 }
