@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Frame that a channel takes between two fragments of a message ends that message. The receive judged a fragment against the last number of its channel, as zenoh-pico does, so fragments 107 and 109 with a Frame numbered 108 between them were joined into one message no peer sent. zenoh judges a fragment against the one before it and joins nothing, and the wire says a message is the bytes of consecutive fragments, so zenoh-pico's answer is judged a defect of its own and is not followed.
+'''
+changes = '''
+- crates/wz-session-core/src/face_rejoin.rs: each channel's buffer keeps the number of the last fragment it read (four bytes a buffer), and PeerRejoin::fragment ends the message under way where the number its gate read before this fragment is another. The end is read at the next fragment, so a Frame does nothing for it.
+- crates/wz-session-core/src/drive.rs, multicast_dispatch.rs: the gate's verdict is handed on as how many numbers are missing, off which the number before the fragment is read. A group member's fragment is handed on whole beside its row, not its fields named a second time.
+- deploy/capi-pico-differential/cells.toml: z_declare_subscriber 0 scene-fragment-across-a-frame, a defect of zenoh-pico's, shown by a message joined across a Frame on zenoh-pico alone, and by neither wz interface nor zenoh-c.
+- crates/wz-capi-coop/src/tests/glare.rs: two nodes that dial each other and keep one link by the same default are at rest with nothing to do, in each order of the two opens.
+- crates/wz-session-core/src/session_tables/tests.rs: a model thread's body holds its plan by a pointer, so the unit tests compile again in a build whose plan is wide.
+'''
+verification = '''
+- wz-session-core, 116 tests in the form with transport-qos and 116 without: face_rejoin, multicast_dispatch and the four tests of a Frame between two fragments pass; judged against the last number of the channel, as zenoh-pico judges, those four tests fail and the other 112 pass
+- wz-integration-tests: files::fragment_rx_twice_and_diff 4 passed, among them a message joined across a Frame on zenoh-pico alone, on neither wz interface and not on zenoh-c
+- wz-capi-coop: glare, close_told and face_rejoin 11 passed; with the stand-by fix taken out the pair test fails in every cell of the link admission form
+- clippy with warnings as errors: wz-session-core, wz-capi-coop, wz-integration-tests; land_preflight --tip rc 0
+'''
+carry = '''
+- None.
+'''
