@@ -16,8 +16,10 @@
 //! the ones that had none are what the put stands on (`PutStands`), each marked
 //! (`owed::OwesMark`) to be looked at with what it is owed. The node keeps its turn, and the walk
 //! that looked at them runs it again, whose first put goes to those links alone, from the fragment
-//! a link stopped at. A link that went meanwhile is looked at too, and the put is then answered as
-//! one made after the loss is.
+//! a link stopped at. A link that went meanwhile is looked at too, and the put then goes to the links
+//! that stand. A put of the run that nothing takes, a link of the session's or a subscriber of its own,
+//! is answered as one its link lost (`FanoutError::LinkLost`), though one a peer makes by itself with
+//! no link is answered as sent: it was held back, and its program was told it would go.
 
 use core::marker::PhantomData;
 use core::ptr::{addr_of_mut, NonNull};
@@ -241,7 +243,27 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     #[cfg(wz_owes_answers)]
     pub(super) fn drop_put(&self) -> Option<PutFaces> {
         self.leave_put();
-        self.run_ended().map(|(faces, _)| faces)
+        self.stands.lock().drop_put()
+    }
+
+    /// Nothing took the put, though no link refused it.
+    #[cfg(all(wz_owes_answers, wz_puts_let_go))]
+    pub(super) fn untaken(&self) {
+        self.stands.lock().untaken();
+    }
+
+    /// Whether the put went nowhere, `up` saying whether a link or a group is up
+    /// (`PutStands::went_nowhere`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn went_nowhere(&self, up: bool) -> bool {
+        self.stands.lock().went_nowhere(up)
+    }
+
+    /// Whether the put its filter held back is lost and not unwanted, `gone` saying whether a link of
+    /// those it stood on went (`PutStands::lost`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn lost(&self, gone: impl FnOnce(&PutFaces) -> bool) -> bool {
+        self.stands.lock().lost(gone)
     }
 
     /// What the sends of the put on its links came to, as its caller reads on

@@ -108,6 +108,14 @@ impl Program {
         }
     }
 
+    /// What the puts that ended were told, in their order.
+    #[cfg(feature = "listen")]
+    fn ended(&self) -> Vec<Told> {
+        let told = self.told.borrow();
+        let ended = told.iter().filter(|(_, told)| !is_back(told));
+        ended.map(|(_, told)| *told).collect()
+    }
+
     /// The puts that came back for room.
     fn came_back(&self) -> usize {
         let told = self.told.borrow();
@@ -515,5 +523,52 @@ fn a_link_lost_while_a_put_waits_for_it_holds_the_rest_no_longer() {
         sim.rest(&engine);
         program.assert_all_sent(&waits);
         assert!(heard(&asker.0) == waits);
+    });
+}
+
+/// A peer whose links all went while a put waited for them tells its program that each put behind it
+/// went nowhere, though its transport stands and answers a put made by itself as sent,
+/// which is the CONTROL. Turned red by a held put told sent that no link took.
+#[cfg(feature = "listen")]
+#[test]
+fn puts_whose_links_all_went_as_they_waited_are_told_lost() {
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let waits = payloads(MANY, LONG);
+            let sim = Sim::new(seed);
+            let (engine, [other, asker], kept) = listening(&sim);
+            let program = Program::holding(&engine, waits.clone(), congestion);
+            let node = program.node();
+            let _closes = Closes(&engine);
+            // SAFETY: both stand until the session is closed.
+            let row = unsafe { asked(&sim, &engine, &kept, &node) };
+            sim.withhold_room(other.1);
+            sim.cut_the_next_write(asker.1, usize::MAX);
+            engine.release_query(row);
+            for _ in 0..8 {
+                SessionDrive::step_once(&*engine, 0)
+                    .expect("a session without its read task steps");
+                sim.turn();
+            }
+            assert!(program.came_back() >= 1, "CONTROL: no link has room");
+            let went = program.ended();
+            assert!(went.iter().all(Told::is_ok), "CONTROL: {went:?}");
+            sim.end_stream_at(other.1);
+            sim.end_stream_at(asker.1);
+            sim.steps_until(&engine, 0, "the lost links' faces to go", || {
+                engine.faces_up() == 0
+            });
+            sim.rest(&engine);
+            let ended = program.ended();
+            assert_eq!(ended.len(), waits.len(), "each put ends once");
+            // The first may have a link that took it before the links went.
+            let lost = &ended[went.len() + 1..];
+            assert!(!lost.is_empty(), "CONTROL: more than one waited");
+            assert!(
+                lost.iter().all(|told| *told == Err(FanoutError::LinkLost)),
+                "{congestion:?}: {lost:?}"
+            );
+            assert!((program.put)(b"alone").is_ok(), "CONTROL: a put by itself");
+        }
     });
 }

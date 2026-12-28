@@ -443,6 +443,11 @@ pub struct PutStands<const WORDS: usize> {
     resumes: bool,
     /// A link or a group beside them took it.
     took: bool,
+    /// The run's puts lose what they waited for: one of them was sent and nothing took it, or was held
+    /// back by its filter with a link it stood on gone, and nothing took one since.
+    lost: bool,
+    /// The put was sent and nothing took it.
+    untaken: bool,
 }
 
 #[cfg(feature = "alloc")]
@@ -453,6 +458,8 @@ impl<const WORDS: usize> PutStands<WORDS> {
         lacked: false,
         resumes: false,
         took: false,
+        lost: false,
+        untaken: false,
     };
 
     /// The faces the put waits for.
@@ -492,14 +499,49 @@ impl<const WORDS: usize> PutStands<WORDS> {
         sent
     }
 
+    /// The put's links took none of it, though none refused it.
+    pub const fn untaken(&mut self) {
+        self.untaken = true;
+    }
+
+    /// Whether the put, which came to no failure and to no subscriber of the session, went nowhere: no
+    /// link took it, or none is up (`up`), and none took it in a run before.
+    pub const fn went_nowhere(&mut self, up: bool) -> bool {
+        let nowhere = self.untaken || !up;
+        self.lost |= nowhere;
+        nowhere && !self.took
+    }
+
+    /// Whether the put its filter held back is lost and not unwanted: one before it was, or `gone`
+    /// says that a link of those it stood on went, whose peer declares nothing any more.
+    pub fn lost(&mut self, gone: impl FnOnce(&FaceSlots<WORDS>) -> bool) -> bool {
+        self.lost = self.lost || (self.resumes && gone(&self.faces));
+        self.lost && !self.took
+    }
+
     /// The put ended with `sent`, answered as [`Self::settle`] says: one that no link lacked room for
     /// stands on nothing more.
     pub fn end_put<E>(&mut self, sent: Result<usize, E>, back: E) -> Result<usize, E> {
         let told = self.settle(sent, back);
         if !self.lacked {
-            *self = Self::NONE;
+            *self = self.after_a_put(told.is_ok() && !self.took);
         }
         told
+    }
+
+    /// What the run's next put stands on once one ended, `taken` where a link took it as it did.
+    const fn after_a_put(&self, taken: bool) -> Self {
+        Self {
+            lost: self.lost && !taken,
+            ..Self::NONE
+        }
+    }
+
+    /// The put was held back by its filter: the faces whose links may keep a chain of it.
+    pub fn drop_put(&mut self) -> Option<FaceSlots<WORDS>> {
+        let left = self.resumes.then_some(self.faces);
+        *self = self.after_a_put(false);
+        left
     }
 
     /// The run ended: the faces its put stands on, and whether it comes again for them. One that came
@@ -855,6 +897,55 @@ mod tests {
         let (faces, again) = stands.end_run().expect("given up");
         assert_eq!((places(&faces), again), (vec![2], false));
         assert!(stands.end_run().is_none());
+    }
+
+    /// A put of the run that nothing took went nowhere, and one its filter holds back behind it is lost
+    /// with it, as is one held back once a link it stood on went, until something takes one or the run
+    /// ends. One a link took before is not, nor one no peer wants while the links stand, the CONTROL.
+    /// Turned red by a loss the next put forgets, by one that outlives a put a link took, or by one told
+    /// of a put that no one wanted.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_put_of_a_run_that_nothing_took_is_lost_with_the_ones_behind_it() {
+        type Stands = PutStands<1>;
+        let on = |at: usize| {
+            let mut set = FaceSlots::<1>::none(0);
+            set.insert(at);
+            set
+        };
+        let waits = |took: bool| {
+            let mut stands = Stands::NONE;
+            stands.lacks(&on(2), took);
+            assert_eq!(stands.end_put(Ok(0), "back"), Err("back"));
+            assert!(stands.end_run().is_some());
+            stands
+        };
+        assert!(!Stands::NONE.went_nowhere(true), "CONTROL");
+        assert!(Stands::NONE.went_nowhere(false), "no link is up");
+        assert!(!Stands::NONE.lost(|_| true), "it stood on none");
+        assert!(!waits(false).lost(|_| false), "CONTROL: its link stands");
+
+        let mut stands = Stands::NONE;
+        stands.untaken();
+        assert!(stands.went_nowhere(true));
+        assert_eq!(stands.end_put(Err("lost"), "back"), Err("lost"));
+        assert!(stands.lost(|_| false), "the one behind it");
+        assert!(stands.drop_put().is_none(), "no link keeps any of that one");
+        assert!(stands.lost(|_| false), "and the one after");
+        assert!(!stands.went_nowhere(true), "a link took one");
+        assert_eq!(stands.end_put(Ok::<_, &str>(0), "back"), Ok(0));
+        assert!(!stands.lost(|_| true));
+
+        let mut stands = waits(false);
+        assert!(stands.lost(|faces| faces.contains(2)));
+        let kept = stands.drop_put().expect("its link may keep a part of it");
+        assert!(kept.contains(2) && stands.lost(|_| false));
+        assert!(stands.end_run().is_none() && !stands.lost(|_| true));
+
+        let mut stands = waits(true);
+        assert!(!stands.went_nowhere(false), "a link took it");
+        assert_eq!(stands.end_put(Err("lost"), "back"), Ok(0));
+        assert!(stands.lost(|_| false), "none the one behind it");
     }
 
     /// A node is refused where it waits for the query already, and where as many other queries are
