@@ -32,7 +32,10 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::queryable::{declare, reply_own};
-use super::sim::{each_seed, SetClock, Sim, SimIpLinks, StandIn, SESSION_HOST, STAND_IN_AT};
+use super::sim::{
+    beside_a_later_idle_wait, each_seed, room_for_one_write, SetClock, Sim, SimIpLinks, StandIn,
+    SESSION_HOST, STAND_IN_AT,
+};
 use super::{client_config, config_zid, CatchAll, Command, Stated, ROUTER_ZID};
 use crate::{CoopConfig, CoopLinks, EngineHold, InitialFinal, Session};
 
@@ -80,7 +83,7 @@ fn scene(subscribers: usize) -> Scene {
 struct Late<L: CoopLinks + 'static> {
     sim: Sim,
     told: Option<Rc<StandIn>>,
-    late: StandIn,
+    late: Rc<StandIn>,
     engine: EngineHold<Session<L, SetClock>>,
     /// How many declarations the late peer is told before the end.
     declared: usize,
@@ -114,7 +117,7 @@ impl<L: CoopLinks + 'static> Late<L> {
             }
         };
         let told = (!alone).then(|| Rc::new(peer(STAND_IN_AT, ROUTER_ZID)));
-        let late = peer(LATE_AT, 0xc9);
+        let late = Rc::new(peer(LATE_AT, 0xc9));
         let config = {
             let config = client_config().with(|config| CoopConfig {
                 zid: config_zid(0xbd),
@@ -294,6 +297,36 @@ fn framed(mut left: &[u8]) -> Vec<&[u8]> {
     batches
 }
 
+/// How much of `payload`, from its first byte on and in its order, the fragments a stream carried
+/// hold.
+fn carried(stream: &[u8], payload: &[u8]) -> usize {
+    let mut at = 0;
+    for batch in framed(stream)
+        .into_iter()
+        .filter(|batch| is_fragment(batch))
+    {
+        let part = (1..batch.len()).find(|&from| payload[at..].starts_with(&batch[from..]));
+        at += part.map_or(0, |from| batch.len() - from);
+    }
+    at
+}
+
+/// Give the streams to the late peer, whose room is withheld, room for one write at each look of the
+/// session's until `late` was told the end, and keep in `ended_at` when that was seen.
+fn room_until_the_end(late: Rc<StandIn>, clock: SetClock, ended_at: Rc<Cell<Option<u64>>>) {
+    beside_a_later_idle_wait(
+        || true,
+        move || {
+            if late.seen(|seen| seen.initial_finals.is_empty()) {
+                room_for_one_write(LATE_AT);
+                room_until_the_end(late, clock, ended_at);
+            } else {
+                ended_at.set(Some(clock.now_us()));
+            }
+        },
+    );
+}
+
 /// The header of a `DeclareFinal`, the last byte of the message, which nothing follows.
 const D_FINAL: u8 = 0x1a;
 
@@ -453,13 +486,20 @@ fn a_long_put_goes_whole_behind_the_end_however_long_it_takes() {
             );
             let told_us = told_at.get().map(|at| at - started);
             assert!(
-                told_us.is_some_and(|us| us <= INTERVAL_MS * 1_000),
+                len > LONG || told_us.is_some_and(|us| us <= INTERVAL_MS * 1_000),
                 "{case}: the peer told whole hears it at once: {told_us:?}"
             );
             assert_eq!(world.put(b"next", congestion), Ok(0), "{case}");
             world.sim.rest(&world.engine);
             world.judged();
-            let puts = [long, b"next".to_vec()];
+            for stream in &world.sim.recorded_writes() {
+                assert_eq!(carried(stream, &long), len, "{case}: whole");
+            }
+            // A stand-in rejoins no message past its build's bound.
+            let mut puts = vec![b"next".to_vec()];
+            if len == LONG {
+                puts.insert(0, long);
+            }
             assert!(world.heard(&puts, &puts), "{case}");
             let answers: &[&str] = if asks {
                 &["reply", "reply", "final"]
@@ -488,23 +528,17 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
             for alone in [false, true] {
                 let case = format!("seed {seed:#x}: {congestion:?}, alone {alone}");
                 let world = late(seed, Scene { alone, ..scene(80) });
-                let started = world.sim.clock().now_us();
-                // A write for each declaration left and one for the end, and no more.
+                let ended_at = Rc::new(Cell::new(None));
                 world.sim.withhold_room(LATE_AT);
-                for turn in 1..=world.declared as u64 {
-                    let at_us = started + turn * INTERVAL_MS * 1_000;
-                    world.sim.room_for_one_write_at(LATE_AT, at_us);
-                }
+                room_until_the_end(world.late.clone(), world.sim.clock(), ended_at.clone());
                 let long = payload(LONG);
                 let answer = world.put(&long, congestion);
-                let took_us = world.sim.clock().now_us() - started;
-                assert!(world.ended(), "CONTROL: {case}");
+                let now_us = world.sim.clock().now_us();
                 assert_eq!(answer.is_err(), alone, "{case}: {answer:?}");
-                let ended_us = world.declared as u64 * INTERVAL_MS * 1_000;
+                let past_us = now_us - ended_at.get().expect("CONTROL: the end left");
                 assert!(
-                    (ended_us + wait_us - 2_000..=ended_us + wait_us + 2 * INTERVAL_MS * 1_000)
-                        .contains(&took_us),
-                    "{case}: {took_us} us, the end at {ended_us}"
+                    (wait_us - 2_000..=wait_us + 2_000).contains(&past_us),
+                    "{case}: {past_us} us past the end"
                 );
                 #[cfg(feature = "link-facts")]
                 assert_eq!(world.lost(), Some(u64::from(!alone)), "{case}");
