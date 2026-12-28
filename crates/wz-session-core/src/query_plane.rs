@@ -163,7 +163,7 @@ impl<C: PlaneCalls> QueryPlane<C> {
     }
 
     /// One reply or Final of a query was dropped: the place it came by now holds a session other
-    /// than the one its request id lives in.
+    /// than the one its request id lives in, or its link took no Final for another reason than room.
     pub fn note_stale(&self) {
         self.stale.fetch_add(1, Ordering::Relaxed);
     }
