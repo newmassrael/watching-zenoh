@@ -488,6 +488,9 @@ const _: () = {
     use wz_capi_port::AfterAnswer;
     assert!(size_of::<zext_after_answer_t>() == size_of::<AfterAnswer>());
     assert!(align_of::<zext_after_answer_t>() == align_of::<AfterAnswer>());
+    assert!(size_of::<zext_after_answer_link_t>() == size_of::<wz_capi_port::AfterLink>());
+    assert!(align_of::<zext_after_answer_link_t>() == align_of::<wz_capi_port::AfterLink>());
+    assert!(ZEXT_AFTER_ANSWER_LINK == wz_capi_port::LINK);
 };
 
 /// Run `after`'s `run(context)` once the answer to `query` is over: its callbacks have returned, the
@@ -588,8 +591,10 @@ pub unsafe extern "C" fn zext_interface_after_answer(
         if run.is_none() {
             return Z_ERR_NULL;
         }
-        if awaits & ZEXT_AFTER_ANSWER_LINK != 0 {
-            return crate::result::ZEXT_ERR_UNSUPPORTED;
+        if awaits & (ZEXT_AFTER_ANSWER_LINK | wz_capi_port::HELD) != 0 {
+            // SAFETY: the caller's: the bits are set in the first field of the longer struct alone,
+            // which is laid out as the engine's node.
+            return unsafe { after_answer_link(query, node.cast(), awaits) };
         }
         let Some(query) = query else {
             return Z_ERR_NULL;
@@ -613,6 +618,70 @@ pub unsafe extern "C" fn zext_interface_after_answer(
     })
 }
 
+/// [`zext_interface_after_answer`] of the first field of a `zext_after_answer_link_t`, whose `run` is set.
+///
+/// # Safety
+/// The door's, of a struct that long.
+#[cfg(feature = "replay-cache")]
+unsafe fn after_answer_link(
+    query: Option<&crate::query::QueryMarshal>,
+    node: core::ptr::NonNull<wz_capi_port::AfterLink>,
+    awaits: u32,
+) -> ZResult {
+    use crate::session::Engine;
+    use wz_capi_port::{AfterRefused, SessionApi};
+    // SAFETY: the caller's.
+    let kept = unsafe { node.as_ref() };
+    let stands = awaits & ZEXT_AFTER_ANSWER_LINK != 0;
+    // Nothing else is read before this: the run that lets go of it holds what guards the publisher.
+    if query.is_none() && !stands && kept.let_go_here(<Engine as SessionApi>::run_thread()) {
+        return Z_OK;
+    }
+    // SAFETY: the caller's.
+    let publisher = unsafe { crate::write_filter::filtered_at(kept.publisher()) };
+    let Some(query) = query else {
+        let Some(publisher) = publisher else {
+            return Z_ERR_NULL;
+        };
+        let Some(engine) = publisher.engine() else {
+            return crate::result::Z_ERR_ENTITY_UNKNOWN;
+        };
+        return kept_code(if stands {
+            SessionApi::link_again(&*engine, node)
+        } else {
+            SessionApi::let_go_of_link(&*engine, node)
+        });
+    };
+    if !stands || wz_capi_port::Awaited::from_number(awaits).is_none() {
+        return Z_EINVAL;
+    }
+    let code = 'kept: {
+        let Some(publisher) = publisher else {
+            break 'kept Z_ERR_NULL;
+        };
+        let Some((session, row)) = query.answered_on() else {
+            break 'kept crate::result::Z_ERR_GENERIC;
+        };
+        let Some(engine) = session.upgrade() else {
+            break 'kept crate::result::Z_ERR_SESSION_CLOSED;
+        };
+        let filter = publisher.entity().id();
+        // SAFETY: the caller's; the struct is laid out as the node, its `run` set.
+        match unsafe { SessionApi::after_answer_link(&*engine, row, node, filter) } {
+            // It stands as it stood.
+            Err(AfterRefused::Waits) => return Z_EINVAL,
+            Err(AfterRefused::Over) if query.session_closed() => {
+                crate::result::Z_ERR_SESSION_CLOSED
+            }
+            kept => kept_code(kept),
+        }
+    };
+    if code != Z_OK {
+        kept.names_none();
+    }
+    code
+}
+
 /// The code of what the engine did with a node, on a session that is open.
 #[cfg(feature = "replay-cache")]
 fn kept_code(kept: Result<(), wz_capi_port::AfterRefused>) -> ZResult {
@@ -621,7 +690,8 @@ fn kept_code(kept: Result<(), wz_capi_port::AfterRefused>) -> ZResult {
         Ok(()) => Z_OK,
         Err(AfterRefused::Over) => crate::result::Z_ERR_ENTITY_UNKNOWN,
         Err(AfterRefused::Waits) => Z_EINVAL,
-        Err(AfterRefused::Full) => crate::result::ZEXT_ERR_BUSY,
+        Err(AfterRefused::Full | AfterRefused::Runs) => crate::result::ZEXT_ERR_BUSY,
+        Err(AfterRefused::NoLink) => crate::result::ZEXT_ERR_UNSUPPORTED,
     }
 }
 
@@ -865,10 +935,62 @@ mod tests {
             crate::result::Z_ERR_ENTITY_UNKNOWN
         );
         assert_eq!(kept_code(Err(AfterRefused::Waits)), Z_EINVAL);
+        for busy in [AfterRefused::Full, AfterRefused::Runs] {
+            assert_eq!(kept_code(Err(busy)), crate::result::ZEXT_ERR_BUSY);
+        }
         assert_eq!(
-            kept_code(Err(AfterRefused::Full)),
-            crate::result::ZEXT_ERR_BUSY
+            kept_code(Err(AfterRefused::NoLink)),
+            crate::result::ZEXT_ERR_UNSUPPORTED
         );
+    }
+
+    /// A struct that stands for a link names its publisher and asks for an end it puts behind, or it is
+    /// refused with no link named and nothing run, whether a query is named or the struct itself. One
+    /// the library took once is read as the long struct though its bit of a link is cleared. Turned red
+    /// by a struct taken with no publisher, by a refusal that leaves a link named, or by the bit alone
+    /// read as an end.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_struct_that_stands_for_no_link_is_refused() {
+        unsafe extern "C" fn ran(context: *mut c_void) {
+            // SAFETY: the flag below.
+            unsafe { *context.cast::<bool>() = true };
+        }
+        const NODE: u32 = ZEXT_AFTER_ANSWER_LINK | ZEXT_AFTER_ANSWER_PUTS;
+        let mut run = false;
+        // SAFETY: every field of the struct may be zero.
+        let mut node: zext_after_answer_link_t = unsafe { core::mem::zeroed() };
+        node.after.run = Some(ran);
+        node.after.context = core::ptr::addr_of_mut!(run).cast();
+        let node = core::ptr::addr_of_mut!(node);
+        crate::query::tests::with_a_query_no_session_answers(|query| {
+            for (query, awaits, code) in [
+                (query, NODE, Z_ERR_NULL),
+                (query, NODE | ZEXT_AFTER_ANSWER_OVER_SHORT, Z_ERR_NULL),
+                (query, ZEXT_AFTER_ANSWER_LINK, Z_EINVAL),
+                (query, NODE | ZEXT_AFTER_ANSWER_ROOM, Z_EINVAL),
+                (query, ZEXT_AFTER_ANSWER_PUTS | wz_capi_port::HELD, Z_EINVAL),
+                (core::ptr::null(), NODE, Z_ERR_NULL),
+                (
+                    core::ptr::null(),
+                    ZEXT_AFTER_ANSWER_PUTS | wz_capi_port::HELD,
+                    Z_ERR_NULL,
+                ),
+            ] {
+                // SAFETY: a loan and a struct that live for the call.
+                unsafe {
+                    (*node).after.awaits = awaits;
+                    (*node).link = 7;
+                    let after = core::ptr::addr_of_mut!((*node).after);
+                    assert_eq!(zext_interface_after_answer(query, after), code, "{awaits}");
+                    let refused = awaits == NODE && !query.is_null();
+                    if refused {
+                        assert_eq!((*node).link, 0, "it names none");
+                    }
+                }
+            }
+        });
+        assert!(!run);
     }
 
     /// A null subscriber is refused before anything is read, and each answer of the engine has its
