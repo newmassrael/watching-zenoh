@@ -815,15 +815,18 @@ fn session_link(near: host::TcpSocket) -> LinkBody<OneStream<host::TcpSocket>> {
     link
 }
 
-/// A peer that never ends its stream holds a close no longer than its stack takes the link's bytes,
-/// and what it had sent, unread at the close, resets nothing: it reads every byte and then the end of
-/// the stream. The peer stands to the test's end and is read out at one reading of the clock, so no
-/// linger ends the close. Turned red, as a run that says it waits and never ends, by a close that
-/// waits for its peer's end (`wz_runtime_coop::stream_link::StreamFlow::read_to_peer_end`), and as a
-/// reset by one that lets go of the socket with the peer's bytes unread.
+/// A peer that never ends its stream holds a close, once its stack has the link's bytes, for half the
+/// lease it said and no longer, and what it had sent, unread at the close, resets nothing: it reads
+/// every byte and then the end of the stream. The peer stands to the test's end, and the clock the
+/// link's reader reads stands at half the lease, short of the linger. The CONTROL is the clock a
+/// microsecond short of it. Turned red, as a run that says it waits and never ends, by a close that
+/// waits for its peer's end past its silence
+/// (`wz_runtime_coop::stream_link::StreamFlow::read_out_turn`) or a stack read as holding some while
+/// it holds none (`PosixTcpSocket::holds_sent`), and as a reset by one that lets go of the socket
+/// with the peer's bytes unread.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_close_lets_go_of_a_peer_that_has_every_byte_and_never_ends() {
+fn a_close_lets_go_of_a_peer_that_has_every_byte_and_was_silent_for_half_its_lease() {
     use wz_runtime_coop::session_drive::CloseTurn;
     use wz_session_core::link::{CloseWait, LostCause};
 
@@ -834,13 +837,22 @@ fn a_close_lets_go_of_a_peer_that_has_every_byte_and_never_ends() {
         link.send_blocking(&frame, Reliability::Reliable),
         LinkSendOutcome::Sent
     );
+    const LEASE_MS: u64 = 10_000;
+    const QUIET_US: u64 = LEASE_MS * 1_000 / 2;
+    link.set_lease(LEASE_MS, false);
     far.write_all(b"unread").expect("the peer's send");
     link.close(CloseWait::PeerEnd);
     assert_eq!(link.lost(), None, "CONTROL: the peer is left to the reader");
-    // It comes: the peer's stack has room for the frame.
-    until("the peer let go of by the link's reader", || {
-        !matches!(link.read_out_turn(0), CloseTurn::Reads { .. })
+    // It comes: the peer's stack has room for the frame. The due is the silence's from then on.
+    until("the peer's stack to have every byte", || {
+        link.read_out_turn(0) == CloseTurn::Reads { due_us: QUIET_US }
     });
+    assert_eq!(
+        link.read_out_turn(QUIET_US - 1),
+        CloseTurn::Reads { due_us: QUIET_US },
+        "CONTROL: a live peer may speak still"
+    );
+    assert_eq!(link.read_out_turn(QUIET_US), CloseTurn::Ended);
     assert_eq!(link.lost(), Some(LostCause::ClosedHere));
     drop(link);
     let mut got = Vec::new();
@@ -849,14 +861,14 @@ fn a_close_lets_go_of_a_peer_that_has_every_byte_and_never_ends() {
     assert_eq!(got.len(), 2 + frame.len(), "every byte reached the peer");
 }
 
-/// What a peer's stack has acknowledged is the peer's to read, though the connection is reset before
-/// it reads any: a stack that holds nothing more for its peer (`StreamSocket::holds_sent`) is one a
-/// close may let go of. The peer reads only once a send of its own failed, which the reset of the
-/// connection let go of made of it. Turned red by a host whose stack throws away what it holds for a
-/// program once the connection is reset, where a close would have to wait for its peer's end.
+/// What a stack does with what it holds for its program once the connection is reset, the peer's send
+/// to an end let go of answered so: Linux's gives it, Windows's throws it away. A link's close
+/// listens to its peer past the last acknowledgement for the second
+/// (`StreamSocket::holds_sent`). The peer reads only once a send of its own failed, which the reset
+/// made of it. Turned red by a host whose stack does otherwise, where the close may wait for less.
 #[cfg(any(target_os = "linux", windows))]
 #[test]
-fn a_reset_takes_nothing_from_a_peer_whose_stack_had_it_all() {
+fn a_reset_takes_what_a_program_had_not_read_on_windows_alone() {
     let (near, mut far) = pair();
     let sent = [0x5au8; 1000];
     assert_eq!(near.write(&sent), Ok(sent.len()));
@@ -869,9 +881,21 @@ fn a_reset_takes_nothing_from_a_peer_whose_stack_had_it_all() {
         far.write(b"k").is_err()
     });
     let mut got = [0u8; 1000];
-    far.read_exact(&mut got)
-        .expect("what the peer's stack had before the reset");
-    assert_eq!(got, sent);
+    let read = far.read_exact(&mut got);
+    if cfg!(windows) {
+        // Windows names a reset by the send it answered or by the peer.
+        let refused = read.expect_err("the reset took what the stack had").kind();
+        assert!(
+            matches!(
+                refused,
+                std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+            ),
+            "{refused:?}"
+        );
+    } else {
+        read.expect("what the peer's stack had before the reset");
+        assert_eq!(got, sent);
+    }
 }
 
 /// What a stream says its peer acknowledged is what reached the peer's stack, not what this end's

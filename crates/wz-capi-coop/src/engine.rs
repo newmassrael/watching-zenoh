@@ -28480,7 +28480,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             waits: self.rooms.waits(),
             sleep_us: wz_runtime_coop::faces::SleepUs::new(&mut sleep),
         };
-        wz_runtime_coop::faces::drain_closes(drain, |now, on| {
+        let began_us = self.due.now_us();
+        wz_runtime_coop::faces::drain_closes(drain, |waited_us, on| {
+            let now = self.due.since_us(began_us, waited_us);
             #[cfg(all(wz_send_lock, wz_in_place))]
             let _send = self.send_held();
             let held = self.lock_called();

@@ -560,6 +560,8 @@ pub struct SocketOps {
     holds_sent: unsafe fn(&SocketPlace) -> bool,
     #[cfg(feature = "keeps-rest")]
     acked_by_peer: unsafe fn(&SocketPlace) -> Option<u32>,
+    #[cfg(feature = "unixsock-stream")]
+    end_spares_unread: unsafe fn(&SocketPlace) -> bool,
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
     #[cfg(feature = "link-interfaces")]
     interfaces_of: InterfacesOf,
@@ -760,6 +762,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             holds_sent: stream_holds_sent::<S>,
             #[cfg(feature = "keeps-rest")]
             acked_by_peer: stream_acked_by_peer::<S>,
+            #[cfg(feature = "unixsock-stream")]
+            end_spares_unread: stream_end_spares_unread::<S>,
             ends: stream_ends::<S>,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: stream_interfaces_of::<S>,
@@ -902,6 +906,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             holds_sent: no_delivery,
             #[cfg(feature = "keeps-rest")]
             acked_by_peer: no_acks,
+            #[cfg(feature = "unixsock-stream")]
+            end_spares_unread: no_delivery,
             ends: no_ends,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: datagram_interfaces_of::<S>,
@@ -1043,6 +1049,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         holds_sent: no_delivery,
         #[cfg(feature = "keeps-rest")]
         acked_by_peer: no_acks,
+        #[cfg(feature = "unixsock-stream")]
+        end_spares_unread: no_delivery,
         ends: no_ends,
         #[cfg(feature = "link-interfaces")]
         interfaces_of: no_interfaces,
@@ -1634,6 +1642,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.acked_by_peer)(self.place()) })
     }
 
+    /// Whether the peer reads every byte it was sent though the stream is let go of first
+    /// (`StreamSocket::end_spares_unread`); `true` for a socket with no stream.
+    #[cfg(feature = "unixsock-stream")]
+    pub fn end_spares_unread(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.end_spares_unread)(self.place()) })
+    }
+
     /// The two ends of a stream's connection (`StreamSocket::ends`); `None` for a datagram
     /// socket, which has no connection.
     pub fn ends(&self) -> Option<StreamEnds<'_>> {
@@ -2184,6 +2200,12 @@ unsafe fn stream_holds_sent<S: StreamSocket>(place: &SocketPlace) -> bool {
 unsafe fn stream_acked_by_peer<S: StreamSocket>(place: &SocketPlace) -> Option<u32> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.acked_by_peer()
+}
+
+#[cfg(feature = "unixsock-stream")]
+unsafe fn stream_end_spares_unread<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.end_spares_unread()
 }
 
 unsafe fn stream_ends<S: StreamSocket + 'static>(place: &SocketPlace) -> Option<StreamEnds<'_>> {

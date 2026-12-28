@@ -1432,15 +1432,18 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
-    /// The lease the link's established session adopted, in milliseconds: the longest a link that
-    /// waits for its stream to take what it owes may see none of it taken before it ends as lost,
-    /// as upstream's link ends once its lease runs out
+    /// The lease the link's established session adopted, the one its peer said, in milliseconds: the
+    /// longest a link that waits for its stream to take what it owes may see none of it taken before
+    /// it ends as lost, as upstream's link ends once its lease runs out
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
-    /// A driver that never waits for its stream has nothing to bound. A driver that WRAPS another
-    /// must forward this.
-    fn set_lease(&self, lease_ms: u64) {
-        let _ = lease_ms;
+    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`), and
+    /// what paces a live peer, which a close listens to for a part of it ([`CloseWait::PeerEnd`]).
+    /// `stays_open` says that the peer may read the Close and then neither end its stream nor speak
+    /// again, which a close cannot tell from a live peer that has not read it.
+    /// A driver that waits for neither has nothing to bound. A driver that WRAPS another must
+    /// forward this.
+    fn set_lease(&self, lease_ms: u64, stays_open: bool) {
+        let _ = (lease_ms, stays_open);
     }
 
     /// Have the link's writer run `hook` whenever it is about to wait with nothing to write,
@@ -3946,8 +3949,8 @@ pub enum CloseWait {
     /// The stream's room for what the link holds, no longer than the close's wait
     /// ([`TxPipeline::close_wait_us`]), and not the peer's end.
     Room,
-    /// The room as [`Self::Room`], then the peer's end of its stream or its having every byte,
-    /// within the link's linger.
+    /// The room as [`Self::Room`], then the peer's end of its stream, or its silence for longer than
+    /// a live peer keeps with every byte in its stack, within the link's linger.
     PeerEnd,
 }
 

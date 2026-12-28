@@ -7140,7 +7140,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let Some(link) = self.link.tx.hold() {
             link.shape_tx_queue(shape);
             link.shape_rx_pool(self.params.link_rx.pool_shape(shape.batch_bytes));
-            link.set_lease(self.adopted_lease_ms());
+            link.set_lease(self.adopted_lease_ms(), self.peer_may_stay_open());
             // The link paces only under the policy, and only a link that keeps frames by the time
             // it is told says it does.
             #[cfg(feature = "fragment-pacing")]
@@ -7150,6 +7150,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })),
             );
         }
+    }
+
+    /// Whether the peer may read this node's Close and then neither end its stream nor speak again:
+    /// a peer that dialled this node. zenoh-pico's lets go of its record of this node and keeps the
+    /// socket, which its session's link owns and not that record
+    /// (`vendor/zenoh-pico/src/transport/peer.c` @ `if (src->_owns_socket) {`). A build that keeps
+    /// no side of its link takes each peer for one that dialled where it accepts any.
+    fn peer_may_stay_open(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        let accepted = self.link_accepted();
+        #[cfg(not(feature = "alloc"))]
+        let accepted = cfg!(feature = "session-unicast-accept");
+        accepted && self.peer_whatami_wire() == Some(crate::WhatAmI::Peer.to_wire())
     }
 
     /// The shape this session's link takes at Established: the configured queue at what the
