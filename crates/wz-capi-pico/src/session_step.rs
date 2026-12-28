@@ -20,6 +20,7 @@ use crate::result::{
 };
 use crate::session::{session_handle, z_loaned_session_t};
 use crate::sized::{Out, SizedOut};
+use core::hint::cold_path;
 use wz_capi_port::StepRefused;
 
 /// The result code of a step: `Z_OK`, or why the session was not stepped.
@@ -112,10 +113,14 @@ pub unsafe extern "C" fn zext_session_step(
         } else {
             match Out::of(report) {
                 Ok(out) => Some(out),
-                Err(code) => return code,
+                Err(code) => {
+                    cold_path();
+                    return code;
+                }
             }
         };
         let Some(handle) = session_handle(session) else {
+            cold_path();
             return Z_ERR_NULL;
         };
         match out {
@@ -185,7 +190,10 @@ fn step_reported(
             });
             Z_OK
         }
-        Err(refused) => answer_of(handle, Err(refused)),
+        Err(refused) => {
+            cold_path();
+            answer_of(handle, Err(refused))
+        }
     }
 }
 

@@ -10852,11 +10852,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
         // another.
+        // Read once for both that ask it; one thread is told apart from none.
+        #[cfg(feature = "threads")]
+        let me = wz_platform::os::current_word();
+        #[cfg(not(feature = "threads"))]
+        let me = 0;
         #[cfg(wz_transmit_hold)]
-        let keeps = self.transmit_holder.load(Ordering::Acquire) == wz_platform::os::current_word();
+        let keeps = self.transmit_holder.load(Ordering::Acquire) == me;
         #[cfg(not(wz_transmit_hold))]
         let keeps = false;
-        if !keeps && !self.deliveries.delivers_here() {
+        if !keeps && !self.deliveries.delivers_as(me) {
             // Where reads lead and follow each other, the read leads a pass in the seat and steps
             // what it claimed after it stood up. The read of a session with one reader sits for
             // all of it, and one beside the read task, or beside another read of the program's,
@@ -10871,6 +10876,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return self.read_seated(seat, most_us, at);
             }
         }
+        // A read from a callback, or beside another thread's.
+        cold_path();
         // A read refused moved nothing its door told of: its report counts from what stands.
         #[cfg(any(feature = "listen", feature = "group"))]
         {
@@ -16199,6 +16206,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         if self.closed.load(Ordering::Acquire) {
+            cold_path();
             return (u32::MAX, None);
         }
         let now_us = read.now_us;

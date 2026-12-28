@@ -512,7 +512,12 @@ impl AppTransport {
     /// call into the program of a bound transport: a call back into the session from there would
     /// re-enter what made the call. Never for a transport given no reader, which marks no call.
     pub fn in_program_call(&self, word: usize) -> bool {
-        word != 0 && self.calling.load(Ordering::Relaxed) == word && self.is_bound()
+        if word == 0 || self.calling.load(Ordering::Relaxed) != word {
+            return false;
+        }
+        // Asked at each step, which a program makes from its own loop.
+        core::hint::cold_path();
+        self.is_bound()
     }
 
     /// [`Self::in_program_call`] of the calling thread. With `alone`, a build whose sessions one
@@ -572,6 +577,7 @@ impl AppTransport {
 
     /// [`Self::settle`] once the calls are owed: out of line, as a step that owes nothing does
     /// not take it.
+    #[cold]
     #[inline(never)]
     fn settle_owed(&self) {
         let word = self.caller();
