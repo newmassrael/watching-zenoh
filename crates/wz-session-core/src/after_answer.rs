@@ -21,7 +21,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
 mod link;
-pub use link::{AfterLink, LinkAsk, LinkOf, LinkRun};
+pub use link::{AfterLink, LeftPut, LinkAsk, LinkOf, LinkRun};
 
 // The core's or portable-atomic's, whatever a model run checks: a C caller lays the word out.
 #[cfg(target_has_atomic = "32")]

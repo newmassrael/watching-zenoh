@@ -4,7 +4,7 @@
 //! The nodes that stand for the link their query came by ([`LINK`]): a link that does not read what
 //! it asked for holds up its own puts and no other link's.
 //!
-//! While such a node stands, the puts of its publisher pass its link over
+//! While such a node stands, the puts of its publisher that its program kept for it pass its link over
 //! ([`AnswerWaits::each_link`]), and those of its run go to that link alone, so its program sends the
 //! link what it missed at the link's own pace. The node runs once its answer ended, once its link has
 //! room again after a put of its run found none, whenever it is told to
@@ -20,11 +20,13 @@
 
 use core::cell::Cell;
 use core::ffi::c_void;
+use core::num::NonZeroU32;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    AfterAnswer, AfterRefused, AfterRun, AnswerWaits, Awaited, WaitedQuery, CUT, ENDED, HELD,
+    AfterAnswer, AfterRefused, AfterRun, AnswerWaits, AtomicU32, Awaited, WaitedQuery, CUT, ENDED,
+    HELD,
 };
 use crate::bounded::SeqsGrow;
 use crate::wire_id::RequestId;
@@ -52,7 +54,8 @@ const NUMBERED: u32 = 8;
 #[repr(C)]
 pub struct AfterLink {
     after: AfterAnswer,
-    /// The publisher whose puts left to the node pass the link over, the program's: its door alone reads it.
+    /// The publisher whose puts left to the node pass the link over, the program's: its door alone reads
+    /// it, and its address tells the puts of one program from another's ([`LeftPut`]).
     publisher: *const c_void,
     /// The generation of the link's session, which the program compares by. Zero for none.
     link: Cell<u64>,
@@ -68,6 +71,35 @@ pub struct AfterLink {
     /// The node of its run under way, of a run that is not its last; of the node of a run, the
     /// program's.
     peer: Cell<*const AfterLink>,
+    /// The number of the first put that passes the link over ([`LeftPut`]), zero for none. Its program
+    /// alone writes it, before the first run of the node.
+    passes_from: AtomicU32,
+    /// Zero, the padding of a struct whose `u64` is laid at eight.
+    _reserved: u32,
+}
+
+/// A put its program leaves to the nodes that stand for links of its publisher
+/// ([`LEFT`](super::LEFT)). The program numbers its puts and says at each node from which number on it
+/// keeps them for that link, both under the one lock it records a put under: so whether a put goes to
+/// a link by itself or is kept for it is decided there, once, and not by whether a node stands as the
+/// put chooses its links.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeftPut {
+    /// The address the put and its nodes name their publisher by: programs that share one publisher
+    /// each name it by a loan of their own.
+    publisher: usize,
+    number: NonZeroU32,
+}
+
+impl LeftPut {
+    /// The put of the number `number` through `publisher`; `None` for zero, a put that passes no link
+    /// over.
+    pub fn of(publisher: *const c_void, number: u32) -> Option<Self> {
+        Some(Self {
+            publisher: publisher.addr(),
+            number: NonZeroU32::new(number)?,
+        })
+    }
 }
 
 /// The query a node stands for the link of, and whose puts left to the node pass it over.
@@ -110,7 +142,30 @@ impl AfterLink {
             rid: Cell::new(0),
             on: AtomicUsize::new(0),
             peer: Cell::new(core::ptr::null()),
+            passes_from: AtomicU32::new(0),
+            _reserved: 0,
         }
+    }
+
+    /// This node, for the puts of `publisher`.
+    #[must_use]
+    pub fn of_publisher(mut self, publisher: *const c_void) -> Self {
+        self.publisher = publisher;
+        self
+    }
+
+    /// Have the puts of its publisher from the number `number` on pass its link over while it stands,
+    /// those before it, and all where it is zero, going there by themselves. Said before its first run.
+    pub fn pass_from(&self, number: u32) {
+        self.passes_from.store(number, Ordering::Relaxed);
+    }
+
+    /// Whether `put` passes its link over: a number at or past the first, the numbers going round.
+    fn keeps(&self, put: LeftPut) -> bool {
+        let from = self.passes_from.load(Ordering::Relaxed);
+        from != 0
+            && self.publisher.addr() == put.publisher
+            && put.number.get().wrapping_sub(from) <= u32::MAX / 2
     }
 
     /// The publisher its program named.
@@ -325,11 +380,11 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         self.links().next().is_some()
     }
 
-    /// Hand `each` the place and the generation of every link the puts of the write filter `filter`
-    /// pass over, one as often as nodes stand for it.
-    pub fn each_link(&self, filter: u32, each: &mut dyn FnMut(u32, u64)) {
+    /// Hand `each` the place and the generation of every link `put` passes over, one as often as nodes
+    /// keep it for that link.
+    pub fn each_link(&self, put: LeftPut, each: &mut dyn FnMut(u32, u64)) {
         for node in self.links() {
-            if !node.is_released() && node.filter.get() == filter {
+            if !node.is_released() && node.keeps(put) {
                 each(node.place.get(), node.link.get());
             }
         }
@@ -372,12 +427,12 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         }
     }
 
-    /// Have `node` stand for the link `of` names: from here on the puts of its publisher pass that link
-    /// over.
+    /// Have `node` stand for the link `of` names: from here on the puts of its publisher that its program
+    /// keeps for it ([`AfterLink::pass_from`]) pass that link over.
     ///
     /// # Safety
     /// `node` is laid out as an [`AfterLink`], and stands, unmoved and written by no one else but for
-    /// the bit [`LINK`](super::LINK) its program clears, until [`Self::let_go`] or its last run let go
+    /// the bit [`LINK`](super::LINK) its program clears and the number it passes from, until [`Self::let_go`] or its last run let go
     /// of it, or [`AfterLink::let_go_here`] did; it is kept in one table. Its function may be called with
     /// its context any number of times until then, on any thread, by one at a time.
     pub unsafe fn keep_link(
@@ -462,9 +517,9 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                     context: node.after.context,
                     next: Cell::new(core::ptr::null()),
                     waits: Cell::new(0),
-                    awaited: super::AtomicU32::new(node.after.number()),
+                    awaited: AtomicU32::new(node.after.number()),
                 },
-                publisher: core::ptr::null(),
+                publisher: node.publisher,
                 link: node.link.clone(),
                 filter: node.filter.clone(),
                 place: node.place.clone(),
@@ -472,6 +527,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 rid: node.rid.clone(),
                 on: AtomicUsize::new(0),
                 peer: Cell::new(core::ptr::from_ref(node)),
+                passes_from: AtomicU32::new(node.passes_from.load(Ordering::Relaxed)),
+                _reserved: 0,
             },
             lacked: Cell::new(false),
             missed: Cell::new(false),
@@ -594,8 +651,16 @@ mod tests {
         ran.set(ran.get() + 1);
     }
 
+    /// A publisher by the address of the filter `filter` alone.
+    fn publisher(filter: u32) -> *const c_void {
+        core::ptr::without_provenance(filter as usize)
+    }
+
+    /// A node that passes every put of [`FILTER`]'s publisher that has a number.
     fn node(ran: &Cell<u32>, awaited: Awaited) -> AfterLink {
-        AfterLink::new(count, core::ptr::from_ref(ran).cast_mut().cast(), awaited)
+        let node = AfterLink::new(count, core::ptr::from_ref(ran).cast_mut().cast(), awaited);
+        node.pass_from(1);
+        node.of_publisher(publisher(FILTER))
     }
 
     /// The link at `place`, of the generation ten above it, asked by the query `rid`.
@@ -613,10 +678,15 @@ mod tests {
         unsafe { waits.keep_link(NonNull::from(node), of) }
     }
 
-    /// The places a put of `filter` passes over.
+    /// The places the first put of `filter`'s publisher passes over.
     fn passed(waits: &AnswerWaits, filter: u32) -> Vec<u32> {
+        passed_by(waits, LeftPut::of(publisher(filter), 1).expect("a number"))
+    }
+
+    /// The places `put` passes over.
+    fn passed_by(waits: &AnswerWaits, put: LeftPut) -> Vec<u32> {
         let mut places = Vec::new();
-        waits.each_link(filter, &mut |place, generation| {
+        waits.each_link(put, &mut |place, generation| {
             assert_eq!(generation, u64::from(place) + 10);
             places.push(place);
         });
@@ -695,6 +765,47 @@ mod tests {
         assert_eq!(keep(&mut waits, &nodes[0], of(5, 3)), Ok(()), "kept anew");
         assert_eq!(passed(&waits, FILTER), [5]);
         assert_eq!(waits.let_go(NonNull::from(&nodes[0])), Ok(None));
+    }
+
+    /// A put passes over a link from the number the node of that link says on, the numbers going round,
+    /// in a run of it as between its runs; one before it, one of another publisher and one with no number
+    /// go there by themselves, and so does every one until the node says a number. Turned red by a put
+    /// passed over because a node stands, which its program did not keep, by one kept that goes there as
+    /// well, or by a run that forgets the number.
+    #[test]
+    fn a_put_passes_a_link_over_from_the_number_its_node_says() {
+        assert_eq!(LeftPut::of(publisher(FILTER), 0), None, "no number");
+        let ran = Cell::new(0);
+        for (from, before, on) in [
+            (5, [1, 4, u32::MAX], [5, 6, 5 + u32::MAX / 2]),
+            (u32::MAX, [1 << 31, u32::MAX - 1, 3 << 30], [u32::MAX, 1, 9]),
+        ] {
+            let node = node(&ran, Awaited::Over);
+            node.pass_from(0);
+            let mut waits = table();
+            assert_eq!(keep(&mut waits, &node, of(3, 7)), Ok(()));
+            let passed = |waits: &AnswerWaits, filter: u32, number: u32| {
+                let put = LeftPut::of(publisher(filter), number).expect("a number");
+                !passed_by(waits, put).is_empty()
+            };
+            for number in before.into_iter().chain(on) {
+                assert!(!passed(&waits, FILTER, number), "it says none yet");
+            }
+            node.pass_from(from);
+            let judged = |waits: &AnswerWaits| {
+                for number in before {
+                    assert!(!passed(waits, FILTER, number), "{number} before {from}");
+                }
+                for number in on {
+                    assert!(passed(waits, FILTER, number), "{number} from {from}");
+                    assert!(!passed(waits, FILTER + 1, number), "another's");
+                }
+            };
+            judged(&waits);
+            assert!(run_one(&mut waits, &[7], &[], |waits, _| judged(waits)));
+            judged(&waits);
+            assert_eq!(waits.let_go(NonNull::from(&node)), Ok(None));
+        }
     }
 
     /// A node runs once as its answer ends and is told whether it went whole, once for each time it is

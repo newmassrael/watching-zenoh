@@ -283,7 +283,9 @@ mod publish_code_tests {
     #[test]
     fn a_put_left_to_the_nodes_is_told_what_any_put_is() {
         use super::{written, FilteredPut, PublishOptions, WriteStatements};
-        let left = WriteStatements::left_to_nodes();
+        let put = wz_capi_port::LeftPut::of(core::ptr::null(), 7);
+        assert!(put.is_some());
+        let left = WriteStatements::left_to_nodes(put);
         for told in [
             Ok(0),
             Ok(1),
@@ -307,7 +309,9 @@ mod publish_code_tests {
         assert!(asks.left_alone());
         let mut options = PublishOptions::put();
         left.apply(&mut options);
-        assert!(options.left_to_nodes, "one sent with options as well");
+        assert_eq!(options.left_to_nodes, put, "one sent with options as well");
+        let numberless = WriteStatements::left_to_nodes(None);
+        assert!(numberless.asks().is_none(), "it asks what any put does");
     }
 
     /// A blocking publication a standing link did not take among those that did answers pico's
@@ -6465,9 +6469,9 @@ pub unsafe extern "C" fn z_publisher_put(
     publisher_door(publisher, payload, write, DoorRetry::NONE, None)
 }
 
-/// [`z_publisher_put`] with no options of a put left to the nodes that stand for links of the
-/// publisher (`ZEXT_AFTER_ANSWER_LEFT`), which passes those links over: told as that one is of every
-/// other link.
+/// [`z_publisher_put`] with no options of the put of the number `number` left to the nodes that stand
+/// for links of the publisher (`ZEXT_AFTER_ANSWER_LEFT`), which passes over the links they keep it for:
+/// told as that one is of every other link. The number zero passes none over.
 ///
 /// # Safety
 /// As [`z_publisher_put`]'s.
@@ -6475,8 +6479,9 @@ pub unsafe extern "C" fn z_publisher_put(
 pub(crate) unsafe fn publisher_put_left(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
+    number: u32,
 ) -> ZResult {
-    let left = WriteStatements::left_to_nodes();
+    let left = WriteStatements::left_to_nodes(wz_capi_port::LeftPut::of(publisher.cast(), number));
     let write = WriteOf::publisher_put(core::ptr::null());
     publisher_door(publisher, payload, write, DoorRetry::NONE, Some(&left))
 }

@@ -479,12 +479,18 @@ pub struct zext_after_answer_link_t {
     /// The publisher whose puts left to the struct pass the link over, declared on the query's session.
     pub publisher: *const crate::pubsub::z_loaned_publisher_t,
     /// Written by the library as it takes the struct: the link, by a number of its own, which another
-    /// link never has in that session, one at the same address after it among them.
+    /// link never has in that session, one at the same address after it among them. Of a put
+    /// (`ZEXT_AFTER_ANSWER_LEFT`), its number, set by the caller.
     pub link: u64,
     /// Zero, then the library's.
     pub reserved_words: [u32; 4],
     /// Zero, then the library's.
     pub reserved: [*mut c_void; 2],
+    /// The number of the first put that passes the link over, zero for none: the caller's alone, written
+    /// by an atomic store.
+    pub passes_from: u32,
+    /// Zero.
+    pub reserved_tail: u32,
 }
 
 // The struct a program lends is the engine's node.
@@ -537,8 +543,8 @@ const _: () = {
 /// Since minor version 15 an end with `ZEXT_AFTER_ANSWER_PUTS` may have `ZEXT_AFTER_ANSWER_LINK` added,
 /// where `after` is the first field of a `zext_after_answer_link_t`: it stands for the link `query` came
 /// by from the moment it is taken, whose number is in `link` then, until it is let go of. While it
-/// stands, a put of its `publisher` made outside its run and left to it (`ZEXT_AFTER_ANSWER_LEFT`)
-/// passes that link over: it is not counted nor waited for, and goes everywhere else as ever, `Z_OK`
+/// stands, a put of its `publisher` made outside its run, left to it (`ZEXT_AFTER_ANSWER_LEFT`) and of a
+/// number at or past its `passes_from` passes that link over: it is not counted nor waited for, and goes everywhere else as ever, `Z_OK`
 /// where nothing else is left. Every other put goes to that link as ever, one of that `publisher` by
 /// `z_publisher_put` among them. A put of the `publisher` made by its run goes to that link alone, where
 /// a put made outside a run would go there: to no other link, no group and no subscriber of the
@@ -566,9 +572,15 @@ const _: () = {
 /// With `ZEXT_AFTER_ANSWER_LEFT` alone in `awaits` and a null `query`, the call is one put of
 /// `publisher`: `context` is its moved payload (`z_moved_bytes_t *`), consumed on every path, and `run`
 /// is not read. It is `z_publisher_put` with no options, and answers as that does, but for the links
-/// that structs of `publisher` stand for, which it passes over: the caller kept what it puts for
-/// them. The library keeps nothing of the struct past the call. With a `query` it is `Z_EINVAL`, and
-/// nothing is put.
+/// that structs of `publisher` stand for from its number on, which it passes over: the caller keeps
+/// what it puts for them. Its number is in `link`, 32 bits of it, zero for one that passes none over;
+/// it is at or past the `passes_from` of a struct where that is not zero and no more than 2^31 - 1
+/// below it, the numbers going round, and both name `publisher` by one address, so callers that share a
+/// publisher each name it by a loan of their own. The caller numbers a put and sets `passes_from`, once
+/// the struct is taken and before its answer is over, under the one lock it decides under which puts it
+/// keeps: a put before that number goes to the link by itself, whenever it chose its links. The library
+/// keeps nothing of the struct past the call. With a `query`, or a number past 32 bits, it is
+/// `Z_EINVAL`, and nothing is put.
 ///
 /// Returns `Z_OK` once it is to run for `query`. Every refusal runs nothing for it, and leaves what
 /// `after` waits for besides: `ZEXT_ERR_UNSUPPORTED` where `ZEXT_AFTER_ANSWER_LINK` asks for the link
@@ -636,20 +648,21 @@ pub unsafe extern "C" fn zext_interface_after_answer(
 }
 
 /// [`zext_interface_after_answer`] of a struct with `ZEXT_AFTER_ANSWER_LEFT`: the put it is, refused
-/// where the call names a query (`asked`).
+/// where the call names a query (`asked`) or its number is past 32 bits.
 ///
 /// # Safety
 /// `put.after.context` is null or a moved payload, `put.publisher` null or a live loan.
 #[cfg(feature = "replay-cache")]
 unsafe fn put_left(asked: bool, put: &zext_after_answer_link_t) -> ZResult {
     let payload = put.after.context.cast::<crate::abi::z_moved_bytes_t>();
-    if asked {
+    let number = u32::try_from(put.link).ok().filter(|_| !asked);
+    let Some(number) = number else {
         // SAFETY: the caller's.
         unsafe { crate::bytes::z_bytes_drop(payload) };
         return Z_EINVAL;
-    }
+    };
     // SAFETY: the caller's.
-    unsafe { crate::pubsub::publisher_put_left(put.publisher, payload) }
+    unsafe { crate::pubsub::publisher_put_left(put.publisher, payload, number) }
 }
 
 /// [`zext_interface_after_answer`] of the first field of a `zext_after_answer_link_t`, whose `run` is set.
@@ -963,7 +976,7 @@ mod tests {
     #[cfg(feature = "replay-cache")]
     #[test]
     fn a_put_left_to_the_structs_is_refused_with_its_payload_spent() {
-        let refused = |query: *const crate::query::z_loaned_query_t| {
+        let refused = |query: *const crate::query::z_loaned_query_t, number: u64| {
             // SAFETY: an owned payload of this frame, moved into the call, and no publisher.
             unsafe {
                 let mut payload: crate::abi::z_owned_bytes_t = core::mem::zeroed();
@@ -981,18 +994,23 @@ mod tests {
                         awaits: ZEXT_AFTER_ANSWER_LEFT,
                     },
                     publisher: core::ptr::null(),
-                    link: 0,
+                    link: number,
                     reserved_words: [0; 4],
                     reserved: [core::ptr::null_mut(); 2],
+                    passes_from: 0,
+                    reserved_tail: 0,
                 };
                 let code = zext_interface_after_answer(query, addr_of_mut!(put).cast());
                 assert!(!crate::bytes::z_internal_bytes_check(&payload), "spent");
                 code
             }
         };
-        assert_eq!(refused(core::ptr::null()), Z_ERR_NULL);
+        assert_eq!(refused(core::ptr::null(), 0), Z_ERR_NULL);
+        assert_eq!(refused(core::ptr::null(), u32::MAX.into()), Z_ERR_NULL);
+        let past = u64::from(u32::MAX) + 1;
+        assert_eq!(refused(core::ptr::null(), past), Z_EINVAL);
         crate::query::tests::with_a_query_no_session_answers(|query| {
-            assert_eq!(refused(query), Z_EINVAL);
+            assert_eq!(refused(query, 1), Z_EINVAL);
         });
     }
 

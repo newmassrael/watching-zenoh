@@ -937,18 +937,18 @@ pub(crate) struct WriteStatements {
         not(feature = "publication-options")
     ))]
     refused: Result<(), ZResult>,
-    /// Whether the write is left to the nodes that stand for links of its publisher
+    /// The put the write is as one left to the nodes that stand for links of its publisher
     /// (`ZEXT_AFTER_ANSWER_LEFT`).
     #[cfg(feature = "replay-cache")]
-    left_to_nodes: bool,
+    left_to_nodes: Option<wz_capi_port::LeftPut>,
 }
 
 impl WriteStatements {
-    /// Nothing stated but that the write is left to the nodes (`ZEXT_AFTER_ANSWER_LEFT`).
+    /// Nothing stated but that the write is left to the nodes (`ZEXT_AFTER_ANSWER_LEFT`) as `put`.
     #[cfg(feature = "replay-cache")]
-    pub(crate) const fn left_to_nodes() -> Self {
+    pub(crate) const fn left_to_nodes(put: Option<wz_capi_port::LeftPut>) -> Self {
         let mut stated = Self::none();
-        stated.left_to_nodes = true;
+        stated.left_to_nodes = put;
         stated
     }
 
@@ -999,7 +999,7 @@ impl WriteStatements {
             ))]
             refused: Ok(()),
             #[cfg(feature = "replay-cache")]
-            left_to_nodes: false,
+            left_to_nodes: None,
         }
     }
 
@@ -1403,12 +1403,12 @@ impl WriteStatements {
     /// links. `None` for one that asks none of them.
     pub(crate) fn asks(&self) -> Option<WriteAsks<'_>> {
         #[cfg(feature = "replay-cache")]
-        let left = self.left_to_nodes;
+        let left = self.left_to_nodes.is_some();
         #[cfg(not(feature = "replay-cache"))]
         let left = false;
         let none = WriteAsks::NONE;
         #[cfg(feature = "replay-cache")]
-        let none = none.with_left_to_nodes(left);
+        let none = none.with_left_to_nodes(self.left_to_nodes);
         #[cfg(feature = "publication-fallback")]
         {
             let nodes = (self.stated.as_ref().ok())

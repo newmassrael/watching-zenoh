@@ -188,16 +188,20 @@ typedef struct zext_after_answer_t {
 
 /* What stands for the link a query came by, in the caller's memory: the caller
  * sets after, with ZEXT_AFTER_ANSWER_LINK in its awaits, and publisher, and
- * zeroes the rest. Its size is fixed as that of its first field is: 80 bytes on
- * a 64-bit target, 56 on a 32-bit one. Added in minor version 15. */
+ * zeroes the rest. Its size is fixed as that of its first field is: 88 bytes on
+ * a 64-bit target, 64 on a 32-bit one. Added in minor version 15. */
 typedef struct zext_after_answer_link_t {
     zext_after_answer_t after;
     const z_loaned_publisher_t *publisher; /* whose puts left to it pass the link
                                               over */
     uint64_t link;              /* written as it is taken: the link, by a number
-                                   no other link of the session ever has */
+                                   no other link of the session ever has. Of a
+                                   put, its number, the caller's */
     uint32_t reserved_words[4]; /* zero, then the library's */
     void *reserved[2];          /* zero, then the library's */
+    uint32_t passes_from;       /* the number of the first put that passes the
+                                   link over, zero for none: the caller's */
+    uint32_t reserved_tail;     /* zero */
 } zext_after_answer_link_t;
 
 /* ================================================ functions */
@@ -341,9 +345,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * ZEXT_AFTER_ANSWER_LINK added, where after is the first field of a
  * zext_after_answer_link_t. It stands for the link query came by from the
  * moment it is taken, link then holding that link's number, until it is let go
- * of. While it stands, a put of its publisher made outside its run and left to
- * it (ZEXT_AFTER_ANSWER_LEFT) passes that link over: the link is neither counted
- * nor waited for, and the put goes everywhere else as ever, Z_OK where nothing
+ * of. While it stands, a put of its publisher made outside its run, left to it
+ * (ZEXT_AFTER_ANSWER_LEFT) and of a number at or past its passes_from passes
+ * that link over: the link is neither counted nor waited for, and the put goes everywhere else as ever, Z_OK where nothing
  * else is left. Every other put goes to that link as ever, one of that publisher
  * by z_publisher_put among them. A put of its publisher made by its run goes to that link
  * alone, where a put made outside a run would go there: to no other link, no
@@ -376,10 +380,18 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * With ZEXT_AFTER_ANSWER_LEFT alone in awaits and a NULL query, the call is one
  * put of publisher: context is its moved payload (z_moved_bytes_t *), consumed
  * on every path, and run is not read. It is z_publisher_put with no options, and
- * answers as that does, but for the links that structs of publisher stand for,
- * which it passes over: the caller kept what it puts for them. The library keeps
- * nothing of the struct past the call. With a query it is Z_EINVAL, and nothing
- * is put.
+ * answers as that does, but for the links that structs of publisher stand for
+ * from its number on, which it passes over: the caller keeps what it puts for
+ * them. Its number is in link, 32 bits of it, zero for one that passes none
+ * over. It is at or past the passes_from of a struct where that is not zero and
+ * no more than 2^31 - 1 below it, the numbers going round, and both name
+ * publisher by one address, so callers that share a publisher each name it by a
+ * loan of their own. The caller numbers a put and sets passes_from, by an atomic
+ * store once the struct is taken and before its answer is over, under the one
+ * lock it decides under which puts it keeps: a put before that number goes to
+ * the link by itself, whenever it chose its links. The library keeps nothing of
+ * the struct past the call. With a query, or a number past 32 bits, it is
+ * Z_EINVAL, and nothing is put.
  *
  * Z_OK when it is to run for query. Otherwise it never does, and what after
  * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;

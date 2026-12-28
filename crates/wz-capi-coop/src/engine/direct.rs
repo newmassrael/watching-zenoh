@@ -21352,23 +21352,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "push", feature = "replay-cache", wz_owes_answers))]
     pub(super) fn narrow_put(
         &self,
-        left_by: Option<wz_capi_port::FilterId>,
+        left_by: Option<wz_capi_port::LeftPut>,
         reached: &mut DroppedOn,
     ) -> super::answered::Goes {
         self.answered.narrow(left_by, reached, &|at| {
             self.direct.get(at).map_or(0, |face| face.generation())
         })
-    }
-
-    /// Whether a node stands for the link the face at place `at` holds, so a put left to the nodes by
-    /// the write filter `filter` passes it over (`Self::narrow_put`).
-    #[cfg(wz_waits_pass_over)]
-    pub(super) fn node_stands_past(&self, filter: wz_capi_port::FilterId, at: usize) -> bool {
-        self.answered.asks()
-            && self
-                .direct
-                .get(at)
-                .is_some_and(|face| self.answered.passes(filter, at, face.generation()))
     }
 
     /// Whether a Request of the link at `place` waits for its dispatch behind what the link is owed.
@@ -22522,7 +22511,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         mut leg: impl FnMut(LinkTxOf<'_, C, L>, bool) -> Result<usize, FanoutError>,
         dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
-        #[cfg(wz_waits_pass_over)] left_by: Option<wz_capi_port::FilterId>,
     ) -> Result<usize, FanoutError> {
         let face = self.direct.dial();
         let sender = self.chain_sender();
@@ -22607,7 +22595,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        let sent = self.until_room_or_node(
+        let sent = self.until_room(
             0,
             wait,
             (made, no_room),
@@ -22616,12 +22604,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 Err(why)
             },
-            #[cfg(wz_waits_pass_over)]
-            left_by.map(|filter| super::room_wait::ToNodes {
-                filter,
-                sender,
-                report: Default::default(),
-            }),
         );
         // A put its lost link did not take is the failed send it is, whatever the leg answered.
         if sent.is_ok() && wait.lost() {
@@ -23716,8 +23698,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &SendWait::of(false),
             |tx: LinkTxOf<'_, C, L>, _| leg(tx),
             |_| Ok(0),
-            #[cfg(wz_waits_pass_over)]
-            None,
         );
         #[cfg(wz_one_link)]
         if let Ok(held) = self.place_for_door(self.direct.dial()) {

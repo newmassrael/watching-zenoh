@@ -286,7 +286,6 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
-    println!("cargo:rustc-check-cfg=cfg(wz_waits_pass_over)");
     println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
@@ -708,11 +707,6 @@ fn main() {
     let owes_answers = queryables && !in_place;
     if owes_answers {
         println!("cargo:rustc-cfg=wz_owes_answers");
-    }
-    // A put that waits for a link's room beside other threads may find a node standing for that link
-    // meanwhile, and leaves the link to it (`Session::leaves_to_nodes`).
-    if owes_answers && send_waits && !one_link && pushes && set("CARGO_FEATURE_REPLAY_CACHE") {
-        println!("cargo:rustc-cfg=wz_waits_pass_over");
     }
     // An answer longer than its link's room goes on from the fragment that found none as its maker comes
     // back with it (`Session::answer_sender`): where a program can wait for that room, and the sends

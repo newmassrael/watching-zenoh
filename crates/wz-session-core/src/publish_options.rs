@@ -119,10 +119,10 @@ pub struct PublishOptions<'a> {
     /// Lent for the call: options kept past it hold none.
     #[cfg(feature = "link-report")]
     pub link_report: Option<crate::link_report::ReportRef<'a>>,
-    /// Whether the publish passes over each link a node of its publisher stands for
-    /// ([`WriteAsks::left_to_nodes`]).
+    /// The put the publish is among those left to the nodes that stand for links of its publisher, which
+    /// passes over each link one of them keeps it for ([`WriteAsks::left_to_nodes`]).
     #[cfg(feature = "replay-cache")]
-    pub left_to_nodes: bool,
+    pub left_to_nodes: Option<crate::after_answer::LeftPut>,
     /// The publisher the publish is made through, named by its write filter's id
     /// (`link-history-gate`): the publish is sent on no link that publisher's gate is closed on,
     /// and nowhere once the publisher is gone. `None` (the default, and upstream's behaviour) for a
@@ -1173,7 +1173,7 @@ pub struct WriteAsks<'a> {
     #[cfg(feature = "publish-targets")]
     nodes: Option<TargetNodes<'a>>,
     #[cfg(feature = "replay-cache")]
-    left_to_nodes: bool,
+    left_to_nodes: Option<crate::after_answer::LeftPut>,
     _lent: core::marker::PhantomData<&'a ()>,
 }
 
@@ -1185,23 +1185,24 @@ impl<'a> WriteAsks<'a> {
         #[cfg(feature = "publish-targets")]
         nodes: None,
         #[cfg(feature = "replay-cache")]
-        left_to_nodes: false,
+        left_to_nodes: None,
         _lent: core::marker::PhantomData,
     };
 
-    /// These asks of a write that passes over, where `left`, each link a node of its publisher stands
-    /// for ([`AfterLink`](crate::after_answer::AfterLink)), whose program kept it for that link. A
-    /// write that does not say so goes to every link it reaches, whatever stands for one.
+    /// These asks of a write that passes over, as the put `left`, each link a node of its publisher
+    /// keeps it for ([`LeftPut`](crate::after_answer::LeftPut)). A write that does not say so goes to
+    /// every link it reaches, whatever stands for one.
     #[cfg(feature = "replay-cache")]
     #[must_use]
-    pub const fn with_left_to_nodes(mut self, left: bool) -> Self {
+    pub const fn with_left_to_nodes(mut self, left: Option<crate::after_answer::LeftPut>) -> Self {
         self.left_to_nodes = left;
         self
     }
 
-    /// Whether the write is left to the nodes ([`Self::with_left_to_nodes`]).
+    /// The put the write is as one left to the nodes ([`Self::with_left_to_nodes`]), `None` for every
+    /// other.
     #[cfg(feature = "replay-cache")]
-    pub const fn left_to_nodes(&self) -> bool {
+    pub const fn left_to_nodes(&self) -> Option<crate::after_answer::LeftPut> {
         self.left_to_nodes
     }
 
@@ -1209,7 +1210,7 @@ impl<'a> WriteAsks<'a> {
     /// nothing is.
     #[cfg(feature = "replay-cache")]
     pub const fn left_alone(&self) -> bool {
-        self.left_to_nodes && !self.states_link_report() && self.names_nodes().is_none()
+        self.left_to_nodes.is_some() && !self.states_link_report() && self.names_nodes().is_none()
     }
 
     /// These asks and `report` told what became of the write on each link, as
@@ -2582,22 +2583,27 @@ mod plain_put_tests {
     #[cfg(feature = "replay-cache")]
     #[test]
     fn a_write_is_left_to_the_nodes_only_where_it_says_so() {
-        assert!(!WriteAsks::NONE.left_to_nodes() && !WriteAsks::NONE.left_alone());
-        let left = WriteAsks::NONE.with_left_to_nodes(true);
-        assert!(left.left_to_nodes() && left.left_alone());
-        assert!(!left.with_left_to_nodes(false).left_to_nodes());
+        let put = crate::after_answer::LeftPut::of(core::ptr::null(), 7);
+        assert!(put.is_some());
+        assert!(WriteAsks::NONE.left_to_nodes().is_none() && !WriteAsks::NONE.left_alone());
+        let left = WriteAsks::NONE.with_left_to_nodes(put);
+        assert!(left.left_to_nodes() == put && left.left_alone());
+        assert!(left.with_left_to_nodes(None).left_to_nodes().is_none());
         #[cfg(feature = "publish-targets")]
         {
             let ids = [[1; crate::peer_target::MAX_PEER_ID_BYTES]];
             let set = TargetNodes::new(&ids).expect("a set of nodes");
             let both = left.with_nodes(Some(set));
-            assert!(both.left_to_nodes() && !both.left_alone(), "it names nodes");
+            assert!(
+                both.left_to_nodes() == put && !both.left_alone(),
+                "it names nodes"
+            );
         }
         let mut options = PublishOptions::put();
-        assert!(!options.left_to_nodes);
-        options.left_to_nodes = true;
-        assert!(options.lend_apart().0.left_to_nodes);
-        assert!(options.into_owned_parts().0.left_to_nodes);
+        assert!(options.left_to_nodes.is_none());
+        options.left_to_nodes = put;
+        assert_eq!(options.lend_apart().0.left_to_nodes, put);
+        assert_eq!(options.into_owned_parts().0.left_to_nodes, put);
     }
 
     /// A build without sets of nodes holds none: no publish is addressed to one. Turned red by an

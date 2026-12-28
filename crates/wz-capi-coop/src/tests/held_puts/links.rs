@@ -7,7 +7,7 @@
 //! put goes there again by itself, with none missed and none sent twice.
 
 use wz_capi_port::{
-    AfterLink, AfterRefused, FilterId, FilterPlane, FilteredPut, FilteredWrite, SessionApi,
+    AfterLink, AfterRefused, FilterId, FilterPlane, FilteredPut, FilteredWrite, LeftPut, SessionApi,
 };
 use wz_session_core::publish_options::{QosLevels, WriteAsks, WriteOwn};
 
@@ -33,8 +33,8 @@ struct Publisher {
     filter: FilterId,
     door: Door,
     congestion: CongestionControl,
-    /// Whether its puts are left to the nodes that stand for links (`WriteAsks::left_to_nodes`).
-    left: bool,
+    /// What its puts are as ones left to the nodes that stand for links (`WriteAsks::left_to_nodes`).
+    left: Option<LeftPut>,
 }
 
 impl Publisher {
@@ -51,7 +51,7 @@ impl Publisher {
             filter: declared.expect("a session with ids left declares").id,
             door,
             congestion,
-            left: false,
+            left: None,
         };
         engine.keep_write_filter_plain(
             this.filter,
@@ -60,9 +60,16 @@ impl Publisher {
         this
     }
 
-    /// The same, whose program keeps what it puts for the links nodes of it stand for.
-    fn left(self) -> Self {
-        Self { left: true, ..self }
+    /// The same, whose program keeps what it puts for the links nodes of it stand for, each put of the
+    /// number `number`.
+    fn left(self, number: u32) -> Self {
+        let left = LeftPut::of(self.address(), number);
+        Self { left, ..self }
+    }
+
+    /// Where its program says it lies, which only another's is told apart by.
+    fn address(self) -> *const c_void {
+        core::ptr::without_provenance(self.filter as usize)
     }
 
     fn options(self) -> PublishOptions<'static> {
@@ -81,13 +88,13 @@ impl Publisher {
         let options = self.options();
         let asks = WriteAsks::NONE.with_left_to_nodes(self.left);
         let own = WriteOwn {
-            asks: self.left.then_some(&asks),
+            asks: self.left.is_some().then_some(&asks),
             ..WriteOwn::NONE
         };
         let put = match self.door {
             // A plain put says nothing of its own: one left to the nodes is a bare one, decided by a
             // take.
-            Door::Plain if self.left => {
+            Door::Plain if self.left.is_some() => {
                 let facts = crate::tests::facts_of(self.levels());
                 engine.publish_filtered(self.filter, payload, FilteredWrite::Bare(facts, own))
             }
@@ -143,10 +150,12 @@ impl Beside {
         }
     }
 
-    /// The node that runs it, not standing yet.
+    /// The node that runs it, not standing yet, for which its program keeps every put of a number.
     fn node(&self) -> AfterLink {
         let context = core::ptr::from_ref(self).cast_mut().cast();
-        AfterLink::new(Self::run, context, Awaited::Over)
+        let node = AfterLink::new(Self::run, context, Awaited::Over);
+        node.pass_from(1);
+        node.of_publisher(self.publisher.address())
     }
 
     unsafe extern "C" fn run(context: *mut c_void) {
@@ -205,7 +214,7 @@ impl Beside {
     /// A put its program makes outside the node's run and leaves to the node: sent to the links it does not stand for, and
     /// kept for the one it does.
     fn put_beside(&self, engine: &EngineHold<IpEngine>, payload: &[u8]) {
-        let told = self.publisher.left().put(engine, payload);
+        let told = self.publisher.left(1).put(engine, payload);
         assert!(told.is_ok(), "{told:?}");
         self.waits.borrow_mut().push_back(payload.to_vec());
     }
@@ -370,113 +379,6 @@ fn a_refused_node_stands_for_nothing_and_the_close_runs_what_stands() {
         assert!(program.waits.borrow().is_empty());
         let told = program.told.borrow();
         assert!(matches!(told[..], [Err(told)] if told != FanoutError::ComesBack));
-    });
-}
-
-/// What a test runs as the next send of the session finds no room, before it waits.
-#[cfg(wz_waits_pass_over)]
-struct AsItWaits<'t>(Box<dyn FnOnce() + 't>);
-
-// SAFETY: the test runs it on its own thread, the one that made it (`as_it_waits`).
-#[cfg(wz_waits_pass_over)]
-unsafe impl Send for AsItWaits<'_> {}
-
-/// Have `run` made as the next send of `engine` that finds no room begins to wait for it, within the
-/// last of the puts `put` makes on this thread: how many the links took before that one, and what it
-/// came to.
-#[cfg(wz_waits_pass_over)]
-fn as_it_waits(
-    engine: &EngineHold<IpEngine>,
-    run: impl FnOnce(),
-    put: impl Fn() -> Told,
-) -> (usize, Told) {
-    let ran = Cell::new(false);
-    let run = AsItWaits(Box::new(|| {
-        run();
-        ran.set(true);
-    }));
-    // SAFETY: it is taken by the put below or found left there, so none runs past this call.
-    let run: AsItWaits<'static> = unsafe { core::mem::transmute(run) };
-    engine.takes.found_no_room.set(Box::new(move || {
-        let run = run;
-        (run.0)();
-    }));
-    for before in 0..usize::from(MANY) {
-        let told = put();
-        if ran.get() {
-            return (before, told);
-        }
-        assert!(told.is_ok(), "{told:?}");
-    }
-    panic!("CONTROL: no put found no room");
-}
-
-/// The longest a put whose link was left to a node may go on for: some looks at its links, far from its
-/// wait for their room.
-#[cfg(wz_waits_pass_over)]
-const SOME_LOOKS_US: u64 = 50_000;
-
-/// A put that waits for its link's room as a node of its publisher comes to stand for that link waits no
-/// more: it is told sent, what the link began of it is given up, and the node's run sends it there once,
-/// in its place. The CONTROL is the put of another publisher, which goes to the link by itself
-/// meanwhile. Turned red by a put that goes on waiting, by one the link is sent beside the node's, or by a
-/// begun put that refuses every other sender.
-#[cfg(wz_waits_pass_over)]
-#[test]
-fn a_put_that_waits_leaves_its_link_to_the_node_that_comes_to_stand_for_it() {
-    each_seed(|seed| {
-        for door in DOORS {
-            for begun in [false, true] {
-                let world = Dialled::new(seed);
-                let (sim, engine) = (&world.sim, &world.engine);
-                let publisher = Publisher::on(engine, door, CongestionControl::Block);
-                let other = Publisher::on(engine, door, CongestionControl::Block);
-                world.router.send(Command::DeclareSubscriber(1, "demo/**"));
-                sim.steps_until(engine, 0, "the filter to open", || {
-                    !engine.write_filter_active(publisher.filter)
-                });
-                let program = Beside::on(engine, publisher);
-                let node = program.node();
-                let _closes = Closes(engine);
-                let row = asked_row(sim, engine, &world.kept);
-                assert!(publisher.put(engine, b"first").is_ok());
-                sim.rest(engine);
-                if begun {
-                    sim.bound_streams(1_000);
-                } else {
-                    sim.withhold_room(STAND_IN_AT);
-                }
-                let started = sim.clock().now_us();
-                let waits = payloads(1, LONG);
-                // SAFETY: both stand until the session is closed.
-                let stands = || assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
-                let (before, told) =
-                    as_it_waits(engine, stands, || publisher.left().put(engine, &waits[0]));
-                assert!(told.is_ok(), "{door:?} {told:?}");
-                let took = sim.clock().now_us() - started;
-                assert!(took <= SOME_LOOKS_US, "it waited {took} us");
-                program.waits.borrow_mut().push_back(waits[0].clone());
-                sim.give_room(STAND_IN_AT);
-                sim.rest(engine);
-                assert!(other.put(engine, b"other").is_ok());
-                sim.rest(engine);
-                let mut all = vec![b"first".to_vec()];
-                all.resize(1 + before, waits[0].clone());
-                all.push(b"other".to_vec());
-                assert!(world.heard() == all, "{door:?} {begun}");
-                program.lets_go.set(true);
-                engine.release_query(row);
-                sim.steps_until(engine, 0, "the put to end", || {
-                    program.waits.borrow().is_empty()
-                });
-                sim.rest(engine);
-                assert!(publisher.put(engine, b"direct").is_ok());
-                sim.rest(engine);
-                // Once, by the node's run.
-                all.extend([waits[0].clone(), b"direct".to_vec()]);
-                assert!(world.heard() == all, "{door:?} {begun}");
-            }
-        }
     });
 }
 
@@ -653,74 +555,6 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
     });
 }
 
-/// A put that waits for one link of two as a node comes to stand for the other's link waits on for its own,
-/// and one whose own link the node comes to stand for is told sent at once, the other link having it.
-/// Turned red by a put that lets go of a link no node stands for, or by one that goes on waiting for a
-/// link one does.
-#[cfg(all(wz_waits_pass_over, feature = "listen"))]
-#[test]
-fn a_put_that_waits_lets_go_of_the_link_a_node_stands_for_alone() {
-    each_seed(|seed| {
-        for door in DOORS {
-            let two = Two::new(seed, door, CongestionControl::Block);
-            let (sim, engine) = (&two.sim, &two.engine);
-            let programs = [(); 2].map(|()| Beside::on(engine, two.publisher));
-            let nodes = programs.each_ref().map(Beside::node);
-            let _closes = Closes(engine);
-            assert!(two.publisher.put(engine, b"first").is_ok());
-            sim.rest(engine);
-            let [one, last] = [1, 2].map(|n| vec![n; LONG]);
-            for (_, at) in &two.nodes {
-                sim.withhold_room(*at);
-            }
-            let started = sim.clock().now_us();
-            // SAFETY: both stand until the session is closed.
-            let stands = |at: usize| {
-                let stood = unsafe { programs[at].stands(engine, two.rows[at], &nodes[at]) };
-                assert_eq!(stood, Ok(()));
-            };
-            // The other link has its room as the first is left to its node.
-            let (before, told) = as_it_waits(
-                engine,
-                || {
-                    stands(0);
-                    sim.give_room(two.nodes[1].1);
-                },
-                || two.publisher.left().put(engine, &one),
-            );
-            assert!(told.is_ok(), "{door:?} {told:?}");
-            programs[0].waits.borrow_mut().push_back(one.clone());
-            steps(sim, engine);
-            let first = vec![b"first".to_vec()];
-            let mut all = first.clone();
-            all.resize(2 + before, one);
-            assert!(two.heard() == [first, all.clone()], "{door:?}");
-            sim.withhold_room(two.nodes[1].1);
-            let (before, told) = as_it_waits(
-                engine,
-                || stands(1),
-                || two.publisher.left().put(engine, &last),
-            );
-            assert!(told.is_ok(), "{door:?} {told:?}");
-            let took = sim.clock().now_us() - started;
-            assert!(took <= SOME_LOOKS_US, "it waited {took} us");
-            // The second link was sent those before the last by themselves.
-            for (program, puts) in programs.iter().zip([before + 1, 1]) {
-                let mut waits = program.waits.borrow_mut();
-                waits.extend((0..puts).map(|_| last.clone()));
-                program.lets_go.set(true);
-            }
-            for ((_, at), row) in two.nodes.iter().zip(two.rows) {
-                sim.give_room(*at);
-                engine.release_query(row);
-            }
-            sim.rest(engine);
-            all.resize(all.len() + before + 1, last);
-            assert!(two.heard() == [all.clone(), all], "{door:?}");
-        }
-    });
-}
-
 /// A put that is not left to the nodes goes to the link one of its publisher stands for as to any, once
 /// and at once, and one left to them, between two such, waits for the node's run, whichever of them the
 /// publisher's plan was kept by. Turned red by a put that passes over a link without saying so, whose
@@ -764,12 +598,12 @@ fn a_put_that_is_not_left_to_the_node_goes_to_its_link() {
     });
 }
 
-/// A put that is not left to the nodes and waits for a link's room as a node of its publisher comes to
-/// stand for that link waits on, and is sent there by itself. Turned red by one that leaves the link to
-/// the node, whose program never hears that it is to send it.
-#[cfg(wz_waits_pass_over)]
+/// A put its program numbered before those it keeps for a link goes there by itself, though the link's
+/// node stands as it is made, and one from that number on is sent there by the node's run alone; those
+/// of another program through the same publisher all go there. Turned red by a put that passes over
+/// because a node stands, which no one sends the link, or by one sent by itself and by the run.
 #[test]
-fn a_put_that_waits_and_is_not_left_to_the_node_goes_to_the_link_itself() {
+fn a_put_goes_to_the_link_itself_before_the_number_its_node_says() {
     each_seed(|seed| {
         for door in DOORS {
             let world = Dialled::new(seed);
@@ -781,20 +615,32 @@ fn a_put_that_waits_and_is_not_left_to_the_node_goes_to_the_link_itself() {
             });
             let program = Beside::on(engine, publisher);
             let node = program.node();
+            node.pass_from(3);
             let _closes = Closes(engine);
             let row = asked_row(sim, engine, &world.kept);
-            sim.withhold_room(STAND_IN_AT);
-            let payload = vec![7; LONG];
-            let stands = || {
-                // SAFETY: both stand until the session is closed.
-                assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
-                sim.give_room(STAND_IN_AT);
-            };
-            let (before, told) = as_it_waits(engine, stands, || publisher.put(engine, &payload));
-            assert!(told.is_ok(), "{door:?} {told:?}");
+            // SAFETY: both stand until the session is closed.
+            assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
+            let (mut heard, mut kept) = (Vec::new(), Vec::new());
+            for number in 1..=5 {
+                let payload = [number as u8; 9];
+                assert!(publisher.left(number).put(engine, &payload).is_ok());
+                let to = if number < 3 { &mut heard } else { &mut kept };
+                to.push(payload.to_vec());
+                let other = Publisher {
+                    left: LeftPut::of(core::ptr::null(), number),
+                    ..publisher
+                };
+                assert!(other.put(engine, b"another").is_ok());
+                heard.push(b"another".to_vec());
+                sim.rest(engine);
+                assert!(world.heard() == heard, "{door:?} {number}");
+            }
+            program.waits.borrow_mut().extend(kept.iter().cloned());
+            program.lets_go.set(true);
+            engine.release_query(row);
             sim.rest(engine);
-            assert!(world.heard() == vec![payload; before + 1], "{door:?}");
-            assert_eq!(program.told.borrow().len(), 0, "the node sent none of them");
+            heard.append(&mut kept);
+            assert!(world.heard() == heard, "{door:?}: each once");
         }
     });
 }
@@ -807,13 +653,10 @@ fn a_put_that_waits_and_is_not_left_to_the_node_goes_to_the_link_itself() {
 fn a_put_left_to_the_nodes_is_told_of_the_other_links_as_any_put_is() {
     each_seed(|seed| {
         for door in DOORS {
-            let told = [false, true].map(|left| {
+            let told = [0, 1].map(|number| {
                 let two = Two::new(seed, door, CongestionControl::Block);
                 let (sim, engine) = (&two.sim, &two.engine);
-                let publisher = Publisher {
-                    left,
-                    ..two.publisher
-                };
+                let publisher = two.publisher.left(number);
                 sim.withhold_room(two.nodes[0].1);
                 let payload = [7; LONG];
                 let mut told = Ok(0);

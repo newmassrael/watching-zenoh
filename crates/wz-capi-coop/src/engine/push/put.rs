@@ -8,8 +8,6 @@
 use super::*;
 #[cfg(feature = "replay-cache")]
 use crate::engine::answered::PutBegins;
-#[cfg(all(wz_waits_pass_over, not(wz_dial_alone)))]
-use crate::engine::room_wait::ToNodes;
 #[cfg(wz_promises)]
 use wz_session_core::atomic_tx::{LegRoom, Rooms};
 use wz_session_core::byte_run::RunRef;
@@ -293,17 +291,16 @@ impl<'a> PutOn<'a> {
         }
     }
 
-    /// The write filter by which the put passes over each link a node stands for: its own where it is
-    /// left to them (`WriteAsks::left_to_nodes`), `None` for every other put, which goes to those links
-    /// as to any.
+    /// What the put passes over the links by that nodes keep it for: the put it is where it is left to
+    /// them (`WriteAsks::left_to_nodes`), `None` for every other put, which goes to those links as to
+    /// any.
     #[cfg(all(feature = "replay-cache", wz_owes_answers))]
-    pub(in crate::engine) fn left_by(&self) -> Option<FilterId> {
-        let left = match self.by {
+    pub(in crate::engine) fn left_by(&self) -> Option<wz_capi_port::LeftPut> {
+        match self.by {
             PutBy::Options(opts) => opts.left_to_nodes,
-            PutBy::Bare(_, own) => own.asks.is_some_and(|asks| asks.left_to_nodes()),
-            PutBy::Plain(_) => false,
-        };
-        self.filter().filter(|_| left)
+            PutBy::Bare(_, own) => own.asks.and_then(|asks| asks.left_to_nodes()),
+            PutBy::Plain(_) => None,
+        }
     }
 
     /// The links the put may be sent on: the set its options state, every link for a plain put,
@@ -618,11 +615,6 @@ pub(in crate::engine) struct LinkLeg<'a> {
     /// settles by the face's place (`ReportedLegs::settle_on`); `None` for a put that states none.
     #[cfg(wz_write_reports)]
     pub(in crate::engine) report: Option<&'a link_report::ReportedLegs<'a>>,
-    /// The put, which says by which filter a leg that waited for a link's room asks the nodes
-    /// (`Session::leaves_to_nodes`): by reference, so a put that waits for nothing reads no filter
-    /// for it. `None` for a leg no such put waits by.
-    #[cfg(all(wz_waits_pass_over, any(wz_face_places, wz_send_lock)))]
-    pub(in crate::engine) of: Option<&'a PutOn<'a>>,
 }
 
 /// A leg holds the put by reference, its key and its report by reference, and nothing of the put
@@ -630,9 +622,7 @@ pub(in crate::engine) struct LinkLeg<'a> {
 const _: () = assert!(
     core::mem::size_of::<LinkLeg<'static>>()
         <= core::mem::size_of::<NamedKey<'static>>()
-            + (2 + cfg!(wz_write_reports) as usize
-                + cfg!(all(wz_waits_pass_over, any(wz_face_places, wz_send_lock))) as usize)
-                * core::mem::size_of::<usize>()
+            + (if cfg!(wz_write_reports) { 3 } else { 2 }) * core::mem::size_of::<usize>()
 );
 
 /// What a leg answers its walk fits in a register, so it is handed back by value through every body
@@ -660,33 +650,22 @@ impl<'p> LinkLeg<'p> {
             planned: true,
             #[cfg(wz_write_reports)]
             report: None,
-            #[cfg(all(wz_waits_pass_over, any(wz_face_places, wz_send_lock)))]
-            of: None,
         }
     }
 }
 
-/// [`PutOn::left_by`] of a write of the entity write filter `filter` is for, asked of its plan.
+/// [`PutOn::left_by`] of a write asked of its entity's plan.
 #[cfg(all(wz_prepared_puts, feature = "replay-cache"))]
-fn kept_left_by(filter: FilterId, own: &KeptOwn<'_>) -> Option<FilterId> {
-    own.asks
-        .is_some_and(|asks| asks.left_to_nodes())
-        .then_some(filter)
+fn kept_left_by(own: &KeptOwn<'_>) -> Option<wz_capi_port::LeftPut> {
+    own.asks.and_then(|asks| asks.left_to_nodes())
 }
 
-/// What the legs of a kept put read beside it (`KeptPut::beside`).
-#[cfg(wz_prepared_puts)]
-#[derive(Clone, Copy)]
-pub(in crate::engine) struct KeptBeside<'l> {
-    /// Its caller's report of its sends, as `LinkLeg::report`.
-    #[cfg(wz_write_reports)]
-    report: Option<&'l link_report::ReportedLegs<'l>>,
-    /// Its write filter where it is left to the nodes, which it asks them by once it waited
-    /// (`Session::leaves_to_nodes`).
-    #[cfg(wz_waits_pass_over)]
-    left_by: Option<FilterId>,
-    _lent: core::marker::PhantomData<&'l ()>,
-}
+/// What the legs of a kept put read beside it (`KeptPut::beside`): its caller's report of its
+/// sends, as `LinkLeg::report`.
+#[cfg(all(wz_prepared_puts, wz_write_reports))]
+type KeptReport<'l> = Option<&'l link_report::ReportedLegs<'l>>;
+#[cfg(all(wz_prepared_puts, not(wz_write_reports)))]
+type KeptReport<'l> = core::marker::PhantomData<&'l ()>;
 
 /// The leg each face of a put is sent: a take's, which each link writes as its parts say, or a
 /// kept put's, the one message made of what its take kept.
@@ -694,7 +673,7 @@ pub(in crate::engine) struct KeptBeside<'l> {
 pub(in crate::engine) enum Leg<'l, 'a> {
     Taken(&'l LinkLeg<'a>),
     #[cfg(wz_prepared_puts)]
-    Kept(&'l KeptPut<'a, KeptBeside<'l>>),
+    Kept(&'l KeptPut<'a, KeptReport<'l>>),
 }
 
 /// A leg is handed down in two registers.
@@ -781,27 +760,8 @@ impl<'l, 'a> Leg<'l, 'a> {
         match self {
             Self::Taken(leg) => leg.report,
             #[cfg(wz_prepared_puts)]
-            Self::Kept(put) => put.beside.report,
+            Self::Kept(put) => put.beside,
         }
-    }
-
-    /// What a wait for its links' room asks the nodes that stand for them by, the put's sends named
-    /// `sender`: `None` for a put that is not left to them, which passes no link over.
-    #[cfg(all(wz_waits_pass_over, any(wz_face_places, wz_send_lock)))]
-    fn to_nodes(self, sender: u64) -> Option<ToNodes<'l>> {
-        let filter = match self {
-            Self::Taken(leg) => leg.of.and_then(PutOn::left_by),
-            #[cfg(wz_prepared_puts)]
-            Self::Kept(put) => put.beside.left_by,
-        };
-        filter.map(|filter| ToNodes {
-            filter,
-            sender,
-            #[cfg(wz_write_reports)]
-            report: self.report(),
-            #[cfg(not(wz_write_reports))]
-            report: core::marker::PhantomData,
-        })
     }
 
     /// The put passes by the face at place `at`, a new gateway's: an older one carries it, and
@@ -844,11 +804,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Leg<'
             report.settle_on(at, sent.fate, sent.failed, actions);
         }
         sent
-    }
-
-    #[cfg(all(wz_waits_pass_over, wz_send_lock))]
-    fn to_nodes(&self, sender: u64) -> Option<ToNodes<'_>> {
-        Leg::to_nodes(*self, sender)
     }
 
     #[cfg(wz_write_reports)]
@@ -2726,8 +2681,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &wait,
                 |tx: LinkTxOf<'_, C, L>, first_pass| self.put_leg(put, asked, tx, first_pass),
                 dropped,
-                #[cfg(wz_waits_pass_over)]
-                put.left_by(),
             )
         }
         // Elsewhere the leg's own passes wait for it (`Self::fan_out_unheld`).
@@ -2971,8 +2924,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wait,
                 #[cfg(all(feature = "replay-cache", wz_owes_answers))]
                 to.as_ref(),
-                #[cfg(wz_waits_pass_over)]
-                put.left_by(),
             )
         }
         // Where the dial role's face is the only face, the put is sent under the session's lock
@@ -3053,7 +3004,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return self.put_prepared_group(filter, payload, own);
         }
-        let row = row_of(filter)?;
+        let filter = row_of(filter)?;
         // A prepared put is forgotten only as a hold lets go, so a put on a thread that held the
         // session would read one kept before a write of that same hold standing. The session's lock
         // is not reentrant and no callback runs under it, so none does.
@@ -3068,7 +3019,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() || self.shut().is_some() {
             return None;
         }
-        let (kept, reached) = self.prepared.read(row, own.body.is_some())?;
+        let (kept, reached) = self.prepared.read(filter, own.body.is_some())?;
         let reached = &reached;
         #[cfg(wz_kept_asks)]
         let mut narrowed = None;
@@ -3081,15 +3032,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // anew.
         #[cfg(wz_kept_asks)]
         let reached = self.ask_of_kept(asked, reached, &mut narrowed)?;
-        let beside = Self::kept_beside(
-            #[cfg(wz_waits_pass_over)]
-            kept_left_by(filter, &own),
+        let report = Self::kept_report(
             #[cfg(wz_kept_asks)]
             asked,
         );
         let put = HeadPut::of(head, payload);
         let whole = put.saying(own.body);
-        let put = KeptPut::of(named, &put, &whole, rides, beside);
+        let put = KeptPut::of(named, &put, &whole, rides, report);
         let sent = self.send_prepared(Leg::Kept(&put), reached, droppable)?;
         #[cfg(test)]
         {
@@ -3119,24 +3068,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.narrow_kept(asked, narrowed).then_some(&*narrowed)
     }
 
-    /// What the legs of a write sent from its plan read beside it: the report it asks, if any, and the
-    /// filter by which it is left to the nodes, where it is.
+    /// What the legs of a write sent from its plan read beside it: the report it asks, if any.
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
-    fn kept_beside<'l>(
-        #[cfg(wz_waits_pass_over)] left_by: Option<FilterId>,
+    fn kept_report<'l>(
         #[cfg(wz_kept_asks)] asked: Option<&'l direct::KeptAsks<'l>>,
-    ) -> KeptBeside<'l> {
-        #[cfg(all(wz_kept_asks, not(wz_kept_reports)))]
-        let _ = asked;
-        KeptBeside {
-            #[cfg(wz_kept_reports)]
-            report: asked.and_then(direct::KeptAsks::report),
-            #[cfg(all(wz_write_reports, not(wz_kept_reports)))]
-            report: None,
-            #[cfg(wz_waits_pass_over)]
-            left_by,
-            _lent: core::marker::PhantomData,
+    ) -> KeptReport<'l> {
+        #[cfg(wz_kept_reports)]
+        {
+            asked.and_then(direct::KeptAsks::report)
+        }
+        #[cfg(not(wz_kept_reports))]
+        {
+            #[cfg(wz_kept_asks)]
+            let _ = asked;
+            KeptReport::default()
         }
     }
 
@@ -3281,15 +3227,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // As where each face's leg is sent apart.
         #[cfg(wz_kept_asks)]
         let reached = self.ask_of_kept(asked, reached, &mut narrowed)?;
-        let beside = Self::kept_beside(
-            #[cfg(wz_waits_pass_over)]
-            kept_left_by(filter, &own),
+        let report = Self::kept_report(
             #[cfg(wz_kept_asks)]
             asked,
         );
         let put = HeadPut::of(head, payload);
         let whole = put.saying(own.body);
-        let put = KeptPut::of(named, &put, &whole, rides, beside);
+        let put = KeptPut::of(named, &put, &whole, rides, report);
         let sent = wait.answer(self.put_by_passes(Leg::Kept(&put), reached, &wait, send));
         #[cfg(wz_puts_let_go)]
         if self.lost_first(&sent, &wait, reached) {
@@ -3657,11 +3601,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             report: reported.as_ref(),
             ..leg
         };
-        #[cfg(wz_waits_pass_over)]
-        let leg = LinkLeg {
-            of: Some(put),
-            ..leg
-        };
         // The groups' rows are sent a leg here only where groups lie beside the links, or by a put
         // that reaches every link or none.
         #[cfg(all(feature = "transport-shm", feature = "group"))]
@@ -3964,11 +3903,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             report: reported.as_ref(),
             ..leg
         };
-        #[cfg(wz_waits_pass_over)]
-        let leg = LinkLeg {
-            of: Some(put),
-            ..leg
-        };
         // Kept where the set names each face it reached; one that reached none is decided again, as
         // a face may come up.
         if *plans && !reached.is_every() && !reached.is_empty() && goes_to_all {
@@ -4256,7 +4190,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         no_room: DroppedOn,
     ) -> Option<FanoutError> {
         let mut kept = first;
-        self.until_room_or_node(
+        self.until_room(
             legs.reached.as_of(),
             legs.wait,
             (first, no_room),
@@ -4268,8 +4202,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 Some(why)
             },
-            #[cfg(wz_waits_pass_over)]
-            legs.leg.to_nodes(legs.sender),
         )
     }
 
@@ -5841,7 +5773,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tx: LinkTxOf<'_, C, L>,
         wait: &SendWait,
         #[cfg(all(feature = "replay-cache", wz_owes_answers))] to: Option<&DroppedOn>,
-        #[cfg(wz_waits_pass_over)] left_by: Option<FilterId>,
     ) -> Result<usize, FanoutError> {
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         let plan = plan.filter(|_| to.is_none());
@@ -5910,7 +5841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room_or_node(
+        self.until_room(
             0,
             wait,
             (made, no_room),
@@ -5919,12 +5850,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 Err(why)
             },
-            #[cfg(wz_waits_pass_over)]
-            left_by.map(|filter| ToNodes {
-                filter,
-                sender,
-                report: Default::default(),
-            }),
         )
     }
 
@@ -6145,8 +6070,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             planned: false,
             #[cfg(wz_write_reports)]
             report: None,
-            #[cfg(all(wz_waits_pass_over, any(wz_face_places, wz_send_lock)))]
-            of: None,
         })
     }
 
@@ -6785,7 +6708,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // One a run that puts makes, and one left to a node that stands for a link, is decided by a
         // take, which reads the faces it goes to.
         #[cfg(all(wz_prepared_puts, feature = "replay-cache"))]
-        if self.answered.asks() && self.answered.takes_apart(kept_left_by(filter, &own)) {
+        if self.answered.asks() && self.answered.takes_apart(kept_left_by(&own)) {
             return None;
         }
         #[cfg(wz_prepared_puts)]

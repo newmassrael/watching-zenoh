@@ -403,6 +403,7 @@ impl Lane {
                 reserved_words: [0; 4],
                 reserved: [core::ptr::null_mut(); 2],
                 passes_from: 0,
+                reserved_tail: 0,
             }),
             shared: Cell::new(core::ptr::null()),
             waits: Cell::new(None),
@@ -722,6 +723,7 @@ unsafe fn put_left(
         reserved_words: [0; 4],
         reserved: [core::ptr::null_mut(); 2],
         passes_from: 0,
+        reserved_tail: 0,
     };
     zext_interface_after_answer(core::ptr::null(), addr_of_mut!(put).cast())
 }

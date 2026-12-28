@@ -1076,9 +1076,7 @@ mod searches {
             let began = now_ns();
             scope(|threads| {
                 threads.spawn(|| gone(&rooms, &owed, ahead));
-                let slept = waiting.slept_passed_over(HOUR_US, &|_, behind| {
-                    behind || owed.load(Ordering::Acquire)
-                });
+                let slept = waiting.slept_passed_over(HOUR_US, &|_| owed.load(Ordering::Acquire));
                 assert!(slept, "passed over on its one face");
             });
             assert_eq!(now_ns() - began, 0, "asleep past what held it back");
@@ -1107,31 +1105,6 @@ mod searches {
     #[should_panic(expected = "asleep past what held it back")]
     fn a_send_behind_owed_answers_no_one_rings_for_sleeps_to_its_bound() {
         sleeps_beside(false, |_, owed, _| owed.store(false, Ordering::Release));
-    }
-
-    /// A node comes to stand for the link of its face, the send ahead still in the line: its put waits
-    /// there no more (`Session::leaves_to_nodes`). Turned red by a line read past what `held` says.
-    #[test]
-    fn a_send_behind_a_line_wakes_as_a_node_takes_the_link() {
-        check(|| {
-            let answers = Answers::default();
-            let rooms = rooms(&answers);
-            rooms.hold(0, answers.face(10, false));
-            let stood = AtomicBool::new(false);
-            let _ahead = waiting_on(&rooms, &only(0));
-            let waiting = waiting_on(&rooms, &only(0));
-            waiting.again().expect("it stood").tried_a_face(true);
-            let began = now_ns();
-            scope(|threads| {
-                threads.spawn(|| {
-                    stood.store(true, Ordering::Release);
-                    rooms.ring();
-                });
-                let held = |_, behind| behind && !stood.load(Ordering::Acquire);
-                assert!(waiting.slept_passed_over(HOUR_US, &held));
-            });
-            assert_eq!(now_ns() - began, 0, "asleep past what held it back");
-        });
     }
 
     /// The face goes, the send ahead still in the line and the answers still owed. Turned red by
@@ -1178,7 +1151,7 @@ mod searches {
             }
             // Bounded at nothing, a sleep ends at once.
             assert_eq!(
-                waiting.slept_passed_over(0, &|_, behind| behind),
+                waiting.slept_passed_over(0, &|_| false),
                 sleeps,
                 "{tried:?}"
             );

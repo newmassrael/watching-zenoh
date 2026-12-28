@@ -305,6 +305,8 @@ pub mod ext_interface {
         pub link: u64,
         pub reserved_words: [u32; 4],
         pub reserved: [*mut core::ffi::c_void; 2],
+        pub passes_from: u32,
+        pub reserved_tail: u32,
     }
 
     core_imports! {
