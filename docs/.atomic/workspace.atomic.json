@@ -13590,6 +13590,38 @@
         "The history of a late liveliness subscriber and a lost link walk a peer's rows once for each token told, so their work grows with the square of the tokens; the lookup by id is to answer the next one.",
         "A session whose block the program provides in a build of the host's pages still reserves the raised rows in that block."
       ]
+    },
+    "Round 8424": {
+      "decision_summary": "A session under link-refusal fin tells a peer it refuses with the end of the link alone, as zenoh-pico does on a stream. A link of datagrams has no end to read. A node that died without a Close and opened again from the same zid was refused at once by the listener that still held its old link, read nothing of it, and waited out the whole time of its handshake. Over a stream the host ends the dead node's socket, the listener reads that end and the next dial is taken. The value of the policy and what it means on a stream stay as they are: a link whose peer reads no end of it is sent the Close with its reason under fin too, as upstream sends one on every link it refuses, and the refusing side ends that link at once, since it reads no end of the peer's either.",
+      "changes_bullets": [
+        "LinkKind::brings_each_once is the one rule of which links bring an end: a stream, or a kind that delivers reliably. The admission's refusal (SessionLinkActions::refuse_link) and a full listener's (refuse_with_reason) both read it. A refused link that this side ends goes through the session's machine as a link lost, from one function of drive.rs, in place of the close written by hand under fin; a refused datagram link no longer holds its row until its handshake's deadline. A build whose ports take streams alone compiles no Close for a full listener under fin. The policy's text and docs/design/link-refusal.md say what fin means over datagrams."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop tests::listen in the simulated world, link-admission, udp-listen, query, queryable: 56 passed. a_link_refused_over_datagrams_reads_why_under_either_link_refusal reads the Close for a full listener and for a second link to a held node under both values, once, and the refused link gone. a_node_refused_beside_its_old_link_dials_again_and_waits_out_no_handshake opens a killed node again as a client and as a peer: past the old link's lease and before the handshake's 20 s over datagrams, before the lease over a stream. With the fix taken out both fail, the second at 20,200 ms. wz-session-core a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends holds both values over a stream and over a link with no end: passed. Clippy of both crates at their default form: exit 0. Images against the merge base: nostd, pdef and api 0, ship -16 bytes, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A listener keeps refusing a node for the 100 ms its old link stays in Closing after its lease expired and it wrote its Close (SessionTimeouts::closing_ms): the link's row in the admission's book is let go of only when the machine is Closed. The refused node now dials again at its own pace, so what is left is one wait of that pace. The peer of a link over datagrams whose establishment fails under establishment-failure fin still reads nothing, as that policy's text says."
+      ]
+    },
+    "Round 8425": {
+      "decision_summary": "A scout hands each Hello to its callback as it is read, so every node that answers is told of",
+      "changes_bullets": [
+        "The scout of the pico C ABI kept its Hellos in a table on its caller's stack and handed them over after the window, so nodes past sixteen, or past the table's 2,048 bytes, were told to nobody. It now reads each datagram into one buffer and hands the Hello over before the next is read, in the order they arrive. Neither upstream leaves out a repeated answer, and neither does this.",
+        "Every locator of a Hello is lent, where eight were. The views lie in the buffer past the Hello; where they do not all fit, the same node is handed over again with its next locators. A cloned hello holds as many locators as its room takes.",
+        "The limit MAX_SCOUT_HELLOS and the table are gone. The storage of a scout is 2,080 bytes on a 64-bit host, where it was 2,092, and a delivery no longer takes 128 bytes of views from the frame. A Hello longer than the buffer is said in the log."
+      ],
+      "verification_bullets": [
+        "Forty nodes of one address, twenty of four addresses of a hundred bytes and one of twelve addresses are each told whole. A callback that scouts or opens a session inside a scout runs to its end, and one slower than the window loses no waiting Hello. The scout and lookup tests pass in the session core (31), the cooperative engine (94) and the pico C ABI (42, and 39 in its one-socket form). The compiler's lints pass on the three crates. The landing preflight of the tip answers 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
