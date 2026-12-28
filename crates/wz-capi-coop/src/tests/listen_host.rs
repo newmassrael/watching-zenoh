@@ -39,6 +39,8 @@ use super::{client_config, config_zid, open_with, Engine};
 #[cfg(wz_owners)]
 use crate::{CallbackWait, CallbackWaitRefused};
 use crate::{CoopConfig, EngineHold};
+#[cfg(all(wz_leaders, feature = "read-team"))]
+use wz_host_test_support::stall::lasted_at_least;
 use wz_host_test_support::stall::until;
 #[cfg(wz_leaders)]
 use wz_session_core::policy::ConcurrentReads;
@@ -2617,14 +2619,19 @@ fn two_gets_two_peers_flood_at_once_are_handed_every_reply_of_each() {
     #[cfg(wz_owners)]
     two_owners(&listener);
     let peers = flooding(&listener, &endpoint, (count, 100));
-    let gets = [(); 2].map(|()| {
+    let gets = [0, 1].map(|get| {
         ask_flooding(
             &listener,
             100,
             wz_session_core::query_mode::ConsolidationMode::None,
             600_000,
             None,
-            |_, _| std::thread::yield_now(),
+            // The first get's first call returns once a link is left behind; the other owner reads on.
+            move |engine, call| {
+                if get == 0 && call == 0 {
+                    until_one_is_left(engine);
+                }
+            },
         )
     });
     for handed in gets {
@@ -2947,8 +2954,11 @@ fn third_heard_within_a_round((listener, endpoint): (Stepped, String)) {
             } else if call == PUTS[at] + WITHIN && came.load(Ordering::SeqCst) != at + 1 {
                 told.lock().unwrap().push(call);
             }
-            // Longer than the calls of one step may take, so each step makes one.
-            std::thread::sleep(Duration::from_millis(20));
+            lasted_at_least(
+                "a call longer than those of one step may be, so each step makes one",
+                Duration::from_millis(20),
+                || wz_host_sync::sleep_ms(20),
+            );
         },
     );
     until("the get to end", || handed.lock().unwrap().ended);

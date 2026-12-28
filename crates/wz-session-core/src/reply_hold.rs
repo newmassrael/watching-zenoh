@@ -134,7 +134,7 @@ pub enum HoldRefused {
 /// or it is let go of, both with the hold taken.
 #[derive(Debug)]
 #[must_use = "a place taken stays taken until it is kept in or let go of"]
-pub struct HeldPlace(u16);
+pub struct ReplyPlace(u16);
 
 /// What a hold did with a reply it was offered ([`ReplyHold::offer`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1444,7 +1444,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     /// no room for one.
     #[cold]
     #[inline(never)]
-    pub(crate) fn take_place(&mut self, bytes: usize) -> Option<HeldPlace> {
+    pub(crate) fn take_place(&mut self, bytes: usize) -> Option<ReplyPlace> {
         let at = self.take_free()?;
         let keys = self.keys;
         if let Some(row) = self.row_mut(at).filter(|row| row.holds_room()) {
@@ -1460,11 +1460,11 @@ impl<'h, P: Storage> HeldView<'h, P> {
                 apart.0 = Some((room, bytes));
             }
         }
-        Some(HeldPlace(at))
+        Some(ReplyPlace(at))
     }
 
     /// Let go of `place`, which no reply was kept in.
-    pub(crate) fn let_go_place(&mut self, place: HeldPlace) {
+    pub(crate) fn let_go_place(&mut self, place: ReplyPlace) {
         self.free_row(place.0);
     }
 
@@ -1508,7 +1508,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
         &mut self,
         chain: &mut HeldChain,
         reply: &ReplyRef<'_>,
-        place: &mut Option<HeldPlace>,
+        place: &mut Option<ReplyPlace>,
     ) -> Result<(), HoldRefused> {
         const LOST: &str = "let go of: no room for it to wait for its get's running call";
         let placed = place.take().map(|place| place.0);

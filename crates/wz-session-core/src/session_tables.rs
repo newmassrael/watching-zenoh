@@ -4961,7 +4961,7 @@ pub enum AnswerPlace<C> {
 pub enum Reserved<C> {
     /// The place it waits in for the end of the call that runs
     /// (`SessionTables::let_go_place`).
-    Place(crate::reply_hold::HeldPlace),
+    Place(crate::reply_hold::ReplyPlace),
     /// The call of the get's row it is handed in, begun, so none begins beside it: its holder ends it
     /// where it is not made.
     Call(C),
@@ -8857,7 +8857,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Let go of `place`, whose answer was handed to no get.
     #[cfg(feature = "storage-profile")]
-    pub fn let_go_place(&mut self, place: crate::reply_hold::HeldPlace) {
+    pub fn let_go_place(&mut self, place: crate::reply_hold::ReplyPlace) {
         let held = self.held_lend();
         self.held.lend(held, &self.keys).let_go_place(place);
     }
