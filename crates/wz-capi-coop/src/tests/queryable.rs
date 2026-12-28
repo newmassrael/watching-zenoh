@@ -4343,6 +4343,10 @@ fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
         let from_us = sim.clock().now_us();
         owed.send(Command::QueryOf(49, "demo/full/a", blocking));
         beside.send(Command::QueryOf(50, "demo/full/b", blocking));
+        // The peer owed asked its second query and is stopped, so it ends no link over a session it
+        // hears nothing of.
+        sim.turn();
+        owed.freeze();
         let (mut written, mut spoke_us, mut silent_us) = (0, from_us, 0);
         sim.steps_with_time(&engine, STEP_MS, "a part of the wait", || {
             let (now_us, now) = (sim.clock().now_us(), sim.recorded_writes()[1].len());
@@ -4439,7 +4443,9 @@ fn an_answer_owed_to_a_peer_that_reads_nothing_has_one_wait() {
     const STEP_MS: u32 = 10;
     let wait_us = super::client_config().tx_queue.wait_before_close_us;
     each_seed(|seed| {
-        let (sim, _router, engine) = owing_a_full_stack(seed, None);
+        let (sim, router, engine) = owing_a_full_stack(seed, None);
+        // Nor does it end the link over a session it hears nothing of: it is stopped.
+        router.freeze();
         let from_us = sim.clock().now_us();
         sim.steps_with_time(&engine, STEP_MS, "the wait to be spent", || {
             engine.answers_expired() > 0
