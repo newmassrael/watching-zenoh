@@ -1,0 +1,36 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session on a host hears every node of a group of up to a thousand
+
+A session kept a group's members in a table of 32 rows, made whole at its open. The JOIN of the next node was refused and only counted, so nothing that node sent was heard and nothing said so, where zenoh-pico lists each node as it comes. Of 100 nodes handed to one session, 32 were heard.
+
+Where a session lies in the pages of a host, the table now has a thousand rows and makes each as a node takes it: the open reserves their addresses and writes none of them. A datagram's sender is found by links kept beside the rows, so the search does not grow with the members. A microcontroller, a static region and a heap block keep the 32 rows made with the table.
+
+A node past the rows is named in the log, at the first refusal and at each doubling of their count, and is heard with its next JOIN once a member has left. A node that never became a member has no transport event, for none of its links opened.
+
+The messages of a group's members that rejoin from fragments at once were bounded by the two buffers of one peer, though the session set aside those of 32 members: of eight members in the middle of a message, two were heard. A group now claims the buffers set aside for it, and a message that finds none is told in the log.
+'''
+changes = '''
+- wz-session-core: SpareTable, a member table whose rows are laid with it and made as a member takes one, found by links of the source address's hash.
+- wz-session-core: a JOIN refused for a full table is an event of the group's read, with the node's id and how many were refused.
+- wz-session-core: the log's list of drops gains a node past the members and a fragment with no buffer.
+- wz-session-core: an ordering ring that empties starts at its first cell again, so a long session walks no more cells than it holds.
+- MAX_GROUP_MEMBERS is 1000 on a host and 32 on a target without a system; a host form whose session does not lie in the host's pages holds 32.
+- wz-capi-coop: a session in the host's pages holds its members in spare rows, and the plan counts their places by the same number.
+- wz-runtime-coop: a group's member buffers are taken of the session's store up to what the group claims, not up to one peer's.
+- One leg of the feature tests runs the member table's tests in the form of the host's pages.
+'''
+verification = '''
+- Seen red first: of 100 nodes 32 were heard, and of eight members in the middle of a message two were.
+- wz-capi-coop with groups in the host's pages: 476 tests of its groups, its arena and its log pass; a hundred nodes are heard, as many as the table has rows, and the one past them is named in the log and heard once a member leaves. Without the host's pages 360 pass.
+- wz-session-core with every feature: 368 tests of the group's table, its rows, its buffers and the log pass; the links answer as a scan of the rows does through random joins, leaves and expiries.
+- wz-capi-pico: the tests of a link's settings and of a session's groups pass, a member cap of every row and one past it among them.
+- Memory right after the open of a session joined to one group: 15 pages of its arena are resident, where the base had 16; the addresses reserved grow by 424 KiB. With 32 nodes heard 1020 pages are resident, where the base had 1017.
+- Clippy with warnings denied passes in the default build of wz-session-core, wz-runtime-coop and wz-capi-coop, and in wz-session-core and wz-runtime-coop with every feature.
+'''
+carry = '''
+- The nodes were handed to one engine by a test's network; many processes on one machine's group were not run here.
+- A host form whose session does not lie in the host's pages still holds 32 members, and the text of its refusal of a larger cap names the limit of the build.
+- A member's declared keys are still bounded by 16 rows each.
+- The three images of a host grow by 1280, 1472 and 1416 bytes of flash; the image without a system and the RAM of all four are as they were.
+'''
