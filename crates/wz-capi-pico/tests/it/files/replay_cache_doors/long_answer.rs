@@ -741,6 +741,38 @@ mod held {
         }
     }
 
+    /// What is recorded and not put while links are answered goes to none of them, and takes no place
+    /// from what was put, however much of it there is. The CONTROL is that what is put between goes to
+    /// both. Turned red by a record a link is owed.
+    #[test]
+    fn what_is_recorded_alone_is_sent_to_no_link() {
+        let _program = crate::programs::admit();
+        // SAFETY: fresh sessions and handles, let go of before the test ends.
+        unsafe {
+            each(|stopped| {
+                let pair = &stopped.pair;
+                let beside = ask(&pair.other);
+                for at in 0..40 {
+                    pair.record(FRAMES + PUT + at);
+                    if at < PUT {
+                        stopped.put(at..at + 1);
+                    }
+                }
+                pair.world
+                    .until("the other get to end", || beside.lock().unwrap().done);
+                stopped.goes_on();
+                let put: Vec<_> = (0..PUT).collect();
+                assert_eq!(
+                    [0, 1].map(|whose| stopped.live_frames(whose)),
+                    [put.clone(), put]
+                );
+                stopped.is_whole_first();
+                assert_eq!(stopped.given_up(), 0);
+                stopped.finish();
+            });
+        }
+    }
+
     /// What is put while one peer reads nothing goes at once to the other, the call waiting for no
     /// link, and to the one that stopped once it reads again, each frame once and in order: behind
     /// the whole answer where the sends are held. The CONTROL is that nothing reached it meanwhile.

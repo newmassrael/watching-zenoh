@@ -1559,10 +1559,8 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
 }
 
 /// Record `frame`, sent at `time_ms` (the program's clock, which orders an answer) on instance
-/// `instance`, without sending it: for a program that sends the frame itself. While the cache
-/// answers a link, or that link is owed frames behind its answer, what the program puts on the
-/// publisher by itself passes that link over, so the cache sends it the frame recorded too: a program
-/// that sends its frames another way may have that link receive such a frame twice.
+/// `instance`, without sending it: the answers that begin from here on have it, and nothing else. What
+/// the program puts on the cache's publisher by itself passes over each link that is being answered.
 ///
 /// Returns `Z_OK`; `Z_EINVAL` for an instance the cache does not have or a frame longer than its
 /// `frame_max` (nothing recorded); `Z_ERR_NULL` for a null cache, the gravestone, or a null frame
@@ -1592,7 +1590,6 @@ pub unsafe extern "C" fn zext_replay_publisher_record(
         if let Err(why) = recorded {
             return record_code(why);
         }
-        handle.shared.ask_due();
         Z_OK
     })
 }

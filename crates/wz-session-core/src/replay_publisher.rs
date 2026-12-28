@@ -613,14 +613,14 @@ impl<'a> ReplayPublisher<'a> {
     }
 
     /// Record `frame`, sent at `time` on instance `instance`, and give its sequence number. The
-    /// oldest frame of a full ring is given up for it. A link the sends pass over is owed it.
+    /// oldest frame of a full ring is given up for it. It is an answer's alone, and owed to no link.
     pub fn record(
         &mut self,
         instance: usize,
         time: u64,
         frame: &[u8],
     ) -> Result<u64, RecordRefused> {
-        self.record_owed(instance, time, frame, u64::from(self.owing))
+        self.record_owed(instance, time, frame, 0)
     }
 
     /// [`Self::record`], the frame owed as the bits `owed` say.
