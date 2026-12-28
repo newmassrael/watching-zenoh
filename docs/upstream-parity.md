@@ -1166,7 +1166,8 @@ it as it settles a blocking publish (`tx_queue.expiry_keeps_session`).
 What the rows cost, stated: a callback that makes more replies than the session holds for a link
 with no room is refused the rest (`_Z_ERR_TRANSPORT_TX_FAILED` at the pico door), where
 zenoh-pico's reply would have waited for room; to answer more from the reader's context the
-program keeps the query and replies outside the callback, where a reply waits for room. A Request
+program keeps the query and replies outside the callback, where a reply waits for room, in a build
+of several threads for as long as the peer acknowledges what it is sent. A Request
 refused for want of a row is answered with a Final where zenoh-pico answers nothing, so its
 requester ends the query at once rather than at its timeout.
 
