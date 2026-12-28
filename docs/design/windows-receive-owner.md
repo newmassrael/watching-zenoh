@@ -63,14 +63,19 @@ lease, 10 s, for the linger; one that reads its Close ends its stream and is let
 
 One healthy peer reads the Close, keeps its stream and never speaks again: a zenoh-pico peer that
 dialled, whose socket its session's link owns and not its record of the node it lost. On the wire it
-is a peer that has not read the Close yet. So beside a peer that dialled this node the silence is
-listened to only where its lease is two seconds at most (`STAYING_PEER_QUIET_US`); past that the
-close lets go once the peer's stack has every byte.
+is a peer that has not read the Close yet: that a stack acknowledged a byte says nothing of the
+program above it. So it is waited for as one that is behind, for its lease of silence, which at the
+default one is the linger. Every other node ends its stream as it reads the Close, a zenoh-pico client
+and one that accepted the link among them, and an idle one costs the close a round trip.
 
-Three losses are left, on a Windows peer and on any whose program reads no more once a send of its own
-failed: a program that speaks again after it was silent for
-longer, one still behind when the linger is over, and one that dialled with a lease of more than two
-seconds and is behind when the session closes.
+A question in front of the Close would tell the two apart: zenoh-pico answers a Query none of its
+queryables matches with a ResponseFinal in the order it read it
+(`vendor/zenoh-pico/src/session/queryable.c` @ `_z_session_send_reply_final`), where its build has
+queryables. It is one more message on the wire of each such close, and is not sent.
+
+Two losses are left, on a Windows peer and on any whose program reads no more once a send of its own
+failed: a program that speaks again after it was silent for longer, and one still behind when the
+linger is over.
 
 What each stack answers, and so where the linger (`LINK_CLOSE_LINGER_US`) is left:
 

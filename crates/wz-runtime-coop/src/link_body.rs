@@ -421,8 +421,8 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
 
     // Out of line: the session's establishment is its one caller.
     #[inline(never)]
-    fn set_lease(&self, lease_ms: u64, stays_open: bool) {
-        on_flow!(self, flow => flow.set_lease(lease_ms, stays_open))
+    fn set_lease(&self, lease_ms: u64) {
+        on_flow!(self, flow => flow.set_lease(lease_ms))
     }
 
     // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.

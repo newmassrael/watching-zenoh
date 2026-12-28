@@ -129,7 +129,11 @@ session keeps one counter of the messages dropped for want of a chain buffer
 (`CoopEngine::reassembly_drops`, with `transport-stats`), which every face's refusal adds to and
 which outlives the face, read in `rx.n_dropped` of `CoopEngine::transport_stats`. The direct
 read counts it in the engine (`DirectSink::hand`), the round form in the session's round
-(`FaceDispatch`), and the report sums the two.
+(`FaceDispatch`), and the report sums the two. A message whose fragments take it past the longest
+the session rejoins (`PICO_FRAG_MAX_BYTES`) is added to the same counter, with the Router or without
+it, and said in the log: by the Router once where the policy is on, else at the first and at each
+doubling (`wz_session_core::dropped`). Its sender is told nothing, as zenoh-pico's is not: it does not
+know the bound of a peer, which may be larger than its own.
 
 ## 8. Without the Router, every claim (2026-12-22)
 

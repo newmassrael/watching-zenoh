@@ -2346,12 +2346,6 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// microseconds (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
-/// The longest silence, in microseconds, a close listens for beside a peer that may keep its stream
-/// open and say nothing once it read the Close (`StreamFlow::set_lease`). Such a peer and one that is
-/// behind are alike to this end, so a close waits to tell them apart only where that is soon done,
-/// and lets go of the peer of a longer lease once its stack has every byte.
-const STAYING_PEER_QUIET_US: u64 = 2_000_000;
-
 /// Tell the library's log that a close let go of its link before the link's peer ended its stream.
 fn tell_peer_unread() {
     wz_session_core::diag_warn!(
@@ -2536,7 +2530,7 @@ mod stream_state {
     use super::ReadingThrough;
     #[cfg(feature = "close-tells-peers")]
     use super::CLOSE_BYTES;
-    use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED, STAYING_PEER_QUIET_US};
+    use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED};
     #[cfg(feature = "close-tells-peers")]
     use crate::atomic::AtomicU16;
     use crate::atomic::Ordering;
@@ -2653,16 +2647,12 @@ mod stream_state {
         }
 
         /// Keep how long the link's close listens to a peer whose stack has every byte: the whole
-        /// lease `lease_ms` it said, or not at all beside a peer that may stay open (`stays_open`)
-        /// where that is past [`STAYING_PEER_QUIET_US`]. The lease is all a peer says of its silence:
+        /// lease `lease_ms` it said, whichever end dialled. The lease is all a peer says of its silence:
         /// how often it speaks in one is its own setting, and one that paces its KeepAlives by a tick
         /// (`KeepAlivePace::Tick`) sends none at the end of a tick it spoke in, so it is silent for up
         /// to two of them.
-        pub(in crate::stream_link) fn keep_quiet(&self, lease_ms: u64, stays_open: bool) {
-            let mut quiet_us = lease_ms.saturating_mul(1_000);
-            if stays_open && quiet_us > STAYING_PEER_QUIET_US {
-                quiet_us = 0;
-            }
+        pub(in crate::stream_link) fn keep_quiet(&self, lease_ms: u64) {
+            let quiet_us = lease_ms.saturating_mul(1_000);
             self.quiet.store(
                 quiet_us.min(u64::from(u32::MAX)) << 32,
                 core::sync::atomic::Ordering::Relaxed,
@@ -5969,9 +5959,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // The lease the peer said, which paces what it sends: how long its close listens to it
     // (`StreamState::keep_quiet`).
-    pub(crate) fn set_lease(&self, lease_ms: u64, stays_open: bool) {
+    pub(crate) fn set_lease(&self, lease_ms: u64) {
         if let Some(state) = self.stream() {
-            state.keep_quiet(lease_ms, stays_open);
+            state.keep_quiet(lease_ms);
         }
     }
 
@@ -14154,7 +14144,7 @@ mod tests {
         #[cfg(feature = "codec-close")]
         fn leased_us(link: &Heap, actions: &SessionHandle<Stopped, Heap, Shared>) -> u64 {
             const LEASE_MS: u64 = 4_000;
-            wz_session_core::link::BoxedLinkDriver::set_lease(link, LEASE_MS, false);
+            wz_session_core::link::BoxedLinkDriver::set_lease(link, LEASE_MS);
             let quiet_us = LEASE_MS * 1_000;
             assert!(
                 (close_wait_us(actions) + 1..close_linger_us(actions)).contains(&quiet_us),
@@ -14203,52 +14193,6 @@ mod tests {
                 link.lost(),
                 Some(wz_session_core::link::LostCause::ClosedHere)
             );
-        }
-
-        /// A peer that may keep its stream open and say nothing once it read the Close holds the close
-        /// for its lease where that is two seconds at most, and past it for nothing once its stack has
-        /// every byte. The CONTROL is a peer of the same longer lease that ends its stream, which
-        /// is listened to. Turned red by a close that waits for each peer's silence alike
-        /// (`StreamState::keep_quiet`), or listens to no peer that may stay open.
-        #[cfg(feature = "codec-close")]
-        #[test]
-        fn a_close_listens_to_a_peer_that_may_stay_open_for_two_seconds_at_most() {
-            use crate::session_drive::{CloseTurn, SessionDatagramLink};
-            use wz_session_core::link::BoxedLinkDriver;
-            const LONGEST_MS: u64 = 2_000;
-            const LONGER_MS: u64 = LONGEST_MS + 1;
-            for (lease_ms, stays_open, listens) in [
-                (LONGEST_MS, true, true),
-                (LONGER_MS, true, false),
-                (LONGER_MS, false, true),
-            ] {
-                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-                let (actions, held) = established(trying_link(), &runtime);
-                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
-                let link = unsafe { held.pump().reference() };
-                link.set_lease(lease_ms, stays_open);
-                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
-                let due_us = 5 + close_linger_us(&actions);
-                assert_eq!(link.close_turn(5), CloseTurn::Reads { due_us });
-                assert_eq!(
-                    link.read_out_turn(5),
-                    CloseTurn::Reads { due_us },
-                    "the stack holds bytes for the peer"
-                );
-                pipe(&link).acknowledged.set(true);
-                let turn = if listens {
-                    CloseTurn::Reads {
-                        due_us: 5 + lease_ms * 1_000,
-                    }
-                } else {
-                    CloseTurn::Ended
-                };
-                assert_eq!(
-                    link.read_out_turn(5),
-                    turn,
-                    "lease {lease_ms}, stays open {stays_open}"
-                );
-            }
         }
 
         /// A peer whose stack has every byte and which still speaks is a live one that has not read

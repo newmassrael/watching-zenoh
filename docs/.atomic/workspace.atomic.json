@@ -4848,6 +4848,72 @@
       "carry_forward_bullets": [
         "No leg of the matrix runs tests:: in either of the two release forms"
       ]
+    },
+    "Round 8512": {
+      "decision_summary": "A close beside a peer that dialled this node waits as beside any other: until the peer ends its stream, or, once the peer's stack has every byte, until it said nothing for the whole lease it advertised, and for no more than the link linger of ten seconds. The exception it had, no wait past two seconds of lease, took an acknowledgement of the peer's stack for a read of the peer's program. A Windows stack throws away what the program had not read once the connection is reset, which the peer's next send draws, so a program with a slow callback lost puts that every call of the sender had accepted, where release 0.1.0 lost none. A node that reads the Close ends its stream at once, so the wait beside an idle one is a round trip. Only a zenoh-pico peer that dialled keeps its socket and says nothing more, and nothing it does tells it from a peer that is behind, so it is waited for until the bound, as in 0.1.0.",
+      "changes_bullets": [
+        "The session tells its link the lease the peer said and no longer whether the peer may stay open: the parameter, the judgment of the peer's side and role behind it, and the constant of two seconds in the stream link are gone. The stream link keeps the lease as the silence its close listens for, whichever end dialled. The help of LINK_CLOSE_LINGER_US and docs/design/windows-receive-owner.md say the one rule, the peer it costs the bound beside, and the question in front of the Close that would shorten it, which is not sent."
+      ],
+      "verification_bullets": [
+        "Under the old rule, in the simulated world whose peer's stack throws its bytes away at a reset, three of the five tests of tests::close_quiet in wz-capi-coop are red: a peer of the default lease that dialled and whose callback takes four seconds, or that sends a KeepAlive before it reads, read 0 of 4 puts, and a hanging one held the close for no time. On the tip: cargo test wz-capi-coop, the closes: 135 passed, with an idle peer that takes at most four waits and none of the clock; wz-runtime-coop, the closes: 53 passed; wz-runtime-posix, the closes and the resets on real sockets of Linux: 10 passed; files::teardown_after_the_peer in wz-capi-pico: 2 passed on Linux; wz-session-core, what an established link is told: 11 passed. cargo clippy -D warnings of wz-session-core, wz-runtime-coop, wz-runtime-posix and wz-capi-coop, default form and one with their closes: clean. Sizes against the merge base: nostd, pdef and api -64 bytes of flash, ship -96, no RAM. Not run on Windows here: the loss and its end there are measured apart."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A close beside a zenoh-pico peer that dialled this node takes the ten seconds of the linger at the default lease, about 1 ms before: that peer reads the Close, keeps its socket and says nothing more. A Query sent in front of the Close would tell it from a peer that is behind, since zenoh-pico answers one none of its queryables matches with a final reply in the order it read it, in a build with queryables; it adds a message to the wire and is not built. Losses left, on Windows: a peer silent for longer than the lease it said, as a program of one thread is while its callbacks run on past that lease, is let go of and loses what it had not read once it sends again; a peer still behind when the ten seconds are over loses it too, and on every host what this end's stack still holds. Neither was measured in this round."
+      ]
+    },
+    "Round 8513": {
+      "decision_summary": "A send that waits for no room, which is one a callback makes on the session's reader and any of a session its program drives, gave up a full link without a word of it. A get so sent to several nodes was asked of the ones whose links had room, lost the leg of the full one, and ended as answered in whole, with no error; a get of liveliness tokens the same. What tells a get it was cut short was written where a link refused the request at the end of a wait, which such a send never makes. It is now read off the legs the get is given back, one place for a wait that ended and for a send that made none, so the program is told «Link full» once behind the other nodes' answers, as `zext/routing.h` states. Where every link is full the call refuses the get and the callback is told nothing, as before. In the same way a droppable put so sent was dropped on a full link that counted nothing lost: it now ends in the last pass every send that waited ends in, and each link that has no room counts it. Two answers change by it. A get made inside a callback may be handed one error, «Link full», where it was handed none. And under `transport-stats` a droppable put dropped so counts one drop on each full link, as one that waited does, where it counted one for the put. A test helper that named the set of every endpoint, which a build without a listener has not, compiles there again. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: the issue of a get cuts it short of each leg given back, and GetSend::told no longer does; Again::outside_the_lines is in every build that puts",
+        "crates/wz-capi-coop/src/engine/room_wait.rs: Session::passes_until_room ends a droppable send that waits for no room by the pass of a spent wait, in the place of a count of its own; one that comes back is dropped nowhere, as before",
+        "crates/wz-capi-coop/src/tests/unasked.rs: two tests, of a session its program drives (one link full, both, none) and of a get made in a callback",
+        "crates/wz-capi-coop/src/tests/reader_room.rs: each callback's droppable put with no room is one message lost on the link, and the program's own put after them one more",
+        "crates/wz-capi-coop/src/tests/queryable.rs: the dial set of every endpoint only where a session listens"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop, tests::unasked, tests::reader_room, the seven of the answer owed and the get's own unit tests: exit 0, 38 passed with the engine features of the shipped multi-threaded form and std, 32 with those of the shipped single-threaded form and std; tests::unasked and tests::reader_room alone, 4 in the leg's form and 10 in that form with app-transport",
+        "The same tests without the change, in the multi-threaded form: exit 101, 3 of 19 failed, the two new ones and the callback's droppable put",
+        "On a kernel's sockets, on the first commit alone: a get and a get of tokens, in a callback and of a session its program drives, in the default settings and the package's profile, 32 runs, each told «Link full»",
+        "The shipped library type-checked for linux-x86_64-glibc and the single-threaded profile type-checked, on this change merged onto main: exit 0",
+        "cargo check -p wz-capi-pico in a multi-threaded and a single-threaded form: exit 0; cargo check --tests -p wz-capi-coop without replay-cache: exit 0",
+        "cargo clippy --all-targets -D warnings of wz-capi-coop in its default form, with std, with replay-cache and with every feature: exit 0",
+        "land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "Not judged: the size of the images, the bytes of a session, the shipped Windows and 32-bit forms, the tests of congestion under transport-stats"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A blocking put a callback makes on a full link is refused to it and counted lost nowhere, as before: it is its caller's to send again",
+        "No test here asks the count of transport-stats of a drop made in a callback"
+      ]
+    },
+    "Round 8514": {
+      "decision_summary": "A message longer than the longest a session rejoins is told in the log and counted\n\nA message received in fragments whose joined length, its key and headers with it, passes PICO_FRAG_MAX_BYTES (or the session's transport/link/rx/max_message_size) is dropped by its receiver and the link goes on. The drop was said nowhere: the engine told and counted only the messages refused a chain buffer. A put, a reply and a query were lost alike, and a program had nothing to read.\n\nThe drop is now a warning in the library's log, at the first and at each doubling, that names the limit, and one more in rx.n_dropped where the build counts. A payload just under the limit can be past it, because the key and the headers count. Where the policy reassembly-router is on, the Router already warned of the first such message; it stays the only line, names the limit too, and the count is the same. The sender is told nothing: it does not know the bound of its peer.\n\nHistory, so that the older behaviour is not looked for again: the -78 that release 0.1.0 answered near this size was no check of a message's length. It was the refusal of the block a copying constructor asked for, whose largest was 300,272 bytes. It went with the payload arena, by the owner's decision of 2026-12-18 that -78 answers only a request the memory cannot hold. A put never measured its message against this limit in either version.",
+      "changes_bullets": [
+        "wz-session-core: Dropped::Overlong is a drop of its own with its text, and Dropped::of_chain names what an ended chain lost here, read by the log and by the count.",
+        "wz-session-core: DroppedLog keeps the two causes in the 4 bytes one counter took, 16 bits each, so it stays 40 bytes and the first overlong message is told whatever was refused a buffer before it.",
+        "wz-session-core: the reassembly Router's warning names PICO_FRAG_MAX_BYTES.",
+        "wz-capi-coop: the engine tells and counts a chain ended by the bound; it adds no line of its own where the Router rejoins.",
+        "docs/design/reassembly-pool.md says what is counted, what is logged and that the sender is told nothing."
+      ],
+      "verification_bullets": [
+        "The 11 tests of tests::dropped in wz-capi-coop pass with transport-stats and reassembly-router on together: a put, a reply and a query just within the bound and past it, and a put with the policy on; 9 pass with transport-stats alone and 11 with the Router alone.",
+        "The tests of dropped in wz-session-core pass, two of them new: the separate counts with the unchanged size, and what each ended chain is named.",
+        "Clippy with warnings denied passes for wz-capi-coop and wz-session-core, each in its default form, with all features, and in one narrow form.",
+        "The type checks of the shipped library for linux-x86_64-glibc and of host-peer-ext-admin-st passed on this change merged with two other items, as the coordinating session ran them; they were not run on this commit alone.",
+        "The images were not yet measured when this was written."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The size verdict of this change is open: it was still running when the change was submitted.",
+        "The host-peer-ext-admin profiles build the log and not transport-stats, so there the log alone tells of the drop; a build without the log and without the counts says nothing, as before."
+      ]
     }
   },
   "inventory_entries": {
