@@ -11645,6 +11645,22 @@
       ]
     },
     "Round 8334": {
+      "decision_summary": "The reader of the configuration document links the node clock only where it reads one\n\nwz-open-plan took wz-node-time in every form, and used it only in the bodies behind zenoh-config. An image that reads no document linked the crate all the same, so its lock and its build named a clock the image does not hold. The dependency is optional now and zenoh-config turns it on, as it does wz-routing-graph.",
+      "changes_bullets": [
+        "wz-open-plan: wz-node-time is an optional dependency, turned on by zenoh-config; open-plan turns zenoh-config on, so the body that states the timestamping switch builds as before.",
+        "The eight image locks whose manifests reach wz-open-plan without zenoh-config lose that one edge, written by scripts/lib/cargo_locks.py."
+      ],
+      "verification_bullets": [
+        "cargo check of wz-open-plan passed in three forms when the change was written: its default, zenoh-config alone and open-plan. Every use of the crate in wz-open-plan is in a module behind zenoh-config or open-plan, read at this commit. scripts/lib/cargo_locks.py --write exited 0 with 8 of 24 locks written. Image sizes were not measured."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8335": {
       "decision_summary": "The multilink module of the tokio engine joins a second link to a session of that engine, and its 20 tests went with it once each had been read against the tests that hold the same promise elsewhere. Fifteen are of which link of an aggregate a frame leaves by and of what a deleted transport owes the other links: the session core decides both, and its own tests of two joined links hold them. Five are of the exchange that lets a link join: the cooperative engine's tests run it with real keys between two sessions, joined, refused where one end holds one link, and refused with another key. The function stays, for the accept loop of that engine still calls it.",
       "changes_bullets": [
         "crates/wz-runtime-tokio/src/multilink.rs: the tests module, 20 tests, is deleted",
