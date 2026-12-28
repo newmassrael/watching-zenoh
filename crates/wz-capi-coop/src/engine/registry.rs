@@ -2574,6 +2574,13 @@ fn face_set<'f>(
     faces.set_mut(face)
 }
 
+/// Whether the peer of the face of `set` is told every subscriber, an Interest of its having found
+/// no row, as a build whose log says so reads it; never in one that writes no log.
+#[cfg(feature = "interest-answer")]
+fn tells_every(set: &mut FaceRow) -> bool {
+    wz_session_core::dropped::DroppedLog::WRITES && set.peer.subscribers_mut().tells_every()
+}
+
 impl Departed {
     /// Face `face` goes: its loss ended its legs on their gets' rows, so no get's column keeps its
     /// place (`SessionTables::lose_face_legs`); what its set holds is read by no walk of the faces
@@ -2688,6 +2695,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// each from where the session's numbering stood at its read, until one stops where the link
     /// has no room. With no `sink`, another send holding the face's place, nothing is written: an
     /// answer is kept from where it stands. A face the face table no longer holds owes nothing.
+    ///
+    /// Answers whether `read` is the first of the link's Interests that found no row, so its peer
+    /// is told every subscriber from here on ([`tells_every`]).
     #[cfg(feature = "interest-answer")]
     pub(super) fn step_link_answer<S: ResponseSink + DeclareReplySink>(
         &mut self,
@@ -2696,7 +2706,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         owed: &mut super::replay::OwedAnswers,
         keeps: bool,
         sink: Option<&S>,
-    ) {
+    ) -> bool {
         use super::replay::{answer_link_from, AnswerProgress, OwedAnswers, PutOff};
         use wz_session_core::pubsub::{OnLinkInterest, OnOwedInterest};
         use wz_session_core::wireexpr_resolve::ComposeRoom;
@@ -2715,8 +2725,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             face,
         ) else {
             *owed = OwedAnswers::default();
-            return;
+            return false;
         };
+        let told_all = tells_every(set);
         let link = super::link_sets::face_link(set);
         // Nothing of the link is touched without its place, the burst's window among it.
         let burst = sink.map(|sink| (sink, sink.begin_burst()));
@@ -2815,6 +2826,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         }
         owed.full = owed.head.is_some() && set.peer.subscribers_mut().link_interests_full();
         owed.put_off = PutOff::default();
+        !told_all && tells_every(set)
     }
 
     /// A linked peer's Interest of face `face`, lent where its frame lies, read by a session that
@@ -2824,9 +2836,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// entity id the session numbers next (`TableViewMut::owe_link_interest_once`). One that asks
     /// what `owed`, the answer under way, asks leaves it going on, and any other of its id lets it
     /// go. What the face owes after it, as that step says it, written in `owed`, where the face's
-    /// records keep it: whether it was put off; `false`, `owed` left as it is, where no row could
-    /// keep it owed, for it to be answered as it is read. A face the face table no longer holds
-    /// owes nothing.
+    /// records keep it, and answered with what that step says of the peer; `None`, `owed` left as it
+    /// is, where no row could keep it owed, for it to be answered as it is read. A face the face
+    /// table no longer holds owes nothing.
     #[cfg(feature = "interest-answer")]
     #[inline(never)]
     pub(super) fn owe_link_interest_once(
@@ -2835,13 +2847,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
         owed: &mut super::replay::OwedAnswers,
         keeps: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         use super::replay::OwedAnswers;
         use wz_session_core::pubsub::OnceRead;
         use wz_session_core::wireexpr_resolve::ComposeRoom;
-        let Some(interest) = record.interest() else {
-            return false;
-        };
+        let interest = record.interest()?;
         let SessionState {
             faces,
             app,
@@ -2857,8 +2867,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             face,
         ) else {
             *owed = OwedAnswers::default();
-            return true;
+            return Some(false);
         };
+        let told_all = tells_every(set);
         let made_from = app.tables.next_entity_id();
         let read = set.peer.subscribers_mut().owe_link_interest_once(
             &mut app.tables,
@@ -2870,7 +2881,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             app.room.buffer(&mut Default::default()),
         );
         match read {
-            OnceRead::NoRoom => return false,
+            OnceRead::NoRoom => return None,
             OnceRead::AsUnderWay => {}
             OnceRead::Taken => {
                 if owed
@@ -2886,7 +2897,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let mut put_off = super::replay::PutOff::default();
         put_off.put_off();
         owed.put_off = put_off;
-        true
+        Some(!told_all && tells_every(set))
     }
 
     /// A peer's Interest of face `face`, lent where its frame lies, read for the key expressions
@@ -4326,6 +4337,7 @@ mod tests {
                 remote_decls: 16,
                 shared_decls: 0,
                 interests: 16,
+                shared_interests: 0,
             },
         )
     }
@@ -4446,6 +4458,7 @@ mod tests {
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
+            shared_interests: 0,
         };
         let mut held = held_with(1, pools);
         let mut faces =
@@ -4467,6 +4480,7 @@ mod tests {
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
+            shared_interests: 0,
         };
         let stride =
             Arena::span(core::mem::size_of::<PeerRow<LinklessParts>>()).expect("a row has bytes");
@@ -4533,6 +4547,7 @@ mod tests {
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
+            shared_interests: 0,
         };
         let mut held = held_with(3, pools);
         let mut faces =

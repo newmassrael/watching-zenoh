@@ -1995,7 +1995,7 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
                     sets
                 ),
                 face(
-                    caps::MAX_INBOUND_SUB_INTERESTS,
+                    caps::MAX_INBOUND_SUB_INTERESTS.min(OWN_ROWS),
                     caps::SESSION_MAX_INBOUND_SUB_INTERESTS,
                     sets
                 ),
@@ -2056,6 +2056,51 @@ fn a_block_that_is_memory_lays_out_no_row_of_the_hosts_bound() {
         256 - OWN_ROWS
     };
     assert_eq!((pools.remote_decls, pools.shared_decls), (OWN_ROWS, shared));
+}
+
+/// A session whose config states nothing lays rows out for every Interest one peer may have it
+/// remember where its block is the host's pages, four such peers' at most past the sixteen kept for
+/// each face, and for sixteen a face alone where the block is memory from the open on. Turned red
+/// by a static or a heap's block sized by the bound of a host's pages, by a face alone that reaches
+/// less than its bound, or by a pool grown with every face.
+#[test]
+fn the_interests_pool_keeps_sixteen_a_face_and_shares_the_hosts_bound() {
+    use crate::arena::kept_and_shared;
+    if !wz_session_core::peer_tables::SHARES_ROWS || caps::MAX_INBOUND_SUB_INTERESTS <= 1_024 {
+        // The faces keep the rows, or the build states a bound both hold.
+        return;
+    }
+    let one = client_config()
+        .with(|config| CoopConfig {
+            max_faces: 0,
+            ..config
+        })
+        .plan(&SessionLimits::defaults())
+        .expect("lays an arena out");
+    let pools = one.peers().pools;
+    let shared = if cfg!(feature = "host-pages") {
+        caps::MAX_INBOUND_SUB_INTERESTS - OWN_ROWS
+    } else {
+        0
+    };
+    assert_eq!(
+        (pools.interests, pools.shared_interests),
+        (OWN_ROWS, shared)
+    );
+    let rows = |faces, bound, session| {
+        kept_and_shared(
+            1,
+            faces,
+            (ArenaLimit::MaxInboundSubInterests, bound),
+            (ArenaLimit::SessionMaxInboundSubInterests, session),
+        )
+    };
+    assert_eq!(rows(1, 4_096, 65_535), Ok((16, 4_080)), "its bound");
+    assert_eq!(rows(4, 4_096, 65_535), Ok((64, 16_320)), "each its bound");
+    assert_eq!(rows(22, 4_096, 65_535), Ok((352, 16_384)), "four bounds");
+    assert_eq!(rows(1_001, 16, 16_016), Ok((16_016, 0)), "none but kept");
+    assert_eq!(rows(4, 4_096, 100), Ok((64, 36)), "a hundred stated");
+    assert_eq!(rows(4, 4_096, 1), Ok((1, 0)), "a session held to one");
 }
 
 /// The declarations' pool keeps sixteen rows of each kind for a face and shares others past them: a
@@ -3476,7 +3521,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
                     sets
                 ),
                 shared(
-                    caps::MAX_INBOUND_SUB_INTERESTS,
+                    caps::MAX_INBOUND_SUB_INTERESTS.min(OWN_ROWS),
                     "SESSION_MAX_INBOUND_SUB_INTERESTS",
                     sets
                 ),
@@ -4683,6 +4728,7 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     let limits = super::entity_tables::lowered(|l| {
         l.select_max_peer_keyexpr_aliases(Quota::at_most(16))?;
         l.select_max_remote_decls(Quota::at_most(caps::INLINE_REMOTE_DECLS))?;
+        l.select_max_inbound_sub_interests(Quota::at_most(caps::INLINE_SUB_INTERESTS))?;
         l.select_key_arena_bytes(wz_session_core::key_arena::KeySpace::near_bytes(
             caps::KEY_ARENA_BYTES,
         ))

@@ -659,11 +659,11 @@ pub(in crate::engine) unsafe fn lend_session<
             crate::arena::ROWS_BESIDE,
         );
         // SAFETY: the state's hold was written by the prepare, and the image was taken over this
-        // plan, whose slots beside one another are those the pools were just laid in.
+        // plan, whose slots are those the pools were just laid in.
         #[cfg(wz_rows_late)]
         unsafe {
-            if let Some(late) = (*core).holds._state.pools_late() {
-                wz_session_core::peer_tables::leave_peer_pools(keys, late);
+            if let Some((beside, apart)) = (*core).holds._state.pools_late() {
+                wz_session_core::peer_tables::leave_peer_pools(keys, beside, apart);
             }
         }
         registry::Sets::laid(

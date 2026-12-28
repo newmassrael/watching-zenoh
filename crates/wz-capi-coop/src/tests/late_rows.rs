@@ -201,8 +201,11 @@ fn shared(sim: &Sim, limits: SessionLimits) -> usize {
     let config = config_under(sim, limits);
     let regions = IpEngine::open_regions(limits, [Ok(config.shape())], HeldPlaces::NONE);
     let region = regions.region_at(0).expect("the limits lay a region out");
-    let (stride, room, kept) = region.plan().peers().pools.beside_slots();
-    stride * (room - kept)
+    let pools = region.plan().peers().pools;
+    [pools.beside_slots(), pools.apart_slots()]
+        .into_iter()
+        .map(|(stride, room, kept)| stride * (room - kept))
+        .sum()
 }
 
 /// The build guarantees every row of the application's tables, so its open leaves nothing waiting
@@ -222,7 +225,7 @@ fn the_builds_default_leaves_no_row_waiting() {
     let waiting = engine.waiting_bytes();
     let late = keys - near + shared(&sim, SessionLimits::defaults());
     assert!(
-        waiting <= late && waiting + 4 * PAGE > late,
+        waiting <= late && waiting + 6 * PAGE > late,
         "{waiting} waiting of {late}"
     );
     ASKED.with_borrow(|asked| assert_eq!((asked.whole, asked.late), (0, 1)));
@@ -234,7 +237,8 @@ fn the_builds_default_leaves_no_row_waiting() {
     let limits = lowered(|l| {
         l.select_key_arena_bytes(near)?;
         l.select_max_peer_keyexpr_aliases(Quota::at_most(1))?;
-        l.select_max_remote_decls(Quota::at_most(1))
+        l.select_max_remote_decls(Quota::at_most(1))?;
+        l.select_max_inbound_sub_interests(Quota::at_most(1))
     });
     assert_eq!(shared(&sim, limits), 0, "CONTROL: every row is kept");
     let engine = open(&sim, limits).expect("the session opens");

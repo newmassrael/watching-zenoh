@@ -10077,6 +10077,90 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     assert!(!told(&mut peer), "the next peer of the place asked nothing");
 }
 
+/// A declaration that comes or goes is held against the key of each aggregated Interest its peer is
+/// still to be told something of, and of no other: a thousand publishers ask, and the first of a
+/// hundred subscribers on every key is held against each of theirs, the others against none; the end
+/// of one that others stand beside is held against each and told to none, and the end of the last is
+/// told to each. The CONTROL is a peer told nothing yet. Turned red by a walk that matches the key of
+/// an Interest whose peer holds its declaration already.
+#[cfg(all(
+    feature = "alloc",
+    not(feature = "bounded-heapless"),
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare",
+    feature = "keyexpr-wildcard-double"
+))]
+#[test]
+fn a_declaration_is_held_against_the_interests_it_may_tell_alone() {
+    use crate::pubsub::{SubInterestAsk, SubscriberPeer, MATCHED};
+    const PUBLISHERS: usize = if crate::caps::MAX_INBOUND_SUB_INTERESTS < 1000 {
+        crate::caps::MAX_INBOUND_SUB_INTERESTS
+    } else {
+        1000
+    };
+    const SUBSCRIBERS: usize = if crate::caps::MAX_SUBSCRIPTIONS < 100 {
+        crate::caps::MAX_SUBSCRIPTIONS
+    } else {
+        100
+    };
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    for id in 0..PUBLISHERS {
+        peer.answer_subscriber_interest(
+            &keys,
+            &mut tables,
+            SubInterestAsk {
+                interest_id: id as u64,
+                pattern: Some(&std::format!("fleet/{id}")),
+                aggregate: true,
+                current: false,
+                future: true,
+            },
+            &crate::declare_reply_sink::Unanswered,
+        );
+    }
+    let mut declared = Vec::new();
+    for at in 0..SUBSCRIBERS {
+        MATCHED.set(0);
+        let mut told = 0;
+        peer.ask_declared(&keys, "fleet/**", &mut |_, _| {
+            told += 1;
+            true
+        });
+        let each = if at == 0 { PUBLISHERS } else { 0 };
+        assert_eq!((MATCHED.get(), told), (each, each), "subscriber {at}");
+        declared.push(
+            tables
+                .declare_subscriber(
+                    "fleet/**",
+                    Locality::Any,
+                    KeyForm::default(),
+                    Counted::default(),
+                )
+                .unwrap()
+                .handle,
+        );
+    }
+    let last = declared.len() - 1;
+    for (at, handle) in declared.into_iter().enumerate() {
+        assert!(tables.undeclare_subscriber(handle).is_some());
+        MATCHED.set(0);
+        let mut told = 0;
+        peer.ask_retracted(&keys, &tables, "fleet/**", &mut |_| {
+            told += 1;
+            true
+        });
+        let ended = if at == last { PUBLISHERS } else { 0 };
+        assert_eq!(
+            (MATCHED.get(), told),
+            (PUBLISHERS, ended),
+            "the end of subscriber {at}"
+        );
+    }
+}
+
 /// Tables told to keep no peer's Interest (the `interest-future` policy off) answer a subscriber
 /// Interest as zenoh-pico's multicast answer does: an AGGREGATE one by one declaration for each
 /// subscription it reaches and its Final, with no row kept and no entity id taken, and a FUTURE one

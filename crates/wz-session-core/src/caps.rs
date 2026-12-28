@@ -454,13 +454,21 @@ const _: () = assert!(
 /// session (`net/filtering.c` `_z_write_filter_create` emits exactly one
 /// Interest per declared publisher), retired on that publisher's
 /// `Interest(Final)`. A peer with more concurrently-declared publishers than
-/// this simply does not get the surplus ones registered: they still receive
-/// the CURRENT dump (which is answered from the message, before registration),
-/// so the loss is confined to the FUTURE half — a later local subscriber is
-/// not pushed to them. Sized against [`MAX_SUBSCRIPTIONS`] rather than
-/// generously: the table is a linear scan on every inbound Interest and every
-/// local declare.
+/// this does not get the surplus ones registered: a link's is told every subscriber by the
+/// subscriber's own key from then on, which opens no aggregated filter on another key. The table
+/// is a linear scan on every inbound Interest and every local declare.
 pub const MAX_INBOUND_SUB_INTERESTS: usize = generated::MAX_INBOUND_SUB_INTERESTS;
+
+/// The interests of a table that lays its rows out in itself, on a policy with no pool and no
+/// allocator behind it: [`MAX_INBOUND_SUB_INTERESTS`], but 16 where a host's build bounds a peer by
+/// more than 1,024, as [`INLINE_REMOTE_DECLS`] is held.
+pub const INLINE_SUB_INTERESTS: usize = if MAX_INBOUND_SUB_INTERESTS > 1024
+    && !cfg!(any(target_os = "none", feature = "bounded-heapless"))
+{
+    16
+} else {
+    MAX_INBOUND_SUB_INTERESTS
+};
 
 /// Maximum number of a peer's Interests in key expressions one link keeps under the
 /// `south-on-interest` value of `key-declaration-demand`

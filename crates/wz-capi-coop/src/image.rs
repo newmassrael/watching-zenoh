@@ -46,16 +46,18 @@ struct ImageKept {
     late: Option<LateParts>,
 }
 
-/// The pages of a block that wait: those of the rows its owner walks, those of the arena's one
-/// column of slots that lie down from its end, and those of the memory of the session's caches, each
-/// part by an account of its own: an account counts one such column, and is written under the lock
-/// its part grows under, which is not the same for each.
+/// The pages of a block that wait: those of the rows its owner walks, those of the slots of the
+/// arena its peers' pools take, and those of the memory of the session's caches, each part by an
+/// account of its own: an account is written under the lock its part grows under, which is not the
+/// same for each.
 #[cfg(wz_rows_late)]
 struct LateParts {
     rows: LateBlock,
     pools: LateBlock,
-    /// How far the column of slots is committed, by the account beside it.
+    /// How far the column of slots that lie down from its end is committed, and how far the one
+    /// whose slots lie up from its start, by the account beside them.
     column: LateRows,
+    apart: LateRows,
     cache: LateBlock,
     /// How far the caches' memory is committed, by the account beside it.
     cached: LateRows,
@@ -66,7 +68,10 @@ struct LateParts {
 #[cfg(wz_rows_late)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TailWaits {
-    pub(crate) pools: Option<SlotsDown>,
+    /// The slots that lie up from the span's place, under those of `pools`.
+    pub(crate) apart: Option<SlotSpan>,
+    /// The slots that lie down from the span's place.
+    pub(crate) pools: Option<SlotSpan>,
     pub(crate) cache: Option<CacheSpan>,
 }
 
@@ -80,12 +85,12 @@ pub(crate) struct CacheSpan {
     pub(crate) kept: usize,
 }
 
-/// Slots of an arena that lie down from the `end` bytes into it, `stride` bytes each and `room` of
+/// Slots of an arena that lie from `at` bytes into it, up or down, `stride` bytes each and `room` of
 /// them, the first `kept` committed as the block is taken.
 #[cfg(wz_rows_late)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SlotsDown {
-    pub(crate) end: usize,
+pub(crate) struct SlotSpan {
+    pub(crate) at: usize,
     pub(crate) stride: usize,
     pub(crate) room: usize,
     pub(crate) kept: usize,
@@ -96,7 +101,8 @@ pub(crate) struct SlotsDown {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct BlockWaits {
     rows_at: usize,
-    pools: Option<SlotsDown>,
+    apart: Option<SlotSpan>,
+    pools: Option<SlotSpan>,
     cache: Option<CacheSpan>,
 }
 
@@ -104,11 +110,18 @@ struct BlockWaits {
 impl BlockWaits {
     /// Those of an arena of `bytes`; none where nothing waits.
     fn of(waits: Option<TailWaits>, bytes: usize) -> Option<Self> {
-        waits.map(|TailWaits { pools, cache }| Self {
-            rows_at: bytes,
-            pools,
-            cache,
-        })
+        waits.map(
+            |TailWaits {
+                 apart,
+                 pools,
+                 cache,
+             }| Self {
+                rows_at: bytes,
+                apart,
+                pools,
+                cache,
+            },
+        )
     }
 
     /// Commit the block at `base`, whose arena starts `at` bytes into it, up to its rows but for
@@ -125,14 +138,17 @@ impl BlockWaits {
             .cache
             .map_or(rows_at, |cache| at.saturating_add(cache.at));
         // The pages under the lowest slot, which the head's is one of.
-        let under = match &self.pools {
-            Some(slots) => at
-                .saturating_add(slots.end)
-                .saturating_sub(slots.stride.saturating_mul(slots.room))
-                .checked_next_multiple_of(PAGE)
-                .map_or(cache_at, |under| under.min(cache_at)),
-            None => cache_at,
+        let lowest = match (&self.apart, &self.pools) {
+            (Some(slots), _) => Some(slots.at),
+            (None, Some(slots)) => {
+                let bytes = slots.stride.saturating_mul(slots.room);
+                Some(slots.at.saturating_sub(bytes))
+            }
+            (None, None) => None,
         };
+        let under = lowest
+            .and_then(|lowest| at.saturating_add(lowest).checked_next_multiple_of(PAGE))
+            .map_or(cache_at, |under| under.min(cache_at));
         // SAFETY: the caller's: the bytes lie in the block, the slots under its rows.
         unsafe {
             if !commit_span(door, base, 0, under) {
@@ -143,6 +159,7 @@ impl BlockWaits {
                 rows: LateBlock::new(door),
                 pools: LateBlock::new(door),
                 column: LateRows::WHOLE,
+                apart: LateRows::WHOLE,
                 cache: LateBlock::new(door),
                 cached: LateRows::WHOLE,
             }));
@@ -153,8 +170,15 @@ impl BlockWaits {
             };
             let account = LateRef::new(NonNull::from(&parts.pools));
             let mut walk = OpenCommit::new(base, under, account);
+            if let Some(slots) = self.apart {
+                let start = at.saturating_add(slots.at);
+                let Some(column) = walk.column(start, slots.stride, slots.room, slots.kept) else {
+                    return false;
+                };
+                parts.apart = column;
+            }
             if let Some(slots) = self.pools {
-                let end = at.saturating_add(slots.end);
+                let end = at.saturating_add(slots.at);
                 let Some(column) = walk.column_down(end, slots.stride, slots.room, slots.kept)
                 else {
                     return false;
@@ -709,13 +733,14 @@ impl<S: ZeroEmpty> ImageState<S> {
         Some((self._hold.kept().cast(), rows))
     }
 
-    /// How far the slots of the arena its taker left waiting are committed, for the tables that
-    /// take them while the block stands: `None` where none of them waits.
+    /// How far the slots of the arena its taker left waiting are committed, those of its `pools`
+    /// and those of its `apart` ([`TailWaits`]), for the tables that take them while the block
+    /// stands: `None` where none of them waits.
     #[cfg(wz_rows_late)]
-    pub(crate) fn pools_late(&self) -> Option<LateRows> {
+    pub(crate) fn pools_late(&self) -> Option<(LateRows, LateRows)> {
         self.parts()
-            .map(|parts| parts.column)
-            .filter(|column| column.waiting() > 0)
+            .filter(|parts| parts.pools.waiting() > 0)
+            .map(|parts| (parts.column, parts.apart))
     }
 
     /// How far the memory of the session's caches is committed, for the one arena laid over it while
@@ -921,8 +946,8 @@ mod tests {
 
     /// A block committed in parts leaves waiting the whole pages of the peers' slots and of the caches'
     /// memory past what each is kept, each counted by its own account, and commits every other page of
-    /// it. Turned red by a walk that commits the caches' memory whole, that leaves a page beside it out,
-    /// or that counts it with the slots.
+    /// it, whichever way the slots lie. Turned red by a walk that commits the caches' memory or a run of
+    /// slots whole, that leaves a page beside one out, or that counts the caches' with the slots.
     #[cfg(wz_rows_late)]
     #[test]
     fn a_block_leaves_the_slots_and_the_caches_memory_waiting() {
@@ -939,8 +964,14 @@ mod tests {
             true
         }
         assert!(core::mem::size_of::<ImageKept>() <= AT);
-        let slots = SlotsDown {
-            end: 10 * PAGE,
+        let up = SlotSpan {
+            at: PAGE,
+            stride: 64,
+            room: 3 * PAGE / 64,
+            kept: 4,
+        };
+        let down = SlotSpan {
+            at: 10 * PAGE,
             stride: 64,
             room: 5 * PAGE / 64,
             kept: 4,
@@ -950,11 +981,17 @@ mod tests {
             bytes: 30 * PAGE,
             kept: 400,
         };
-        for pools in [None, Some(slots)] {
+        for (apart, pools) in [
+            (None, None),
+            (None, Some(down)),
+            (Some(up), None),
+            (Some(up), Some(down)),
+        ] {
             let mut block = alloc::boxed::Box::new(Pages([0; PAGES * PAGE]));
             let base = NonNull::from(&mut block.0).cast::<u8>();
             let waits = BlockWaits {
                 rows_at: 55 * PAGE,
+                apart,
                 pools,
                 cache: Some(cache),
             };
@@ -974,11 +1011,19 @@ mod tests {
                         .any(|&(from, bytes)| from <= at && at < from + bytes)
                 })
                 .collect();
+            let of_apart = if apart.is_some() { 2..4 } else { 0..0 };
             let of_slots = if pools.is_some() { 6..10 } else { 0..0 };
-            assert_eq!(parts.pools.waiting(), of_slots.len() * PAGE);
+            assert_eq!(parts.apart.waiting(), of_apart.len() * PAGE);
+            assert_eq!(parts.column.waiting(), of_slots.len() * PAGE);
+            assert_eq!(
+                parts.pools.waiting(),
+                (of_apart.len() + of_slots.len()) * PAGE
+            );
             assert_eq!(parts.cache.waiting(), 29 * PAGE);
             assert_eq!(parts.cached.waiting(), 29 * PAGE);
-            assert!(waiting.into_iter().eq(of_slots.chain(21..50)));
+            assert!(waiting
+                .into_iter()
+                .eq(of_apart.chain(of_slots).chain(21..50)));
         }
     }
 
