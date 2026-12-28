@@ -10146,7 +10146,15 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
         );
         declared
     };
-    let bound = u64::try_from(crate::caps::MAX_INBOUND_SUB_INTERESTS).unwrap();
+    // Stated, as a table that grows holds what no quota bounds.
+    let bound = crate::caps::INLINE_SUB_INTERESTS;
+    peer.limit_interests_to(
+        crate::limits::MaxInboundSubInterestsHeld::select(crate::limit_binding::Quota::at_most(
+            bound,
+        ))
+        .expect("the build admits what a fixed table holds"),
+    );
+    let bound = u64::try_from(bound).unwrap();
     for id in 0..bound {
         assert_eq!(ask(&mut peer, id, true), (true, true), "CONTROL: {id}");
     }
