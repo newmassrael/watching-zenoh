@@ -7110,6 +7110,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     if let Some(statement) = cfg.policies.document_e2e() {
         *e2e = Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
             statement,
+            crate::config_e2e::E2eClock::of(cfg),
         )?));
     }
     // The group the reading found is joined as the session's one transport, and a connect locator

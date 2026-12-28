@@ -74,8 +74,8 @@ the counter's largest value (`Rollover::Wrap`), which a judge reads as a step of
 runs for as long as its program does.
 
 **Receiving.** A sample of such a message's key the session hands out is judged by the message's
-receiver ONCE, before the first of the program's closures runs, at the host's monotonic clock in
-milliseconds from the open; every subscriber the sample reaches reads that one verdict, which rides
+receiver ONCE, before the first of the program's closures runs, at the session's clock in
+milliseconds, the time base the program gave the config or the host's monotonic clock; every subscriber the sample reaches reads that one verdict, which rides
 the session's record of the sample (`SampleRef::verdict`, `sample-verdict` of `wz-session-core`),
 asked of the session's judge at the engine's one hand-out point (`call_pinned` of
 `wz-capi-coop`). The judge is a field of the session's config, absent without the capability, so a
@@ -192,6 +192,4 @@ Each answers `ZEXT_ERR_UNSUPPORTED` with its key path logged, and is a later for
   (`/senders`);
 - a protection whose profile states no frame bound (`/protection/profile`): the area the frame is
   written into is made at the open;
-- the session's time base for the judges and the supervisor, where the config states one: this form
-  reads the host's monotonic clock;
 - the verdict of a sample the program kept (`z_sample_clone`), which answers `ZEXT_ERR_NOT_FOUND`.

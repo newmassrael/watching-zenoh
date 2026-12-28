@@ -5801,6 +5801,12 @@
 "wz-capi-pico:config_e2e::tests:::2fa46d4d config-e2e" = ""
 "wz-capi-pico:config_e2e::tests:::2fa46d4d e2e-supervision" = ""
 
+# The same table on a time base the program gave the config, which its judges and its supervisor read.
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b" = "wz-capi-pico|hook|config_e2e::tests::a_sessions_judges|"
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b config-e2e" = ""
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b e2e-supervision" = ""
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b time-base" = ""
+
 # The same build is a library without the send's behaviours zenoh-pico's transport does not
 # have, as the zenoh-pico preset builds it: a count of `TX_EXPIRY_CLOSE_AFTER` its key states is
 # refused, the run of expiries being one of them (`config_limits::`). The key itself is a
