@@ -6290,7 +6290,9 @@ kconfig = "WZ_LIMIT_MAX_REMOTE_DECLS"
 kind = "bound"
 driven = "remote"
 on_heap = "advisory"
-default = 256
+# As many as the session holds of all its peers: a client's one peer is the router that tells it of
+# every node.
+default = 65535
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6302,8 +6304,14 @@ The declarations of one kind (subscribers, queryables, liveliness tokens)
 one peer may hold open to this session at a time. One more is refused and
 counted, and the application is not told of it. Until that peer's link is
 lost, writes and queries to it are then sent past its filter rather than lost.
+The default is SESSION_MAX_REMOTE_DECLS, so one peer may take what the
+session has: a router tells a client of the tokens of every node behind it.
 The cooperative engine keeps 16 rows of each kind for every peer, and the
-rows past them are shared by its peers (SESSION_MAX_REMOTE_DECLS).
+rows past them are shared by its peers: address space a host reserves at
+the open and touches only as a peer declares. A build whose sessions lie in
+a static block or a heap's, or whose faces keep their rows in themselves,
+lays rows out for 256 where this is more than 1024: there each is memory
+from the open on.
 '''
 
 [limit.pico]
@@ -7683,7 +7691,7 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 17040
+default = 65535
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -7695,12 +7703,13 @@ The declarations of one kind (subscribers, queryables, liveliness tokens)
 all the peers of a session may hold open to it at a time, each peer also
 held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
 peer's own bound is, and the application is not told of it. The
-cooperative engine keeps them in one pool its faces share: 16 rows of
-each kind for every face, which no other face takes, and four times
-MAX_REMOTE_DECLS rows past them for whichever face's peer declares more,
-first come first served, or this many less the kept rows where that is
-fewer. The default is 16 for each face of the default MAX_FACES and the
-dial's, and those four times 256.
+cooperative engine keeps the three kinds in one pool its faces share: 16
+rows of each kind for every face, which no other face takes, and four
+times MAX_REMOTE_DECLS rows past them for whichever face's peer declares
+more, first come first served, or this many less the kept rows where that
+is fewer. The default is the most rows the pool names, so a session of one
+face takes 65503 of a kind and one of the default MAX_FACES shares 17487
+past the kept rows.
 '''
 
 [limit.pico]
@@ -7711,6 +7720,10 @@ reason = "zenoh-pico keeps its peers' declarations on its heap, bounded by no co
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh session holds the declarations of its peers in maps that grow with each one, and bounds them by its heap."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) remote_subscribers: HashMap<SubscriberId, KeyExpr<'static>>,`", "`zenoh/src/api/session.rs` @ `pub(crate) remote_queryables: HashMap<Id, (KeyExpr<'static>, bool)>,`"]
+
+[limit.no_os]
+value = 17040
+reason = "A microcontroller's image keeps MAX_REMOTE_DECLS (16) for each face of the default MAX_FACES and the dial's, which this holds with room for a face that states more, and an image of fewer faces reserves what they could hold."
 
 [[limit]]
 id = "SESSION_MAX_INBOUND_SUB_INTERESTS"

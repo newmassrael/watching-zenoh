@@ -199,8 +199,10 @@ pub(super) const MAX_PEER_KEYEXPR_ALIASES: usize = limit(
 );
 pub(super) const MAX_SHARED_KEY_IDS: usize = limit(option_env!("WZ_LIMIT_MAX_SHARED_KEY_IDS"), 256);
 pub(super) const STATS_KEY_SERIES: usize = limit(option_env!("WZ_LIMIT_STATS_KEY_SERIES"), 8);
-pub(super) const MAX_REMOTE_DECLS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_REMOTE_DECLS"), no_os_or(16, 256));
+pub(super) const MAX_REMOTE_DECLS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_REMOTE_DECLS"),
+    no_os_or(16, 65535),
+);
 pub(super) const MAX_PENDING_REPLIES: usize = limit(option_env!("WZ_LIMIT_MAX_PENDING_REPLIES"), 8);
 pub(super) const MAX_PENDING_FINALS: usize = limit(
     option_env!("WZ_LIMIT_MAX_PENDING_FINALS"),
@@ -280,8 +282,10 @@ pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES"),
     no_os_or(16016, 65535),
 );
-pub(super) const SESSION_MAX_REMOTE_DECLS: usize =
-    limit(option_env!("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"), 17040);
+pub(super) const SESSION_MAX_REMOTE_DECLS: usize = limit(
+    option_env!("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"),
+    no_os_or(17040, 65535),
+);
 pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS"),
     16016,
