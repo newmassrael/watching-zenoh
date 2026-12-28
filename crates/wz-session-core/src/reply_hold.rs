@@ -129,6 +129,13 @@ pub enum HoldRefused {
     TooLarge,
 }
 
+/// A place of a hold taken for a reply that is not read yet ([`HeldView::take_place`]): a row in no
+/// chain, with room of the arena where the reply may not fit the row. Kept until a reply is kept in it
+/// or it is let go of, both with the hold taken.
+#[derive(Debug)]
+#[must_use = "a place taken stays taken until it is kept in or let go of"]
+pub struct HeldPlace(u16);
+
 /// What a hold did with a reply it was offered ([`ReplyHold::offer`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Offered {
@@ -1432,6 +1439,35 @@ impl<'h, P: Storage> HeldView<'h, P> {
         filled
     }
 
+    /// Take a place for a reply that is not read yet, whose runs are of at most `bytes` bytes, to be
+    /// kept in it by [`Self::queue`] or let go of ([`Self::let_go_place`]). `None` where the hold has
+    /// no room for one.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn take_place(&mut self, bytes: usize) -> Option<HeldPlace> {
+        let at = self.take_free()?;
+        let keys = self.keys;
+        if let Some(row) = self.row_mut(at).filter(|row| row.holds_room()) {
+            Self::give_room(keys, row);
+        }
+        if bytes > HOLD_ROW_BYTES {
+            let room = if APART { self.take_room(bytes) } else { None };
+            let Some(room) = room else {
+                self.free_row(at);
+                return None;
+            };
+            if let Some(apart) = self.row_mut(at).and_then(|row| row.apart.first_mut()) {
+                apart.0 = Some((room, bytes));
+            }
+        }
+        Some(HeldPlace(at))
+    }
+
+    /// Let go of `place`, which no reply was kept in.
+    pub(crate) fn let_go_place(&mut self, place: HeldPlace) {
+        self.free_row(place.0);
+    }
+
     /// Put the row `at`, in no chain, into `chain` after its row `before` ([`NIL`] for the first).
     #[inline(always)]
     fn link_after(&mut self, chain: &mut HeldChain, before: u16, at: u16) {
@@ -1465,21 +1501,30 @@ impl<'h, P: Storage> HeldView<'h, P> {
     }
 
     /// Keep `reply` whole in `chain` till the call of its get that runs has returned, after those
-    /// that wait already ([`Self::lend_waiting`]).
+    /// that wait already ([`Self::lend_waiting`]), in `place` where one was taken for it.
     #[cold]
     #[inline(never)]
     pub(crate) fn queue(
         &mut self,
         chain: &mut HeldChain,
         reply: &ReplyRef<'_>,
+        place: &mut Option<HeldPlace>,
     ) -> Result<(), HoldRefused> {
         const LOST: &str = "let go of: no room for it to wait for its get's running call";
-        let Some(at) = self.take_free() else {
+        let placed = place.take().map(|place| place.0);
+        let Some(at) = placed.or_else(|| self.take_free()) else {
             return Err(self.refuse(HoldRefused::Full, LOST));
         };
-        if let Err(why) = self.fill(at, reply, Kept::Waiting) {
-            self.free_row(at);
-            return Err(self.refuse(why, LOST));
+        // The room taken with a place is of the most bytes its reply could be.
+        let in_place = placed.is_some()
+            && self
+                .row_mut(at)
+                .is_some_and(|row| row.fill(reply, Kept::Waiting).is_ok());
+        if !in_place {
+            if let Err(why) = self.fill(at, reply, Kept::Waiting) {
+                self.free_row(at);
+                return Err(self.refuse(why, LOST));
+            }
         }
         let last = self.last_waiting(chain);
         self.link_after(chain, last, at);
@@ -2499,7 +2544,11 @@ mod tests {
             "CONTROL: a held reply waits for no call"
         );
         for key in ["x", "y", "z"] {
-            assert_eq!(hold.view().queue(&mut get, &put(key, b"wait", 9)), Ok(()));
+            assert_eq!(
+                hold.view()
+                    .queue(&mut get, &put(key, b"wait", 9), &mut None),
+                Ok(())
+            );
         }
         assert!(hold.view().waits(&get));
         assert_eq!(
@@ -2511,7 +2560,11 @@ mod tests {
         let lent = hold.view().lend_waiting(&mut get);
         assert_eq!(lent_keys(&lent), ["x", "y", "z"]);
         assert!(!hold.view().waits(&get));
-        assert_eq!(hold.view().queue(&mut get, &put("w", b"wait", 9)), Ok(()));
+        assert_eq!(
+            hold.view()
+                .queue(&mut get, &put("w", b"wait", 9), &mut None),
+            Ok(())
+        );
         // SAFETY: the hold was not reached since the lend by a reader of these rows.
         unsafe { lent.give_back() };
         assert_eq!(
@@ -2538,12 +2591,13 @@ mod tests {
         for n in 0..HELD_ROWS {
             assert_eq!(
                 hold.view()
-                    .queue(&mut get, &put(&std::format!("k/{n}"), b"w", 1)),
+                    .queue(&mut get, &put(&std::format!("k/{n}"), b"w", 1), &mut None),
                 Ok(())
             );
         }
         assert_eq!(
-            hold.view().queue(&mut get, &put("k/late", b"w", 1)),
+            hold.view()
+                .queue(&mut get, &put("k/late", b"w", 1), &mut None),
             Err(HoldRefused::Full)
         );
         let lent = hold.view().lend_waiting(&mut get);

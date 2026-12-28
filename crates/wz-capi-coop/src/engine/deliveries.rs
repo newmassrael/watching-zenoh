@@ -458,7 +458,7 @@ impl Deliveries {
     /// Whether no delivery is in flight: none counted in beside the owner, and the owner's place
     /// free. Read under the list of the let-goes deferred, after the reader counted what it
     /// owes or itself out.
-    fn none_in_flight(&self) -> bool {
+    pub(super) fn none_in_flight(&self) -> bool {
         self.active.load(Ordering::SeqCst) == 0 && self.owner.load(Ordering::SeqCst) == NO_THREAD
     }
 

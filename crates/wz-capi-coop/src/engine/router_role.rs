@@ -1729,7 +1729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ts_stack: arrived.as_ref().or(reply.ts_stack),
             ..reply
         };
-        let call = held.0.hand().admit_routed_reply(&reply);
+        let call = self.begun(held.0.hand().admit_routed_reply(&reply));
         let ended = self.ended_gets(&mut held.0);
         drop(held);
         if let Some(call) = call {
@@ -1947,10 +1947,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let reply =
             wz_session_core::declare::liveliness_get::token_reply(u64::from(interest_id), keyexpr);
-        let call = held
-            .0
-            .hand()
-            .admit_token(get, registry::ROUTER_PLACE, &reply);
+        let call = self.begun(held.0.hand().admit_token(
+            get,
+            registry::ROUTER_PLACE,
+            &reply,
+            #[cfg(wz_leaves_answers)]
+            None,
+        ));
         drop(held);
         if let Some(call) = call {
             self.call_get(GetHand::Reply(&reply, call));

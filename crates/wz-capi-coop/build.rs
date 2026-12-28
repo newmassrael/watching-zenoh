@@ -288,6 +288,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
+    println!("cargo:rustc-check-cfg=cfg(wz_leaves_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_path_tasks)");
     println!("cargo:rustc-check-cfg=cfg(wz_path_reads)");
@@ -419,6 +420,11 @@ fn main() {
     let one_lock = threads && !face_locks;
     if one_lock {
         println!("cargo:rustc-cfg=wz_one_lock");
+    }
+    // Another thread may be in a get's callback while a link's answers to the get are read: one with
+    // no room to wait for that call is left where its link holds it (`src/engine/direct/left.rs`).
+    if threads && set("CARGO_FEATURE_QUERY") {
+        println!("cargo:rustc-cfg=wz_leaves_answers");
     }
     // A face's send place is a lock another thread may hold with nothing of the session held, so
     // a holder of the session's lock only tries it and a placing takes it before that lock. In

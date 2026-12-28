@@ -2007,6 +2007,15 @@ where
     {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
+    if leaves_answer(
+        step.may_stop,
+        more,
+        rejoin.staged(reliable, priority),
+        unit.len().saturating_sub(payload_at),
+        on_event,
+    ) {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
     let carried = unit.len().saturating_sub(payload_at);
     let missing = match admit_fragment(read_for, engine, &head, carried, step.received_ms, on_event)
     {
@@ -2759,6 +2768,20 @@ fn leaves_long_request<F: crate::driver_loop::EventSink + ?Sized>(
     }
 }
 
+/// [`leaves_last_fragment`] of an answer to a get the host has no place for
+/// ([`EventSink::leaves_answer`](crate::driver_loop::EventSink::leaves_answer)): what its chain holds
+/// says what it answers, so it is asked of no other message.
+#[cfg(feature = "reassembly")]
+fn leaves_answer<F: crate::driver_loop::EventSink + ?Sized>(
+    may_stop: bool,
+    more: bool,
+    staged: &[u8],
+    last: usize,
+    on_event: &mut F,
+) -> bool {
+    may_stop && !more && on_event.leaves_answer(staged, staged.len().saturating_add(last))
+}
+
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
 /// slot from where it lies ([`dispatch_datagram_reassembling`]).
 // Cold and out of line: a datagram's unit is a Frame on the traffic's path, and inlined the stage
@@ -2864,6 +2887,15 @@ where
             on_event,
         )
     {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
+    if leaves_answer(
+        may_stop,
+        more,
+        reasm.staged(&plan),
+        fragment.payload.len(),
+        on_event,
+    ) {
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     // The copying `Fragment` arm's two gates, in its order.

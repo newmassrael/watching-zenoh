@@ -2320,6 +2320,45 @@ pub(crate) fn for_each_record<'f>(
         feature = "session-multicast"
     )
 ))]
+/// What a network message answers, by the id it names ([`answered_by`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answered {
+    /// The Request of this id: the message is a Response.
+    Request(crate::wire_id::RequestId),
+    /// The Interest of this id: the message is a Declare made for one.
+    Interest(crate::wire_id::InterestId),
+}
+
+/// What the network message that begins with `head` answers, read off its first bytes alone, and
+/// whether its key names a declared one, and so is longer written out than on the wire. `None` of a
+/// message that answers nothing one by one, and of a `head` that ends before the id.
+pub fn answered_by(head: &[u8]) -> Option<(Answered, bool)> {
+    let mut cursor = SceCursor::new(head);
+    let header = cursor.peek_u8().ok()?;
+    if !answers(header) {
+        return None;
+    }
+    cursor.advance(1).ok()?;
+    if header & 0x1F == wire_const::N_MID_RESPONSE {
+        let request = cursor.read_vle_u32().ok()?;
+        let named = cursor.read_vle_u64().is_ok_and(|scope| scope != 0);
+        return Some((Answered::Request(request), named));
+    }
+    let interest = crate::wire_id::interest_id_as_read(cursor.read_vle_u64().ok()?);
+    Some((Answered::Interest(interest), true))
+}
+
+/// Whether a network message of the header `header` answers one that asked: a Response, or a Declare
+/// made for an Interest.
+#[inline(always)]
+fn answers(header: u8) -> bool {
+    match header & 0x1F {
+        wire_const::N_MID_RESPONSE => true,
+        wire_const::N_MID_DECLARE => header & wire_const::FLAG_N_DECLARE_I != 0,
+        _ => false,
+    }
+}
+
 pub(crate) fn is_transport_mid(mid: u8) -> bool {
     mid <= wz_codecs::wire_const::T_MID_JOIN
 }
@@ -2579,6 +2618,10 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
         self.each.takes(follows, request)
     }
 
+    fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+        self.each.leaves_answer(ahead)
+    }
+
     #[inline(always)]
     fn asked_read(&mut self, read: bool, request: bool) -> bool {
         self.each.asked_read(read, request)
@@ -2699,6 +2742,10 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
 
     fn takes(&mut self, follows: bool, request: bool) -> bool {
         self.each.takes(follows, request)
+    }
+
+    fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+        self.each.leaves_answer(ahead)
     }
 
     #[inline(always)]
@@ -2883,6 +2930,13 @@ pub(crate) trait EachRecord<'f> {
     /// another and of each Request: of the first of any other kind a walk asks nothing.
     fn takes(&mut self, _follows: bool, _request: bool) -> bool {
         true
+    }
+
+    /// Whether the consumer leaves the record at the front of `ahead`, which answers a get
+    /// ([`answered_by`]), unread where it lies, for a later walk of the same bytes. Asked of each such
+    /// record before it is read, the first of a walk too.
+    fn leaves_answer(&mut self, _ahead: &[u8]) -> bool {
+        false
     }
 
     /// Whether the consumer does nothing with the Interest the walk reads next: it is read and judged

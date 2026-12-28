@@ -4438,7 +4438,8 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  ended, by the peer's close or by a failure, still owing the end of its answer, and
 	  "Link full" where others were asked and one was not, its link having no room for
 	  the request to the end of its wait, or refusing it, and "Reply lost" where a reply
-	  that came while the callback ran for another had no room to wait. One is told: the
+	  that came while the callback ran for another had no room to be kept, on a thread
+	  inside a callback, which may not wait for that call to end. One is told: the
 	  deadline's where it ended the get, else the first of the other three that came.
 	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 	  alone and a program that counts what came cannot tell a cut answer from a

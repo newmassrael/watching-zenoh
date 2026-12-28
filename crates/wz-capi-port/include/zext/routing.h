@@ -284,8 +284,11 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *   "Link full"  a node it was to ask was not, while others were: its link
  *                had no room for the request to the end of the send's wait, or
  *                refused it;
- *   "Reply lost" a reply came while the closure ran for another, and the
- *                session had no room to keep it till that call returned.
+ *   "Reply lost" a reply came while the closure ran for another, the session
+ *                had no room to keep it till that call returned, and the
+ *                thread it came on could not wait for that: it was inside a
+ *                closure of the session's itself. A thread that reads a link
+ *                waits, and the link's peer is held back meanwhile.
  * One is told: "Timeout" where the deadline ended the get, else the first of
  * the other three that came. A z_close made after the get ended changes nothing
  * of it. Not told: a get with no node to ask as it was made, whose

@@ -1,0 +1,12 @@
+summary = '''
+A reply of a get that comes on a thread reading a link, while the get's reply closure runs for another
+reply and the session has no room to keep it till that call returns, is no longer let go of: the thread
+waits for the room, the link's peer is held back meanwhile by its own transport, and every reply is handed,
+in the order they came. The get's deadline, its cancellation, its querier's undeclaration and `z_close` end
+the wait at once. `Reply lost` is told only of a reply that came to a thread inside a closure of the session's,
+which may not wait for the call to end. A closure that itself waits for something the peer of a link held
+back so is yet to send waits till the get's deadline.
+'''
+change = "meaning"
+reason = "The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: a closure slower than the links of several peers holds those peers back, as it does the peer of one link, and loses none of their replies."
+approved_by = "the owner's delegate, 2026-12-28"

@@ -219,6 +219,15 @@ const AMID: MarkWord = if cfg!(wz_holds_chains) {
 } else {
     0
 };
+/// The read left an answer where its link holds it, there being no room for the answer to wait for
+/// the running call of its get ([`OwesMark::leave_answer`]). Apart from [`LEFT`], whose Request
+/// waits for the peer to read what it is owed: this one waits for the program alone, so what the
+/// link holds unread is heard from its peer.
+#[cfg(all(wz_leaves_answers, wz_owes_answers))]
+const BEHIND: MarkWord = 1 << (AMID_SHIFT + cfg!(wz_holds_chains) as u32);
+/// As in the build that owes answers: a low bit, which this one leaves free.
+#[cfg(all(wz_leaves_answers, not(wz_owes_answers)))]
+const BEHIND: MarkWord = 1;
 /// Every bit whose face the look for what the links are owed visits, counted while any is set.
 #[cfg(wz_owes_answers)]
 const LOOKED: usize = OWES | LATE | PUTS;
@@ -236,12 +245,19 @@ const LINKS_OWN: MarkWord = {
     };
     #[cfg(wz_holds_chains)]
     let own = own | AMID;
+    #[cfg(wz_leaves_answers)]
+    let own = own | BEHIND;
     own
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
 /// declarations it is owed, the Requests kept or left, the rest of an Interest's answer, and a wait
 /// for room to end. A build in which a face can owe none of them has no such bits.
-#[cfg(any(wz_owes_answers, not(wz_told_at_once), feature = "interest-answer"))]
+#[cfg(any(
+    wz_owes_answers,
+    not(wz_told_at_once),
+    feature = "interest-answer",
+    wz_leaves_answers
+))]
 const SERVED: MarkWord = {
     let served = 0;
     #[cfg(wz_owes_answers)]
@@ -253,6 +269,8 @@ const SERVED: MarkWord = {
     let served = served | TOLD;
     #[cfg(feature = "interest-answer")]
     let served = served | ANSWER;
+    #[cfg(wz_leaves_answers)]
+    let served = served | BEHIND;
     served
 };
 /// Every bit that says the face owes answers.
@@ -261,7 +279,7 @@ const OWES: usize = FINAL | REPLIES | ROW | ROOM;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = AMID_SHIFT + cfg!(wz_holds_chains) as u32;
+const HEAD_SHIFT: u32 = AMID_SHIFT + cfg!(wz_holds_chains) as u32 + cfg!(wz_leaves_answers) as u32;
 #[cfg(wz_owes_answers)]
 const TAIL_SHIFT: u32 = HEAD_SHIFT + 3;
 /// The bits of one place's count.
@@ -320,14 +338,32 @@ impl Debts {
     /// which a face that owes nothing is asked nothing more of what it owes.
     #[inline(always)]
     pub(super) fn serves(self) -> bool {
-        #[cfg(any(wz_owes_answers, not(wz_told_at_once), feature = "interest-answer"))]
+        #[cfg(any(
+            wz_owes_answers,
+            not(wz_told_at_once),
+            feature = "interest-answer",
+            wz_leaves_answers
+        ))]
         {
             self.0 & SERVED != 0
         }
-        #[cfg(not(any(wz_owes_answers, not(wz_told_at_once), feature = "interest-answer")))]
+        #[cfg(not(any(
+            wz_owes_answers,
+            not(wz_told_at_once),
+            feature = "interest-answer",
+            wz_leaves_answers
+        )))]
         {
             false
         }
+    }
+
+    /// Whether the read left an answer that waits for the running call of its get
+    /// ([`OwesMark::leave_answer`]).
+    #[cfg(wz_leaves_answers)]
+    #[inline(always)]
+    pub(super) fn behind(self) -> bool {
+        self.0 & BEHIND != 0
     }
 
     /// Whether the read owes a peer's Interest the rest of its answer
@@ -508,6 +544,28 @@ impl OwesMark {
         } else {
             self.take(ANSWER);
         }
+    }
+
+    /// Say the read left an answer where its link holds it, by the read and under the session's lock,
+    /// which the end of what the answer waits for takes before it tells the links left
+    /// ([`Self::take_behind`]).
+    #[cfg(wz_leaves_answers)]
+    pub(super) fn leave_answer(&self) {
+        self.note(BEHIND);
+    }
+
+    /// Have the link read on from the answer its read left: whether it left one.
+    #[cfg(wz_leaves_answers)]
+    pub(super) fn take_behind(&self) -> bool {
+        self.word().behind() && self.take(BEHIND) & BEHIND != 0
+    }
+
+    /// Whether the read's link is left behind an answer still, asked after the read said when its
+    /// row is due next: a write of the word, so one who takes the mark after it
+    /// ([`Self::take_behind`]) finds that due written, and what it makes due stands.
+    #[cfg(wz_leaves_answers)]
+    pub(super) fn still_behind(&self) -> bool {
+        self.note(0) & BEHIND != 0
     }
 
     /// Say the face's wait for room began, by the holder of its read slot.
