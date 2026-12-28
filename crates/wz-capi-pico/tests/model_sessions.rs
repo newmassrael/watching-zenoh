@@ -61,6 +61,7 @@ mod models {
         Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
     };
     use wz_capi_pico::session_step::zext_session_step;
+    use wz_capi_pico::session_task::{zext_session_task_arm, zext_session_task_cancel};
     use wz_capi_pico::time_base::{
         zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
         zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
@@ -83,8 +84,9 @@ mod models {
         z_queryable_move, z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut,
         z_session_move, z_subscriber_move, z_undeclare_publisher, z_undeclare_queryable,
         z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-        zp_batch_start, zp_batch_stop, zp_config_insert, zp_start_read_task, zp_stop_read_task,
-        ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
+        zp_batch_start, zp_batch_stop, zp_config_insert, zp_read_task_is_running,
+        zp_start_read_task, zp_stop_read_task, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+        Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
     };
     use wz_host_sync::model::{self, Sampled, Search};
     use wz_host_sync::Mutex;
@@ -869,12 +871,15 @@ mod models {
     const HOLD_MS: u64 = 50;
     const DROP_MS: u64 = 20;
 
-    /// What a held matching callback saw. `asks`, where one is stated, is the session whose read
-    /// task the callback asks to stop at the end of its hold, and `answered` what it was told.
+    /// A door of a session's read task: its stop, its start, or the session's close.
+    type TaskDoor = unsafe extern "C" fn(*mut z_loaned_session_t) -> ZResult;
+
+    /// What a held matching callback saw. `asks`, where one is stated, is the door the callback calls
+    /// at the end of its hold and the session it calls it on, and `answered` what it was told.
     #[derive(Default)]
     struct Held {
         entered: AtomicBool,
-        asks: AtomicPtr<z_loaned_session_t>,
+        asks: Option<(TaskDoor, AtomicPtr<z_loaned_session_t>)>,
         answered: AtomicI8,
         called: AtomicBool,
         dropped: AtomicBool,
@@ -887,10 +892,9 @@ mod models {
             if (*status).matching {
                 held.entered.store(true, Ordering::SeqCst);
                 wz_host_sync::sleep_ms(HOLD_MS);
-                let asks = held.asks.load(Ordering::SeqCst);
-                if !asks.is_null() {
+                if let Some((door, session)) = &held.asks {
                     held.answered
-                        .store(zp_stop_read_task(asks), Ordering::SeqCst);
+                        .store(door(session.load(Ordering::SeqCst)), Ordering::SeqCst);
                 }
                 held.called.store(true, Ordering::SeqCst);
             }
@@ -984,10 +988,10 @@ mod models {
     }
 
     /// Run `beside` on a listening session while its read task runs the callback of a matching
-    /// listener, the match made by a subscriber of a session that dials it. Where the callback
-    /// `asks`, it asks for the read task's stop itself, at the end of its hold.
+    /// listener, the match made by a subscriber of a session that dials it. Where a
+    /// door is stated in `asks`, the callback calls it itself, at the end of its hold.
     fn beside_a_held_callback(
-        asks: bool,
+        asks: Option<TaskDoor>,
         beside: impl FnOnce(&AtomicPtr<z_loaned_session_t>, &'static Held),
     ) {
         let streams = Streams::new();
@@ -996,12 +1000,12 @@ mod models {
             let mut listener = open(&streams, Z_CONFIG_LISTEN_KEY);
             let dialler = open(&streams, Z_CONFIG_CONNECT_KEY);
             let mut published = publisher(&listener);
-            let held: &'static Held = Box::leak(Box::default());
-            let session = AtomicPtr::new(z_session_loan_mut(&mut listener));
-            if asks {
-                held.asks
-                    .store(session.load(Ordering::SeqCst), Ordering::SeqCst);
-            }
+            let loaned = z_session_loan_mut(&mut listener);
+            let session = AtomicPtr::new(loaned);
+            let held: &'static Held = Box::leak(Box::new(Held {
+                asks: asks.map(|door| (door, AtomicPtr::new(loaned))),
+                ..Held::default()
+            }));
             let mut closure = matching_closure(
                 on_status_held,
                 on_held_drop,
@@ -1034,12 +1038,9 @@ mod models {
     /// Two threads that call `ends` on a session whose read task runs a callback are each told
     /// `Z_OK` once the callback has returned, as zenoh-pico's stop and close wait for its executor
     /// whichever of two callers comes first: a program frees what the callback reads the moment
-    /// either returns. A callback that `asks` for the stop itself is refused, as zenoh-pico refuses
+    /// either returns. A callback that `asks` at a door itself is refused, as zenoh-pico refuses
     /// its executor's thread, and waits for nothing.
-    fn held_ended_by_two(
-        ends: unsafe extern "C" fn(*mut z_loaned_session_t) -> ZResult,
-        asks: bool,
-    ) {
+    fn held_ended_by_two(ends: TaskDoor, asks: Option<TaskDoor>) {
         beside_a_held_callback(asks, |session, held| {
             // What a caller was told, and whether the callback had returned by then.
             let end = || {
@@ -1055,7 +1056,108 @@ mod models {
             assert_eq!(told, ((Z_OK, true), (Z_OK, true)));
             assert_eq!(
                 held.answered.load(Ordering::SeqCst),
-                if asks { Z_EINVAL } else { Z_OK }
+                if asks.is_some() { Z_EINVAL } else { Z_OK }
+            );
+        });
+    }
+
+    /// `zp_start_read_task` with its default options.
+    unsafe extern "C" fn start_by_default(session: *mut z_loaned_session_t) -> ZResult {
+        // SAFETY: the caller's.
+        unsafe { zp_start_read_task(session, std::ptr::null()) }
+    }
+
+    /// The arm of the session's read task for a thread of the program's.
+    unsafe extern "C" fn arm_read_task(session: *mut z_loaned_session_t) -> ZResult {
+        // SAFETY: the caller's.
+        unsafe { zext_session_task_arm(session, 0) }
+    }
+
+    /// Stop the session's read task on one thread and, once that stop waits for the callback, call
+    /// `begins`, a start or an arm of it, on another, or from the callback where `inside`: what the
+    /// other thread was told, whether the callback had returned by then, whether a read task stands
+    /// once both have returned, and what the callback was told.
+    fn begun_beside_a_stop(begins: TaskDoor, inside: bool) -> (ZResult, bool, bool, ZResult) {
+        let asks = inside.then_some(begins);
+        let told = Mutex::new(None);
+        beside_a_held_callback(asks, |session, held| {
+            let session = || session.load(Ordering::SeqCst);
+            let started = model::scope(|scope| {
+                // SAFETY: the scene's session, open throughout.
+                let stop = scope.spawn(|| unsafe { zp_stop_read_task(session()) });
+                // Every other thread sleeps before the clock passes this: the stop waits.
+                wz_host_sync::sleep_ms(STEP_MS);
+                let started = if inside {
+                    Z_OK
+                } else {
+                    // SAFETY: as above.
+                    unsafe { begins(session()) }
+                };
+                let called = held.called.load(Ordering::SeqCst);
+                assert_eq!(stop.join(), Z_OK);
+                (started, called)
+            });
+            // SAFETY: as above.
+            let runs = unsafe { zp_read_task_is_running(session()) };
+            // An armed task is withdrawn, as the scene's close would wait for its run; no other is.
+            // SAFETY: as above.
+            let _ = unsafe { zext_session_task_cancel(session(), 0) };
+            let answered = held.answered.load(Ordering::SeqCst);
+            *told.lock() = Some((started.0, started.1, runs, answered));
+        });
+        let told = told.lock().take();
+        told.expect("the scene ran")
+    }
+
+    /// A start made while another thread's stop is under way starts the task once the one being
+    /// stopped has ended, as zenoh-pico's start waits for the lock its stop holds, so no two run a
+    /// callback at once. A build that keeps the deadlines of a stop refuses the start instead.
+    /// Turned red by a start that makes a task beside the callback of the one being stopped.
+    #[test]
+    fn a_start_beside_a_stop_waits_for_the_stopped_tasks_callback() {
+        model::check_with(SEARCH, || {
+            assert_eq!(
+                begun_beside_a_stop(start_by_default, false),
+                if cfg!(feature = "task-deadlines") {
+                    (ZEXT_ERR_READ_TASK_RUNS, false, false, Z_OK)
+                } else {
+                    (Z_OK, true, true, Z_OK)
+                }
+            );
+        });
+    }
+
+    /// An arm made while another thread's stop is under way is answered at once, the callback of the
+    /// task being stopped still running, as the header says, since that stop may wait for the thread
+    /// that arms. A build that keeps the deadlines of a stop refuses it instead. Turned red by an arm
+    /// that waits for the stop.
+    #[test]
+    fn an_arm_beside_a_stop_waits_for_nothing() {
+        model::check_with(SEARCH, || {
+            assert_eq!(
+                begun_beside_a_stop(arm_read_task, false),
+                if cfg!(feature = "task-deadlines") {
+                    (ZEXT_ERR_READ_TASK_RUNS, false, false, Z_OK)
+                } else {
+                    (Z_OK, false, true, Z_OK)
+                }
+            );
+        });
+    }
+
+    /// A callback that starts the read task another thread is stopping under it is refused, waits
+    /// for nothing and leaves no task running. Turned red by a start that makes one.
+    #[test]
+    fn a_callback_is_refused_the_start_of_the_task_being_stopped() {
+        model::check_with(SEARCH, || {
+            let refused = if cfg!(feature = "task-deadlines") {
+                ZEXT_ERR_READ_TASK_RUNS
+            } else {
+                Z_EINVAL
+            };
+            assert_eq!(
+                begun_beside_a_stop(start_by_default, true),
+                (Z_OK, false, false, refused)
             );
         });
     }
@@ -1072,7 +1174,7 @@ mod models {
         };
 
         model::check_with(SEARCH, || {
-            beside_a_held_callback(false, |session, held| {
+            beside_a_held_callback(None, |session, held| {
                 let session = || session.load(Ordering::SeqCst);
                 // SAFETY: the scene's session, open throughout.
                 let stop = || unsafe { zp_stop_read_task(session()) };
@@ -1107,19 +1209,21 @@ mod models {
     /// Turned red by a second stop answered while the first still waits for the read task.
     #[test]
     fn two_stops_of_the_read_task_both_wait_for_its_running_callback() {
-        model::check_with(SEARCH, || held_ended_by_two(zp_stop_read_task, false));
+        model::check_with(SEARCH, || held_ended_by_two(zp_stop_read_task, None));
     }
 
     /// Turned red by a callback told its read task stopped while other threads' stops wait for it.
     #[test]
     fn a_callback_is_refused_the_stop_two_other_threads_wait_on() {
-        model::check_with(SEARCH, || held_ended_by_two(zp_stop_read_task, true));
+        model::check_with(SEARCH, || {
+            held_ended_by_two(zp_stop_read_task, Some(zp_stop_read_task))
+        });
     }
 
     /// Turned red by a second close answered while the read task still runs a callback.
     #[test]
     fn two_closes_both_wait_for_the_read_tasks_running_callback() {
-        model::check_with(SEARCH, || held_ended_by_two(close_by_default, false));
+        model::check_with(SEARCH, || held_ended_by_two(close_by_default, None));
     }
 
     /// zenoh-pico's `Z_CONGESTION_CONTROL_BLOCK`: a put waits for room, so its `Z_OK` promises

@@ -1930,7 +1930,7 @@ fn a_pin_reads_the_facts_of_its_key_only_for_a_row_that_needs_them() {
 
 /// The call of a message whose key one row alone hears is begun off the key's plan, and is the one a pin
 /// begins; a key of no row or of several begins none, nor does one whose row hears no peer or takes no
-/// message, and a key named by its text. Turned red by a row begun by its plan alone
+/// message. A key named by its text has the same one begun, found by a walk. Turned red by a row begun by its plan alone
 /// (`FanReach::hears`), and by the first of several begun.
 #[cfg(all(feature = "rx-key-plans", not(feature = "key-set-closed")))]
 #[test]
@@ -1949,9 +1949,8 @@ fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
     tables
         .declare_queryable("asked", Locality::Any, true, KeyForm::default(), latched(5))
         .unwrap();
-    let alone = |tables: &LatchedTables, key: &str| {
-        let planned = tables.read_plan(key, &KeyPlan::default());
-        let (at, call) = tables.begin_alone(&planned, PEER_LINK, |row| row.begin())?;
+    let alone_by = |tables: &LatchedTables, fan: &mut PinnedFanOut<'_>| {
+        let (at, call) = tables.begin_alone(fan, |row| row.begin())?;
         let (_, row) = tables.next_entity(&mut { at }).expect("the row's place");
         assert_eq!(
             core::ptr::NonNull::from(row.callback()).cast(),
@@ -1960,6 +1959,13 @@ fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
         let n = call.call();
         assert!(!ended(call), "a live row's call");
         Some(n)
+    };
+    let alone = |tables: &LatchedTables, key: &str| {
+        let planned = tables.read_plan(key, &KeyPlan::default());
+        alone_by(
+            tables,
+            &mut PinnedFanOut::of_peer(key, None, planned).through(PEER_LINK),
+        )
     };
     for (key, one, pinned) in [
         ("one", Some(1), std::vec![1]),
@@ -1973,10 +1979,53 @@ fn the_one_row_a_planned_key_reaches_has_its_call_begun_with_no_pin() {
         let planned = tables.read_plan(key, &KeyPlan::default());
         let mut fan = PinnedFanOut::of_peer(key, None, planned).through(PEER_LINK);
         assert_eq!(pinned_in_turn(&mut tables, &mut fan), pinned, "{key}");
+        // Named by its text it has no plan, and the walk of the rows finds the same.
+        let mut fan = PinnedFanOut::new(key, None).through(PEER_LINK);
+        assert_eq!(alone_by(&tables, &mut fan), one, "{key}");
     }
-    assert!(tables
-        .begin_alone(&None, PEER_LINK, |row| row.begin())
-        .is_none());
+}
+
+/// A message no plan was read for has the call begun on the one row that hears it, found by a walk that
+/// ends at a second: the pin that follows walks from the first of several, and passes no row twice where
+/// the walk reached the table's end. Turned red by the first of several begun, by a pin begun past the
+/// first of them, and by one that walks again rows that do not hear the message.
+#[cfg(not(feature = "key-set-closed"))]
+#[test]
+fn a_message_of_no_plan_has_its_one_row_found_by_a_walk_to_the_second() {
+    let mut tables = latched_tables();
+    for (n, key) in [(1, "x"), (2, "a/*"), (3, "y"), (4, "a/b"), (5, "a/b")] {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
+            .unwrap();
+    }
+    for (key, one, walked, pinned) in [
+        // The rows walked: every one and the table's end, or as many as the second one's place.
+        ("y", Some(3), 6, std::vec![]),
+        ("a/c", Some(2), 6, std::vec![]),
+        ("none", None, 6, std::vec![]),
+        ("a/b", None, 4, std::vec![2, 4, 5]),
+    ] {
+        let mut fan = PinnedFanOut::new(key, None).through(PEER_LINK);
+        let before = plans::WALKED.with(|count| count.get());
+        let found = tables.begin_alone(&mut fan, |row| row.begin());
+        assert_eq!(
+            plans::WALKED.with(|count| count.get()) - before,
+            walked,
+            "{key}"
+        );
+        let found = found.map(|(at, call)| {
+            let (_, row) = tables.next_entity(&mut { at }).expect("the row's place");
+            assert_eq!(
+                core::ptr::NonNull::from(row.callback()).cast(),
+                call.place()
+            );
+            let n = call.call();
+            assert!(!ended(call), "a live row's call");
+            n
+        });
+        assert_eq!(found, one, "{key}");
+        assert_eq!(pinned_in_turn(&mut tables, &mut fan), pinned, "{key}");
+    }
 }
 
 /// A message on a key deeper than the fixed backing's bound pins no row, the one of every key
@@ -12681,7 +12730,8 @@ fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes(
     // The call begun on the plan's one row, where the build reads a plan: none past the gate.
     let alone = |tables: &LatchedTables| {
         let read = tables.read_plan("a/c", &plan);
-        let call = tables.begin_alone(&read, PEER_LINK, |row| row.begin());
+        let mut fan = PinnedFanOut::of_peer("a/c", None, read).through(PEER_LINK);
+        let call = tables.begin_alone(&mut fan, |row| row.begin());
         call.map(|(_, call)| (call.call(), ended(call)))
     };
     assert_eq!(alone(&tables), None, "the pin asks the gate");
@@ -12698,8 +12748,7 @@ fn a_planned_key_the_gate_refuses_is_refused_and_counted_until_the_gate_changes(
         assert_eq!(tables.key_gate_refused().outside_set, n, "message {n}");
     }
     tables.set_key_gate(KeyGate::open());
-    let planned = cfg!(feature = "rx-key-plans");
-    assert_eq!(alone(&tables), planned.then_some((3, false)));
+    assert_eq!(alone(&tables), Some((3, false)));
     assert!(
         latched_planned(&mut tables, "a/c", &plan).contains(&3),
         "the open gate lets the key reach its row"

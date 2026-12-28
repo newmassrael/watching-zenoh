@@ -41,9 +41,9 @@ use crate::sink::SampleRef;
 use crate::wire_id::ExprId;
 use crate::wireexpr_resolve::ViewedParts;
 
-/// The most bytes kept of a Push: those up to its body's header, and its key where those do not hold
-/// it. A Push that says more of itself is read each time.
-const KEPT_BYTES: usize = 88;
+/// The most bytes kept of a Push where nothing lies beside it: those up to its body's header, and its key
+/// where those do not hold it. A Push that says more of itself is read each time.
+pub const KEPT_BYTES: usize = 88;
 
 /// Where the key lies in the bytes of a Push that names it whole: behind its header, the id that
 /// says there is no other part of it, and its length, one byte each.
@@ -67,14 +67,18 @@ const CHAIN: u8 = FLAG_Z_PUT_Z;
 /// header, and what they say of its sample. Its key is told apart, and again wherever what the peer
 /// names by it may have changed ([`Self::unname`]).
 ///
+/// It keeps a Push of no more than `ROOM` bytes, and lends whoever holds it the last `BESIDE` of them for as
+/// long as the Push kept leaves them ([`Self::beside`]): most say a few, and one that says more is kept as
+/// well, with nothing beside it.
+///
 /// Laid out as declared (`repr(C)`), what tells the kept bytes from the next ones last (`peer_row`, "Lines").
 #[repr(C)]
-pub struct RepeatedPush {
+pub struct RepeatedPush<const ROOM: usize = KEPT_BYTES, const BESIDE: usize = 0> {
     /// The key and the front, one room for both: the front behind the key, or, of a Push that names
-    /// its key whole, the front alone, the key among it.
-    room: [u8; KEPT_BYTES],
+    /// its key whole, the front alone, the key among it. Behind them, what is kept beside the Push.
+    room: [u8; ROOM],
     /// Where the front lies, the bytes up to the body's header, and how many they are: none of them
-    /// where nothing is kept. The room holds nothing past the front's end.
+    /// where nothing is kept. Nothing of the Push lies past the front's end.
     front_at: u8,
     front_len: u8,
     /// How many bytes at the front's end lie behind the key's naming: the extensions.
@@ -88,18 +92,24 @@ pub struct RepeatedPush {
     qos: Option<QosLevel>,
 }
 
-impl Default for RepeatedPush {
+impl<const ROOM: usize, const BESIDE: usize> Default for RepeatedPush<ROOM, BESIDE> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl RepeatedPush {
-    /// Nothing kept.
+impl<const ROOM: usize, const BESIDE: usize> RepeatedPush<ROOM, BESIDE> {
+    /// The most bytes a Push says with `BESIDE` kept beside it.
+    const SHORT: usize = {
+        assert!(BESIDE <= ROOM && ROOM <= u8::MAX as usize);
+        ROOM.saturating_sub(BESIDE)
+    };
+
+    /// Nothing kept, and nothing but zeros beside it.
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            room: [0; KEPT_BYTES],
+            room: [0; ROOM],
             front_at: 0,
             front_len: 0,
             behind_len: 0,
@@ -120,6 +130,27 @@ impl RepeatedPush {
     #[inline(always)]
     pub fn holds(&self) -> bool {
         self.front_len != 0
+    }
+
+    /// Whether the Push kept leaves the room's last `BESIDE` bytes.
+    #[inline(always)]
+    fn is_short(&self) -> bool {
+        // No sum past a byte: the two lie in the room.
+        BESIDE == 0 || usize::from(self.front_at.wrapping_add(self.front_len)) <= Self::SHORT
+    }
+
+    /// What is kept beside the Push, for whoever wrote it there ([`Self::beside_mut`]): zeros since a Push
+    /// last lay there, and none while the one kept does.
+    #[inline(always)]
+    pub fn beside(&self) -> Option<&[u8; BESIDE]> {
+        self.room.last_chunk().filter(|_| self.is_short())
+    }
+
+    /// [`Self::beside`], to write.
+    #[inline(always)]
+    pub fn beside_mut(&mut self) -> Option<&mut [u8; BESIDE]> {
+        let is_short = self.is_short();
+        self.room.last_chunk_mut().filter(|_| is_short)
     }
 
     /// The `len` bytes of the room from `at` on.
@@ -213,6 +244,7 @@ impl RepeatedPush {
     pub fn rename(&mut self, key: &str, front: &[u8]) -> bool {
         // The front lies behind the key, so that the key is read from the room's start, or alone where it
         // holds the key.
+        let was_short = self.is_short();
         let holds_key = front
             .get(usize::from(KEY_AT)..)
             .is_some_and(|behind| behind.starts_with(key.as_bytes()));
@@ -229,6 +261,12 @@ impl RepeatedPush {
         self.front_at = beside.len() as u8;
         self.front_len = front.len() as u8;
         self.key_len = key.len() as u8;
+        // Bytes of a longer Push are nobody's word beside this one.
+        if !was_short {
+            if let Some(beside) = self.beside_mut() {
+                beside.fill(0);
+            }
+        }
         true
     }
 
@@ -617,6 +655,9 @@ mod tests {
     use crate::sample::{kept_source_info, SourceRef};
     use alloc::vec::Vec;
     use wz_codecs::vle::zint_len;
+
+    /// A Push kept with nothing beside it.
+    type RepeatedPush = super::RepeatedPush;
 
     /// The bytes of a Put of `payload` on the peer's id 5.
     fn put(payload: &[u8]) -> Vec<u8> {
@@ -1654,6 +1695,44 @@ mod tests {
     fn a_push_kept_takes_one_room_and_little_beside_it() {
         let kept = core::mem::size_of::<RepeatedPush>();
         assert!(kept <= KEPT_BYTES + 8, "{kept} bytes");
+    }
+
+    /// What is kept beside a Push stands while the Pushes that take its place end before it, is none
+    /// while one lies there, and is zeros from the next that does not: no byte of a key is read as what
+    /// another wrote. A key the room does not hold leaves the Push kept and what lies beside it, and each
+    /// that it holds is read back whole. Red on the bound moved by one either way, on the bytes of the
+    /// longer Push left as they lay, and on any written before the room is known to hold the key.
+    #[test]
+    fn what_lies_beside_a_push_kept_goes_with_one_that_takes_its_bytes() {
+        const ROOM: usize = 40;
+        const BESIDE: usize = 16;
+        const SHORT: usize = ROOM - BESIDE;
+        let wire = put(b"v");
+        let front = &wire[..wire.len() - 3];
+        // The key of a Push that ends `end` bytes from the room's start.
+        let ends = |end: usize| "k".repeat(end - front.len());
+        let mut kept = super::RepeatedPush::<ROOM, BESIDE>::new();
+        assert_eq!(core::mem::size_of_val(&kept), ROOM + 8, "one room");
+        assert_eq!(kept.beside(), Some(&[0; BESIDE]), "none is kept yet");
+        assert!(kept.learn(&wire, true, Priority::DataHigh));
+        for past in [SHORT + 1, ROOM] {
+            kept.beside_mut().expect("beside a short Push").fill(b'n');
+            for end in [SHORT, front.len() + 1, SHORT] {
+                assert!(kept.rename(&ends(end), front));
+                assert_eq!(kept.beside(), Some(&[b'n'; BESIDE]), "ends at {end}");
+                assert_eq!(kept.sample().keyexpr, ends(end));
+            }
+            assert!(!kept.rename(&ends(ROOM + 1), front), "no room for it");
+            assert_eq!(kept.sample().keyexpr, ends(SHORT));
+            assert_eq!(kept.beside(), Some(&[b'n'; BESIDE]), "and it stands");
+            assert!(kept.rename(&ends(past), front));
+            assert_eq!(kept.sample().keyexpr, ends(past));
+            assert!(kept.beside().is_none() && kept.beside_mut().is_none());
+            assert!(kept.repeated_by(&wire, true, Priority::DataHigh));
+            assert!(kept.rename(&ends(SHORT), front));
+            assert_eq!(kept.beside(), Some(&[0; BESIDE]), "after one to {past}");
+            assert_eq!(kept.sample().keyexpr, ends(SHORT));
+        }
     }
 
     /// A Put with a part not written shortest is known by its front, and hands the part as it is

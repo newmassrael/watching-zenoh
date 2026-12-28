@@ -827,11 +827,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.lend_datagram(want, priority)
     }
 
-    // The room is the reservation itself where the ring has one now; where the session's own lends
-    // fill it, the room is still there, and the frame is lent once the session settles them. A link
-    // whose session accepts nothing and that paces nothing shares no pool of slots another link
-    // could hold, and the session's lock of the conduit keeps its own from being taken in between:
-    // the room alone.
+    // The room is the reservation itself: where the session's own lends fill the ring there is none
+    // until the session settles them. A link whose session accepts nothing and that paces nothing
+    // shares no pool of slots another link could hold, and the session's lock of the conduit keeps
+    // its own from being taken in between: the room alone.
     // Out of line: a stream's send, which asks its link by the same entry, holds none of it.
     #[inline(never)]
     pub(super) fn datagram_room_lent(
@@ -845,12 +844,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return (answer, None);
         }
         #[cfg(any(feature = "session-unicast-accept", feature = "fragment-pacing"))]
-        let lent = self.lend_datagram_unpromised(usize::MAX, priority);
+        {
+            let lent = self.lend_datagram_unpromised(usize::MAX, priority);
+            let room = if lent.is_some() {
+                LinkRoom::Free
+            } else {
+                LinkRoom::Congested
+            };
+            (RoomAnswer { room, ..answer }, lent)
+        }
         #[cfg(not(any(feature = "session-unicast-accept", feature = "fragment-pacing")))]
-        let lent = {
+        {
             let _ = priority;
-            None
-        };
-        (answer, lent)
+            (answer, None)
+        }
     }
 }
