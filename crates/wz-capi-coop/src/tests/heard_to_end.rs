@@ -135,6 +135,77 @@ fn what_reached_the_node_is_handed_before_its_links_end_is_told() {
     });
 }
 
+/// The link of a peer gone silent on a `udp/` port ends as its lease does, though a new source's
+/// first datagram waits for the port at each look at that lease, as a node started again under the
+/// address of the one that hangs sends: what waits is another's, and the reader could read what was
+/// the silent peer's. Turned red by a source that waits for the port counted as the silent peer heard
+/// (`LinkSession::hear_unread`), which leaves its link a whole lease more each time.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_silent_peers_link_ends_at_its_lease_though_new_sources_come() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::WhatAmI;
+
+    /// The sources that come from the lease's end on, one at each look, and how far apart.
+    const SOURCES: u8 = 4;
+    const APART_MS: u64 = 10;
+    const { assert!(SOURCES as u64 * APART_MS < ROUTER_LEASE_MS / 10) };
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip(
+            super::client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    ..config
+                })
+                .listen(vec![format!("udp/{listener}")]),
+        );
+        let silent = sim.udp_stand_in_dialling(host(3), listener, 0xc1, WhatAmI::Client);
+        sim.reads_until(&engine, "the peer's link", || {
+            engine.faces_up() == 1 && silent.established()
+        });
+        let lost: Arc<Mutex<usize>> = Arc::default();
+        let into = Arc::clone(&lost);
+        SessionApi::watch_faces(
+            &*engine,
+            FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
+                if kind.of_face() && !kind.is_arrival() {
+                    *into.lock().unwrap() += 1;
+                }
+            })),
+        )
+        .expect("an open session watches its faces");
+        sim.rest(&engine);
+        silent.freeze();
+        sim.advance_ms(ROUTER_LEASE_MS / 2);
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(*lost.lock().unwrap(), 0, "CONTROL: the lease has time left");
+        sim.advance_ms(ROUTER_LEASE_MS / 2 + 1);
+        let mut sources = Vec::new();
+        for at in 0..SOURCES {
+            let source =
+                sim.udp_stand_in_dialling(host(4 + at), listener, 0xd0 + at, WhatAmI::Client);
+            source.turn_alone();
+            sources.push(source);
+            let _ = SessionDrive::read(&*engine, false);
+            sim.advance_ms(APART_MS);
+        }
+        assert_eq!(
+            *lost.lock().unwrap(),
+            1,
+            "the silent peer's link outlived its lease (seed {seed:#x})"
+        );
+        sim.reads_until(&engine, "CONTROL: each source's link", || {
+            sources.iter().all(StandIn::established)
+        });
+    });
+}
+
 /// A read asked for one unit of input serves the time of the links it passes over, and ends none
 /// of them at its lease while their input waits unread: two peers' values are each handed in order,
 /// though the callback of one outlasts the lease of the other. CONTROL: once everything is read,

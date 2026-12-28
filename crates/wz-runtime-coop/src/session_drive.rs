@@ -430,6 +430,15 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
+    /// Whether the link's last read found no buffer of its pool to read into and there is none
+    /// still, so nothing says whether its peer sent anything: what of [`Self::waits_for_buffer`]
+    /// is the link's own, a new source that waits for the link's port left out, as the link reads
+    /// past one. The provided form answers `false`, as that one does.
+    #[cfg(feature = "session-unicast-accept")]
+    fn pool_dry(&self) -> bool {
+        false
+    }
+
     /// Whether the link owes its stack bytes of a frame it was already handed, which its next
     /// step writes as far as the stack takes them ([`Self::service`]). While it does, a wait its
     /// owner makes for the link's input must end on room as well (`LinkWait::input_or_room`),
@@ -1339,6 +1348,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).waits_for_buffer()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn pool_dry(&self) -> bool {
+        (**self).pool_dry()
+    }
+
     #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
@@ -1451,6 +1465,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).waits_for_buffer()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn pool_dry(&self) -> bool {
+        (**self).pool_dry()
+    }
+
     #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
@@ -1561,6 +1580,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn pool_dry(&self) -> bool {
+        (**self).pool_dry()
     }
 
     #[cfg(wz_link_owes)]
@@ -5621,24 +5645,32 @@ impl<
     }
 
     /// Count the peer heard at `now_ms` where its lease ends by then with input of the link unread
-    /// at this node: a unit the link hands and keeps, or what its stack may hold while the pool its
-    /// links read into has no buffer for it. What a driver calls before it hands the session its
+    /// at this node: a unit the link hands and keeps. A link whose pool has no buffer to read one
+    /// into says neither that its peer spoke nor that it was silent, so its lease is put off to a
+    /// next look ([`wz_session_core::drive::put_off_lease`]) and judged once it could read. What a driver calls before it hands the session its
     /// time with none of its input, so the lease judged in it is the peer's silence and not the
     /// driver's. No unit of the link is out when it is called.
     // Out of line and cold: a link is asked only where its lease ends.
     #[cold]
     #[inline(never)]
     pub fn hear_unread(&self, now_ms: u64) {
+        #[cfg(feature = "session-unicast-accept")]
+        let mut unread_by_none = false;
         wz_session_core::drive::hear_unread(self.actions(), now_ms, || {
             if let Some(unit) = self.link.next_unit() {
                 self.link.unit_over(unit, AfterUnit::Keep);
                 return true;
             }
             #[cfg(feature = "session-unicast-accept")]
-            return self.link.waits_for_buffer();
-            #[cfg(not(feature = "session-unicast-accept"))]
+            {
+                unread_by_none = self.link.pool_dry();
+            }
             false
         });
+        #[cfg(feature = "session-unicast-accept")]
+        if unread_by_none {
+            wz_session_core::drive::put_off_lease(self.actions(), now_ms);
+        }
     }
 
     /// Whether a block-first message waits at the link for its room, which a due step of the
@@ -6353,6 +6385,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         self.0.waits_for_buffer()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
+    fn pool_dry(&self) -> bool {
+        self.0.pool_dry()
     }
 
     #[cfg(wz_link_owes)]
@@ -8448,6 +8485,9 @@ mod wake_budget_tests {
             /// The pool the link reads into has no buffer for it.
             #[cfg(feature = "session-unicast-accept")]
             starved: Cell<bool>,
+            /// A new source waits for the port the link shares a socket with.
+            #[cfg(feature = "session-unicast-accept")]
+            sourced: Cell<bool>,
         }
 
         impl Whole {
@@ -8464,6 +8504,8 @@ mod wake_budget_tests {
                     asked: Cell::new(0),
                     #[cfg(feature = "session-unicast-accept")]
                     starved: Cell::new(false),
+                    #[cfg(feature = "session-unicast-accept")]
+                    sourced: Cell::new(false),
                 })
             }
         }
@@ -8484,6 +8526,11 @@ mod wake_budget_tests {
 
             #[cfg(feature = "session-unicast-accept")]
             fn waits_for_buffer(&self) -> bool {
+                self.starved.get() || self.sourced.get()
+            }
+
+            #[cfg(feature = "session-unicast-accept")]
+            fn pool_dry(&self) -> bool {
                 self.starved.get()
             }
 
@@ -8736,11 +8783,11 @@ mod wake_budget_tests {
             })
         }
 
-        /// A link whose input waits unread as its lease ends stands, the unit its link's still,
-        /// and so does one whose pool has no buffer to read with; a silent one ends. CONTROL: the
-        /// same unread unit with nothing heard ends with its lease. Turned red by a
-        /// `LinkSession::hear_unread` that passes over the unit, that asks no pool, or that hears a
-        /// link holding nothing.
+        /// A link whose input waits unread as its lease ends stands, the unit its link's still; a
+        /// silent one ends, one whose port has a new source to take as well. CONTROL: the same
+        /// unread unit with nothing heard ends with its lease. Turned red by a
+        /// `LinkSession::hear_unread` that passes over the unit, or that hears a link holding
+        /// nothing or another's source.
         #[test]
         fn a_lease_ends_no_link_whose_input_waits_unread() {
             let holding = Whole::of(1);
@@ -8748,12 +8795,67 @@ mod wake_budget_tests {
             assert_eq!(holding.left.get(), 1, "the unit is read later");
             #[cfg(feature = "session-unicast-accept")]
             {
-                let starved = Whole::of(0);
-                starved.starved.set(true);
-                assert!(stands_past_its_lease(&starved, true));
+                let sourced = Whole::of(0);
+                sourced.sourced.set(true);
+                assert!(!stands_past_its_lease(&sourced, true), "another's source");
             }
             assert!(!stands_past_its_lease(&Whole::of(0), true), "silent");
             assert!(!stands_past_its_lease(&Whole::of(1), false), "CONTROL");
+        }
+
+        /// A link whose pool has no buffer to read with as its lease ends is not judged: it stands
+        /// for as long as the pool is dry, looked at again after a while each time, and the look
+        /// that finds a buffer ends it where nothing of its peer's waits and keeps it where a unit
+        /// does. A lease with time left is not put off. Turned red by a dry pool counted as the
+        /// peer heard, whose link stands for another lease, by one counted as its silence, and by
+        /// a lease put off to no later instant.
+        #[cfg(feature = "session-unicast-accept")]
+        #[test]
+        fn a_lease_is_judged_once_a_dry_pool_has_a_buffer() {
+            for (units, stands) in [(0, false), (1, true)] {
+                let link = Whole::of(0);
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let lease_ms = record.session.actions().adopted_lease_ms();
+                    let due =
+                        |session: &wz_session_core::session_actions::SessionLinkActions<_, _>| {
+                            wz_session_core::drive::lease_wake_deadline(session)
+                                .expect("an established session has a lease")
+                        };
+                    let mut at_ms = due(record.session.actions());
+                    wz_session_core::drive::put_off_lease(record.session.actions(), at_ms - 1);
+                    assert_eq!(
+                        due(record.session.actions()),
+                        at_ms,
+                        "a lease with time left"
+                    );
+                    let mut judge = |at_ms: u64| {
+                        record.hear_unread(at_ms);
+                        let rx = PumpRx {
+                            session: &mut record.session,
+                            transport: &mut record.transport,
+                            peer: &*peer,
+                            rest: TakeRest::default(),
+                        };
+                        let mut sink = Asked {
+                            on: true,
+                            asks: Cell::new(0),
+                        };
+                        FaceRead::over(rx).serve(at_ms, &mut sink);
+                        record
+                            .is_established()
+                            .then(|| due(record.session.actions()))
+                    };
+                    link.starved.set(true);
+                    for _ in 0..3 {
+                        let next_ms = judge(at_ms).expect("no buffer tells of no silence");
+                        assert!(at_ms < next_ms && next_ms < at_ms + lease_ms / 2);
+                        at_ms = next_ms;
+                    }
+                    link.starved.set(false);
+                    link.left.set(units);
+                    assert_eq!(judge(at_ms).is_some(), stands, "{units} unit(s)");
+                });
+            }
         }
 
         /// A link that holds input and hands no unit of it says so, so its session reads it at a

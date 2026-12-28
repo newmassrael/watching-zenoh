@@ -623,6 +623,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.waits_for_buffer())
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn pool_dry(&self) -> bool {
+        on_flow!(self, flow => flow.pool_dry())
+    }
+
     #[cfg(feature = "keeps-rest")]
     fn owes_write(&self) -> bool {
         on_flow!(self, flow => flow.owes_write())

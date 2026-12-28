@@ -6218,6 +6218,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    pub(crate) fn pool_dry(&self) -> bool {
+        self.starved()
+    }
+
+    #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn waits_for_buffer(&self) -> bool {
         let starved = self.starved();
         // A source the read took off a socket the link shares with its port waits for the port,
