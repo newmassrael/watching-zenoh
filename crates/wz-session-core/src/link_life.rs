@@ -26,7 +26,7 @@
 //! | `Up` | `HeldElsewhere` | the dial role's: lose the link; once its departure is told, stand by (`Held`); else as `Ended` (`link-dial-walk` with `session-unicast-accept` only) |
 //! | `Departing` | `DepartureTold` | dial the first endpoint, or stand by after a link held elsewhere (`face-departures` only) |
 //! | `Backoff` | its end | dial the first endpoint |
-//! | `Idle` | `Taken` | a link accepted on a port: its handshake runs, given up `accept_timeout_ms` from now |
+//! | `Idle` | `Taken` | a link accepted on a port: its handshake runs, given up where its session's machine ends the link |
 //! | `Handshaking` | `HeldElsewhere` | end the handshake; stand by (`Held`) |
 //! | `Held` | `NodeFree` | dial the first endpoint, as after a link lost |
 //! | `Held` | `NodeUnreached` | dial the next endpoint; none left: back off or end |
@@ -163,8 +163,6 @@ pub struct LinkTimes {
     pub redial_ms: Option<NonZeroU64>,
     /// How often a dial under way is asked whether it was answered, in milliseconds.
     pub dial_look_ms: u64,
-    /// How long the handshake of a link accepted on a port may take, in milliseconds.
-    pub accept_timeout_ms: u64,
     /// How long the link dials its endpoints again, from its open, while none has answered yet.
     pub open_retry: OpenRetry,
     /// How the waits between the open's tries grow, and, with `retry-schedule`, the waits
@@ -1053,7 +1051,6 @@ struct TimesUs {
     #[cfg(feature = "retry-schedule")]
     redial_ms: Option<u64>,
     dial_look_us: u64,
-    accept_us: u64,
     retry: OpenRetry,
     pace: PaceRule,
     /// The wait before the first dial after a loss (`Reconnect::first_ms`).
@@ -1080,7 +1077,6 @@ impl TimesUs {
             #[cfg(feature = "retry-schedule")]
             redial_ms: times.redial_ms.map(NonZeroU64::get),
             dial_look_us: us_of_ms(times.dial_look_ms),
-            accept_us: us_of_ms(times.accept_timeout_ms),
             retry: times.open_retry,
             pace: times.pace,
             #[cfg(feature = "carries-reconnect-pace")]
@@ -2094,7 +2090,11 @@ impl UnicastLink {
                     LinkInput::Open => self.walk_from_idle(now_us),
                     LinkInput::Taken => {
                         self.data.row = 0;
-                        self.data.deadline_us = now_us.saturating_add(self.data.times.accept_us);
+                        // The session's machine bounds an accepted handshake, from its first
+                        // turn on (`SessionTimeouts::accepting_inactivity_ms`): counted here from
+                        // when the link was taken, a read that came late would be told as a
+                        // peer that said nothing.
+                        self.data.deadline_us = u64::MAX;
                         Some(UnicastLinkEvent::LinkTaken)
                     }
                     _ => None,
@@ -2954,7 +2954,6 @@ mod state_look_tests {
         open_counts: OpenCounts::APART,
         redial_ms: NonZeroU64::new(5000),
         dial_look_ms: 1,
-        accept_timeout_ms: 2000,
         open_retry: OpenRetry::Once,
         pace: PaceRule::PICO,
         reconnect: Reconnect::AT_ONCE,
@@ -3759,13 +3758,13 @@ mod state_look_tests {
     fn the_carrier_takes_a_gone_face_out_only_where_faces_are_taken_and_stops_at_a_gone_face() {
         let mut taken = state_of(1, TIMES, LinkRole::Taken, 1);
         let mut io = Recording::<true>::default();
-        assert_eq!(io.give(&mut taken, LinkInput::Taken), Ok(Some(2000 * MS)));
+        assert_eq!(io.give(&mut taken, LinkInput::Taken), Ok(Some(u64::MAX)));
         assert_eq!(io.give(&mut taken, LinkInput::Ended), Ok(None));
         assert_eq!(io.asked, [Asked::EndHandshake(0), Asked::TakeOut]);
 
         let mut taken = state_of(1, TIMES, LinkRole::Taken, 1);
         let mut io = Recording::<false>::default();
-        assert_eq!(io.give(&mut taken, LinkInput::Taken), Ok(Some(2000 * MS)));
+        assert_eq!(io.give(&mut taken, LinkInput::Taken), Ok(Some(u64::MAX)));
         assert_eq!(io.give(&mut taken, LinkInput::Ended), Ok(None));
         assert_eq!(io.asked, [Asked::EndHandshake(0)]);
 
@@ -3811,7 +3810,6 @@ mod tests {
         open_counts: OpenCounts::APART,
         redial_ms: NonZeroU64::new(5000),
         dial_look_ms: 1,
-        accept_timeout_ms: 2000,
         open_retry: OpenRetry::Once,
         pace: PaceRule::PICO,
         reconnect: Reconnect::AT_ONCE,
@@ -3897,13 +3895,8 @@ mod tests {
     fn times_too_long_for_microseconds_saturate_where_the_link_is_built() {
         let fits = TimesUs::of(TIMES);
         assert_eq!(
-            (
-                fits.open_us,
-                fits.redial_us,
-                fits.dial_look_us,
-                fits.accept_us
-            ),
-            (1000 * MS, Some(5000 * MS), MS, 2000 * MS),
+            (fits.open_us, fits.redial_us, fits.dial_look_us),
+            (1000 * MS, Some(5000 * MS), MS),
             "CONTROL: times that fit are counted in microseconds"
         );
         let endless = LinkTimes {
@@ -3911,7 +3904,6 @@ mod tests {
             open_counts: OpenCounts::APART,
             redial_ms: Some(NonZeroU64::MAX),
             dial_look_ms: u64::MAX,
-            accept_timeout_ms: u64::MAX,
             open_retry: OpenRetry::Endless,
             pace: PaceRule::PICO,
             reconnect: Reconnect::AT_ONCE,
@@ -3919,8 +3911,8 @@ mod tests {
         };
         let us = TimesUs::of(endless);
         assert_eq!(
-            (us.open_us, us.redial_us, us.dial_look_us, us.accept_us),
-            (u64::MAX, Some(u64::MAX), u64::MAX, u64::MAX)
+            (us.open_us, us.redial_us, us.dial_look_us),
+            (u64::MAX, Some(u64::MAX), u64::MAX)
         );
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, endless, 1);
@@ -4469,24 +4461,27 @@ mod tests {
         UnicastLink::init_in(slot, TIMES, LinkRole::Taken, endpoints)
     }
 
-    /// An accepted link runs its handshake for `accept_timeout_ms` from when it was taken, and a
-    /// handshake over takes the face out, ending no session and dialling nothing. Turned red by a
-    /// taken face that walks the endpoints (`walk` without its role).
+    /// An accepted link runs its handshake until the link ends, whatever the time: a look made late
+    /// says nothing of the peer, whose silence the session's machine judges. Its end takes the face
+    /// out, ending no session and dialling nothing. Turned red by a life that gives an accepted
+    /// handshake up by a time of its own, or a taken face that walks the endpoints (`walk` without
+    /// its role).
     #[test]
-    fn an_accepted_link_runs_until_its_accept_timeout_then_its_face_goes() {
+    fn an_accepted_link_runs_until_its_link_ends_then_its_face_goes() {
         let mut slot = MaybeUninit::uninit();
         let link = taken(&mut slot, 2);
         assert!(link.input(LinkInput::Taken, 100).is_empty());
-        let deadline = 100 + 2000 * MS;
         assert_eq!(
             link.phase(),
             LinkPhase::Handshaking {
                 row: 0,
-                deadline_us: deadline,
+                deadline_us: u64::MAX,
             }
         );
-        assert!(link.input(LinkInput::Tick, deadline - 1).is_empty());
-        let over = link.input(LinkInput::Tick, deadline);
+        let late = 1_000_000 * MS;
+        assert!(link.input(LinkInput::HandshakeBegun, late).is_empty());
+        assert!(link.input(LinkInput::Tick, late + 1).is_empty());
+        let over = link.input(LinkInput::Ended, late + 2);
         assert_eq!(over.end_handshake(), Some(0));
         assert!(over.removes());
         assert!(!over.ends_session());

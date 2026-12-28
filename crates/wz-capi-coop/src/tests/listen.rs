@@ -538,18 +538,7 @@ fn refusing(
 /// The cookie the InitAck at the head of `stream` carries, behind the stream's two bytes of length:
 /// past its header, the protocol's version, the byte of its zid's length and its role, the zid,
 /// and, where the header's S flag is set, the resolutions and the batch size. `None` for a stream
-/// that holds no such InitAck, or a cookie whose length takes more than one byte. Read by the
-/// refused link's test here and by the tests of a message a link's step does not take
-/// (`tests::receive_table`), whose module cfg the second arm is.
-#[cfg(any(
-    feature = "link-admission",
-    all(
-        feature = "interest-answer",
-        feature = "push",
-        debug_assertions,
-        wz_face_places
-    )
-))]
+/// that holds no such InitAck, or a cookie whose length takes more than one byte.
 pub(super) fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
     let unit = stream.get(2..)?;
     let header = *unit.first()?;
@@ -562,6 +551,20 @@ pub(super) fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
     }
     let from = at.saturating_add(1);
     unit.get(from..from.saturating_add(len))
+}
+
+/// The OpenSyn that answers the InitAck `ack`, whose cookie it echoes: behind the stream's two bytes
+/// of length, the header, a lease of 10 s in milliseconds, the initial sequence number and the
+/// cookie.
+fn open_syn(ack: &[u8]) -> Vec<u8> {
+    let cookie = init_ack_cookie(ack).expect("the InitAck carries a cookie");
+    let mut unit = vec![0x02, 0x90, 0x4e, 0x00];
+    unit.push(u8::try_from(cookie.len()).expect("a cookie below 0x80 bytes"));
+    unit.extend_from_slice(cookie);
+    let length = u16::try_from(unit.len()).expect("a short OpenSyn");
+    let mut framed = length.to_le_bytes().to_vec();
+    framed.extend_from_slice(&unit);
+    framed
 }
 
 /// Read what `stream` holds into `into`: whether the other end has closed it, the end of the
@@ -669,15 +672,7 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
                 matches!(ack.as_slice(), [lo, hi, unit @ ..]
                     if unit.len() >= usize::from(u16::from_le_bytes([*lo, *hi])))
             });
-            // The OpenSyn that follows it echoes the InitAck's cookie: behind its length, the
-            // header, a lease of 10 s in milliseconds, the initial sequence number and the cookie.
-            let cookie = init_ack_cookie(&ack).expect("the InitAck carries a cookie");
-            let mut open_syn = vec![0x02, 0x90, 0x4e, 0x00];
-            open_syn.push(u8::try_from(cookie.len()).expect("a cookie below 0x80 bytes"));
-            open_syn.extend_from_slice(cookie);
-            let length = u16::try_from(open_syn.len()).expect("a short OpenSyn");
-            let mut framed = length.to_le_bytes().to_vec();
-            framed.extend_from_slice(&open_syn);
+            let framed = open_syn(&ack);
             assert!(
                 matches!(second.write(&framed), Ok(n) if n == framed.len()),
                 "{value:?}: the OpenSyn goes whole"
@@ -1522,6 +1517,148 @@ fn a_connection_that_never_speaks_is_let_go_when_the_bound_passes() {
         // The port is not spent: a client that speaks is taken.
         let _client = world_client(&sim, &endpoint, 4, 0xc1);
         sim.turns_until("a client to be taken after it", || listener.faces_up() == 1);
+    });
+}
+
+/// A listener whose reads stop for three times the handshake's bound takes the peer that spoke
+/// meanwhile: what waits on the link is read before its time is judged, and the peer has the whole
+/// bound for its next word from the answer the late read gave it. Every place of the stop is walked,
+/// one read later each time: before the connection is taken, between its taking and its handshake,
+/// and after the InitAck with the OpenSyn already there. The reads are the world's turns, as a read
+/// task makes them, and the program's own. Turned red by a bound counted from when the connection was
+/// taken (`LinkInput::Taken`), whose first late read closes it unread, or by one time over both
+/// words (`handshake_deadline_for`), which closes it as it is answered. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_listener_that_reads_late_judges_no_peer_by_the_time_it_lost() {
+    const BOUND_MS: u64 = 300;
+    /// Where a stop is placed: past every read the exchange takes in this world.
+    const PLACES: usize = 24;
+    enum Reads {
+        Task(HandedSession),
+        Program(EngineHold<IpEngine>),
+    }
+    /// Take what waits on `peer` into `said`, telling a peer the listener closed.
+    fn hear(peer: &SimStream, said: &mut Vec<u8>, run: &str) {
+        assert!(!read_to_end(peer, said), "{run}: the peer was let go");
+    }
+    each_seed(|seed| {
+        for program in [false, true] {
+            for late_open in [false, true] {
+                for place in 0..PLACES {
+                    let run = format!(
+                        "seed {seed:#x}, program reads {program}, stopped {place} reads after the \
+                         peer's {}",
+                        if late_open { "OpenSyn" } else { "InitSyn" }
+                    );
+                    let sim = Sim::new(seed);
+                    let tune = |config: &mut crate::tests::Stated| {
+                        config.timeouts.accepting_inactivity_ms = BOUND_MS;
+                    };
+                    let (listener, endpoint) = if program {
+                        let (listener, endpoint) = world_reader(&sim, tune);
+                        (Reads::Program(listener), endpoint)
+                    } else {
+                        let (listener, endpoint) = world_listening(&sim, tune);
+                        (Reads::Task(listener), endpoint)
+                    };
+                    let read = || match &listener {
+                        Reads::Task(_) => sim.turn(),
+                        Reads::Program(listener) => {
+                            let _ = SessionDrive::read(&**listener, false);
+                        }
+                    };
+                    let faces_up = || match &listener {
+                        Reads::Task(listener) => listener.faces_up(),
+                        Reads::Program(listener) => listener.faces_up(),
+                    };
+                    let peer = raw_dial(&endpoint, 3);
+                    let mut ack = Vec::new();
+                    assert!(matches!(peer.write(&init_syn(0xc1)), Ok(9)), "{run}");
+                    if !late_open {
+                        for _ in 0..place {
+                            read();
+                        }
+                        hear(&peer, &mut ack, &run);
+                        if !ack.is_empty() {
+                            // Answered before the stop: a peer that said nothing for so long since
+                            // is a silent one.
+                            continue;
+                        }
+                        sim.advance_ms(3 * BOUND_MS);
+                    }
+                    for _ in 0..PLACES {
+                        read();
+                    }
+                    hear(&peer, &mut ack, &run);
+                    let answer = open_syn(&ack);
+                    assert!(
+                        matches!(peer.write(&answer), Ok(n) if n == answer.len()),
+                        "{run}: the OpenSyn goes whole"
+                    );
+                    if late_open {
+                        for _ in 0..place {
+                            read();
+                        }
+                        sim.advance_ms(3 * BOUND_MS);
+                    }
+                    for _ in 0..PLACES {
+                        read();
+                    }
+                    assert_eq!(faces_up(), 1, "{run}: the peer is up");
+                }
+            }
+        }
+    });
+}
+
+/// An accept that goes nowhere holds its place for twice the handshake's bound at most, whatever
+/// its peer says to stretch it: an InitSyn said as the first bound ends has the bound for the
+/// OpenSyn counted from its answer, and InitSyns said again every turn after move nothing. The
+/// CONTROL is the peer that says its one InitSyn and no more, kept until the second bound passes.
+/// Turned red by a bound armed again by a word that takes the handshake nowhere. Run under each seed
+/// of `SEEDS`, the clock moved 10 ms a turn.
+#[test]
+fn an_accept_that_goes_nowhere_holds_its_place_for_two_bounds_at_most() {
+    const BOUND_MS: u64 = 300;
+    const TURN_MS: u64 = 10;
+    each_seed(|seed| {
+        for again in [false, true] {
+            let run = format!("seed {seed:#x}, the InitSyn said again {again}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening(&sim, |config| {
+                config.timeouts.accepting_inactivity_ms = BOUND_MS;
+            });
+            let since = sim.clock().now_us();
+            let peer = raw_dial(&endpoint, 3);
+            sim.turns_to_rest();
+            sim.advance_ms(BOUND_MS - TURN_MS);
+            sim.turns_to_rest();
+            let mut said = Vec::new();
+            assert!(!read_to_end(&peer, &mut said), "{run}: inside the bound");
+            assert!(matches!(peer.write(&init_syn(0xc1)), Ok(9)), "{run}");
+            let mut let_go = false;
+            sim.turns_with_time(TURN_MS, "the connection to be let go", || {
+                let_go |= read_to_end(&peer, &mut said);
+                if again && !let_go {
+                    let _ = peer.write(&init_syn(0xc1));
+                }
+                let_go
+            });
+            assert!(!said.is_empty(), "{run}: the InitSyn was answered");
+            let held_ms = (sim.clock().now_us() - since) / 1_000;
+            assert!(
+                held_ms <= 2 * BOUND_MS + 5 * TURN_MS,
+                "{run}: held for {held_ms} ms"
+            );
+            if !again {
+                assert!(
+                    held_ms >= 2 * BOUND_MS - TURN_MS,
+                    "CONTROL: {run}: let go after {held_ms} ms, inside the second bound"
+                );
+            }
+            assert_eq!(listener.faces_up(), 0, "{run}");
+        }
     });
 }
 

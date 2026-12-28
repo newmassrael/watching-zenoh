@@ -30,9 +30,10 @@ mod generated {
 /// which its manager keeps side by side (`io/zenoh-transport/src/unicast/manager.rs` @
 /// `pub accept_timeout: Duration,` and `pub accept_pending: usize,`).
 ///
-/// The timeout is ONE bound over the whole accept, as upstream wraps its accept in a single
-/// `tokio::time::timeout`: the link's own handshake (the ws or tls server side) spends from it,
-/// and the session handshake is given what is left. The pending count is the accepts whose
+/// Upstream wraps its accept in a single `tokio::time::timeout`. Here the link's own handshake (the
+/// ws or tls server side) spends from the timeout, and the peer is given what is left for each word
+/// the session's handshake waits on (`SessionTimeouts::accepting_inactivity_ms`), so an accept holds
+/// its place for less than twice the timeout. The pending count is the accepts whose
 /// handshake has not finished; one past it is closed at once, with nothing said to the peer
 /// (`handle_new_link_unicast`: "Closing link for preventing potential DoS").
 ///
@@ -41,7 +42,7 @@ mod generated {
 /// interface standing for it states that ([`Self::with_timeout_ms`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcceptBounds {
-    /// How long an accepted link may take to complete its whole handshake, in milliseconds.
+    /// How long the peer of an accepted link may leave its handshake waiting, in milliseconds.
     pub timeout_ms: u64,
     /// How many accepted links may be mid-handshake at once.
     pub pending: usize,
