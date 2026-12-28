@@ -460,6 +460,16 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
+    /// How many bytes of the link's stream its peer's stack has acknowledged
+    /// (`StreamSocket::acked_by_peer`): what says of a link whose stack is full, and so takes
+    /// nothing of what it is owed, that its peer reads. A call of the system on most stacks, so a
+    /// session asks it as a wait for room begins and as it ends, and in no send. The provided form
+    /// cannot tell.
+    #[cfg(wz_link_owes)]
+    fn acked_by_peer(&self) -> Option<u32> {
+        None
+    }
+
     /// Write what the link owes its stack, as far as the stack takes it now, without waiting: what
     /// [`Self::service`] writes before it waits. A publish that finds every slot of its session's
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
@@ -1354,6 +1364,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(wz_link_owes)]
+    fn acked_by_peer(&self) -> Option<u32> {
+        (**self).acked_by_peer()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1466,6 +1481,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn acked_by_peer(&self) -> Option<u32> {
+        (**self).acked_by_peer()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1575,6 +1595,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn took_owed(&self) -> bool {
         (**self).took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn acked_by_peer(&self) -> Option<u32> {
+        (**self).acked_by_peer()
     }
 
     #[cfg(wz_link_owes)]
@@ -6341,6 +6366,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(wz_link_owes)]
     fn took_owed(&self) -> bool {
         self.0.took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn acked_by_peer(&self) -> Option<u32> {
+        self.0.acked_by_peer()
     }
 
     #[cfg(wz_link_owes)]

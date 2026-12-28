@@ -558,6 +558,8 @@ pub struct SocketOps {
     shutdown: unsafe fn(&SocketPlace),
     delivered: unsafe fn(&SocketPlace) -> bool,
     holds_sent: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "keeps-rest")]
+    acked_by_peer: unsafe fn(&SocketPlace) -> Option<u32>,
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
     #[cfg(feature = "link-interfaces")]
     interfaces_of: InterfacesOf,
@@ -756,6 +758,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             shutdown: stream_shutdown::<S>,
             delivered: stream_delivered::<S>,
             holds_sent: stream_holds_sent::<S>,
+            #[cfg(feature = "keeps-rest")]
+            acked_by_peer: stream_acked_by_peer::<S>,
             ends: stream_ends::<S>,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: stream_interfaces_of::<S>,
@@ -896,6 +900,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             shutdown: no_shutdown,
             delivered: no_delivery,
             holds_sent: no_delivery,
+            #[cfg(feature = "keeps-rest")]
+            acked_by_peer: no_acks,
             ends: no_ends,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: datagram_interfaces_of::<S>,
@@ -1035,6 +1041,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         shutdown: no_shutdown,
         delivered: no_delivery,
         holds_sent: no_delivery,
+        #[cfg(feature = "keeps-rest")]
+        acked_by_peer: no_acks,
         ends: no_ends,
         #[cfg(feature = "link-interfaces")]
         interfaces_of: no_interfaces,
@@ -1618,6 +1626,14 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.with_table(|table| unsafe { (table.holds_sent)(self.place()) })
     }
 
+    /// How many bytes of the stream its peer's stack has acknowledged
+    /// (`StreamSocket::acked_by_peer`); `None` for a socket with no stream.
+    #[cfg(feature = "keeps-rest")]
+    pub fn acked_by_peer(&self) -> Option<u32> {
+        // SAFETY: as in `Self::wait_readable`.
+        self.with_table(|table| unsafe { (table.acked_by_peer)(self.place()) })
+    }
+
     /// The two ends of a stream's connection (`StreamSocket::ends`); `None` for a datagram
     /// socket, which has no connection.
     pub fn ends(&self) -> Option<StreamEnds<'_>> {
@@ -2164,6 +2180,12 @@ unsafe fn stream_holds_sent<S: StreamSocket>(place: &SocketPlace) -> bool {
     unsafe { socket::<S>(place) }.holds_sent()
 }
 
+#[cfg(feature = "keeps-rest")]
+unsafe fn stream_acked_by_peer<S: StreamSocket>(place: &SocketPlace) -> Option<u32> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.acked_by_peer()
+}
+
 unsafe fn stream_ends<S: StreamSocket + 'static>(place: &SocketPlace) -> Option<StreamEnds<'_>> {
     // SAFETY: the caller's contract.
     Some(unsafe { socket::<S>(place) }.ends())
@@ -2594,6 +2616,12 @@ unsafe fn no_shutdown(_: &SocketPlace) {}
 // A socket with no stream has no shutdown to deliver behind.
 unsafe fn no_delivery(_: &SocketPlace) -> bool {
     true
+}
+
+// Nor does its peer's stack acknowledge what it is sent.
+#[cfg(feature = "keeps-rest")]
+unsafe fn no_acks(_: &SocketPlace) -> Option<u32> {
+    None
 }
 
 unsafe fn no_low_water(_: &SocketPlace, _: usize) {}

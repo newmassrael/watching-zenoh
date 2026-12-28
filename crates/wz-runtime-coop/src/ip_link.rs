@@ -623,6 +623,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     }
 
     #[cfg(feature = "keeps-rest")]
+    fn acked_by_peer(&self) -> Option<u32> {
+        self.0.acked_by_peer()
+    }
+
+    #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
     }

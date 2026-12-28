@@ -320,6 +320,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.take_took()
     }
 
+    pub(crate) fn acked_by_peer(&self) -> Option<u32> {
+        self.stream_socket().acked_by_peer()
+    }
+
     // A send half another holder has is that holder's to tell of as it lets go. One that is free
     // answers what its last holder found of the ring as it let go, read with no hold of it: what
     // a send left owed is known where it wrote, as a write under a transmit lock knows it.

@@ -122,6 +122,10 @@ impl StreamSocket for Probe {
     fn holds_sent(&self) -> bool {
         false
     }
+
+    fn acked_by_peer(&self) -> Option<u32> {
+        Some(7)
+    }
 }
 
 /// A datagram socket that writes down every call and answers each receive with its own mark.
@@ -390,6 +394,12 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     assert!(
         !a.holds_sent() && p.holds_sent(),
         "a stream says what its stack holds as its type says"
+    );
+    #[cfg(feature = "keeps-rest")]
+    assert_eq!(
+        (a.acked_by_peer(), p.acked_by_peer()),
+        (Some(7), None),
+        "a stream says what its peer's stack acknowledged as its type says"
     );
 
     assert_eq!(
