@@ -1689,7 +1689,7 @@ pub(crate) mod tests {
     /// A listen endpoint's `#` config is read as a dialled one's: the engine listens on the text
     /// before it with the buffers its reader reads (the CONTROL is a config of keys the engine acts
     /// on), and a key its links drop refuses the open, where one its links read is handed to them. A
-    /// key no link reads refuses a sealed endpoint's and is handed on of any other's. Turned red by a
+    /// key no link reads refuses a sealed endpoint's and is left out of any other's. Turned red by a
     /// key the open reads handed to the engine, or a listen endpoint's keys left unread.
     #[cfg(feature = "listen")]
     #[test]
@@ -1723,8 +1723,10 @@ pub(crate) mod tests {
             listened("tls/127.0.0.1:0#none=lo;enable_mtls=true"),
             Err(PlanNotOpened::EndpointKeyUnread)
         );
-        let passed = "tcp/127.0.0.1:0#none=lo";
-        assert_eq!(listened(passed), Ok(vec![String::from(passed)]));
+        assert_eq!(
+            listened("tcp/127.0.0.1:0#none=lo;so_sndbuf=4096"),
+            Ok(vec![String::from("tcp/127.0.0.1:0#so_sndbuf=4096")])
+        );
         assert_eq!(
             listened("quic/127.0.0.1:0#close_link_on_expiration=true"),
             dropped_unless(QUIC_CLOSES_AT_EXPIRY, "close_link_on_expiration")
