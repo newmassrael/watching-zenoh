@@ -13622,6 +13622,29 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8426": {
+      "decision_summary": "A peer's subscribers and queryables of the id 0 are held one for each key\n\nA listener that keeps no row of an Interest answers it under the id 0, so a client with more publishers than the listener keeps Interests of was sent several subscribers of one id. The session held a peer's declarations by their id alone, so each such answer replaced the one before it and shut the filter it had opened: of forty publishers one was left open. An entity of the id 0 is now held under an id of the rows' own, found again by its key, as a token declared by its key is.",
+      "changes_bullets": [
+        "RemoteDeclPeer::sourced_id finds the entity of the id 0 held on a key, or the id the next one is held under; the liveliness tokens' rule reads the same body",
+        "An undeclaration of the id 0 takes the row of the key it names, or the only one there is where it names none; of several it takes none, as which of them went is not said",
+        "A declaration under an id of the peer's own replaces the row it had, as before",
+        "A session's rows handed over to a router say such an entity by the id 0 it came by (wire_entity_id)"
+      ],
+      "verification_bullets": [
+        "On c2649b3ef7: cargo test -p wz-capi-coop --lib by name: the new test of forty answers under the id 0 passes and failed before the change with one filter open of forty; 170 of the 172 run pass, and the two that fail, both in best_matching, fail on the merge base 23408995b5 too",
+        "cargo test -p wz-session-core --lib by name: 299 passed with every feature, 214 with tx-lend-only and 154 with tx-lend-only and bounded-heapless",
+        "cargo clippy --all-targets in the default form of wz-session-core and wz-capi-coop, exit 0",
+        "Size against 23408995b5: nostd +976, pdef +1216, api +1216, ship +1176 bytes, RAM 0 in all four",
+        "18 static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A build without sourced-tokens still holds a peer's liveliness tokens of the id 0 as one, as the zenoh-pico preset states",
+        "The queryables of the id 0 are held by unit tests of the rows; no simulated session with several queriers was run"
+      ]
     }
   },
   "inventory_entries": {
