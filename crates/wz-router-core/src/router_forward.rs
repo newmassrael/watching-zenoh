@@ -487,7 +487,7 @@ use wz_session_core::transport_profile::owned::{
 };
 #[cfg(test)]
 use wz_session_core::wire::PushOwnedVariant;
-use wz_session_core::wire::{PushOwned, RequestOwned, ResponseOwned};
+use wz_session_core::wire::{PushOwned, RequestOwned, ResponseOwned, ResponseOwnedVariant};
 
 pub(crate) mod answer_once;
 #[cfg(feature = "routing-interest-pending-gc")]
@@ -544,6 +544,9 @@ mod table_sharing_pair_tests;
 mod table_sharing_tests;
 mod tables;
 mod tables_cell;
+mod taken_keys;
+#[cfg(all(test, feature = "key-set-closed"))]
+mod taken_keys_tests;
 mod taken_over;
 #[cfg(test)]
 mod taken_over_tests;
@@ -3810,6 +3813,8 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// sharing, its link admission, the rule for a second link to one node) read them here and
     /// never from the build.
     policy: wz_session_core::policy::SessionPolicy,
+    /// The keys the node takes a message on, by its policies.
+    taken_keys: taken_keys::TakenKeys,
     retraction_keys: RetractionKeys,
     /// The snapshot of the session limits the node's creator resolved, the one its sessions are
     /// handed ([`Self::with_limits`]); the build's until it is stated. The replies a hosted
@@ -6019,6 +6024,25 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self
     }
 
+    /// The forwarder of a session that holds `set` as its closed key set (builder): where the
+    /// node's `key-set` policy is `closed`, a sample or a reply of a face or a group is taken on
+    /// a key of `set` alone. A closed node handed no set takes none.
+    #[cfg(feature = "key-set-closed")]
+    pub fn with_key_set(
+        mut self,
+        set: wz_session_core::key_catalogue::KeyCatalogue<'static>,
+    ) -> Self {
+        self.taken_keys.hold(set);
+        self
+    }
+
+    /// How many samples and replies this node dropped on a key outside its closed key set. Only
+    /// rises.
+    #[cfg(feature = "key-set-closed")]
+    pub fn dropped_outside_key_set(&self) -> usize {
+        self.taken_keys.dropped()
+    }
+
     /// R2626 — set zenoh's `timestamping.drop_future_timestamp` (builder).
     pub fn with_drop_future_timestamp(mut self, drop_future: bool) -> Self {
         self.node_hlc = self.node_hlc.with_drop_future_timestamp(drop_future);
@@ -6493,6 +6517,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             clock,
             epoch_us,
             policy: *policy,
+            taken_keys: taken_keys::TakenKeys::of(policy),
             retraction_keys: RetractionKeys::of(policy),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         }
@@ -10115,10 +10140,10 @@ impl<
         // client's final is now OWED BY THE UNWIND (`finish_brokered_interest`), not by
         // this line.
         #[cfg(feature = "routing-interest-pending-gc")]
-        if self.broker_current_interest(inbound, asked) > 0 {
-            return false;
-        }
-        true
+        let waits = self.broker_current_interest(inbound, asked) > 0;
+        #[cfg(not(feature = "routing-interest-pending-gc"))]
+        let waits = false;
+        !waits
     }
 
     /// End the answer `inbound` was given to its interest `interest_id`.
@@ -10760,6 +10785,9 @@ impl<
             canonized = held;
             (RoutedPush::Held(&canonized), Cow::Owned(form), None)
         };
+        if !self.taken_keys.takes(&keyexpr) {
+            return;
+        }
         // Two gateways carry one publication to a peer node while it hands over from one to the other.
         if tier == NORTH_REGION && !inbound_is_mcast && self.heard_again(inbound, &keyexpr, push) {
             return;
@@ -15992,6 +16020,13 @@ impl<
                 None => return,
             }
         };
+        // An error names no key it answers on, so it is taken whatever the node's set.
+        if let Some(key) = keyexpr.as_deref() {
+            let error = matches!(response.body, ResponseOwnedVariant::CodecZenohErr(_));
+            if !error && !self.taken_keys.takes(key) {
+                return;
+            }
+        }
         let Some(to) = L::with(&self.pending, |pending| {
             pending.peek(inbound, response.request_id)
         }) else {

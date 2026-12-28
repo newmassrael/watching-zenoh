@@ -10124,8 +10124,9 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "none"
-# The router passes on a key whatever set the image declares.
-on_node = ["open"]
+# The router takes a face's sample or reply on the keys of the set alone
+# (`router_forward/taken_keys.rs`).
+on_node = "router"
 since = 2
 help = '''
 Which keys the receive path takes a message on (the closed key set). `open` takes
@@ -10133,7 +10134,8 @@ any key a peer sends. `closed` takes only the keys the image declares as its key
 which the build generates into a read-only table: a message on any other key is dropped
 before a subscriber is looked up, and counted by reason. A closed build that is given
 no table takes no key at all. The selectors a peer asks with, a query or an interest,
-are patterns and not data keys, and are answered as in an open build. `closed` needs the
+are patterns and not data keys, and are answered as in an open build. A session that routes
+for other nodes passes on no sample or reply on a key outside the set either. `closed` needs the
 cargo feature `key-set-closed` of wz-session-core, which compiles the mode in; a build that
 states it without the feature does not compile, and an open build has neither the code
 nor its bytes.

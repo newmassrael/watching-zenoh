@@ -662,6 +662,77 @@ fn a_nodes_own_puts_go_where_its_write_filter_scope_says() {
     }
 }
 
+/// A client's put is passed on by the node its hub becomes where the key is of the hub's closed key
+/// set, by none that holds no set, and by every open one. The client hears A's subscriber from each,
+/// which only a node passes on (the CONTROL). Turned red by a hub `closed` keeps from a node
+/// (`SessionPolicy::kept_from_node`), or whose router is not handed the set the session holds
+/// (`Session::router_of`).
+#[cfg(all(feature = "key-set-closed", feature = "interest-answer"))]
+#[test]
+fn a_node_passes_on_what_its_key_set_takes() {
+    use crate::open_source::OpenSource;
+    use wz_session_core::key_catalogue::KeyCatalogue;
+    use wz_session_core::policy::{InterestAnswer, KeySet};
+    // One key and no entity on it: a key's cells are one more than the kinds an entity is of.
+    const SET: KeyCatalogue<'static> =
+        match KeyCatalogue::try_new(KEY, &[KEY.len() as u16], &[0; 6], &[], &[]) {
+            Ok(set) => set,
+            Err(_) => panic!("the set is a table"),
+        };
+    for (key_set, set, passed) in [
+        (KeySet::Closed, Some(SET), 1),
+        (KeySet::Closed, None, 0),
+        (KeySet::Open, None, 1),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let config = becoming_config();
+            let mut policy = crate::engine::resolve_policy(&config);
+            // Told unasked, the client hears A's subscriber with no Interest of its own.
+            policy
+                .select_interest_answer(InterestAnswer::Off)
+                .expect("every build has a session that answers none");
+            policy
+                .select_key_set(key_set)
+                .expect("the build carries both values");
+            let storage = crate::arena::OpenStorage {
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+                plan: crate::arena::PlanFrom::config(),
+            };
+            let prepared = config.open_with(|input| {
+                crate::Session::prepare_at(
+                    crate::MadeLinks(sim.ip_links(hub_host())),
+                    sim.clock(),
+                    sim.entropy_on(hub_host()),
+                    input.written_at(&mut core::mem::MaybeUninit::uninit()),
+                    &policy,
+                    crate::OpenKeyIds::none(),
+                    storage,
+                )
+            });
+            let mut prepared = prepared.expect("the hub is prepared");
+            if let Some(set) = set {
+                prepared.hold_key_set(set);
+            }
+            let engine = prepared.build().engine;
+            let engine: crate::EngineHold<IpEngine> =
+                crate::Session::open_assembled_until(engine, crate::OpenUntil::LinkUp)
+                    .expect("the hub opens");
+            let (hub, at) = handed_hub(&sim, engine);
+            let at = at.trim_start_matches("tcp/").parse().expect("an address");
+            let a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            c.push(KEY, b"of a client");
+            sim.turns_to_rest();
+            assert_eq!(held_subscribers(&c).len(), 1, "CONTROL: {key_set:?}");
+            assert_eq!(times(&a, b"of a client"), passed, "{key_set:?}");
+        });
+    }
+}
+
 /// The replies a node's own queryable makes to a client's query leave in the frame of the query's
 /// Final under `query-replies-with-final` on, and each in a frame of its own under it off, in the
 /// order they were made; a query asked after is answered so too, the hold of the first having

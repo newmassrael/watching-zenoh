@@ -100,6 +100,9 @@ link-history-gate = []
 # The key ids every node of a deployment shares: the router reads a peer's id of the dictionary
 # its face's link holds (`docs/design/router-face-key-form.md`).
 shared-key-ids = ["wz-session-core?/shared-key-ids"]
+# The closed key set of a node's session: the router takes a sample or a reply of a face on the
+# keys of the set alone where the node's `key-set` policy is `closed` (`router_forward::taken_keys`).
+key-set-closed = ["wz-session-core?/key-set-closed"]
 transport-stats = ["wz-session-core?/transport-stats"]
 transport-shm = ["wz-session-core?/transport-shm"]
 session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]

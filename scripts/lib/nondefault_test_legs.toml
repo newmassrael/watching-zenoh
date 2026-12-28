@@ -4257,6 +4257,13 @@
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee router" = ""
 "wz-capi-coop:tests::router_role::becomes:::8fd766ee routing-namespace" = ""
 
+# A session of a closed key set that becomes a node: the only leg that builds the router beside the
+# closed set.
+"wz-capi-coop:tests::router_role::becomes::a_node_passes_on_what_its_key_set_takes:11824e0d" = "wz-capi-coop|hook|tests::router_role::becomes::a_node_passes_on_what_its_key_set_takes|"
+"wz-capi-coop:tests::router_role::becomes::a_node_passes_on_what_its_key_set_takes:11824e0d interest-answer" = ""
+"wz-capi-coop:tests::router_role::becomes::a_node_passes_on_what_its_key_set_takes:11824e0d key-set-closed" = ""
+"wz-capi-coop:tests::router_role::becomes::a_node_passes_on_what_its_key_set_takes:11824e0d router" = ""
+
 # A node's own queryable answers a client in one frame with the query's Final, or in a frame for
 # each, as `query-replies-with-final` says: the policy's `on` is in a build of that feature alone.
 "wz-capi-coop:tests::router_role::becomes::a_nodes_replies_leave_with_their_final_as_its_policy_says:9267488a" = "wz-capi-coop|hook|tests::router_role::becomes::a_nodes_replies_leave_with_their_final_as_its_policy_says|"
@@ -8022,6 +8029,12 @@
 "wz-router-core:*:e2156b51 gossip" = ""
 "wz-router-core:*:e2156b51 routing-peer" = ""
 "wz-router-core:*:e2156b51 std" = ""
+
+# The keys a node of a closed key set takes a message on: no other leg builds the router with the
+# set.
+"wz-router-core:router_forward::taken_keys_tests:::0af7d1a1" = "wz-router-core|hook|router_forward::taken_keys_tests::|"
+"wz-router-core:router_forward::taken_keys_tests:::0af7d1a1 key-set-closed" = ""
+"wz-router-core:router_forward::taken_keys_tests:::0af7d1a1 router" = ""
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a" = "wz-router-core|hook|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other|"
 "wz-router-core:router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other:240be29a router" = ""
 

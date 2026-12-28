@@ -402,10 +402,11 @@ impl Default for SubscriberOverload {
 /// set, which the build generates into a read-only table: a message on any other key is
 /// dropped before a subscriber is looked up, and counted by reason. A closed build that is
 /// given no table takes no key at all. The selectors a peer asks with, a query or an
-/// interest, are patterns and not data keys, and are answered as in an open build. `closed`
-/// needs the cargo feature `key-set-closed` of wz-session-core, which compiles the mode in;
-/// a build that states it without the feature does not compile, and an open build has
-/// neither the code nor its bytes.
+/// interest, are patterns and not data keys, and are answered as in an open build. A
+/// session that routes for other nodes passes on no sample or reply on a key outside the
+/// set either. `closed` needs the cargo feature `key-set-closed` of wz-session-core, which
+/// compiles the mode in; a build that states it without the feature does not compile, and
+/// an open build has neither the code nor its bytes.
 /// Upstream: Takes a message on any key a peer sends, and finds the subscribers it reaches
 /// by matching that key against each subscription's pattern as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18864,7 +18865,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b11,
     0b111,
-    0b1,
+    0b11,
     0b1111,
     #[cfg(feature = "carries-zenoh-session-rules")]
     0b11,

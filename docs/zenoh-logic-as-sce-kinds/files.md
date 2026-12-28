@@ -1085,6 +1085,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/table_sharing_tests/benches/threads.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/tables.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/tables_cell.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/taken_keys.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/taken_keys_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/taken_over.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/taken_over_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/told_unasked.rs` | S4 | |

@@ -356,7 +356,7 @@ fn node_answering(
 }
 
 /// The client `zid` come to `node` as the face `id`: what its link was given.
-fn client_of(
+pub(super) fn client_of(
     node: &RouterForwarder,
     id: FaceId,
     zid: u8,
@@ -370,7 +370,7 @@ fn client_of(
 }
 
 /// `declaration` brought to `node` by its face `from`.
-fn bring(node: &RouterForwarder, from: FaceId, declaration: LentDeclaration<'_>) {
+pub(super) fn bring(node: &RouterForwarder, from: FaceId, declaration: LentDeclaration<'_>) {
     let declare = declaration.written_as(DeclareQosExt::Stamped).read_back();
     let declare = NetworkMessage::Declare(Box::new(declare.expect("a declaration")));
     route_frame_lent(node, from, &[declare], true, Priority::DEFAULT);
@@ -378,7 +378,7 @@ fn bring(node: &RouterForwarder, from: FaceId, declaration: LentDeclaration<'_>)
 
 /// What a link was given since the last look: the subscribers and tokens declared, by the interest
 /// each answers, how many of them were ended, and the interests ended.
-fn declared_to(
+pub(super) fn declared_to(
     sink: &super::test_session::RecordingLinkDriver,
 ) -> (Vec<Option<u64>>, usize, Vec<u64>) {
     use wz_session_core::inbound::{parse_inbound, InboundFrame};
@@ -469,7 +469,8 @@ fn a_node_that_answers_no_interest_tells_its_client_everything() {
         assert_eq!(declared_to(&sink), later, "{which}: a key declared later");
 
         for (id, key) in [(1, "demo/first"), (3, "demo/first"), (2, "demo/later")] {
-            let key = Some(LiteralKeyexpr::new(key).ext());
+            let key = LiteralKeyexpr::new(key);
+            let key = Some(key.ext());
             bring(
                 &fwd,
                 HOLDER,

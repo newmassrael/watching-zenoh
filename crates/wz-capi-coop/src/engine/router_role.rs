@@ -1071,6 +1071,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .with_drop_future_timestamp(node.drop_future_timestamp)
             .with_limits(&engine.limits)
             .with_south_partition(node.south.clone());
+        // A closed session handed no set takes no key, as the router it was made does.
+        #[cfg(feature = "key-set-closed")]
+        let router = match engine.key_set {
+            Some(set) => router.with_key_set(set),
+            None => router,
+        };
         // A node's namespace is its session's face's, which its router decorates; its links
         // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the
         // other nodes are not moved into it.

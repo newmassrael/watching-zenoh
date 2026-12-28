@@ -1607,7 +1607,8 @@ query = [
 # prepared session (`Prepared::hold_key_set`), or over no key, on the session's tables before
 # anything is declared into them, where each reply is judged too, a peer's and its own queryables'.
 # Without it the gate is the build's.
-key-set-closed = ["wz-session-core/key-set-closed"]
+# The router of a session that becomes a node takes a sample or a reply by the same set.
+key-set-closed = ["wz-session-core/key-set-closed", "wz-router-core?/key-set-closed"]
 # The receive key plans (`wz-session-core`'s `rx-key-plans`): a Push that names a key its peer
 # declared reaches the rows the plan in the alias's row names, and the engine forgets every face's
 # plans as the tables' count of moves turns (`Dispatch::lend_push`). Without it each Push walks

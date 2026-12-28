@@ -381,7 +381,8 @@ nothing stays a plain session, as no client comes to it.
 
 **What stays a plain session**, as its peers were told by then what a router cannot take back: one
 that joined more than one group, as a router holds one, and one that states a policy value its router
-does not do (`SessionPolicy::kept_from_node`): entities that name the links they are told on, say. Each policy's declaration says who does it once a router speaks for the session
+does not do (`SessionPolicy::kept_from_node`): entities that name the links they are told on, say.
+Each policy's declaration says who does it once a router speaks for the session
 (`on_node`, `deploy/wz-config.toml`), so a new policy is judged as it is added. A client of such a
 peer reaches that peer alone, as before.
 
