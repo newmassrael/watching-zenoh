@@ -753,6 +753,26 @@ struct FullStack {
     /// The bytes it took since it was filled, and those the peer read of it.
     took: usize,
     read: u32,
+    /// The KeepAlives its peer sent the session since it was told to (`Sim::signal_beside_the_stack`),
+    /// one at each turn; `None` for a peer that sends none so.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    signals: Option<usize>,
+    /// The bytes the peer read since the stack was last told of it, where it tells of its room a lump
+    /// at a time (`Sim::fill_stack_in_lumps_of`); `None` for one that is told as each byte is read.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    untold: Option<u32>,
 }
 
 #[cfg(wz_owes_answers)]
@@ -773,6 +793,16 @@ impl FullStack {
         if self.held.is_empty() {
             self.read_to_us = now_us;
         }
+        #[cfg(all(
+            feature = "push",
+            feature = "listen",
+            wz_plans,
+            wz_owes_answers,
+            wz_runtime_link_owes
+        ))]
+        if self.full && self.untold.is_some() {
+            return 0;
+        }
         let took = bytes.len().min(Self::HOLDS.saturating_sub(self.held.len()));
         self.held.extend(&bytes[..took]);
         self.full |= self.held.len() + Self::PAST_ROOM >= Self::HOLDS;
@@ -788,9 +818,35 @@ impl FullStack {
         let due = now_us.saturating_sub(self.read_to_us) / us_a_byte;
         let read = usize::try_from(due).map_or(self.held.len(), |due| due.min(self.held.len()));
         self.read_to_us += us_a_byte * read as u64;
-        self.read = self.read.wrapping_add(read as u32);
         let bytes = self.held.drain(..read).collect();
         self.full &= self.held.len() > Self::HOLDS - Self::ROOM_AGAIN;
+        #[cfg(all(
+            feature = "push",
+            feature = "listen",
+            wz_plans,
+            wz_owes_answers,
+            wz_runtime_link_owes
+        ))]
+        let read = match self.untold.as_mut() {
+            None => read as u32,
+            Some(untold) => {
+                *untold += read as u32;
+                if self.full {
+                    0
+                } else {
+                    core::mem::take(untold)
+                }
+            }
+        };
+        #[cfg(not(all(
+            feature = "push",
+            feature = "listen",
+            wz_plans,
+            wz_owes_answers,
+            wz_runtime_link_owes
+        )))]
+        let read = read as u32;
+        self.read = self.read.wrapping_add(read);
         bytes
     }
 }
@@ -804,14 +860,58 @@ impl NetState {
             return;
         };
         let read = stack.read_by(now_us);
+        let at = stack.at;
+        #[cfg(all(
+            feature = "push",
+            feature = "listen",
+            wz_plans,
+            wz_owes_answers,
+            wz_runtime_link_owes
+        ))]
+        if let Some(signals) = stack.signals.as_mut() {
+            *signals += 1;
+            if let Some(end) = self.streams.values_mut().find(|end| end.peer == at) {
+                end.inbox.extend(FullStack::KEEP_ALIVE);
+            }
+        }
         if read.is_empty() {
             return;
         }
-        let at = stack.at;
         if let Some(end) = self.streams.values_mut().find(|end| end.local == at) {
             end.inbox.extend(read);
             self.moves += 1;
         }
+    }
+
+    /// Whether `on` is a stream end whose peer reads the stack that is full for it, or says beside it
+    /// that it lives.
+    #[cfg(wz_owes_answers)]
+    fn peer_acts_behind_a_stack(&self, on: WaitOn) -> bool {
+        let WaitOn::Socket(id) = on else {
+            return false;
+        };
+        self.full_stack
+            .as_ref()
+            .zip(self.streams.get(&id))
+            .is_some_and(|(stack, end)| {
+                #[cfg(all(
+                    feature = "push",
+                    feature = "listen",
+                    wz_plans,
+                    wz_owes_answers,
+                    wz_runtime_link_owes
+                ))]
+                let signals = stack.signals.is_some();
+                #[cfg(not(all(
+                    feature = "push",
+                    feature = "listen",
+                    wz_plans,
+                    wz_owes_answers,
+                    wz_runtime_link_owes
+                )))]
+                let signals = false;
+                stack.at == end.peer && (stack.us_a_byte.is_some() || signals)
+            })
     }
 
     /// Whether a wait on `wait` finds it ready: room where the end has it ([`Self::has_room`]) or
@@ -1635,6 +1735,27 @@ impl Net {
                 }
             }
         });
+    }
+
+    /// A wait on `on`, an end whose peer acts behind its full stack
+    /// ([`NetState::peer_acts_behind_a_stack`]), with a bound of `us`: the world turns as the clock
+    /// passes, until the stack has room, a write on the end fails or the bound is spent. Whether one
+    /// of the first two ended it.
+    #[cfg(wz_owes_answers)]
+    fn wait_beside_its_peer(&self, on: WaitOn, us: u64) -> bool {
+        const TURN_US: u64 = 20_000;
+        let ends = || {
+            let state = self.state();
+            state.has_room(on) || state.fails_writes(on)
+        };
+        let mut left_us = us;
+        while left_us != 0 && !ends() {
+            let turn_us = left_us.min(TURN_US);
+            self.spend_us(turn_us);
+            left_us -= turn_us;
+            turn_beside();
+        }
+        ends()
     }
 
     /// A wait on `on` with a bound of `us` that found no room: it spends the clock to the first
@@ -2509,6 +2630,10 @@ impl LinkWaits for SimWaits {
                 if state.has_room(on) || state.fails_writes(on) {
                     return true;
                 }
+            }
+            #[cfg(wz_owes_answers)]
+            if self.net.state().peer_acts_behind_a_stack(on) {
+                return self.net.wait_beside_its_peer(on, timeout_us);
             }
             return self.net.spend_waiting(&[on], timeout_us);
         }
@@ -5792,7 +5917,70 @@ impl Sim {
             full: true,
             took: 0,
             read: 0,
+            #[cfg(all(
+                feature = "push",
+                feature = "listen",
+                wz_plans,
+                wz_owes_answers,
+                wz_runtime_link_owes
+            ))]
+            signals: None,
+            #[cfg(all(
+                feature = "push",
+                feature = "listen",
+                wz_plans,
+                wz_owes_answers,
+                wz_runtime_link_owes
+            ))]
+            untold: None,
         });
+    }
+
+    /// [`Self::fill_stack_of`], the peer's host telling of what its program read a lump at a time, as
+    /// one does whose program reads slower than it is sent to: until a lump is read the stack takes
+    /// nothing, and none of it is acknowledged.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn fill_stack_in_lumps_of(&self, peer: SocketAddr, us_a_byte: Option<u64>) {
+        self.fill_stack_of(peer, us_a_byte);
+        let mut state = self.net.state();
+        let stack = state.full_stack.as_mut().expect("the stack filled above");
+        stack.untold = Some(0);
+    }
+
+    /// The peer of the stack [`Self::fill_stack_of`] filled says that it lives at each turn of the
+    /// world from now on, whether or not it reads: a node whose program holds the thread that reads
+    /// while another thread sends its KeepAlives.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn signal_beside_the_stack(&self) {
+        let mut state = self.net.state();
+        let stack = state.full_stack.as_mut().expect("a stack filled before");
+        stack.signals = Some(0);
+    }
+
+    /// The KeepAlives [`Self::signal_beside_the_stack`] sent.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn signals_beside_the_stack(&self) -> usize {
+        let state = self.net.state();
+        let stack = state.full_stack.as_ref();
+        stack.and_then(|stack| stack.signals).unwrap_or(0)
     }
 
     /// The stack [`Self::fill_stack_of`] filled holds `bytes` more than it may, as a host's whose

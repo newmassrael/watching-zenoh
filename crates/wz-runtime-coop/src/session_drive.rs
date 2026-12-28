@@ -163,6 +163,10 @@ pub trait LinkReadiness {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause>;
 
+    /// [`SessionDatagramLink::peer_counts`].
+    #[cfg(wz_link_owes)]
+    fn fact_peer_counts(&self) -> Option<PeerCounts>;
+
     /// [`SessionDatagramLink::wake_on_input`]. The provided form is a link's that is told of
     /// nothing.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -190,6 +194,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause> {
         self.write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn fact_peer_counts(&self) -> Option<PeerCounts> {
+        self.peer_counts()
     }
 
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
