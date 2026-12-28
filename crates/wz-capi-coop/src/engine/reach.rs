@@ -571,7 +571,22 @@ impl<E> ReachEngine<E> {
     /// generations, and the row is retired. A count taken before is kept until it is given back.
     /// A reach whose row moved on already takes nothing out.
     pub(crate) fn close(&self, next_floor: Option<u32>) {
-        clear_row(self.row(), self.at.generation, next_floor);
+        end_row(self.row(), self.at.generation, next_floor, false);
+    }
+
+    /// [`Self::close`] of a session a call of which may run still: every reach ends as there, and the
+    /// engine stays in its row, asked whether a thread is inside a call of it ([`any_open`]), until it
+    /// is taken out ([`Self::vacate`]), the row vacant from then on.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    pub(super) fn leave(&self, next_floor: Option<u32>) {
+        end_row(self.row(), self.at.generation, next_floor, true);
+    }
+
+    /// Take `engine` out of the row of this reach where its close left it there ([`Self::leave`]):
+    /// nothing where its row holds none, or a later session's.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    pub(super) fn vacate(&self, engine: NonNull<E>) {
+        vacate_row(self.row(), engine.cast());
     }
 
     /// [`Self::close`] of a session whose entities' generations do not matter to the test.
@@ -626,25 +641,41 @@ impl<E> ReachEngine<E> {
     }
 }
 
-/// Take the engine out of `row`, the row of a reach that names the generation `named`, unless the
-/// row moved on from it or holds no engine, and leave the row the floor `next_floor`, or retire
-/// it with none: [`ReachEngine::close`], of no engine's type, so the session's close and its
-/// engine's last drop call one body.
+/// End every reach that names the generation `named` of `row`, unless the row moved on from it or
+/// holds no engine, and leave the row the floor `next_floor`, or retire it with none; its engine is
+/// taken out unless it `stays`. [`ReachEngine::close`] and [`ReachEngine::leave`], of no engine's
+/// type, so the session's close and its engine's last drop call one body.
 #[inline(never)]
-fn clear_row(row: Option<&'static Row>, named: u32, next_floor: Option<u32>) {
+fn end_row(row: Option<&'static Row>, named: u32, next_floor: Option<u32>, stays: bool) {
     let Some(row) = row else {
         return;
     };
     ROWS_LOCK.with(|locked| {
         let mark = row.mark();
         if generation(mark) == named && row.engine.get(locked).is_some() {
-            row.engine.set(locked, None);
+            if !stays {
+                row.engine.set(locked, None);
+            }
             let Some(floor) = next_floor else {
                 row.set_mark(RETIRED);
                 return;
             };
             row.floor.set(locked, floor);
             row.set_mark(generation(mark).wrapping_add(GENERATION_STEP));
+        }
+    });
+}
+
+/// [`ReachEngine::vacate`], of no engine's type.
+#[cfg(all(feature = "query", feature = "threads"))]
+#[inline(never)]
+fn vacate_row(row: Option<&'static Row>, engine: NonNull<()>) {
+    let Some(row) = row else {
+        return;
+    };
+    ROWS_LOCK.with(|locked| {
+        if row.engine.get(locked) == Some(engine) {
+            row.engine.set(locked, None);
         }
     });
 }
@@ -1426,6 +1457,35 @@ mod tests {
         for reach in &reaches {
             reach.clear();
         }
+    }
+
+    /// A close that leaves its engine in the row ends every reach of it, while the table's one
+    /// question still finds it and no open takes the row, until it is vacated; a holder of an earlier
+    /// session of the row vacates nothing of a later one.
+    /// Turned red by a leave that takes the engine out or keeps its reaches, or by a vacate that leaves
+    /// it there or takes out another's.
+    #[cfg(all(feature = "query", feature = "threads"))]
+    #[test]
+    fn an_engine_left_in_its_row_is_asked_and_not_reached_until_it_is_vacated() {
+        static TABLE: EngineRows<1, false> = EngineRows::new();
+        // SAFETY: every engine put in this table is a `u32`.
+        let asked = || unsafe { TABLE.any(|_: &u32| true) };
+        let (first, second) = (engine(), engine());
+        let left = put(&TABLE, &first).expect("the one row");
+        left.leave(Some(7));
+        assert!(left.reach().is_none(), "no reach of it is left");
+        assert!(!left.is_current());
+        assert!(asked(), "it is still asked");
+        assert!(TABLE.claim().is_none(), "and its row is not taken");
+        left.vacate(Shared::as_ptr(&first));
+        assert!(!asked(), "vacated, it is asked no more");
+        let claim = TABLE.claim().expect("the row it vacated");
+        assert_eq!(claim.floor(), 7, "at the floor its close left");
+        // SAFETY: cleared below, before its engine goes.
+        let later = unsafe { claim.fill(Shared::as_ptr(&second)) };
+        left.vacate(Shared::as_ptr(&first));
+        assert!(later.reach().is_some(), "the later session keeps its row");
+        later.clear();
     }
 
     /// A row whose close reaches its last generation is retired: no open takes it again, so its
