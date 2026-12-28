@@ -589,34 +589,20 @@ mod tests {
         wire
     }
 
-    /// A responder judges a Scout's chain by the rules it is handed: a Scout carrying an entry of
-    /// the reserved encoding with the `M` bit clear is answered under zenoh-pico's rules and not
-    /// under C33's, under either scouting rule, and its frame's own verdict says the same. Turned
-    /// red by a responder or a verdict that judges by `ChainRules::BUILD`.
-    #[cfg(feature = "ext-body-rules")]
+    /// A Scout carrying an entry of the reserved encoding with the `M` bit clear is not answered,
+    /// under either scouting rule, and its frame's own verdict says the same. Turned red by a
+    /// scouting rule that reads the encoding past, or by a verdict that does not ask it.
     #[test]
-    fn a_scouts_chain_is_judged_by_the_rules_the_responder_is_handed() {
+    fn a_scout_carrying_the_reserved_encoding_is_not_answered() {
         use crate::ext_admit::ChainRules;
         let me = peer_identity();
         let reserved = scout_with_ext(0x6F);
         let refused = ExtAdmission::ReservedEncoding { eid: 0x6F };
         let frame = parse_scouting(&reserved).expect("the Scout decodes");
-        assert_eq!(
-            frame.ext_admission(ChainRules::PICO),
-            ExtAdmission::Admissible
-        );
-        assert_eq!(frame.ext_admission(ChainRules::BODY), refused);
+        assert_eq!(frame.ext_admission(ChainRules::PICO), refused);
         for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
-            let hello = answered(answer_scout_under(
-                &me,
-                &reserved,
-                None,
-                rule,
-                ChainRules::PICO,
-            ));
-            assert!(!hello.is_empty(), "{rule:?}");
             assert_eq!(
-                answer_scout_under(&me, &reserved, None, rule, ChainRules::BODY),
+                answer_scout_under(&me, &reserved, None, rule, ChainRules::PICO),
                 ScoutDecision::Ignored(ScoutIgnored::ChainRefused { verdict: refused }),
                 "{rule:?}"
             );

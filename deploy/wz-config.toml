@@ -4161,8 +4161,6 @@ id = "ext-body-rules"
 kconfig = "WZ_CAP_EXT_BODY_RULES"
 default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset (contract switch C33): zenoh-pico
-# reads an entry of the reserved encoding as one with no body
-# (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
 # has no reader of a timestamp stack, copies a zid, a suffix and a schema as it reads them, and
 # leaves unread the bytes a body's fields do not read. It changes what a peer's message is refused
 # for and is off in that preset all the same, the preset's contract being zenoh-pico's. A
@@ -4172,7 +4170,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id and an undeclaration's suffix to UTF-8, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted. An encoding's schema is held to 255 bytes whether this is on or off: its codec reads it as zenoh does, which zenoh-pico does not."
+help = "The rules of an extension chain zenoh-pico's reader does not have: a timestamp stack read, a zid held to an id and an undeclaration's suffix to UTF-8, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted. An entry of the reserved encoding is refused whether this is on or off, which zenoh-pico does not do. An encoding's schema is held to 255 bytes whether this is on or off: its codec reads it as zenoh does, which zenoh-pico does not."
 
 [[capability]]
 id = "scouting-ext-read-past"
@@ -12426,7 +12424,7 @@ kind = "bool"
 kconfig = "WZ_POLICY_EXT_BODY_RULES"
 default = "off"
 capability = "ext-body-rules"
-upstream = "zenoh-pico reads an extension entry of the reserved encoding as one with no body (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`), has no reader of a timestamp stack, and leaves unread the bytes a body's fields do not read."
+upstream = "zenoh-pico has no reader of a timestamp stack (`vendor/zenoh-pico/src/protocol/codec/network.c` @ `z_result_t _z_push_decode_ext_cb(_z_msg_ext_t *extension, void *ctx) {`), and leaves unread the bytes a body's fields do not read."
 scope = "session"
 binding = "open"
 mutability = "fixed"
@@ -12436,12 +12434,12 @@ since = 2
 help = '''
 Whether a session holds a peer's extension chains to the rules zenoh's readers
 apply. Off, as zenoh-pico's reader, a chain is read as zenoh-pico reads it, and
-a message that breaks one of the rules below is admitted. On, an entry of the
-reserved encoding is refused, a timestamp stack is read, a zid is held to an
-id and an undeclaration's suffix to UTF-8, and the bytes a body's fields leave
-over are refused. An encoding's schema is held to 255 bytes either way, by its
-codec, as zenoh reads it. A build without the ext-body-rules capability has
-only off.
+a message that breaks one of the rules below is admitted. On, a timestamp
+stack is read, a zid is held to an id and an undeclaration's suffix to UTF-8,
+and the bytes a body's fields leave over are refused. Either way an entry of
+the reserved encoding refuses its message, and an encoding's schema is held to
+255 bytes by its codec, as zenoh reads both. A build without the ext-body-rules
+capability has only off.
 '''
 
 [policy.original_default]

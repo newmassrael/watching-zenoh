@@ -315,17 +315,9 @@ fn read_hello<'a>(
 ) -> Option<WhatAmI> {
     let mut hook = ChainAdmission::scouting(rules, rule, wire_const::S_MID_HELLO);
     let mut cursor = SceCursor::new(bytes);
-    // A build that holds one rule names it as a type, as every other message's read does, and
-    // links no walk by a set.
-    if cfg!(feature = "scouting-ext-read-past") {
-        hook.judged_by_set(&mut cursor, |cursor, hook| {
-            ScoutingHelloView::decode_with(cursor, view, hook)
-        })
-    } else {
-        hook.judged(&mut cursor, |cursor, hook| {
-            cursor.read_frame(|reader| ScoutingHelloView::read_into_with(reader, view, hook))
-        })
-    }
+    hook.judged(&mut cursor, |cursor, hook| {
+        cursor.read_frame(|reader| ScoutingHelloView::read_into_with(reader, view, hook))
+    })
     .ok()?;
     WhatAmI::from_wire(view.body.cbyte)
 }

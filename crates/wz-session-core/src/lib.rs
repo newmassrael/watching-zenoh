@@ -1170,9 +1170,8 @@ pub mod ext_name;
 pub mod ext_admit;
 
 // The rules of an extension chain's admission zenoh-pico's reader does not have (contract switch
-// C33): the reserved encoding refused, a timestamp stack read, a zid held to an id, a suffix to
-// UTF-8, a schema to 255 bytes and the bytes a body's fields leave over refused. [`ext_admit`]
-// asks them where each fact is read; a build without `ext-body-rules`, as the zenoh-pico preset
+// C33): a timestamp stack read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and
+// the bytes a body's fields leave over refused. [`ext_admit`] asks them where each fact is read; a build without `ext-body-rules`, as the zenoh-pico preset
 // builds this crate, compiles none of them.
 #[cfg(feature = "ext-body-rules")]
 mod ext_body_rules;

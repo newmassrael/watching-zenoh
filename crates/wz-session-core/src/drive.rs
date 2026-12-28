@@ -4461,14 +4461,17 @@ mod mandatory_extension_seam_tests {
     }
 
     /// The seam and the walk of a link's frame judge a batch by the rules they are handed, not by
-    /// the build's: a Put carrying an entry of the reserved encoding with the `M` bit clear passes
-    /// zenoh-pico's rules and is refused by C33's, in one build. Turned red by a seam or a walk
-    /// that reads its rules off the build (`ChainRules::BUILD`) and not off its caller.
-    #[cfg(all(feature = "ext-body-rules", feature = "rx-push"))]
+    /// the build's: a Put whose source info names a zid of zeros passes zenoh-pico's rules and is
+    /// refused by C33's, in one build, where one carrying an entry of the reserved encoding with
+    /// the `M` bit clear is refused by both. Turned red by a seam or a walk that reads its rules
+    /// off the build (`ChainRules::BUILD`) and not off its caller, or by a set that reads the
+    /// reserved encoding past.
+    #[cfg(feature = "rx-push")]
     #[test]
     fn the_seam_and_the_walk_judge_a_batch_by_the_rules_they_are_handed() {
         use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent};
         use crate::ext_admit::ChainRules;
+        use crate::parse_error::InboundParseError as Refused;
 
         /// A host that counts the records it is lent.
         struct Lent(usize);
@@ -4486,26 +4489,43 @@ mod mandatory_extension_seam_tests {
         }
 
         // The encoder writes a unit entry's encoding bits off its body, so the entry is written as
-        // a unit and its encoding is then turned to the reserved one, which has no body to write.
-        let mut reserved = push_with_put_ext(0x0F);
-        let entry = reserved
-            .windows(2)
-            .position(|bytes| bytes == [0x81, 0x0F])
-            .expect("the Put's one entry follows its header")
-            + 1;
-        reserved[entry] = 0x6F;
-        let refusal = crate::parse_error::InboundParseError::ReservedExtEncoding { eid: 0x6F };
-        let frame = crate::link::RxBytes::from(reserved.clone());
-        assert!(crate::network_message::admit_frame_payload_in(ChainRules::PICO, &frame).is_ok());
-        assert_eq!(
-            crate::network_message::admit_frame_payload_in(ChainRules::BODY, &frame).unwrap_err(),
-            refusal
-        );
-        for (rules, admitted) in [(ChainRules::PICO, true), (ChainRules::BODY, false)] {
+        // a unit and its bytes are then turned to the entry's.
+        let with_entry = |entry: &[u8]| {
+            let push = push_with_put_ext(0x0F);
+            let at = push
+                .windows(2)
+                .position(|bytes| bytes == [0x81, 0x0F])
+                .expect("the Put's one entry follows its header")
+                + 1;
+            [&push[..at], entry, &push[at + 1..]].concat()
+        };
+        let reserved = with_entry(&[0x6F]);
+        let refused = Refused::ReservedExtEncoding { eid: 0x6F };
+        // A source info: flags of a zid of one byte, the zid, an entity id and a sequence number.
+        let zeros = with_entry(&[0x41, 4, 0x00, 0x00, 0x01, 0x01]);
+        let cases = [
+            (ChainRules::PICO, &reserved, Some(refused)),
+            (ChainRules::PICO, &zeros, None),
+            #[cfg(feature = "ext-body-rules")]
+            (ChainRules::BODY, &reserved, Some(refused)),
+            #[cfg(feature = "ext-body-rules")]
+            (
+                ChainRules::BODY,
+                &zeros,
+                Some(Refused::MalformedExt { eid: 0x41 }),
+            ),
+        ];
+        for (rules, wire, refusal) in cases {
+            let frame = crate::link::RxBytes::from(wire.clone());
+            assert_eq!(
+                crate::network_message::admit_frame_payload_in(rules, &frame).err(),
+                refusal,
+                "{rules:?}"
+            );
             let mut host = Lent(0);
             let walked = super::walk_records_in_place(
                 rules,
-                &reserved,
+                wire,
                 super::RecordCarrier {
                     reliable: true,
                     sn: 0,
@@ -4520,8 +4540,8 @@ mod mandatory_extension_seam_tests {
                 &mut (),
                 &mut host,
             );
-            assert_eq!(walked.err(), (!admitted).then_some(refusal), "{rules:?}");
-            assert_eq!(host.0, usize::from(admitted), "{rules:?}");
+            assert_eq!(walked.err(), refusal, "{rules:?}");
+            assert_eq!(host.0, usize::from(refusal.is_none()), "{rules:?}");
         }
     }
 }
