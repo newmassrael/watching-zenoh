@@ -872,17 +872,19 @@ config WZ_LIMIT_MAX_SESSION_GROUPS
 
 config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	int "MAX_MEMBER_KEYEXPRS"
-	default 16
+	default 16 if WZ_LIMITS_NO_OS
+	default 65535
 	help
 	  The key expressions one member of a multicast group may have declared to
 	  this session at a time, to name them by a short id of its own. Each member
 	  holds its own, and they are let go of when it leaves. One more is refused
 	  and counted, and a message that names it is dropped, as one naming an
-	  undeclared id is. The group's face reserves this many aliases for each of
-	  its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
-	  zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
-	  A session with that policy off holds one peer's for the whole group
-	  (MAX_PEER_KEYEXPR_ALIASES).
+	  undeclared id is. The default is every id the wire can name. The members
+	  share the rows of the group's face: those of one peer
+	  (MAX_PEER_KEYEXPR_ALIASES), or, in a session that keeps the members' keys
+	  apart, as zenoh's does and zenoh-pico's with the multicast-declarations
+	  policy on, no fewer than this many, and 16 where this is more than 1024,
+	  for each of its MAX_GROUP_MEMBERS members.
 
 config WZ_LIMIT_MAX_GOSSIP_NODES
 	int "MAX_GOSSIP_NODES"

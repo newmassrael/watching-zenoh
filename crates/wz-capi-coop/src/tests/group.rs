@@ -9058,8 +9058,8 @@ mod member_keyexprs {
             use wz_session_core::limit_binding::Quota;
             use wz_session_core::push_build::build_push_literal;
 
-            // No more than one member may declare, so one fills the face of one peer's bound.
-            let bound = caps::MAX_PEER_KEYEXPR_ALIASES.min(caps::MAX_MEMBER_KEYEXPRS);
+            // As few as one member's share of a face, so one fills the face of one peer's bound.
+            let bound = caps::MAX_PEER_KEYEXPR_ALIASES.min(caps::KEPT_MEMBER_KEYEXPRS);
             let most = u16::try_from(bound).expect("the bound fits an id");
             let declare = |id: wz_session_core::wire_id::ExprId, key: &str| {
                 fx::stamped(fx::declare(fx::decl_kexpr(id.into(), key)))

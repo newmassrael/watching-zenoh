@@ -5024,7 +5024,7 @@ fn a_session_reserves_its_groups_members_aliases_only_where_it_keeps_them() {
         // Held to the members' own bound: one peer's bound alone fills the pool otherwise.
         let limits = lowered(|limits| {
             limits.select_max_peer_keyexpr_aliases(Quota::at_most(
-                caps::MAX_MEMBER_KEYEXPRS.min(caps::MAX_PEER_KEYEXPR_ALIASES),
+                caps::KEPT_MEMBER_KEYEXPRS.min(caps::MAX_PEER_KEYEXPR_ALIASES),
             ))
         });
         let pool = |shape: crate::arena::PlanShape| {
@@ -5060,7 +5060,7 @@ fn a_groups_face_counts_every_members_aliases_in_the_pool() {
     );
     assert_eq!(
         GROUP_FACE_ALIASES,
-        crate::arena::GROUP_MEMBERS * caps::MAX_MEMBER_KEYEXPRS
+        crate::arena::GROUP_MEMBERS * caps::KEPT_MEMBER_KEYEXPRS
     );
 }
 
