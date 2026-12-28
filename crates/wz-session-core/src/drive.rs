@@ -300,7 +300,7 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
     }) = facts
     {
         if *zid == read_for.actions.params.zid {
-            *to_engine = Some(E::FramingError);
+            *to_engine = Some(E::AdmissionToSelf);
             return DriverLoopOutcome::InitOfOwnZid;
         }
     }
@@ -4012,7 +4012,7 @@ fn end_cause_of(
     use crate::transport_refusal::HandshakeLoss;
     let (kind, how) = match event {
         E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
-        E::FramingError => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
+        E::FramingError | E::AdmissionToSelf => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
         E::InitAckTimeout | E::OpenAckTimeout => {
             (LinkCauseKind::Timeout, HandshakeLoss::Unanswered)
         }
@@ -4765,13 +4765,16 @@ mod end_cause_tests {
                 HandshakeLoss::ClosedByPeer
             ))
         );
-        assert_eq!(
-            end_cause_of(E::FramingError),
-            Some((
-                LinkCause::new(LinkCauseKind::Other, 0),
-                HandshakeLoss::LinkLost
-            ))
-        );
+        for refused in [E::FramingError, E::AdmissionToSelf] {
+            assert_eq!(
+                end_cause_of(refused),
+                Some((
+                    LinkCause::new(LinkCauseKind::Other, 0),
+                    HandshakeLoss::LinkLost
+                )),
+                "{refused:?}"
+            );
+        }
         for deadline in [E::InitAckTimeout, E::OpenAckTimeout] {
             assert_eq!(
                 end_cause_of(deadline),

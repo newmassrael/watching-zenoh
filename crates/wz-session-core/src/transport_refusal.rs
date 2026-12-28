@@ -206,9 +206,9 @@ impl Refusal {
 impl Refusal {
     /// Whether an endpoint refused so is dialled again while the open's retry lasts. A link the
     /// memory had no room for is not, nor one whose handshake this end refused, or closed as
-    /// invalid, for what the peer answered: the same peer would answer a second dial the same. So zenoh-pico's open
-    /// marks a locator that failed for either failed and tries it no more, and answers with that
-    /// error over any later one
+    /// invalid or as this node's own, for what the peer answered: the same peer would answer a
+    /// second dial the same. So zenoh-pico's open marks a locator that failed for a like cause
+    /// failed and tries it no more, and answers with that error over any later one
     /// (`vendor/zenoh-pico/src/transport/manager.c` @
     /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`,
     /// `vendor/zenoh-pico/src/net/session.c` @ `last_non_retryable_ret = ret;`, and
@@ -216,7 +216,9 @@ impl Refusal {
     pub const fn retries(self) -> bool {
         match self {
             Refusal::Link(LinkOpenError::NoMemory)
-            | Refusal::HandshakeClosed(CloseReason::Invalid) => false,
+            | Refusal::HandshakeClosed(CloseReason::Invalid | CloseReason::ConnectionToSelf) => {
+                false
+            }
             Refusal::HandshakeEnded(how) => !how.is_refusal(),
             _ => true,
         }
@@ -553,6 +555,7 @@ mod tests {
     fn a_link_with_no_memory_or_an_invalid_handshake_is_not_dialled_again() {
         assert!(!Refusal::Link(LinkOpenError::NoMemory).retries());
         assert!(!Refusal::HandshakeClosed(CloseReason::Invalid).retries());
+        assert!(!Refusal::HandshakeClosed(CloseReason::ConnectionToSelf).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::SizesRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).retries());
