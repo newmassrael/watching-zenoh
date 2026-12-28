@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The session core asks what 26 tests of the tokio engine asked of a group's members
+'''
+changes = '''
+- `crates/wz-runtime-tokio/src/multicast_glue.rs` loses 26 tests of a group's members, its stop and its lost link, with three helpers and one fixture field that only they used. No body of the engine loses its last user.
+- `crates/wz-session-core/src/group_step.rs` gains two tests: a group whose link does not open sends no beacon and ends lost, and a group whose carrier went ends lost with its members and its link.
+- `crates/wz-session-core/src/multicast_rx.rs` gains three tests: a JOIN of an unshared term admits no node under either rule, a member's JOIN of another version is ignored under zenoh-pico's rule only, and a full table turns a JOIN away before its terms under zenoh's rule only.
+- 22 of the 26 name their pair in `deploy/test-sets/removed.toml`, for each of the layers C1q and C1ax. The other 4 go with the tokio engine: its stop signal is a tokio channel, and its loop has a second door and takes a dispatcher and a link apart.
+'''
+verification = '''
+- `cargo test -p wz-session-core --lib` with `session-multicast,reassembly,transport-fragmentation,transport-qos,codec-push,codec-join,storage-profile,codec-frame,codec-close` runs 30 tests of `multicast_rx::batch_walk_tests` and 18 of `group_step::tests`, all passing. The five new tests are among them by name.
+- The default form of `wz-session-core` compiles neither module, so a run there says nothing of these tests.
+- `cargo clippy --all-targets` with `-D warnings` passes for `wz-session-core` in the default form and in the form above, and for `wz-runtime-tokio` with `transport-multicast`, alone and with the fragmentation, namespace, stats, compression, queryable, token and admin features.
+- The 18 static gates and `land_preflight.py --tip` pass.
+'''
+carry = '''
+- The arms of the new tests under zenoh's rule of the JOIN are judged only in the leg whose build allows that rule. That leg was not run here.
+- 35 tests of `multicast_glue`, 21 of `multicast_pipeline` and 13 of `multicast_pubsub_loopback` are left to be paired.
+'''
