@@ -14965,6 +14965,26 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8485": {
+      "decision_summary": "Two tests of a full link say what their forms do",
+      "changes_bullets": [
+        "The put a full link missed beside one that took it is taken in part",
+        "A cut chain begins with one write where a send ends in its call"
+      ],
+      "verification_bullets": [
+        "tests::atomic_tx:: in the form of leg 329fc648: exit 0, 15 passed",
+        "tests::link_faults:: in the form of leg 749d0e91: exit 101, 1 failed",
+        "clippy of wz-capi-coop: default, all features, leg 749d0e91: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A chain cut where a send ends in its call leaves two numbers out",
+        "A get on one dialled link of one thread waits for no room",
+        "A place's holder wakes the closing thread before it lets go"
+      ]
     }
   },
   "inventory_entries": {
