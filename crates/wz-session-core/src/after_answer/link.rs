@@ -602,15 +602,17 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         Some(run)
     }
 
-    /// The place of a link whose node is due and was not taken ([`Self::take_link`]), its caller having
-    /// `spent` what it may: for a look to be asked for there, which brings the run. None while another
-    /// run is under way, whose caller looks for it.
-    pub fn left_due(&self, ask: &LinkAsk<'_>) -> Option<u32> {
+    /// Hand `each` the place of every link whose node is due and was not taken ([`Self::take_link`]), its
+    /// caller having `spent` what it may: for a look to be asked for there, which brings the run, so none
+    /// waits for another's link to be looked at. None while another run is under way, whose caller looks
+    /// for them.
+    pub fn left_due(&self, ask: &LinkAsk<'_>, each: &mut dyn FnMut(u32)) {
         if self.puts_now() {
-            return None;
+            return;
         }
-        let node = self.links().filter(|node| node.is_due(ask)).last()?;
-        Some(node.place.get())
+        for node in self.links().filter(|node| node.is_due(ask)) {
+            each(node.place.get());
+        }
     }
 
     /// Have `run`, taken under this hold ([`Self::take_link`]), stand in the list for its node, its run

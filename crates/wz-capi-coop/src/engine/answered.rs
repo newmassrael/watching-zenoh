@@ -253,8 +253,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// program with each. A node that stands for a link runs as `link` says, asked for and left by the
     /// same calls. The runs of those make as many puts as one may ([`MOST_PUTS`]) and then no more, but for
     /// the last of a node whose link went: whoever calls this is stepping a link or in a put of the
-    /// program's, and other threads make nodes due meanwhile. One that is due still then has `ask` bring
-    /// a look at its link, which goes on from there. Called with nothing of the session held.
+    /// program's, and other threads make nodes due meanwhile. Those that are due still then have `ask`
+    /// bring a look at the link of each, which goes on from there. Called with nothing of the session held.
     pub(super) fn run(
         &self,
         over: &dyn Fn(bool, QueryRow) -> bool,
@@ -338,15 +338,14 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     ) -> bool {
         let mut nodes = self.nodes.lock();
         let Some(run) = nodes.take_link(link, *left == 0) else {
-            let due = if *left == 0 {
-                nodes.left_due(link)
-            } else {
-                None
-            };
+            let mut due = PutFaces::none(0);
+            if *left == 0 {
+                nodes.left_due(link, &mut |place| due.insert(place as usize));
+            }
             // Asked with no run under way: whoever looks at the link meanwhile runs the node itself.
             drop(nodes);
-            if let Some(place) = due {
-                ask(&one_face(place), true);
+            if !due.is_empty() {
+                ask(&due, true);
             }
             return false;
         };
@@ -901,8 +900,10 @@ mod tests {
                 &|_, _| false,
                 &PortCallbacks::run_after,
                 &|_| true,
-                &|_, at_once| {
+                &|faces, at_once| {
                     assert!(at_once, "no put waits for room");
+                    let both = faces.contains(3) && faces.contains(4);
+                    assert!(both && faces.len() == 2, "a look for each that is due");
                     assert!(!table.nodes.lock().puts_now(), "the run is over");
                     asked.set(asked.get() + 1);
                 },
