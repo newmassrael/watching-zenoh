@@ -51,7 +51,7 @@ pub(super) const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
 
 /// The host a client session of the engine itself dials from, beside the stand-in's.
-#[cfg(all(feature = "interest-answer", feature = "queryable"))]
+#[cfg(feature = "interest-answer")]
 const CLIENT_HOST_COOP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
 
 /// The id zenoh-pico's client gives the first key it declares, in its own space.
