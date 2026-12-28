@@ -3462,3 +3462,23 @@ change = "I6e4b36f3de089b51f3b9f4b8b218f4920dbf873d"
 [[landed]]
 step = "TL-4"
 change = "Ica64e8defe85b42114f0f222e02cf094120f340a"
+
+[[landed]]
+step = "DRX-76"
+change = "I05e1df9e03eb05d070ced04201dcd4c2bbfd2642"
+
+[[landed]]
+step = "DRX-77"
+change = "Icbfc3660478ced53b83f68d76c694d2cc12d0c79"
+
+[[landed]]
+step = "one-read-5i3"
+change = "I09dc083841c68b8515ad4c1f1d6a6ce40be400a0"
+
+[[landed]]
+step = "one-read-5i4"
+change = "I93e5262edf18007c012f54619e094b53f02d0b61"
+
+[[landed]]
+step = "one-read-5i5"
+change = "Iac123cd3014878691a78ffeb865f19e97683d4cc"

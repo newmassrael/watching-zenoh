@@ -19,6 +19,9 @@
 //! empty cache answers no frame, only the final. How a frame becomes replies (one reply per frame,
 //! or the pieces of a segment profile) is the caller's, by the `replay-reply-shape` policy.
 //!
+//! One answer is sent at a time, since the caller copies its snapshot into one place: a query that
+//! comes while one is under way waits for its turn ([`AnswerLine`]), and its answer begins with it.
+//!
 //! # Holding the sends while an answer is served
 //!
 //! Under the `replay-serve-holds-sends` policy, a send of the message that comes while an answer
@@ -679,8 +682,97 @@ impl<'a> ReplayPublisher<'a> {
     }
 }
 
+/// The most queries that wait for the answer under way ([`AnswerLine`]).
+pub const MOST_WAITING: usize = 32;
+
+/// Whose turn it is to be answered: whether an answer is under way, and the queries `K` that wait
+/// for theirs, first come first.
+pub struct AnswerLine<K> {
+    busy: bool,
+    /// The first to come first and the free places last; none while no answer is under way.
+    waiting: [Option<K>; MOST_WAITING],
+}
+
+/// Where a query that comes stands ([`AnswerLine::line_up`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum AnswerPlace<'a, K> {
+    /// It has the turn: its caller answers it, and asks for the next one after it
+    /// ([`AnswerLine::take_next`]).
+    Turn,
+    /// It waits, kept as this.
+    Waits(&'a K),
+    /// No place is left, or it could not be kept.
+    Refused,
+}
+
+impl<K> AnswerLine<K> {
+    /// No answer under way.
+    pub const fn new() -> Self {
+        Self {
+            busy: false,
+            waiting: [const { None }; MOST_WAITING],
+        }
+    }
+
+    /// The place of a query that came, which `keep` keeps where it is to wait.
+    pub fn line_up(&mut self, keep: impl FnOnce() -> Option<K>) -> AnswerPlace<'_, K> {
+        if !self.busy {
+            self.busy = true;
+            return AnswerPlace::Turn;
+        }
+        let Some(place) = self.waiting.iter_mut().find(|place| place.is_none()) else {
+            return AnswerPlace::Refused;
+        };
+        match keep() {
+            Some(kept) => AnswerPlace::Waits(place.insert(kept)),
+            None => AnswerPlace::Refused,
+        }
+    }
+
+    /// The answer under way is over: the query that waited longest, whose turn it is; with none the
+    /// next query to come has it.
+    pub fn take_next(&mut self) -> Option<K> {
+        let next = self.waiting.first_mut().and_then(Option::take);
+        self.waiting.rotate_left(1);
+        self.busy = next.is_some();
+        next
+    }
+}
+
+impl<K> Default for AnswerLine<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// One query has the turn, those that come meanwhile wait in the order they came, one that
+    /// cannot be kept or finds every place taken is refused, and the turn is free once the last was
+    /// answered. Turned red by a turn given twice, one never given back, or a line served from its
+    /// other end.
+    #[test]
+    fn queries_are_answered_one_at_a_time_in_the_order_they_came() {
+        use super::{AnswerLine, AnswerPlace, MOST_WAITING};
+        let mut line = AnswerLine::new();
+        for _ in 0..2 {
+            let turn = line.line_up(|| unreachable!("the turn is not kept"));
+            assert_eq!(turn, AnswerPlace::Turn);
+            assert_eq!(line.line_up(|| None), AnswerPlace::Refused, "not kept");
+            for query in 0..MOST_WAITING {
+                assert_eq!(line.line_up(|| Some(query)), AnswerPlace::Waits(&query));
+            }
+            let past = line.line_up(|| unreachable!("no place to keep it in"));
+            assert_eq!(past, AnswerPlace::Refused);
+            assert_eq!(line.take_next(), Some(0));
+            assert_eq!(line.line_up(|| Some(99)), AnswerPlace::Waits(&99), "last");
+            for query in (1..MOST_WAITING).chain([99]) {
+                assert_eq!(line.take_next(), Some(query));
+            }
+            assert_eq!(line.take_next(), None, "the turn is free");
+        }
+    }
+
     extern crate std;
 
     use super::*;

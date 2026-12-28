@@ -616,14 +616,26 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
-    fn calls_program_here(&self, alone: bool) -> bool {
+    #[cfg(feature = "app-link")]
+    fn calls_program_for(&self, calls_at: wz_session_core::app_link_table::CallsAt) -> bool {
         match &self.0 {
-            Sides::System(system) => system.calls_program_here(alone),
-            Sides::Program(program) => program.calls_program_here(alone),
+            Sides::System(system) => system.calls_program_for(calls_at),
+            Sides::Program(program) => program.calls_program_for(calls_at),
             #[cfg(feature = "link-settings")]
             Sides::Both(system, program) => {
-                system.calls_program_here(alone) || program.waits.calls_program_here(alone)
+                system.calls_program_for(calls_at) || program.waits.calls_program_for(calls_at)
             }
+        }
+    }
+
+    // Over both stacks the program's alone counts calls: the system's is a host's.
+    #[cfg(feature = "app-link")]
+    fn between_calls(&self, write: &mut dyn FnMut()) {
+        match &self.0 {
+            Sides::System(system) => system.between_calls(write),
+            Sides::Program(program) => program.between_calls(write),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(_, program) => program.waits.between_calls(write),
         }
     }
 
@@ -1015,6 +1027,25 @@ where
                         both.program.lend_wake(place)?;
                         both.system.lend_heap_wake()
                     }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "app-link")]
+    unsafe fn lend_word(
+        &mut self,
+        word: core::ptr::NonNull<wz_session_core::app_link_table::LinkCallsWord>,
+    ) {
+        // SAFETY: the caller's, for each stack: every link either opened is dropped with these.
+        unsafe {
+            match self {
+                Self::Left(links) => links.lend_word(word),
+                Self::Right(links) => links.lend_word(word),
+                #[cfg(feature = "link-settings")]
+                Self::Both(both) => {
+                    both.system.lend_word(word);
+                    both.program.lend_word(word);
                 }
             }
         }

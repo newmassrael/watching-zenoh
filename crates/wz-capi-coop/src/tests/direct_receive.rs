@@ -660,11 +660,14 @@ fn taken_of_three_queries(seed: u64) -> usize {
 /// datagram the session holds, so the link hands that datagram once; the CONTROL is the same
 /// queries in datagrams of their own, each handed in one of its own. Turned red by a take that
 /// gives its unit back to the link at a query (`LinkSession::take_input_now`), whose link hands it
-/// again for each.
+/// again for each. A walk is over with the frame's last query alone, and with none before it: turned
+/// red by one said to be over in a unit read short of its end (`LinkSession::ends_with`), and by one
+/// made again to find its link holds nothing (`Session::hand_left`).
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn the_queries_of_one_frame_are_read_from_the_datagram_the_session_holds() {
     const QUERIES: u8 = 3;
+    let walks_over = AtomicUsize::new(0);
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -691,10 +694,15 @@ fn the_queries_of_one_frame_are_read_from_the_datagram_the_session_holds() {
             router.seen(|s| s.declares) >= 1
         });
         let queries = || handed.lock().unwrap().len();
+        let over = || engine.takes.walks_over.load(Ordering::SeqCst);
+        let before = over();
         router.send(Command::QueryBatch(1, QUERIES, "demo/a"));
         sim.reads_until(&engine, "the queries of one frame", || {
             queries() == usize::from(QUERIES)
         });
+        let frame = over() - before;
+        assert!(frame <= 1, "{frame} walks over with the queries of a frame");
+        walks_over.fetch_add(frame, Ordering::SeqCst);
         for id in 0..QUERIES {
             router.send(Command::Query(11 + u32::from(id), "demo/a"));
             sim.turn();
@@ -713,6 +721,10 @@ fn the_queries_of_one_frame_are_read_from_the_datagram_the_session_holds() {
             "CONTROL: a datagram each: {apart:?}"
         );
     });
+    assert!(
+        walks_over.load(Ordering::SeqCst) != 0,
+        "each walk was made again past the last query of its frame"
+    );
 }
 
 /// One hand-out makes the calls of every kind one pin of the one table of entities began: a

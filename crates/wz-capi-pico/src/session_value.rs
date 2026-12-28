@@ -36,13 +36,17 @@ impl SessionValue {
         }
     }
 
-    /// The value `engine`'s session keeps, borrowed while it is held.
+    /// The value `engine`'s session keeps, borrowed while it is held. Inside a call the session's
+    /// links make into the program, whose frames may hold the session's lock, a failed send's code,
+    /// as every door that cannot wait answers there.
     #[cfg(feature = "publisher-settings")]
-    pub(crate) fn of(engine: &EngineHold) -> &Self {
-        let at = EngineHold::as_ref(engine).with_places((), PicoPlaces::value);
+    pub(crate) fn of(engine: &EngineHold) -> Result<&Self, crate::result::ZResult> {
+        let at = EngineHold::as_ref(engine)
+            .with_places((), PicoPlaces::value)
+            .ok_or(crate::result::Z_ERR_TRANSPORT_TX_FAILED)?;
         // SAFETY: the value the session's places keep stands while they do, so while the engine
         // `engine` holds does.
-        unsafe { at.as_ref() }
+        Ok(unsafe { at.as_ref() })
     }
 
     /// The value the session whose write filter's row `held` lends keeps ([`Self::of`]), read

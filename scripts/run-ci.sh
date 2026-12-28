@@ -11099,8 +11099,6 @@ layer_c1am_cargo_test_adminspace() {
         cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,storage-backend,query-get --lib compiled_plugins --quiet
     _runci_leg adminspace-config-hotreload -- _runci_guarded_test "C1AM adminspace config-hotreload" \
         cargo test -p wz-admin --features adminspace-config-hotreload --lib adminspace --quiet
-    _runci_leg storage-manager-service -- _runci_guarded_test "C1AM storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib storage_manager_service --quiet
     # R2786 — the `plugins` section: upstream's merging insert and walking
     # remove, the validator asked before a change lands and the notification
     # plane told after.
@@ -12122,11 +12120,8 @@ layer_c1y_cargo_test_routing_peer() {
 #      Volume-created backend + a strip-configured StorageConfig drive a live
 #      StorageService end to end. Both close never-run gaps the existing combos
 #      missed (the e2e needs strip + declare-subscriber + pubsub-allow-loop, which
-#      no prior storage lane enabled together). R311y62 — the runtime-side
-#      storage MANAGER (storage_manager_service): a
-#      `--features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service`
-#      line (+ clippy) runs the RuntimeStorageManager tests incl the
-#      hosts-N-strip-storages e2e, and a bare
+#      no prior storage lane enabled together). R311y62 — the storage manager's
+#      tests are wz-storage-host's (`manager::` and `plugin::`, Layer C1bnl); a bare
 #      `clippy --features storage-mgr-multi-storage-host` line proves the
 #      cfg(not(strip)) arm + the module compile standalone (the feature now
 #      also pulls the runtime storage-backend driver). The kernel
@@ -12193,8 +12188,6 @@ layer_c1z_cargo_test_storage_driver() {
     # its fifteen, which only `adminspace-config-hotreload` builds.
     _runci_leg storage-plugin-config -- _runci_guarded_test "C1z storage plugin config" \
         cargo test -p wz-storage --features adminspace-config-hotreload --lib storage_plugin_config --quiet
-    _runci_leg storage-manager-service -- _runci_guarded_test "C1z storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service --quiet
     _runci_leg storage-strip-prefix -- _runci_guarded_test "C1z storage_strip_prefix" \
         cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage_strip_prefix --quiet
     _runci_leg storage-wz-storage-storage-mgr-strip-prefix -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-strip-prefix" \
@@ -18772,14 +18765,8 @@ layer_c1bnl_all_nondefault_test_legs() {
 #      test, corrupt-file quarantine, long-key regression, name sanitization),
 #      with a >=1-passed guard so a future module rename cannot silently turn a
 #      name-filtered `cargo test` into a green no-op ([[feedback-a-skip-is-green]]);
-#   2. R311y280 — cargo TEST the COMPOSITION + DURABILITY of the fs backend
-#      through the LIVE driver (RuntimeStorageManager add_storage -> StorageService
-#      capture + queryable -> FilesystemStorage -> disk -> manager restart -> served),
-#      with its MemoryVolume-loses-it discriminator, under the fuller feature combo
-#      (storage-mgr-multi-storage-host + pubsub-allow-loop + declare-subscriber); a
-#      >=1-passed guard again forbids a zero-test false-green;
-#   3. clippy-gate the cfg (`--all-targets`) with the feature on;
-#   4. clippy-gate the LIB under `--no-default-features --features
+#   2. clippy-gate the cfg (`--all-targets`) with the feature on;
+#   3. clippy-gate the LIB under `--no-default-features --features
 #      storage-backend-filesystem` — the module composes standalone over the
 #      minimal seam forward.
 layer_c1bg_cargo_test_storage_backend_filesystem() {
@@ -18802,11 +18789,6 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     _runci_leg filesystem-keypath -- _runci_guarded_test "C1bg filesystem_keypath" \
         cargo test -p wz-storage-filesystem \
         --lib keypath:: --quiet
-    # R311y280 — the live-driver composition + durability proof (+ its discriminator).
-    _runci_leg manager-restart -- _runci_guarded_test "C1bg manager_restart" \
-        cargo test -p wz-runtime-tokio \
-        --features storage-mgr-multi-storage-host,storage-backend-filesystem,pubsub-allow-loop,declare-subscriber \
-        --lib manager_restart --quiet
     _runci_leg clippy-runtime-tokio-alltargets.storage-backend-filesystem -- \
         _c1bg_cargo clippy -p wz-runtime-tokio --all-targets --features storage-backend-filesystem --quiet -- -D warnings
     _runci_leg clippy-storage-filesystem-alltargets -- \
