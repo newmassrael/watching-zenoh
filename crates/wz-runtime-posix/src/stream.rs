@@ -170,6 +170,13 @@ fn open_refused(error: PosixNetError) -> LinkOpenError {
     }
 }
 
+wz_runtime_coop::with_heap_link_seams! {
+/// [`open_refused`] of a port listened on, with the code the system left for the log to tell.
+fn listen_refused(error: PosixNetError) -> LinkOpenError {
+    open_refused(error).with_code(error.errno())
+}
+}
+
 impl PosixTcpSocket {
     /// Connect to `to`, blocking until the connection is made or refused; the stream does not
     /// block from then on.
@@ -392,7 +399,7 @@ impl StreamDial for PosixTcpDial {
         type Listener = PosixTcpListener;
 
         fn listen(&self, at: SocketAddr) -> Result<PosixTcpListener, LinkOpenError> {
-            PosixTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(open_refused)
+            PosixTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(listen_refused)
         }
 
         // The port's socket is sized and placed as the endpoint states, and the kernel gives each
@@ -401,7 +408,7 @@ impl StreamDial for PosixTcpDial {
         fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<PosixTcpListener, LinkOpenError> {
             let buffers = self.buffers_for(endpoint)?;
             let place = SocketPlace::listened(endpoint, crate::net::resolve)?;
-            PosixTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(open_refused)
+            PosixTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(listen_refused)
         }
     }
 }
@@ -879,6 +886,30 @@ mod tests {
     #[test]
     fn a_posix_stream_names_no_completion() {
         const { assert!(!<PosixTcpSocket as StreamSocket>::COMPLETES_INTO_BUFFER) };
+    }
+
+    // A port listened on alone has a code to tell, which a build without the heap profile's seams
+    // has none of.
+    wz_runtime_coop::with_heap_link_seams! {
+        /// A port the system refuses is refused with the code it left, one another socket holds as
+        /// that. Turned red by a port refused as a dial is, its code dropped.
+        #[test]
+        fn a_port_refused_is_told_with_the_code_of_its_call() {
+            assert_eq!(
+                listen_refused(PosixNetError::Bind(libc::EACCES)),
+                LinkOpenError::Refused.with_code(Some(libc::EACCES))
+            );
+            assert_eq!(
+                listen_refused(PosixNetError::Bind(libc::EADDRINUSE)),
+                LinkOpenError::AddressInUse
+            );
+            assert_eq!(
+                <crate::net::PosixUdpSocket as wz_runtime_coop::udp_link::DatagramSocket>::error_code(
+                    &PosixNetError::Bind(libc::EACCES)
+                ),
+                Some(libc::EACCES)
+            );
+        }
     }
 
     /// A dial the kernel has no socket family for is the stack's permanent refusal; a dial with no
