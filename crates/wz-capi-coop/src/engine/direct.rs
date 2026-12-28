@@ -17887,7 +17887,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if served.stopped {
             #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
             if let Some(pump) = pump_of(slot) {
-                pump.hear_counted(pass.now_ms, |count| {
+                pump.hear_counted(pass.now_ms(), |count| {
                     face.words.stopped_count.swap(count, Ordering::Relaxed) != count
                 });
             }
