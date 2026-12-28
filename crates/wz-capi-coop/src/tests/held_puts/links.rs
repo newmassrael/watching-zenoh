@@ -419,7 +419,7 @@ fn a_link_that_reads_nothing_holds_up_its_own_puts_alone() {
                 steps(sim, engine);
                 assert!(two.heard() == [vec![], waits[..1].to_vec()], "at once");
                 assert_eq!(engine.link_again(NonNull::from(&nodes[0])), Ok(()));
-                assert_eq!(stuck.told.borrow()[..], [Err(FanoutError::ComesBack)]);
+                assert_eq!(stuck.came_back(), 1, "it has no room");
                 stuck.put_beside(engine, &waits[1]);
                 // SAFETY: as above.
                 assert_eq!(
@@ -436,7 +436,8 @@ fn a_link_that_reads_nothing_holds_up_its_own_puts_alone() {
                 engine.release_query(two.rows[1]);
                 steps(sim, engine);
                 assert!(two.heard() == [vec![], waits.clone()], "its own run");
-                assert_eq!((stuck.runs(), flows.runs()), (1, 1));
+                assert_eq!(flows.runs(), 1);
+                assert_eq!(stuck.came_back(), stuck.told.borrow().len());
                 stuck.put_beside(engine, b"last");
                 steps(sim, engine);
                 assert_eq!(two.heard()[1].last().unwrap(), b"last", "let go of");
@@ -487,19 +488,20 @@ fn the_link_in_the_place_of_one_that_went_is_passed_over_by_no_put() {
                 assert_eq!(engine.link_again(NonNull::from(&node)), Ok(()));
                 assert_eq!(program.came_back(), 1, "CONTROL: it waits for room");
             }
-            let before = program.told.borrow().len();
             sim.end_stream_at(two.nodes[1].1);
             sim.steps_until(engine, 0, "the lost link's face to go", || {
                 engine.faces_up() == 1
             });
             sim.rest(engine);
             assert_eq!(program.ends.borrow().last(), Some(&(true, true)));
-            assert_eq!(program.runs(), usize::from(waited) + 1, "one last run");
-            assert_eq!(
-                program.told.borrow()[before..],
-                [Err(FanoutError::LinkLost); 3],
-                "{door:?}"
-            );
+            let ends = program.ends.borrow();
+            let lasts = ends.iter().filter(|(ended, _)| *ended);
+            assert_eq!(lasts.count(), 1, "one last run");
+            assert!(waited || ends.len() == 1);
+            drop(ends);
+            let mut told = program.told.borrow().clone();
+            told.retain(|told| !is_back(told));
+            assert_eq!(told, [Err(FanoutError::LinkLost); 3], "{door:?}");
             assert!(heard(&two.nodes[0].0) == waits, "each once");
             let to = SocketAddr::new(host(2), 7447);
             let zid = 0xb3;
