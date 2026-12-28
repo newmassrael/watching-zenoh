@@ -13,6 +13,5 @@ estimate = [0, 0]
 deletes = [
     "the walk that marked what another walk filtered (Replays::owing_changes)",
     "the question in line before a body of its own (Replays::tell_owing)",
-    "the join of two sets of faces (FaceBits::join)",
 ]
 after = ["ST-RX3-17h"]

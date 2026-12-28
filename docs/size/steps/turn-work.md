@@ -1046,7 +1046,7 @@ each whether it is owed, `owing_faces` walked that answer again to take out thos
 A face owed something behind one held back is told before that one's message leaves: each face keeps its own order, and
 faces have none between them.
 
-Deleted: `owing_changes`, `tell_owing`, the wrapper in line, `FaceBits::join`.
+Deleted: `owing_changes`, `tell_owing`, the wrapper in line.
 
 Estimated at 3 to 5 L1 lines less for an open, from a trace of 065e639af00 whose three bodies touch 13. Not measured.
 
