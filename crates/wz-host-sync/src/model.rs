@@ -1970,6 +1970,25 @@ pub(crate) mod hooked {
         );
     }
 
+    /// As the host's: the run's clock counts the time, and no thread of the run read it.
+    pub(crate) fn wait_for(word: &AtomicU32, expected: u32, within_ns: u64) -> bool {
+        let Some(me) = member() else {
+            return host::wait_for(word.host(), expected, within_ns);
+        };
+        super::point();
+        let mut deadline_ns = 0;
+        sleep_on(
+            me,
+            word_key(word),
+            |now_ns| {
+                deadline_ns = now_ns.saturating_add(within_ns);
+                Some(deadline_ns)
+            },
+            |_| word.host().load(Ordering::Relaxed) == expected,
+        );
+        run_now(me).is_some_and(|now_ns| now_ns >= deadline_ns)
+    }
+
     /// The host's randomness to a thread of no run; to one of a run, the run's own generator's,
     /// which no other source moves.
     pub(crate) fn random_fill(buf: &mut [u8]) -> bool {

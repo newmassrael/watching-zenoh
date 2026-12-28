@@ -284,7 +284,9 @@ no verdict a loaded host can change.
 A wait can be the subject itself: a sleep or a timed park is to last at least what it asked. That end
 of its length is the one no load moves, so the same file has one more function, `lasted_at_least`: it
 runs the wait once and refuses one that ended sooner, with no upper end, no second run and no time
-handed back. Only this workspace's own sleeps (`wz_host_sync`) are no site within it. That a wait is
+handed back. Only this workspace's own sleeps and timed waits (`wz_host_sync`) are no site within
+it. The same timed waits are none in a scenario the model's checker runs: they wait on the model's
+clock there, which moves only as every thread of the run sleeps. That a wait is
 not longer than it asked by a rounding (up to a millisecond, or to a tick of the system's timer) is
 judged with no clock, on the value the wait is handed to the system as.
 

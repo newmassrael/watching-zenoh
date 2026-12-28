@@ -369,24 +369,16 @@ impl RawLock {
     /// itself out and is handed nothing. As POSIX's `pthread_mutex_timedlock`.
     #[inline(never)]
     pub fn try_lock_for(&self, wait_ns: u64) -> bool {
-        let notes = self.try_lock_noted_for(wait_ns);
+        preempt();
+        if self.take_free() {
+            return true;
+        }
+        let notes = self.lock_contended(Some(monotonic_ns().saturating_add(wait_ns)));
         debug_assert!(
             notes.is_none_or(|notes| notes == 0),
             "a lock a note was left to is taken by `NotedRawMutex::lock_noted`"
         );
         notes.is_some()
-    }
-
-    /// [`Self::try_lock_for`], answering the notes left to the hold the take was handed
-    /// ([`NotedRawMutex::try_lock_noted_for`]): a take whose time ran out leaves each note to the
-    /// holder.
-    #[inline(always)]
-    pub fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
-        preempt();
-        if self.take_free() {
-            return Some(0);
-        }
-        self.lock_contended(Some(monotonic_ns().saturating_add(wait_ns)))
     }
 
     /// [`Self::lock`], answering the notes left to the hold the take was handed
@@ -852,11 +844,6 @@ unsafe impl NotedRawMutex for RawLock {
     }
 
     #[inline]
-    fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
-        RawLock::try_lock_noted_for(self, wait_ns)
-    }
-
-    #[inline]
     fn leave(&self, notes: u8) -> bool {
         RawLock::leave(self, notes)
     }
@@ -989,6 +976,31 @@ impl<L: RawMutex> RawCondvar<L> {
         };
         lock.lock();
         notified
+    }
+
+    /// [`Self::wait`], and for no longer than `within_ns` from now: whether that time ran out with no
+    /// notification. The system counts the time where its wait takes an interval (Linux, Apple's),
+    /// so the wait reads no clock there. It may end sooner with neither, so the caller waits in a loop
+    /// on its own condition. Out of line, as [`Self::wait`] is.
+    ///
+    /// # Safety
+    /// The calling thread holds `lock`.
+    #[inline(never)]
+    pub unsafe fn wait_for(&self, lock: &L, within_ns: u64) -> bool {
+        if !L::WAITS {
+            // SAFETY: the calling thread holds it, by the caller's contract.
+            unsafe { lock.unlock() };
+            sleep_us(within_ns.div_ceil(1_000));
+            lock.lock();
+            return true;
+        }
+        let seen = self.waiting();
+        // SAFETY: the calling thread holds it, by the caller's contract.
+        unsafe { lock.unlock() };
+        let ran_out = sys::wait_for(&self.epoch, seen, within_ns);
+        let notified = self.epoch.load(Ordering::Relaxed) != seen;
+        lock.lock();
+        ran_out && !notified
     }
 
     /// Wake a waiting thread. Every waiter is woken, which the waiters' loops allow: the word

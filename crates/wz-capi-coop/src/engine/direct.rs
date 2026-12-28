@@ -4623,6 +4623,10 @@ pub(crate) struct HoldersWait {
 struct BegunWait {
     /// The session's clock as the first place was found held, in microseconds.
     since_us: u64,
+    /// That clock as the last wait began.
+    seen_us: u64,
+    /// Whether the last wait was ended by a wake, its length told by that clock alone.
+    woken: bool,
     waited: wz_runtime_coop::session_drive::CloseClock,
 }
 
@@ -4648,25 +4652,38 @@ impl HoldersWait {
         }
     }
 
-    /// The next wait of these for the holder of a place, in microseconds, where `now_us` is the
-    /// session's clock and `bound_us` the time they are given: `None` once that is over. Counted as
-    /// made, so its caller makes it. No longer than a look, after which that clock is read again:
-    /// nothing wakes this wait as the program moves it.
+    /// What is left of the time the holders are given, in microseconds, where `now_us` is the
+    /// session's clock and `bound_us` that time: `None` once it is over. Its caller waits then, and
+    /// tells how the wait ended ([`Self::waited`]).
     #[cfg(wz_close_waits_place)]
-    fn next_us(&mut self, now_us: u64, bound_us: u64) -> Option<u64> {
+    fn left_us(&mut self, now_us: u64, bound_us: u64) -> Option<u64> {
         let begun = self.begun.get_or_insert(BegunWait {
             since_us: now_us,
+            seen_us: now_us,
+            woken: false,
             waited: Default::default(),
         });
+        // Wakes with the clock standing are counted, so none of them keeps the wait for good.
+        if core::mem::take(&mut begun.woken) && now_us == begun.seen_us {
+            begun.waited.waited(0);
+        }
+        begun.seen_us = now_us;
         let gone_us = now_us
             .saturating_sub(begun.since_us)
             .max(begun.waited.now_us());
-        let next_us = bound_us
-            .checked_sub(gone_us)
-            .filter(|&left_us| left_us > 0)?
-            .min(READER_LOOK_US);
-        begun.waited.waited(next_us);
-        Some(next_us)
+        bound_us.checked_sub(gone_us).filter(|&left_us| left_us > 0)
+    }
+
+    /// The wait begun by the last [`Self::left_us`] is over: `Some` with its length where it ran to
+    /// its end, `None` where a wake ended it.
+    #[cfg(wz_close_waits_place)]
+    fn waited(&mut self, whole_us: Option<u64>) {
+        if let Some(begun) = &mut self.begun {
+            match whole_us {
+                Some(us) => begun.waited.waited(us),
+                None => begun.woken = true,
+            }
+        }
     }
 }
 
@@ -7282,11 +7299,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Wake the thread that waits on the link of row `at`: the owner of the face where one owns
-    /// it, the session's reader otherwise.
+    /// it, the session's reader otherwise. On a closed session the thread that lets the rows go waits
+    /// for the row's send place too, on the session's wake whoever owns the face
+    /// (`Self::place_to_close`): the owner is woken and that thread with it.
     #[cfg(feature = "threads")]
     fn wake_reader_of(&self, at: usize) {
         #[cfg(wz_owners)]
-        if self.wake_owner(at) {
+        if self.wake_owner(at) && self.standing.stage() == Standing::OPEN {
             return;
         }
         #[cfg(not(wz_owners))]
@@ -14104,7 +14123,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The send place of `face`, tried, and waited for only where a thread holds it
-    /// ([`HoldersWait`]). The session's lock is taken between two waits with no place held here.
+    /// ([`HoldersWait`]): asleep on the session's wake, which that thread rings as it lets go and the
+    /// program's word that the clock moved on rings too, whatever row's reader it is
+    /// (`Self::wake_reader_of`). The session's lock is taken before each wait with no place held here.
+    /// Another walk asleep beside this one may take a wake meant for it, which then waits out its
+    /// time.
     #[cfg(wz_close_waits_place)]
     fn place_to_close<'p>(
         &self,
@@ -14114,19 +14137,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut placing = face.site.try_hold_for_placing();
         while placing.is_none() && wait.waits {
             cold_path();
-            let next_us = {
-                let held = self.lock_called();
-                let engine = &held.0.engine;
-                wait.next_us(
-                    engine.clock.now_us(),
-                    engine.config.tx_queue.wait_before_close_us,
-                )?
-            };
-            placing = face
-                .site
-                .hold_for_placing_within(next_us.saturating_mul(1_000));
+            // A place let go of since has no holder left to tell.
+            let over = face.site.tell_reader_if_held() && !self.wait_for_a_holder(wait);
+            placing = face.site.try_hold_for_placing();
+            if over {
+                break;
+            }
         }
         placing
+    }
+
+    /// One wait of a walk for the holder of a place, told to wake this thread: `false`, with no wait
+    /// made, once the time of `wait` is over.
+    #[cfg(wz_close_waits_place)]
+    #[inline(never)]
+    fn wait_for_a_holder(&self, wait: &mut HoldersWait) -> bool {
+        use wz_runtime_coop::session_drive::{LinkWaits, SessionWake, READ_OUT_TICK_US};
+        let (left_us, wake) = {
+            let held = self.lock_called();
+            let engine = &held.0.engine;
+            (
+                wait.left_us(
+                    engine.clock.now_us(),
+                    engine.config.tx_queue.wait_before_close_us,
+                ),
+                engine.wake.as_ref().map(SessionWake::on),
+            )
+        };
+        let Some(left_us) = left_us else {
+            return false;
+        };
+        let whole_us = match wake {
+            Some(wake) => (!self.rooms.waits().wait_wake(wake, left_us)).then_some(left_us),
+            // Nothing the holder does ends a wait of a stack that makes no wake: a tick.
+            None => {
+                let tick_us = left_us.min(READ_OUT_TICK_US);
+                super::sleep_us(tick_us);
+                Some(tick_us)
+            }
+        };
+        wait.waited(whole_us);
+        true
     }
 
     /// Close the row of `face`, its read slot `slot` held by the caller in the reader's seat or
