@@ -20249,6 +20249,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
     }
 
+    /// Judge the keep-alive of the link in the row at place `at` by `lease`, under the row's send
+    /// place, where that is free and holds a link: a place another holds is left to it, and a link
+    /// with no room keeps the KeepAlive owed (`SessionLinkActions::send_owed_keep_alive`), so
+    /// nothing here waits for a sender or for a link.
+    #[cfg(all(wz_plans, wz_path_tasks))]
+    pub(super) fn keep_alive_at(&self, at: usize, lease: &super::keep_alive_judge::OnLease) {
+        let Some(face) = self.direct.get(at) else {
+            return;
+        };
+        let Lend::Lent(mut send) = hold_written(face, false) else {
+            return;
+        };
+        if let Some(wire) = send.tx().and_then(|tx| tx.wire()) {
+            let before = wire.actions.set_room_ask(RoomAsk::Tries);
+            let _ = super::replay::SendTo::send_to(lease, &wire.actions);
+            wire.actions.set_room_ask(before);
+        }
+    }
+
     /// One pass of `Self::write_plan`, `pass`: write the plan's legs until each is written or
     /// every leg left stepped aside for want of room, their faces put in `no_room`
     /// (`Self::write_leg_on`).

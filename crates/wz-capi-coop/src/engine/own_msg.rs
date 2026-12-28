@@ -15,7 +15,7 @@ use wz_session_core::query_sink::ReplyError;
 #[cfg(feature = "queryable")]
 use wz_session_core::reply_stage::ReplyParts;
 
-#[cfg(any(feature = "paced-window", wz_path_tasks))]
+#[cfg(any(feature = "paced-window", all(wz_path_tasks, not(wz_plans))))]
 use super::keep_alive_judge::OnLease;
 #[cfg(feature = "paced-window")]
 use super::lease_turn::OnPaced;
@@ -39,7 +39,7 @@ where
     #[cfg(feature = "queryable")]
     End(&'a AnswerEnd<'a, L, C, Abi>),
     /// The judge of the keep-alives a turn beside the read sends.
-    #[cfg(any(feature = "paced-window", wz_path_tasks))]
+    #[cfg(any(feature = "paced-window", all(wz_path_tasks, not(wz_plans))))]
     Lease(&'a OnLease),
     /// A turn of the windows the session's senders pace.
     #[cfg(feature = "paced-window")]
@@ -109,7 +109,7 @@ where
                 end.on_link(actions);
                 true
             }
-            #[cfg(any(feature = "paced-window", wz_path_tasks))]
+            #[cfg(any(feature = "paced-window", all(wz_path_tasks, not(wz_plans))))]
             Self::Lease(lease) => lease.send_to(actions),
             #[cfg(feature = "paced-window")]
             Self::Paced(paced) => paced.send_to(actions),

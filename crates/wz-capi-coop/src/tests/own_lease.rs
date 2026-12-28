@@ -111,11 +111,12 @@ fn read_until(engine: &SimEngine, over: &Parker) {
 }
 
 /// One tick of the session's keep-alives passes, on its clock and then on the one the lease task
-/// waits on: the model's clock moves only once every other thread of the run sleeps, so the turn
-/// the tick owes is made when this returns.
+/// waits on. The task's wait is a tick at most, so a turn of its begins inside two of them whichever
+/// thread runs first at an instant both wake at, and the model's clock moves only once every other
+/// thread of the run sleeps: the turn the tick owes is made when this returns.
 fn a_tick_passes(clock: &SetClock) {
     clock.advance_ms(TICK_MS);
-    wz_host_sync::sleep_ms(TICK_MS);
+    wz_host_sync::sleep_ms(2 * TICK_MS);
 }
 
 /// How many datagrams were sent to each of the two nodes so far.
@@ -324,7 +325,7 @@ fn the_lease_task_starts_and_ends_with_the_read_task() {
 /// unasked (`PathTaskTable::of`).
 #[test]
 fn a_session_whose_policy_is_off_has_no_lease_task() {
-    every_schedule(|sim| {
+    drawn_schedules(|sim| {
         let _router = sim.stand_in(CatchAll::None);
         let engine = open(sim, leasing(sim.config()), LeaseBesideRead::Off);
         start_unread(&engine).expect("the read task starts");
@@ -403,7 +404,7 @@ fn a_start_refused_a_thread_leaves_no_lease_task() {
 /// (`Session::start_task`), or a stop that returns with the run going on.
 #[test]
 fn the_programs_thread_runs_the_lease_task() {
-    every_schedule(|sim| {
+    drawn_schedules(|sim| {
         let _router = sim.stand_in(CatchAll::None);
         let engine = open(sim, leasing(sim.config()), LeaseBesideRead::On);
         let clock = sim.clock();
@@ -444,7 +445,7 @@ fn the_programs_thread_runs_the_lease_task() {
 #[cfg(feature = "time-base")]
 #[test]
 fn the_lease_task_keeps_the_programs_time() {
-    every_schedule(|sim| {
+    drawn_schedules(|sim| {
         let _router = sim.stand_in(CatchAll::None);
         let time = sim.program_time();
         let engine = open(

@@ -20,8 +20,9 @@
 //! task apart from its receive (`io/zenoh-transport/src/unicast/universal/link.rs` @
 //! `let message: TransportMessage = KeepAlive.into();`): a callback that blocks a read of the
 //! path leaves its links' keep-alives going, so their peers keep the session. It judges each link
-//! through the link's send place, under the session's lock, as a publish from another thread does
-//! (`keep_alive_judge`), and takes nothing a read holds. The peers' leases stay the read's to
+//! under the link's send place (`keep_alive_judge`), and takes nothing a read holds; where each face
+//! has a place of its own it waits for none of them, so a link that is held or full delays the
+//! keep-alives of no other. The peers' leases stay the read's to
 //! judge, as upstream judges them in the receive task (`read_loop` @
 //! `_ = lease_tracker.wait_if(`): what a peer sent while a callback blocked waits in the link
 //! until the read reads it, and a lease judged apart from the read would end a link whose peer
@@ -45,7 +46,7 @@ use core::task::{RawWaker, RawWakerVTable, Waker};
 
 #[cfg(feature = "link-dispatch")]
 use wz_heap::Block;
-use wz_platform::os::{self, JoinHandle};
+use wz_platform::os::{self, JoinHandle, ThreadId};
 #[cfg(feature = "link-dispatch")]
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-tasks")]
@@ -54,15 +55,17 @@ use wz_session_core::link_settings::{RowPath, RowStatements};
 use wz_session_core::transport_refusal::EndpointAt;
 
 use super::keep_alive_judge::OnLease;
+#[cfg(not(wz_plans))]
 use super::own_msg::OwnMsg;
 use super::start_refusal;
 #[cfg(feature = "task-deadlines")]
 use super::wait_by;
+#[cfg(not(wz_plans))]
+use super::FaceWires;
 #[cfg(feature = "task-attributes")]
 use super::TaskAttributesRefused;
 use super::{
-    lock, ClockSource, CoopLinks, EngineCallbacks, FaceWires, ProgramTaskRefused, Session,
-    StopEnded, Timing,
+    lock, ClockSource, CoopLinks, EngineCallbacks, ProgramTaskRefused, Session, StopEnded, Timing,
 };
 #[cfg(feature = "link-tasks")]
 use crate::arena::MAX_FACE_SETS;
@@ -293,8 +296,8 @@ struct PathHeld {
 
 /// Who runs a path's task, in which run of read tasks.
 enum PathRun {
-    /// A thread the library made, joined by a stop.
-    Own(JoinHandle),
+    /// A thread the library made, joined by a stop, and which thread it is.
+    Own(JoinHandle, ThreadId),
     /// Armed for a thread the program makes, in the run current when it was armed.
     Armed { run: usize },
     /// Running on a thread of the program's.
@@ -306,7 +309,7 @@ impl PathRun {
     fn program_run(&self) -> Option<usize> {
         match self {
             Self::Armed { run } | Self::Running { run } => Some(*run),
-            Self::Own(_) => None,
+            Self::Own(..) => None,
         }
     }
 }
@@ -690,8 +693,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => os::spawn(body),
         }
         .map_err(start_refusal);
-        let (thread, _) = started?;
-        held.run = Some(PathRun::Own(thread));
+        let (thread, id) = started?;
+        held.run = Some(PathRun::Own(thread, id));
         Ok(())
     }
 
@@ -703,7 +706,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for task in (0..self.paths.tasks.len()).filter_map(|index| self.paths.tasks.get(index)) {
             let mut held = lock(&task.held);
             match held.run.take() {
-                Some(PathRun::Own(thread)) => {
+                Some(PathRun::Own(thread, _)) => {
                     drop(held);
                     thread.join();
                 }
@@ -780,7 +783,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn own_lease_runs(&self) -> Option<bool> {
         let task = self.paths.tasks.get(self.own_lease()?)?;
         Some(match lock(&task.held).run.as_ref() {
-            Some(PathRun::Own(thread)) => !thread.is_finished(),
+            Some(PathRun::Own(thread, _)) => !thread.is_finished(),
             Some(PathRun::Running { .. }) => true,
             _ => false,
         })
@@ -798,14 +801,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let mut held = lock(&task.held);
-        if !programs && !matches!(held.run, Some(PathRun::Own(_))) {
+        if !programs && !matches!(held.run, Some(PathRun::Own(..))) {
             return;
         }
         held.halted = true;
         held.rung = true;
         task.woken.notify_all();
         match held.run.take() {
-            Some(PathRun::Own(thread)) => {
+            Some(PathRun::Own(thread, _)) => {
                 drop(held);
                 thread.join();
                 held = lock(&task.held);
@@ -834,6 +837,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|index| self.paths.tasks.get(index))
             .ok_or(TaskAttributesRefused::NoTask)?;
         attributes.check().map_err(TaskAttributesRefused::Refused)?;
+        // A program that states no stack leaves the task the one the library sizes for it.
+        #[cfg(feature = "lease-beside-read")]
+        let attributes = os::ThreadAttributes {
+            stack_bytes: match attributes.stack_bytes {
+                0 if task.path == EVERY_LINK => LEASE_STACK_BYTES,
+                stated => stated,
+            },
+            ..attributes
+        };
         lock(&task.held).attributes = attributes;
         Ok(())
     }
@@ -876,15 +888,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let mut held = lock(&task.held);
             match held.run.take() {
-                Some(PathRun::Own(thread)) => {
+                // The task's own thread let go of the session last, and closes it: it ends as this
+                // returns to it, and is waited for by nobody.
+                Some(PathRun::Own(thread, id)) if id == os::current() => {
                     drop(held);
+                    drop(thread);
+                }
+                Some(PathRun::Own(thread, id)) => {
+                    drop(held);
+                    #[cfg(not(feature = "task-deadlines"))]
+                    let _ = id;
                     #[cfg(not(feature = "task-deadlines"))]
                     thread.join();
                     // No start or arm begins while the stop is under way, so the place is the
                     // stop's to put the thread back in.
                     #[cfg(feature = "task-deadlines")]
                     if let Err(thread) = thread.join_by(by) {
-                        lock(&task.held).run = Some(PathRun::Own(thread));
+                        lock(&task.held).run = Some(PathRun::Own(thread, id));
                         ended = false;
                     }
                 }
@@ -930,7 +950,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .filter_map(|index| self.paths.tasks.get(index))
             .all(|task| match lock(&task.held).run.as_ref() {
                 None => true,
-                Some(PathRun::Own(thread)) => thread.is_finished(),
+                Some(PathRun::Own(thread, _)) => thread.is_finished(),
                 Some(_) => false,
             })
     }
@@ -1098,8 +1118,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the read, each link its own: a KeepAlive on each whose tick ended silent, through the
     /// link's send place. Answers how long until the next tick of one of them ends, at most one
     /// tick of the session's lease; `None` once the session is closed.
+    ///
+    /// It waits for nothing but the session's lock, so a link another thread writes on, or one with no
+    /// room, delays the keep-alive of no other. A link whose send place another thread holds is
+    /// passed over until the next turn: what that thread writes speaks for it meanwhile.
     pub(crate) fn path_lease_turn(&self, path: u8) -> Option<u64> {
         let lease = OnLease::new();
+        #[cfg(wz_plans)]
+        let tick_ms = {
+            let live = self.live()?;
+            let core = &live.0;
+            let config = &core.engine.config;
+            let tick_ms = config.keep_alive.interval_ms(config.lease_ms);
+            lease.judge_at(core.engine.session_time.ms_at(core.now_us()));
+            tick_ms
+        };
+        #[cfg(wz_plans)]
+        for at in 0..self.direct.slots().len() {
+            if self.paths.leases_row(path, at) {
+                self.keep_alive_at(at, &lease);
+            }
+        }
+        #[cfg(not(wz_plans))]
         let tick_ms = self.planned_with(Some(&OwnMsg::Lease(&lease)), |core, legs| {
             let config = &core.engine.config;
             let tick_ms = config.keep_alive.interval_ms(config.lease_ms);
@@ -1112,6 +1152,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             tick_ms
         })?;
+        // The wait is counted from the end of the turn: a program's transport may take its time over
+        // a send.
+        {
+            let live = self.live()?;
+            let core = &live.0;
+            lease.judge_at(core.engine.session_time.ms_at(core.now_us()));
+        }
         #[cfg(test)]
         self.takes
             .keep_alives
