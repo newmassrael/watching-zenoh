@@ -8432,6 +8432,9 @@ mod promised_put_heap;
 // What a session allocates when it listens on a port again after its open.
 #[cfg(all(feature = "listen", feature = "listen-in-background"))]
 mod relisten_heap;
+// What the log says of a port the session goes on without.
+#[cfg(all(feature = "push", feature = "listen-in-background"))]
+mod listener_refused;
 // The transport a session's links offer, and the modes a build refuses.
 #[cfg(feature = "push")]
 mod transport_mode;
