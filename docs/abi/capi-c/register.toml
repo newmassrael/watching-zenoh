@@ -618,6 +618,20 @@ the log.
 A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a check of the peer the program asked for is made or the open says it was not.
 '''
 
+[[revision]]
+revision = 43
+major = 1
+records = ["capi-c-get-tells-cut-short"]
+summary = '''
+A get, a querier's too, that loses a link before the peer asked over it ended its answer calls its
+reply closure once more, after its last reply and before the drop, with an error reply: the text
+`Link lost`, encoded as `zenoh/string`, as `Timeout` is where its deadline passed, which is as it
+was. Before, the closure was dropped alone, as after a whole answer. A get answered whole is told
+nothing, though its link ends right behind the answer, and a get its program ended itself is still
+dropped alone.
+A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-24, is that a defect of the original is not to be followed; that a get cut short in silence is such a defect of zenoh's is the judgment of the owner's delegate, not of the owner: its program reads a part of an answer as the whole. The approval is of what a session does where its program states no value, and of nothing else.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]
