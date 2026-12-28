@@ -2134,7 +2134,7 @@ mod tests {
 
     /// The bytes of the key arena the tests of what lies apart hold their replies in, whose pages a
     /// host gives as they are written.
-    const KEPT_APART: usize = 4 << 20;
+    const KEPT_APART: usize = 16 << 20;
 
     /// A hold of the region policy whose session's key arena has far blocks, the hold, its rows and
     /// the arena each leaked.
@@ -2273,7 +2273,7 @@ mod tests {
     fn a_reply_longer_than_a_row_is_held_whole() {
         let mut opened = Opened::new();
         let mut get = HeldChain::default();
-        let bytes: Vec<u8> = (0..300_000u32).map(|at| (at % 251) as u8).collect();
+        let bytes: Vec<u8> = (0..8u32 << 20).map(|at| (at % 251) as u8).collect();
         let long = |time, len: usize| stated("k/long", ReplyKind::Put, &bytes[..len], Some(time));
         let none = opened.space().counts().used;
         assert_eq!(
@@ -2327,7 +2327,7 @@ mod tests {
     fn replies_held_leave_the_keys_their_share() {
         let mut opened = Opened::new();
         // Long enough that the few rows of a hold's own table fill the arena, in every build.
-        let bytes = std::vec![7u8; 400_000];
+        let bytes = std::vec![7u8; KEPT_APART / 10];
         let mut held_first = 0;
         for round in 0..2 {
             let mut get = HeldChain::default();
@@ -2359,7 +2359,7 @@ mod tests {
                 let room = share - share / 16;
                 let mut keys = Vec::new();
                 while space.counts().used < before + room {
-                    let key = std::format!("a/key/of/some/length/{}", keys.len());
+                    let key = std::format!("{:0200}", keys.len());
                     keys.push(space.key(&key).expect("the keys' own share"));
                 }
                 drop(keys);
