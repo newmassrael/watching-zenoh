@@ -8161,6 +8161,15 @@ mod session_holders;
 // checker's run.
 #[cfg(all(feature = "held-close", feature = "threads", feature = "model"))]
 mod held_close;
+// What a node was sent before its link ended is handed to the program before the end is told.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "connectivity"
+))]
+mod heard_to_end;
 // The keep-alives of a session sent beside its read.
 #[cfg(all(feature = "push", feature = "lease-beside-read"))]
 mod lease_turn;
