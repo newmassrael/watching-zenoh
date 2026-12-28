@@ -2514,7 +2514,9 @@ fn a_third_nodes_value_comes_within_one_call_of_a_flooded_get() {
         config.max_faces = 3;
         config.lease_ms = 60_000;
         config.limits = super::entity_tables::lowered(|l| {
-            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(64))
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(64))?;
+            // The buffers a build of zenoh-pico's limits gives its links: as many as the peers.
+            l.select_rx_pool_buffers(2)
         });
     });
     #[cfg(wz_owners)]
