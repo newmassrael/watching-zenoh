@@ -219,14 +219,14 @@ pub const fn names_an_answer(sender: u64) -> bool {
 /// as the program was told and may come back with it.
 #[cfg(feature = "replay-cache")]
 pub const fn refused_answer(rid: crate::wire_id::RequestId) -> u64 {
-    answer_sender(rid) - (1 << 32)
+    ((ANSWERS - 1) as u64) << 32 | rid as u64
 }
 
 /// The name the chain of a reply to the query of `rid` is kept under once its program let go of it: no
 /// one's as [`refused_answer`]'s is, and the message is lost with the chain as another cuts it.
 #[cfg(feature = "replay-cache")]
 pub const fn dropped_answer(rid: crate::wire_id::RequestId) -> u64 {
-    answer_sender(rid) - (2 << 32)
+    ((ANSWERS - 2) as u64) << 32 | rid as u64
 }
 
 /// Whether a chain kept under `sender` is that of a reply its program let go of ([`dropped_answer`]).

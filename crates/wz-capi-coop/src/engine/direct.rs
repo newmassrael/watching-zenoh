@@ -19132,6 +19132,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         actions.keeps_chain_of(&|kept| names_an_answer(kept) && Some(kept) != held)
     }
 
+    /// Whether a link of the session keeps a chain of a reply its program is to come back with.
+    #[cfg(all(test, wz_answers_go_on, feature = "link-facts"))]
+    pub(crate) fn keeps_an_answer(&self) -> bool {
+        self.direct.slots().flatten().any(|face| {
+            face.lend_actions(|actions| {
+                actions.keeps_chain_of(&wz_session_core::tx_deadline::names_an_answer)
+            })
+            .unwrap_or(false)
+        })
+    }
+
     /// Have the chain the link of `generation` keeps under a name `of` answers for be kept under
     /// `to` (`SessionLinkActions::give_chain`), a send that holds the face's place waited for.
     #[cfg(wz_answers_go_on)]

@@ -132,6 +132,19 @@ fn written(sim: &Sim) -> usize {
     sim.recorded_writes().iter().map(Vec::len).sum()
 }
 
+/// Whether the reply `program` was refused last is begun: its link keeps the chain of it. Any refusal
+/// where the build counts nothing lost, which is all it tells apart.
+fn begun(engine: &EngineHold<IpEngine>, program: &Answers) -> bool {
+    #[cfg(feature = "link-facts")]
+    let kept = engine.keeps_an_answer();
+    #[cfg(not(feature = "link-facts"))]
+    let kept = {
+        let _ = engine;
+        true
+    };
+    program.refused.get() >= 1 && kept
+}
+
 /// How many messages the session counts lost on its links.
 #[cfg(feature = "link-facts")]
 fn lost(world: &Dialled) -> u64 {
@@ -204,7 +217,11 @@ fn a_long_reply_not_made_again_leaves_its_link_to_the_others() {
             // SAFETY: both stand until the session is closed.
             unsafe { program.answers(engine, row, &node) };
             sim.steps_until(engine, 0, "a reply to be refused", || {
-                program.refused.get() >= 1
+                if asks {
+                    begun(engine, &program)
+                } else {
+                    program.refused.get() >= 1
+                }
             });
             // The run to come makes no reply, and the query stays the program's.
             program.row.set(None);
@@ -244,7 +261,7 @@ fn another_reply_than_the_refused_one_is_sent_as_its_own() {
         // SAFETY: both stand until the session is closed.
         unsafe { program.answers(engine, row, &node) };
         sim.steps_until(engine, 0, "a reply to be refused", || {
-            program.refused.get() >= 1
+            begun(engine, &program)
         });
         let went = payloads(MANY, LONG).len() - program.values.borrow().len();
         let others = [vec![0xee; LONG], vec![0xef; LONG]];
