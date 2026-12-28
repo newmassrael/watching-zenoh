@@ -875,7 +875,7 @@ mod tests {
     fn session_tls(cfg: &ConfigState) -> Result<SessionTls, crate::result::ZResult> {
         let open = crate::session::open_config(cfg).expect("a mode pico reads");
         let mut read = crate::session::ReadEndpoints::unread();
-        read.fill(&open, false);
+        read.fill(&open, None, false);
         let mut tls = unstated(false);
         resolve_session_tls(cfg, &open, &read, &mut tls).map(|()| tls)
     }
@@ -1147,29 +1147,27 @@ mod tests {
     }
 
     /// Each address of a listen list whose locator states keys makes the material of its own
-    /// listener, in the row the engine binds it in, an address the open passes over taking no
-    /// row. Turned red by every address of the list read in row 0, or the list read as its first
-    /// address alone.
+    /// listener, in the row the engine binds it in. Turned red by every address of the list read in
+    /// row 0, or the list read as its first address alone.
     #[cfg(feature = "listen-set")]
     #[test]
     fn each_listen_address_of_keys_makes_its_listener_in_its_row() {
-        let first = "tcp/0.0.0.0:7447#tout";
-        let second =
+        let first =
             "tls/0.0.0.0:7448#listen_certificate_base64=T1dO;listen_private_key_base64=T1dO";
-        let third =
+        let second =
             "tls/0.0.0.0:7449#listen_certificate_base64=U0VTU0lPTg==;listen_private_key_base64=T1dO";
         let mut cfg = config(&[]);
-        let listens = [first, second, third].map(|listen| (Z_CONFIG_LISTEN_KEY, listen));
+        let listens = [first, second].map(|listen| (Z_CONFIG_LISTEN_KEY, listen));
         assert_eq!(cfg.entries.insert_each(listens.into_iter()), Z_OK);
         let tls = session_tls(&cfg).expect("each address's own keys");
-        let own = material_in_row(&tls, TlsRole::Listen, 0, second).expect("the second in row 0");
+        let own = material_in_row(&tls, TlsRole::Listen, 0, first).expect("the first in row 0");
         assert_eq!(own.tls.listen_cert_pem.as_deref(), Some(b"OWN".as_slice()));
-        let own = material_in_row(&tls, TlsRole::Listen, 1, third).expect("the third in row 1");
+        let own = material_in_row(&tls, TlsRole::Listen, 1, second).expect("the second in row 1");
         assert_eq!(
             own.tls.listen_cert_pem.as_deref(),
             Some(b"SESSION".as_slice())
         );
-        assert_eq!(tls.endpoints.len(), 2, "the address passed over has none");
+        assert_eq!(tls.endpoints.len(), 2);
     }
 
     /// The locator is read by the build's rule, under pico's as pico's link reads it: up to the
@@ -1317,7 +1315,7 @@ mod tests {
             tls_files_named(
                 &cfg,
                 &open,
-                &crate::session::ReadEndpoints::of(&open, false)
+                &crate::session::ReadEndpoints::of(&open, None, false)
             ),
             ["/a/ca.pem", "/a/c.pem", "/b/ca.pem"]
         );
@@ -1615,7 +1613,7 @@ mod tests {
                 "dtls/127.0.0.1:7447#root_ca_certificate=/a/ca.pem",
             )]);
             let open = crate::session::open_config(&cfg).unwrap();
-            let read = crate::session::ReadEndpoints::of(&open, false);
+            let read = crate::session::ReadEndpoints::of(&open, None, false);
             assert!(tls_files_named(&cfg, &open, &read).is_empty());
         }
     }

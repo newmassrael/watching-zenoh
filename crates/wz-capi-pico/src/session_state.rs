@@ -129,7 +129,7 @@ pub unsafe extern "C" fn zext_session_get_state(
             .drive
             .opening_failed()
             .filter(|_| phase == SessionPhase::Closed)
-            .map_or(Z_OK, |refused| handle.open_refusal(&refused));
+            .map_or(Z_OK, |refused| crate::session::coop_open_refusal(&refused));
         out.put(&zext_session_state_t::of(phase, settled, open_failure));
         Z_OK
     })
