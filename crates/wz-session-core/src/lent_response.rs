@@ -516,7 +516,6 @@ mod codec_parts {
                             body,
                             encoding,
                             attachment,
-                            source_info: _,
                             ..
                         },
                     ..

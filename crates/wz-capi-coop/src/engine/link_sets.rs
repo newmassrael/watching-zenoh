@@ -32,6 +32,8 @@ use wz_session_core::query_parts::QueryAsk;
 #[cfg(feature = "query")]
 use wz_session_core::timestamp_visibility::HIDES;
 
+#[cfg(feature = "group")]
+use super::group::NthGroup;
 use super::registry::FaceRow;
 
 /// The link of a face whose walk of the session's connect list reached the endpoint in `row`:
@@ -57,19 +59,26 @@ pub(super) fn taken(row: usize) -> FaceLink {
     }
 }
 
-/// The link of the face of the group in `row` of the list of groups the session joins: that
-/// row's slot, and none for a group past the build's groups.
+/// The link of the face of the session's group `nth`: the slot of its row in the list of groups the
+/// session joins, and none for a group past the build's groups.
 #[cfg(feature = "group")]
-pub(super) fn group(row: usize) -> FaceLink {
+pub(super) fn group(nth: NthGroup) -> FaceLink {
     #[cfg(feature = "link-sets")]
     {
-        FaceLink::of(LinkSlot::group(row))
+        FaceLink::of(LinkSlot::group(nth.row()))
     }
     #[cfg(not(feature = "link-sets"))]
     {
-        let _ = row;
+        let _ = nth;
         FaceLink::UNNAMED
     }
+}
+
+/// The link of the group whose face lies at place `at` of the face table, for a report that has the
+/// place alone: none for a place that is no group's.
+#[cfg(all(feature = "group", feature = "link-report"))]
+pub(super) fn group_at(at: usize) -> FaceLink {
+    NthGroup::at_place(at).map_or(FaceLink::UNNAMED, group)
 }
 
 /// The link of a face the program attaches to an endpoint of no row of the session's: none, so
@@ -124,11 +133,11 @@ pub(super) fn refuses_rule(links: EntityLinks) -> bool {
     }
 }
 
-/// Whether `links` reaches the group in `row` of the session's list of groups: whether it names
-/// the group's slot, as a face's is tested.
+/// Whether `links` reaches the session's group `nth`: whether it names the group's slot, as a
+/// face's is tested.
 #[cfg(feature = "group")]
-pub(super) fn reaches_group(links: RowLinks, row: usize) -> bool {
-    links.admits(group(row))
+pub(super) fn reaches_group(links: RowLinks, nth: NthGroup) -> bool {
+    links.admits(group(nth))
 }
 
 /// Whether `links` states no set: every link and every group, one no slot names among them.
@@ -511,15 +520,38 @@ mod tests {
     #[test]
     fn the_groups_are_numbered_by_their_row() {
         use wz_session_core::caps::MAX_SESSION_GROUPS;
+        let slot = |row| group(NthGroup::of_config(row)).slot();
         for row in 0..MAX_SESSION_GROUPS {
-            assert_eq!(group(row).slot(), LinkSlot::group(row), "group {row}");
+            assert_eq!(slot(row), LinkSlot::group(row), "group {row}");
         }
         assert_eq!(
-            group(MAX_SESSION_GROUPS).slot(),
+            slot(MAX_SESSION_GROUPS),
             None,
             "a group past the slots names none"
         );
-        assert_eq!(group(usize::MAX).slot(), None);
+        assert_eq!(slot(usize::MAX), None);
+    }
+
+    /// A report that has a group by the place of its face alone names the slot of the group's row:
+    /// the first group's place, past the dial role's, is the first group slot, and a place before
+    /// the groups' names none. Turned red by the place read as the row (`group_at`), which names the
+    /// slot of the next group.
+    #[cfg(all(feature = "group", feature = "link-report"))]
+    #[test]
+    fn a_group_named_by_its_place_is_the_slot_of_its_row() {
+        use super::super::group::FIRST_GROUP_PLACE;
+        for row in 0..wz_session_core::caps::MAX_SESSION_GROUPS {
+            assert_eq!(
+                group_at(FIRST_GROUP_PLACE + row).slot(),
+                LinkSlot::group(row),
+                "group {row}"
+            );
+        }
+        assert_eq!(
+            group_at(0).slot(),
+            None,
+            "CONTROL: the dial role's place names no group"
+        );
     }
 
     /// A set reaches the groups whose slots it names and no other, and no set reaches every group,
@@ -531,6 +563,7 @@ mod tests {
         use wz_session_core::caps::MAX_SESSION_GROUPS;
         let first_slot = LinkSlot::group(0).expect("a group's slot").get();
         let first = of_set(LinkRestriction::only([first_slot]).expect("one slot"));
+        let reaches_group = |links, row| reaches_group(links, NthGroup::of_config(row));
         assert!(reaches_group(first, 0));
         assert!(!reaches_group(first, 1));
         assert!(

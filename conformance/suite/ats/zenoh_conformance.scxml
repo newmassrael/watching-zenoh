@@ -34,6 +34,11 @@
   <sce:import kind="test-case" src="cases/tp_ext_7.scxml" as="TpExt7"/>
   <sce:import kind="test-case" src="cases/tp_ext_8.scxml" as="TpExt8"/>
   <sce:import kind="test-case" src="cases/tp_ext_9.scxml" as="TpExt9"/>
+  <sce:import kind="test-case" src="cases/tp_ext_10.scxml" as="TpExt10"/>
+  <sce:import kind="test-case" src="cases/tp_ext_11.scxml" as="TpExt11"/>
+  <sce:import kind="test-case" src="cases/tp_ext_12.scxml" as="TpExt12"/>
+  <sce:import kind="test-case" src="cases/tp_ext_13.scxml" as="TpExt13"/>
+  <sce:import kind="test-case" src="cases/tp_ext_14.scxml" as="TpExt14"/>
   <sce:import kind="test-case" src="cases/tp_batch_1.scxml" as="TpBatch1"/>
   <sce:import kind="test-case" src="cases/tp_batch_2.scxml" as="TpBatch2"/>
   <sce:import kind="test-case" src="cases/tp_batch_3.scxml" as="TpBatch3"/>
@@ -225,6 +230,11 @@
   <sce:execute test-case="TpExt7" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpExt8" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpExt9" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-queryable)"/>
+  <sce:execute test-case="TpExt10" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
+  <sce:execute test-case="TpExt11" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-queryable)"/>
+  <sce:execute test-case="TpExt12" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-query)"/>
+  <sce:execute test-case="TpExt13" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link, n-query)"/>
+  <sce:execute test-case="TpExt14" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpBatch1" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpBatch2" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>
   <sce:execute test-case="TpBatch3" guard="60s" requires="all(t-unicast, t-initiator, t-stream-link)"/>

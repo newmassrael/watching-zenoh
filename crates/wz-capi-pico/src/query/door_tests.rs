@@ -824,7 +824,7 @@ fn a_reply_its_link_has_no_room_for_answers_the_failed_send_at_every_door() {
             "an err"
         );
 
-        answering.world.cap_sends(usize::MAX);
+        answering.world.take_sends_whole();
         answering.world.turns_to_rest();
         z_query_drop(z_query_move(&mut kept));
         answering
