@@ -15153,6 +15153,27 @@
         "a frame lost alone on a datagram link that stands has its rows told again, not the aggregated words it held",
         "a declaration refused on a link that stands for another cause than room is held as told, for every peer as before: a build with no heap whose slot is too small, or a fragment budget spent"
       ]
+    },
+    "Round 8493": {
+      "decision_summary": "Three reds of narrow builds are read; none is a defect of a product. A test's measure of the most room a payload block can have counted the pages of the arena committed so far, so in a build that commits its rows late a value one byte past it found room, rightly, and the tests that ask for a refusal failed: the measure now counts the whole area, committed or not. A test of a call that outlasts a lease turns a peer of the simulated world alone, by a helper that was built with other features than the test is. The third, the bytes of a group's holders, was already repaid on main.",
+      "changes_bullets": [
+        "The tests' measure of the payload arena's room counts its pages not committed yet.",
+        "The helper that turns a peer of the simulated world alone is built wherever the test of a walk's long call is."
+      ],
+      "verification_bullets": [
+        "The sample tests of the zenoh-pico C ABI pass in the build with every extension and late commits, 41 of them, two of which failed before.",
+        "The two tests of a refused clone pass in the default build too.",
+        "The engine's quiet read tests pass in the build with a UDP listener and queryables and no connectivity, 15 of them, and clippy of that build with its tests is clean, which did not compile before.",
+        "The two tests of a group's bytes pass on main as it is.",
+        "Clippy of the zenoh-pico C ABI is clean in its default form, and the static gates and the landing preflight pass.",
+        "Not run: the other tests of the build with every extension, and a run on Windows, whose library always commits late."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The build of the zenoh-pico C ABI with every extension is read whole by its own lane."
+      ]
     }
   },
   "inventory_entries": {
