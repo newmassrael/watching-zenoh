@@ -205,6 +205,32 @@ mod replay_sample_types {
     };
 }
 
+// The put of a message's pieces, and the report both it and the binding's put write.
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-sender",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
+))]
+mod send_report_types {
+    use super::{view, InCore};
+
+    stands_for!(view::publication::zext_send_report_t => crate::publication::zext_send_report_t);
+}
+#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+mod piece_put_types {
+    use super::{view, InCore};
+
+    stands_for!(
+        view::publication::zext_publisher_put_options_t => crate::publication::zext_publisher_put_options_t,
+    );
+}
+
 // The publisher the transfer sender puts on, when the replay doors do not already name it.
 #[cfg(all(feature = "transfer-sender", not(feature = "replay-cache")))]
 mod transfer_publisher_types {
@@ -265,7 +291,6 @@ mod transfer_binding_types {
         view::connectivity::z_owned_transport_events_listener_t => crate::connectivity::z_owned_transport_events_listener_t,
         view::connectivity::z_moved_transport_events_listener_t => crate::connectivity::z_moved_transport_events_listener_t,
         view::connectivity::z_transport_events_listener_options_t => crate::connectivity::z_transport_events_listener_options_t,
-        view::publication::zext_send_report_t => crate::publication::zext_send_report_t,
         view::publication::zext_put_options_t => crate::publication::zext_put_options_t,
     );
 
@@ -390,7 +415,6 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(pubsub::z_closure_sample(_, _, _, _));
     same_fn!(pubsub::z_closure_sample_move(_));
     same_fn!(pubsub::z_declare_subscriber(_, _, _, _, _));
-    same_fn!(pubsub::z_publisher_put(_, _, _));
     same_fn!(pubsub::z_sample_payload(_));
     same_fn!(pubsub::z_subscriber_loan(_));
     same_fn!(pubsub::z_subscriber_move(_));
@@ -478,10 +502,61 @@ fn every_function_and_value_of_the_sample_closure_is_the_core_s() {
     );
 }
 
-#[cfg(feature = "transfer-sender")]
+/// The put of a message's pieces: the function's signature, and the structs it is handed where the
+/// core reads and writes them.
+#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
 #[test]
-fn every_function_the_transfer_sender_imports_has_the_core_s_signature() {
-    same_fn!(pubsub::z_publisher_put(_, _, _));
+fn the_put_of_a_piece_has_the_core_s_signature_and_layout() {
+    same_fn!(publication::zext_publisher_put(_, _, _, _));
+    assert_eq!(
+        view::publication::ZEXT_SEND_SENT,
+        crate::publication::ZEXT_SEND_SENT
+    );
+    assert_eq!(
+        view::publication::ZEXT_SEND_PARTIAL,
+        crate::publication::ZEXT_SEND_PARTIAL
+    );
+    same_size!(
+        view::publication::zext_send_report_t,
+        crate::publication::zext_send_report_t
+    );
+    same_fields!(
+        view::publication::zext_send_report_t,
+        crate::publication::zext_send_report_t;
+        struct_size,
+        outcome,
+        reserved
+    );
+    same_fields!(
+        view::publication::zext_publisher_put_options_t,
+        crate::publication::zext_publisher_put_options_t;
+        struct_size,
+        report
+    );
+    assert_eq!(
+        offset_of!(
+            view::publication::zext_publisher_put_options_t,
+            how_unstated
+        ),
+        offset_of!(crate::publication::zext_publisher_put_options_t, qos)
+    );
+    assert_eq!(
+        offset_of!(
+            view::publication::zext_publisher_put_options_t,
+            whom_unstated
+        ),
+        offset_of!(
+            crate::publication::zext_publisher_put_options_t,
+            destination
+        )
+    );
+    // The struct the core takes from a program ends no earlier than its base.
+    let base = <crate::publication::zext_publisher_put_options_t as crate::sized_in::SizedIn>::BASE;
+    assert!(size_of::<view::publication::zext_publisher_put_options_t>() >= base);
+    assert_eq!(
+        view::publication::zext_publisher_put_options_t::default().struct_size,
+        size_of::<view::publication::zext_publisher_put_options_t>()
+    );
 }
 
 #[cfg(feature = "transfer-receiver")]

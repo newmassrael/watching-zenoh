@@ -3269,6 +3269,38 @@ The session policy `get-tells-cut-short` stated `off` tells none.
 A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: the calls of one get come one at a time, and a reply let go of for want of room is told as every other cut answer is.
 '''
 
+[[revision]]
+revision = 178
+major = 1
+records = ["lease-beside-read"]
+summary = '''
+A session whose policy `lease-beside-read` is `on` runs a lease task of its own: one thread, however
+many links it has, that sends the keep-alives of every link while the read is inside a callback of the
+program or waits for room in a full channel, so its peers do not end the link for a callback that runs
+longer than the lease. The policy is `off` where a program states none, and the read sends the
+keep-alives as before. Where it is `on` the thread starts with the read task, zp_start_lease_task and
+zp_stop_lease_task start and end it alone, zp_lease_task_is_running answers whether it runs,
+zext_session_get_task_count counts it and zext_session_get_task_name names it `lease`. A session the
+application drives, and a build of one thread, have none.
+'''
+
+[[revision]]
+revision = 179
+major = 1
+records = ["pieces-go-on"]
+summary = '''
+`zext_segment_sender_put`, `zext_transfer_sender_put` and, for a frame it puts at once in pieces,
+`zext_replay_publisher_put` go on past a piece that one peer took and another missed
+(`ZEXT_SEND_PARTIAL`): every piece is put, and the code of the first such piece is answered once, at
+the end, with `result->sent` every piece. Since revision 176 they stopped there and answered its
+code, and before that revision they went on and answered 0. A piece no link took stops the message
+as before. Each piece is a network message, so `messages_lost_this_life` of the link that missed
+some rises by one for each. A library with `segment-sender`, `transfer-sender` or `replay-cache`
+has `publication-options` too, whose report they read.
+A change of meaning, approved by the owner's delegate, 2026-12-28: A peer that took a piece joins the message only from all of them, so stopping at the first piece
+another peer missed cut the message for the peer that reads.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -4991,3 +5023,8 @@ since = 133
 id = 191
 name = "app-transport-lend"
 since = 138
+
+[[capability]]
+id = 192
+name = "lease-beside-read"
+since = 178

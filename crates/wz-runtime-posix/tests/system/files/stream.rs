@@ -815,10 +815,10 @@ fn session_link(near: host::TcpSocket) -> LinkBody<OneStream<host::TcpSocket>> {
     link
 }
 
-/// A peer that never ends its stream holds a close, once its stack has the link's bytes, for half the
+/// A peer that never ends its stream holds a close, once its stack has the link's bytes, for the
 /// lease it said and no longer, and what it had sent, unread at the close, resets nothing: it reads
 /// every byte and then the end of the stream. The peer stands to the test's end, and the clock the
-/// link's reader reads stands at half the lease, short of the linger. The CONTROL is the clock a
+/// link's reader reads stands at the lease's end, short of the linger. The CONTROL is the clock a
 /// microsecond short of it. Turned red, as a run that says it waits and never ends, by a close that
 /// waits for its peer's end past its silence
 /// (`wz_runtime_coop::stream_link::StreamFlow::read_out_turn`) or a stack read as holding some while
@@ -826,7 +826,7 @@ fn session_link(near: host::TcpSocket) -> LinkBody<OneStream<host::TcpSocket>> {
 /// with the peer's bytes unread.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_close_lets_go_of_a_peer_that_has_every_byte_and_was_silent_for_half_its_lease() {
+fn a_close_lets_go_of_a_peer_that_has_every_byte_and_was_silent_for_its_lease() {
     use wz_runtime_coop::session_drive::CloseTurn;
     use wz_session_core::link::{CloseWait, LostCause};
 
@@ -837,8 +837,8 @@ fn a_close_lets_go_of_a_peer_that_has_every_byte_and_was_silent_for_half_its_lea
         link.send_blocking(&frame, Reliability::Reliable),
         LinkSendOutcome::Sent
     );
-    const LEASE_MS: u64 = 10_000;
-    const QUIET_US: u64 = LEASE_MS * 1_000 / 2;
+    const LEASE_MS: u64 = 5_000;
+    const QUIET_US: u64 = LEASE_MS * 1_000;
     link.set_lease(LEASE_MS, false);
     far.write_all(b"unread").expect("the peer's send");
     link.close(CloseWait::PeerEnd);

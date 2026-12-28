@@ -15,9 +15,9 @@ use wz_session_core::query_sink::ReplyError;
 #[cfg(feature = "queryable")]
 use wz_session_core::reply_stage::ReplyParts;
 
-#[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+#[cfg(any(feature = "paced-window", all(wz_path_tasks, not(wz_plans))))]
 use super::keep_alive_judge::OnLease;
-#[cfg(feature = "lease-beside-read")]
+#[cfg(feature = "paced-window")]
 use super::lease_turn::OnPaced;
 #[cfg(feature = "queryable")]
 use super::query;
@@ -39,10 +39,10 @@ where
     #[cfg(feature = "queryable")]
     End(&'a AnswerEnd<'a, L, C, Abi>),
     /// The judge of the keep-alives a turn beside the read sends.
-    #[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+    #[cfg(any(feature = "paced-window", all(wz_path_tasks, not(wz_plans))))]
     Lease(&'a OnLease),
     /// A turn of the windows the session's senders pace.
-    #[cfg(feature = "lease-beside-read")]
+    #[cfg(feature = "paced-window")]
     Paced(&'a OnPaced<'a>),
     /// A keep-alive the program asks for on every link ([`Self::KEEP_ALIVE`]).
     KeepAlive(core::marker::PhantomData<&'a Session<L, C, Abi>>),
@@ -109,9 +109,9 @@ where
                 end.on_link(actions);
                 true
             }
-            #[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+            #[cfg(any(feature = "paced-window", all(wz_path_tasks, not(wz_plans))))]
             Self::Lease(lease) => lease.send_to(actions),
-            #[cfg(feature = "lease-beside-read")]
+            #[cfg(feature = "paced-window")]
             Self::Paced(paced) => paced.send_to(actions),
             Self::KeepAlive(_) => actions
                 .send_keep_alive(&mut wz_session_core::driver_loop::Unread)

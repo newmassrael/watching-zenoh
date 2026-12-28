@@ -92,6 +92,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-report", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),
     ("thread-names", &["core", "pico", "c"]),
+    ("lease-beside-read", &["core", "pico"]),
     ("locality-check", &["core", "pico"]),
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
@@ -1431,6 +1432,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["tick", "after-last-send"],
         "tick",
     ),
+    (
+        "lease-beside-read",
+        "WZ_POLICY_LEASE_BESIDE_READ",
+        &["off", "on"],
+        "off",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1507,6 +1514,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ),
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh-session-rules"),
     ("WZ_POLICY_KEEP_ALIVE_PACE", "keep-alive-after-send"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "lease-beside-read"),
 ];
 
 /// Each ABI and the original it stands in for, whose own value of a policy its sessions

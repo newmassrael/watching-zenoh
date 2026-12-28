@@ -290,6 +290,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
+    println!("cargo:rustc-check-cfg=cfg(wz_path_tasks)");
+    println!("cargo:rustc-check-cfg=cfg(wz_path_reads)");
+    // The tasks a session runs beside its read task (`src/engine/path_tasks.rs`): its paths' and its
+    // own lease task.
+    if set("CARGO_FEATURE_LINK_TASKS") || set("CARGO_FEATURE_LEASE_BESIDE_READ") {
+        println!("cargo:rustc-cfg=wz_path_tasks");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_names_kept)");
     println!("cargo:rustc-check-cfg=cfg(wz_push_runs)");
@@ -816,7 +823,7 @@ fn main() {
     // A walk of every face that is up (`EngineState::up_wires_at`): a write's under one send place,
     // and the duties that read every face's link.
     let walks_up_wires = !(face_places || send_lock)
-        || set("CARGO_FEATURE_LEASE_BESIDE_READ")
+        || set("CARGO_FEATURE_PACED_WINDOW")
         || set("CARGO_FEATURE_KEY_WIRE_FORMS")
         || set("CARGO_FEATURE_STATIC_KEY_IDS");
     if walks_up_wires {
@@ -918,6 +925,10 @@ fn main() {
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads && host {
             println!("cargo:rustc-cfg=wz_owners");
             owners = true;
+            // A path's receive task owns its links' faces.
+            if set("CARGO_FEATURE_LINK_TASKS") {
+                println!("cargo:rustc-cfg=wz_path_reads");
+            }
         }
         // A read team's threads hand the Pushes they know by their bytes with nothing of the session
         // held, over the subscribers' rows the tables publish (`src/engine/push/published.rs`): the

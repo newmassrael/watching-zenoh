@@ -337,6 +337,64 @@ mod tests {
         assert!(unsafe { table_over(start, least) }.is_some());
     }
 
+    /// Blocks of every length taken and given back in any order lie in an arena committed in parts where
+    /// they lie in a whole one, and it refuses none the whole one has room for. Turned red by a take
+    /// that is refused at the end of what is committed, or cut elsewhere for it.
+    #[cfg(wz_rows_late)]
+    #[test]
+    fn an_arena_committed_in_parts_refuses_no_block_a_whole_one_has_room_for() {
+        use wz_heap::late_commit::{recorded, LateBlock, LateRef, OpenCommit, PAGE};
+        const PAGES: usize = 200;
+        for before in [16, 48, 4_080] {
+            let bytes = PAGES * PAGE - before;
+            let whole_block = recorded::Block::of(PAGES);
+            // SAFETY: the block outlives the arena, which alone uses it.
+            let mut whole =
+                unsafe { CacheTable::over(whole_block.0.add(before), bytes) }.expect("an arena");
+            let block = recorded::Block::of(PAGES);
+            let account = LateBlock::new(recorded::door);
+            // SAFETY: the account and the block outlive the walk, its column and the arena, which
+            // alone uses them.
+            let mut late = unsafe {
+                let mut walk = OpenCommit::new(block.0, 0, LateRef::new(NonNull::from(&account)));
+                let rows = walk
+                    .column(0, 1, PAGES * PAGE, before + first_bytes(bytes))
+                    .expect("the door answers");
+                assert!(walk.finish(PAGES * PAGE));
+                CacheTable::over_late(block.0.add(before), bytes, before, CacheLate::of(rows))
+                    .expect("an arena")
+            };
+            let mut held = alloc::vec::Vec::new();
+            let (mut seed, mut refused) = (0x9E37_79B9_7F4A_7C15u64, 0);
+            for _ in 0..20_000 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let pick = (seed >> 8) as usize;
+                if seed % 5 < 3 {
+                    let asked = 1 + pick % [64, 700, 9_000, 90_000][(seed >> 3) as usize % 4];
+                    let (a, b) = (late.take(asked), whole.take(asked));
+                    let at = |table: &CacheTable, taken: Option<(NonNull<u8>, usize)>| {
+                        taken.map(|(at, len)| {
+                            (at.as_ptr() as usize - table.area().as_ptr() as usize, len)
+                        })
+                    };
+                    assert_eq!(at(&late, a), at(&whole, b), "{asked} bytes");
+                    match (a, b) {
+                        (Some((a, _)), Some((b, _))) => held.push((a, b)),
+                        _ => refused += 1,
+                    }
+                } else if !held.is_empty() {
+                    let (a, b) = held.swap_remove(pick % held.len());
+                    // SAFETY: both were taken above and are given back once.
+                    unsafe { assert_eq!(late.give(a), whole.give(b)) };
+                }
+                assert_eq!(late.free_bytes(), whole.free_bytes());
+            }
+            assert!(refused > 0, "CONTROL: the arenas were full");
+        }
+    }
+
     /// An arena that ends a column committed in parts hands out what one committed whole does, to its
     /// last byte, commits each chunk as a block first reaches it, and says all of its free bytes from
     /// the start; a block whose page the system refuses is refused, and taken once it gives one; and a

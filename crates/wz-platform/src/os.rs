@@ -344,6 +344,16 @@ mod kernel {
         spawn(body)
     }
 
+    /// [`spawn`]: an image's thread is on the stack its call gives each one.
+    #[cfg(feature = "thread-stacks")]
+    pub fn spawn_sized_as(
+        _role: &'static ThreadRole,
+        _stack_bytes: usize,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), ThreadRefused> {
+        spawn(body)
+    }
+
     /// What a program states of a thread the library starts (`wz_host_sync::attributes`).
     #[cfg(feature = "thread-attributes")]
     pub use wz_host_sync::attributes::{
@@ -772,6 +782,17 @@ mod sys {
         body: impl FnOnce() + Send + 'static,
     ) -> Result<(JoinHandle, ThreadId), ThreadRefused> {
         wz_host_sync::spawn_as(role, body).map(started)
+    }
+
+    /// [`spawn_as`] on a stack of `stack_bytes`, whose pages the host takes as the thread touches
+    /// them (`wz_host_sync::spawn_sized_as`).
+    #[cfg(feature = "thread-stacks")]
+    pub fn spawn_sized_as(
+        role: &'static ThreadRole,
+        stack_bytes: usize,
+        body: impl FnOnce() + Send + 'static,
+    ) -> Result<(JoinHandle, ThreadId), ThreadRefused> {
+        wz_host_sync::spawn_sized_as(role, stack_bytes, body).map(started)
     }
 
     /// What a program states of a thread the library starts (`wz_host_sync::attributes`).

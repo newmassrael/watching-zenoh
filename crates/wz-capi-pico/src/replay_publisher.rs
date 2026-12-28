@@ -107,6 +107,7 @@ use crate::ext_interface::{
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
+use crate::piece_put::PiecePuts;
 use crate::pubsub::z_loaned_publisher_t;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
@@ -756,39 +757,55 @@ impl Shared {
         &self,
         frame: &[u8],
         cut: Option<Cut>,
-        owed: bool,
+        held: bool,
         as_of: u32,
-    ) -> Result<(), (ZResult, Option<Cut>)> {
+    ) -> Result<ZResult, (ZResult, Option<Cut>)> {
         let mut live = self.pieces(&self.live_segments);
-        self.put_by(live.as_deref_mut(), frame, cut, owed, as_of)
+        self.put_by(live.as_deref_mut(), frame, cut, held, as_of)
     }
 
     /// Put `frame` on the program's publisher: as it is under `frame-per-sample`, as the pieces the
-    /// splitter `by` cuts under `segmented`, from `cut` on. Refused, the code, and where the pieces
-    /// stopped. An `owed` frame lies in the program's storage, which nothing is read of once a
-    /// callback of one of its puts dropped the cache. `as_of` is what links it passes over ([`put_left`]);
-    /// a put of a lane's run goes to that lane's link whatever it says.
+    /// splitter `by` cuts under `segmented`, from `cut` on. What the puts answer: `Z_OK`, or the code
+    /// of the first one a peer missed that another took (`crate::piece_put`). Refused, the code, and
+    /// where the pieces stopped. A `held` frame lies in the program's storage, which nothing is read of
+    /// once a callback of one of its puts dropped the cache. `as_of` is what links every piece passes over
+    /// ([`put_left`]); a put of a lane's run goes to that lane's link whatever it says.
     fn put_by(
         &self,
         by: Option<&mut Option<SegmentSender>>,
         frame: &[u8],
         cut: Option<Cut>,
-        owed: bool,
+        held: bool,
         as_of: u32,
-    ) -> Result<(), (ZResult, Option<Cut>)> {
+    ) -> Result<ZResult, (ZResult, Option<Cut>)> {
+        let pieces = PiecePuts::new();
         let put_one = |bytes: &[u8]| -> Result<(), ZResult> {
+            let mut put = Ok(());
             // SAFETY: the program keeps its publisher declared while the cache lives (the module
             // doc), and the put consumes the payload on every path.
-            let put =
-                unsafe { with_payload(bytes, |payload| put_left(&self.publisher, payload, as_of)) };
-            match put {
-                Z_OK if owed && self.is_gone() => Err(Z_EINVAL),
-                Z_OK => Ok(()),
-                code => Err(code),
+            let copied = unsafe {
+                with_payload(bytes, |payload| {
+                    put = match put_left(&self.publisher, payload, as_of) {
+                        Z_OK => Ok(()),
+                        code => Err(code),
+                    };
+                    Z_OK
+                })
+            };
+            if copied != Z_OK {
+                return Err(copied);
             }
+            put?;
+            if held && self.is_gone() {
+                return Err(Z_EINVAL);
+            }
+            Ok(())
         };
         let Some(sender) = by else {
-            return put_one(frame).map_err(|code| (code, None));
+            return match put_one(frame) {
+                Ok(()) => Ok(pieces.answer(Z_OK)),
+                Err(code) => Err((code, None)),
+            };
         };
         let sender = sender.as_mut().ok_or((Z_EINVAL, None))?;
         let (chunk, cut) = {
@@ -805,7 +822,7 @@ impl Shared {
             (cuts.chunk, begun.ok_or((Z_EINVAL, None))?)
         };
         match sender.split_rest(frame, chunk, cut, put_one) {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(pieces.answer(Z_OK)),
             Err(SplitError::Emit {
                 error,
                 transfer,
@@ -1699,7 +1716,8 @@ pub unsafe extern "C" fn zext_replay_publisher_record(
 /// live frames as it joins the replies; such a cache puts nothing before it serves.
 ///
 /// The frame is recorded before it is put, whether or not the put succeeds. Returns `Z_OK` when it
-/// was put or held; the put's code when the put (of a piece) failed; `Z_EINVAL` for an instance
+/// was put or held; the put's code when the put (of a piece) failed, or when a peer missed one that
+/// another took, every piece having been put (`crate::piece_put`); `Z_EINVAL` for an instance
 /// the cache does not have, a frame longer than its `frame_max`, a kind this library does not know,
 /// or under `segmented` a cache that does not serve yet (nothing recorded), and under `segmented`
 /// a frame the segment sender refuses (recorded, not put); `Z_ERR_NULL` for a null cache, the

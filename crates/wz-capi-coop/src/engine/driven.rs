@@ -252,12 +252,12 @@ where
     }
 
     fn lease_turn(&self) -> Option<u64> {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             engine.lease_turn().ok().map(|turn| turn.next_in_us)
         }
-        #[cfg(not(feature = "lease-beside-read"))]
+        #[cfg(not(feature = "paced-window"))]
         {
             None
         }
@@ -266,12 +266,12 @@ where
     // A build whose keep-alives are the read's has no window a driver writes: each message leaves
     // as it is sent, and the gets end in the read's turns.
     fn pace_batches(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             engine.pace_batches(wake).ok().flatten()
         }
-        #[cfg(not(feature = "lease-beside-read"))]
+        #[cfg(not(feature = "paced-window"))]
         {
             let _ = wake;
             None
@@ -279,19 +279,19 @@ where
     }
 
     fn batch_turn(&self) -> bool {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             engine.batch_turn().is_ok()
         }
-        #[cfg(not(feature = "lease-beside-read"))]
+        #[cfg(not(feature = "paced-window"))]
         {
             false
         }
     }
 
     fn end_paced_batches(&self) {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             let _ = engine.end_paced_batches();
@@ -299,12 +299,12 @@ where
     }
 
     fn watch_lease(&self, lease: Waker) {
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let engine: &Session<L, C, Abi> = self;
             engine.watch_lease(lease);
         }
-        #[cfg(not(feature = "lease-beside-read"))]
+        #[cfg(not(feature = "paced-window"))]
         let _ = lease;
     }
 

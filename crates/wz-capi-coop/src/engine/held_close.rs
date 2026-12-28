@@ -232,7 +232,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.pool().holds_session(self.pooled_at()) {
             return false;
         }
-        #[cfg(feature = "link-tasks")]
+        #[cfg(wz_path_tasks)]
         if !self.path_tasks_ended() {
             return false;
         }

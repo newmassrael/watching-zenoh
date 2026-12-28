@@ -4149,8 +4149,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     /// Whether the read sends the session's KeepAlives, no thread beside it.
     #[cfg(wz_keeps_between)]
     #[inline(always)]
-    fn keeps_in_read(&self) -> bool {
+    pub(super) fn keeps_in_read(&self) -> bool {
         self.keep_at.load(Ordering::Relaxed) != Self::KEPT_BESIDE
+    }
+
+    /// Whether the session's own lease task runs beside the read, which then sends no KeepAlive
+    /// between two callbacks; once it ends the read's next look sends what is due. Stated before
+    /// each turn of the task: a look the read had begun may have held an instant over it.
+    #[cfg(all(wz_keeps_between, wz_path_tasks, feature = "lease-beside-read"))]
+    pub(super) fn keep_beside(&self, beside: bool) {
+        let at = if beside { Self::KEPT_BESIDE } else { 1 };
+        self.keep_at.store(at, Ordering::Relaxed);
     }
 
     /// Whether a KeepAlive may be due at `now_us`: not before the instant the last look held, which
@@ -9867,7 +9876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The window the session's senders pace is the link's from its first send, its replay
             // among them (`Session::pace_batches`).
-            #[cfg(feature = "lease-beside-read")]
+            #[cfg(feature = "paced-window")]
             if let Some(wake) = &state.engine.paced_wake {
                 records
                     .actions
@@ -9899,8 +9908,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .link_slot
                     .tell(super::link_sets::face_link(&place.row));
             }
-            // The lease task of the link's path owes it a turn before its first tick ends.
-            #[cfg(feature = "link-tasks")]
+            // The lease tasks that send its keep-alives owe it a turn before its first tick ends.
+            #[cfg(wz_path_tasks)]
             self.engine.ring_path_leases(at);
         }
     }
@@ -20812,6 +20821,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             super::room_wait::EachPass::new(&mut pass),
             |(), _| (),
         );
+    }
+
+    /// Judge the keep-alive of the link in the row at place `at` by `lease`, under the row's send
+    /// place, where that is free and holds a link: a place another holds is left to it, and a link
+    /// with no room keeps the KeepAlive owed (`SessionLinkActions::send_owed_keep_alive`), so
+    /// nothing here waits for a sender or for a link.
+    #[cfg(all(wz_plans, wz_path_tasks))]
+    pub(super) fn keep_alive_at(&self, at: usize, lease: &super::keep_alive_judge::OnLease) {
+        let Some(face) = self.direct.get(at) else {
+            return;
+        };
+        let Lend::Lent(mut send) = hold_written(face, false) else {
+            return;
+        };
+        if let Some(wire) = send.tx().and_then(|tx| tx.wire()) {
+            let before = wire.actions.set_room_ask(RoomAsk::Tries);
+            let _ = super::replay::SendTo::send_to(lease, &wire.actions);
+            wire.actions.set_room_ask(before);
+        }
     }
 
     /// One pass of `Self::write_plan`, `pass`: write the plan's legs until each is written or

@@ -14596,6 +14596,225 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8468": {
+      "decision_summary": "A session can keep its links while a callback of the program holds the read\n\nThe read task of a session on the cooperative engine runs the callbacks and sends the\nkeep-alives, as zenoh-pico's one executor does. A callback longer than the peer's\nlease, or a push into a full channel that waits for room, left every link of the\nsession silent, so the peers ended them. A put or a reply made in such a callback\nthen answered success and reached nobody.\n\nA new policy, lease-beside-read, gives a session a lease task of its own: one\nthread for the session, however many links it has, that sends the keep-alives of\nevery link beside the read. It runs no callback, judges no lease and holds no link\nback: a link another thread writes on is passed over until the next turn. zenoh\nsends a link's keep-alives apart from its receive as well\n(`io/zenoh-transport/src/unicast/universal/link.rs` @\n`let message: TransportMessage = KeepAlive.into();`).\n\nThe policy is off unless a program states it, and the capability of the same name is\noff in the zenoh-pico preset and on in the two release profiles with threads. The\ntask starts with the read task, by z_open or by zp_start_read_task, and one start\nafter another makes no second one. zp_stop_read_task, zp_stop_lease_task and z_close\nend it, inside a callback as well. A session the application drives and a build of\none thread have none.\n\nNo public function is added. Where the policy is on, zp_start_lease_task and\nzp_stop_lease_task start and stop this task, zp_lease_task_is_running answers for\nit, zext_session_get_task_count counts it (1 becomes 2 for a session with a read\ntask alone), and its name is \"lease\". Where it is off they answer as before.\n\nA peer's lease is judged by the read as before, once the callback returned: input\nthat waited in the socket counts as heard, and a peer that died is let go. The\nkeep-alives between two callbacks of a session without this task are the landing\nbefore this one.\n\nThe feature of wz-capi-coop that was named lease-beside-read, the turns the C ABI\nand the zenoh facade send from a thread of theirs, is now paced-window.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/path_tasks.rs: the session's own lease task, its start, its stop and its end inside a callback, and the turn that waits for no held link.",
+        "crates/wz-capi-coop/src/engine/direct.rs: the read sends the keep-alives between callbacks only while no lease task of the session runs.",
+        "crates/wz-capi-coop/src/engine.rs: the task starts with the read task and is counted and named among the session's tasks.",
+        "crates/wz-capi-pico/src/session.rs: zp_start_lease_task, zp_stop_lease_task and zp_lease_task_is_running reach the task where the policy is on.",
+        "crates/wz-host-sync/src/lib.rs, crates/wz-platform/src/os.rs: a thread is made on a stack of a stated size, 256 KiB for this task.",
+        "deploy/wz-config.toml: the capability and the policy lease-beside-read, both off by default; configs/profiles/host-peer-ext.conf, configs/profiles/host-peer-ext-admin.conf and configs/profiles/host-peer-all.conf carry the capability.",
+        "docs/abi/pending/lease-beside-read.toml: the addition to the C ABI; crates/wz-capi-port/include/zext/session.h says it.",
+        "crates/wz-capi-coop/Cargo.toml: the older feature lease-beside-read is named paced-window, with its users crates/wz-capi-c/Cargo.toml and crates/wz-zenoh/Cargo.toml.",
+        "crates/wz-capi-coop/src/tests/own_lease.rs: eleven tests in the simulated world; crates/wz-capi-pico/tests/model_sessions.rs: four at the C ABI."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --features declare,lease-beside-read,listen,model,push,query,queryable,time-base --lib tests::own_lease:: : 11 passed, 0 failed.",
+        "cargo test -p wz-capi-pico --features model,app-transport,time-base,session-step,config-drive,advanced,peer,query,queryable,liveliness,placed-channels,config-policy,lease-beside-read --test model_sessions models::own_lease:: : 4 passed, 0 failed.",
+        "At the C ABI, with no lease thread made, all 4 tests fail: the full channel of a subscriber and of a get, the put and the reply of a callback past the lease, and the start and stop doors.",
+        "Red under a mutation each: a lease turn that waits for a held link, and a stop inside the task that joins itself, deadlock their tests; a read that is not told the task ended fails the start and stop test; a clock not read again behind a callback fails the test of a peer heard by data alone.",
+        "The test of a peer heard by data alone was also red over the engine without the second fix of the landing before this one, in a build with concurrent-reads whose policy is off, and passes over it.",
+        "cargo clippy --all-targets -D warnings in the default form of wz-capi-coop and of wz-capi-pico: rc 0. cargo check of wz-capi-pico in the features of host-peer-ext-admin and of its single-threaded twin: rc 0.",
+        "land_preflight --tip: rc 0. The static gates and the four gates of wz-verify: rc 0.",
+        "Images that leave the capability off, against main and with the landing before this one inside the change, at an earlier commit of the branch: nostd +336, pdef +704, api +656 bytes of flash, RAM +0. The share of this landing in them was not measured apart; the symbols that grew are bodies the landing before this one edits.",
+        "Not measured: the resident memory of a session with the task, the stack it touches, the instructions of a put, the wakeups of a session, and the Windows x86 reserve and commit."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "With the policy off, in a build of one thread and in a session the application drives, one callback longer than the peer's lease still leaves the links silent while it runs.",
+        "A build that holds a link's transmit back (the transmit-hold form) was read in review and not tested with this task.",
+        "The stop of the task borrows the stops bit of the path tasks, and arm_path_task does not read that bit in a build without task-deadlines.",
+        "deploy/pico_host_ceiling.json: the two rows of this capability state no ratio until a Windows reading is taken.",
+        "A reply that waits for room in the read is covered as long as that wait holds neither the session's lock nor the link's send place; no test of it is here.",
+        "No real peer over a link was run by this lane; the simulated peers and the C ABI sessions of one process are what was tested."
+      ]
+    },
+    "Round 8469": {
+      "decision_summary": "The test that holds a machine's peer table limits to its deploy file lists them in a constant and walks that, so a default build, where one of the five rows is held, is no loop over one element. Nothing it asks changed.",
+      "changes_bullets": [
+        "crates/wz-session-core/tests/system/files/session_slot_pool_deploy.rs: the limits held are a constant the loop walks"
+      ],
+      "verification_bullets": [
+        "clippy of wz-session-core, all targets: by default, with bounded-heapless, and with session-multicast,reassembly,codec-push,codec-join: no finding",
+        "the test by name with the report required: 1 of 1 by default and 1 of 1 with bounded-heapless",
+        "Not run: the crate's whole suite, and clippy with every feature"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8470": {
+      "decision_summary": "A message a program sends in pieces goes on past a piece that one peer took and another missed. The three senders of the pico ABI that cut a message, and the one of the zenoh-c ABI, stopped at the first such piece since a write taken in part answers a failure, so a peer that reads never had the whole message beside one that does not. Every piece is put now, and the first such piece's code is told once, at the end. A piece no link took stops the message as before. Each piece a link had no room for is counted by that link, as each is a network message of its own.\n\nA full link is waited for again at each piece it misses. That looks like the behaviour from before the answer in part and is not measured against it. In a simulated world whose links have a lease of ten seconds, a message of which a peer missed two pieces stood 6,688 ms on two threads and 6,696 ms on one, a third of the lease for each piece. Waiting once for a whole message is left to a later landing.\n\nThe places that put more than one message for one call were read for the same shape. The bound transfer endpoints of both ABIs already read a piece taken in part as sent. A put that shares memory, a put of the advanced publisher and a cached answer are one message for each call.\n\nThe three pico senders read the write's report, so a library with any of them carries the publication options.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/piece_put.rs: the puts of one message's pieces, shared by the segment sender, the transfer sender and the replay publisher",
+        "crates/wz-capi-c/src/segment_sender.rs, publisher.rs: the segment sender keeps the first code of a piece taken in part and puts the rest",
+        "crates/wz-capi-pico-ext: the view of the write with options that the shared put calls",
+        "deploy/wz-config.toml: segment-sender, transfer-sender and replay-cache imply publication-options",
+        "crates/wz-capi-port/include/zext, crates/wz-capi-c/include: the headers say what a door answers for a piece a peer missed, and that each piece counts as a message",
+        "docs/abi/pending/pieces-go-on.toml, pieces-go-on-c.toml: the changed meaning of both ABIs; no signature, value or layout changes"
+      ],
+      "verification_bullets": [
+        "piece_put, in the build of its own leg: the peer that reads has every piece through each of the three pico doors, its neighbour reading nothing from the start or from the middle; the caller is told once, and the lost count is the number of missed pieces. The same tests passed in the shipped two-thread features, and in the shipped one-thread features with session-step and config-drive added; the one-thread features alone do not build the world test",
+        "segment_put of wz-capi-c: a piece one peer missed does not stop the message; the peers of that test are peers, not clients",
+        "clippy of wz-capi-pico, wz-capi-pico-ext and wz-capi-c in the default form, and of wz-capi-pico-ext with every feature",
+        "the landing preflight of the tip answered 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8471": {
+      "decision_summary": "An advanced subscriber lost the oldest history sample of a numbered publisher, with no miss told. Two gets bring the history of a publisher that is alive as the subscriber is declared: the one of every publisher's and the one its liveliness token asks. A first sample waited only while the former was out, and the former's end hands on what waits of the publishers that have no get of their own out. When that end fell between two answers of a publisher's own get, the next answer went on as the publisher's first, and the older ones held before it were dropped as late at the get's end. The first samples of a numbered publisher now wait for its own get too, as those of a timestamped one already did. zenoh and zenoh-pico have the same condition, and the difference is recorded in the parity document as a defect that is not followed. The fault is older than the thousand publishers a subscriber orders, and needs no second thread. Read beside it: a first sample the share had no room for was refused or passed by later ones in the same silence, and now goes on at once when it comes before all that waits.",
+      "changes_bullets": [
+        "A first sample of a numbered publisher waits while a get of that publisher is out, and not only while the history get of every publisher is.",
+        "A first sample the subscriber's share has no room for goes on at once when it comes before all that waits of its publisher, whether the share evicts or refuses.",
+        "A beacon and a periodic job ask no further get of a publisher whose first samples wait for one after the history's end, so the wait ends.",
+        "The parity document states the difference from zenoh, zenoh-c and zenoh-pico.",
+        "A test reads every order in which the answers of two gets, their ends and a live sample may come, a get that ends with no answer among them.",
+        "A test compares a cache arena committed in parts with a whole one over twenty thousand takes and gives."
+      ],
+      "verification_bullets": [
+        "The advanced tests of wz-ext-pubsub pass, 280 of them, with the engine host, the publisher host and the retention built in.",
+        "The one order that lost the older samples was seen to fail before the fix: only the live sample was handed on.",
+        "The two arenas laid the same blocks in the same places over twenty thousand steps in the build that commits rows late.",
+        "Clippy of wz-ext-pubsub in its default form is clean, and the static gates and the landing preflight pass.",
+        "Not run: the test of a full share against the code before the fix, the C ABI's advanced tests, the single-threaded and no_std forms, and the image sizes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A history of a depth of one still hands on a live sample at once, so an older sample its cache held is dropped with no miss told, as in both originals."
+      ]
+    },
+    "Round 8472": {
+      "decision_summary": "A test of a get whose reply found no room read the reply that says so by the copy of a whole run, which a build with `alloc` alone has. It reads the slice the run lends now, as the three beside it do, so the forms of the session core with no `alloc` compile their tests.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables/tests.rs: the fourth reader of a cut reply goes through flat_bytes too"
+      ],
+      "verification_bullets": [
+        "cargo check --tests of the three forms that stopped there (no feature, session-slot, and the no_std session form): no error",
+        "the test by name: 1 of 1 with every feature and 1 of 1 in the no_std session form",
+        "clippy of wz-session-core by default, all targets: no finding",
+        "Not run: the crate's whole suite, and clippy in the three forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8473": {
+      "decision_summary": "Five heap and memory tests of the cooperative engine were red with every feature on and green in the two forms the zenoh-pico C library ships. Four counted the heap where a link's batches are its pipeline's, which the shipped forms do not build: such a link makes a batch as its first message is sent and lends it again from then on, so a session's first put or get takes one block a link and the next none. The count of a link's coming up held that batch in it, though a listener that declares nothing tells its peer nothing. The fifth lowered the declarations' limit and expected the memory report to move. On a host's pages the peers' pools lie beside one another and the longest, the aliases', sizes them all, so no row moved, and the report was right. The tests now state each of these, and each count is still held exactly.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/redial_heap.rs: FIRST_MESSAGE_BLOCKS, the batch a pipeline's link makes for its first message",
+        "crates/wz-capi-coop/src/tests/promised_put_heap.rs, shared_key_ids.rs: the first put and the get are held to that batch a link and to nothing else",
+        "crates/wz-capi-coop/src/tests/listener_heap.rs, returning_open.rs: a link's coming up is 8 blocks, and what it tells its peer is counted apart",
+        "crates/wz-capi-coop/src/tests/region.rs: the memory report's control lowers the aliases' limit, whose row moves in every build"
+      ],
+      "verification_bullets": [
+        "seen red with every feature on, before the change: two promised puts 2 for 0, a get by a shared id 1 for 0, a udp face 8 for 9, the report's control equal",
+        "each block traced to the lend of a link's lane, 1024 bytes, one a link",
+        "the pools a plan lays out, read: 16016 rows of declarations a kind under the build's limit, 2002 under a limit of 2, the same bytes laid out for both",
+        "after it: 8 of 8 with every feature on, 7 of 7 in the threaded shipped form, 6 of 6 in the one-thread form",
+        "the start conditions' test of a routing node stays red: a defect of the router, in no shipped form, mended apart"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the heap test of a get by a shared id builds with threads alone, so the one-thread form does not count it"
+      ]
+    },
+    "Round 8474": {
+      "decision_summary": "The tests of the path tasks build beside a session's own lease task\n\nThe landing before gave the table of a session's tasks one more argument, whether the\nsession has a lease task of its own. The table's own unit tests did not state it, so\nwz-capi-coop built for its tests with both link-tasks and lease-beside-read did not\ncompile, and the leg of the table that runs the lease task's tests in that build had\nnothing to run. The library itself compiled in every form; no release profile was\ntouched.\n\nThe tests of the paths' tasks now state that the session has none of its own, and one\nnew test holds the two together: the session's lease task lies once, behind the\nreceive tasks and before the paths' lease tasks, of every link and with no lane.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/path_tasks.rs: the three unit tests of the table state no lease task of the session's own, and a fourth holds the table that has one beside two paths.",
+        "scripts/lib/nondefault_test_legs.toml: a leg runs the table's unit tests in the build of both features."
+      ],
+      "verification_bullets": [
+        "Before: cargo test -p wz-capi-coop --features declare,lease-beside-read,link-dispatch,link-tasks,listen,model,push,query,queryable,time-base --lib did not compile (E0061, four calls).",
+        "After, the same features: engine::path_tasks::tests:: 4 passed, 0 failed; tests::own_lease:: 11 passed, 0 failed.",
+        "Red under a mutation: the session's own task left out of the count of the places fails the new test and none of the other three.",
+        "cargo test -p wz-capi-coop --features model,open-plan,paced-window,time-base --lib tests::lease_turn:: : 12 passed, 0 failed (the feature renamed in the landing before).",
+        "cargo test -p wz-capi-coop --lib tests::path_lease:: in its two legs: 5 passed and 2 passed, 0 failed.",
+        "cargo clippy -p wz-capi-coop --all-targets -D warnings in the features above: rc 0. land_preflight --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No image was measured: only tests and a table of legs change."
+      ]
+    },
+    "Round 8475": {
+      "decision_summary": "A silent udp peer's link ends at its lease while new sources ask, and a living one stands.",
+      "changes_bullets": [
+        "a new source that waits for a shared udp port is no input of another link, so it holds no lease",
+        "a link that could not read (a dry pool, a port not read to its end) has its lease judged at a next look, 10 ms on, and is not counted heard",
+        "a source not taken yet leaves a port's last room to the links already taken, so its links read on",
+        "a held port tells its links of no source, so a wait names the links that share its socket"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop heard_to_end: 4 tests in one thread, 3 with every feature; wz-runtime-coop: 5 named tests",
+        "an end-to-end run of the restarted node and of new sources beside a living peer, with and without threads"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8476": {
+      "decision_summary": "A close beside a peer whose stack has every byte lets go once the peer said nothing for the whole lease it advertised, and no longer for half of it. The lease is the one thing a peer says of its silence: how many KeepAlives it makes of one is its own setting, which no message carries. A peer that makes two of a lease of one second spoke just as half of it ran out, was let go of first, and its KeepAlive was answered with a reset while its program was behind. The half rested on zenoh-pico's three in a lease, and that was too short too: a peer that paces by a tick sends none at the end of a tick it spoke in, so it is silent for up to two ticks. Beside a peer that dialled this node the whole lease is listened for where it is two seconds at most, the same leases as before, and a longer one is not listened for at all. The total stays the link linger of ten seconds.",
+      "changes_bullets": [
+        "The stream flow keeps the whole lease as its close's silence, and the constant that named its half is gone. The bound beside a peer that may stay open is two seconds of silence instead of one, which names the same leases. The simulated world has a listening router of a stated lease. The help of LINK_CLOSE_LINGER_US and docs/design/windows-receive-owner.md say the whole lease."
+      ],
+      "verification_bullets": [
+        "cargo test wz-capi-coop, the closes: 131 passed. The new one, on the simulated clock, has a peer of a lease of one second that makes a KeepAlive each half or each nine tenths of it, first heard at nine places from 1 to 999 ms after the close began, and reads only after its second KeepAlive: every put is read, for a router the session dialled and for a peer that dialled it. A peer that hangs holds the close 4,000 ms at a lease of 4 s where this node dialled it, and where it dialled 1,000, 1,200 and 2,000 ms at those leases and nothing at 2,001. cargo test wz-runtime-coop, the closes: 54 passed. cargo test wz-runtime-posix, the closes and the reset: 8 passed on Linux. files::teardown_after_the_peer in wz-capi-pico: 2 passed on Linux. The runtime tests ran on the commit before its last amendments, which changed tests of wz-capi-coop and comments of wz-session-core alone. cargo clippy -D warnings, default form, of wz-session-core, wz-runtime-coop, wz-runtime-posix and wz-capi-coop: clean. The land preflight of the tip: 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The close is longer beside a peer that says nothing and does not end its stream: at the default lease a peer that hangs, where this node dialled it or it is a client, holds it for the ten seconds of the linger and no longer 5 s, and a zenoh-pico peer that dialled with a lease of one second, which reads the Close and keeps its socket, holds it 1 s and no longer 0.5 s. Losses left: a peer that dialled this node with a lease of more than two seconds and is behind at the close loses on Windows what its program had not read; a query sent ahead of the Close would tell it from one that has read all, and is not built. A peer whose tick is more than half its lease is silent for longer than its lease when it spoke just after a tick began, and may be let go of then. A peer still behind when the linger is over loses what this end's stack holds, and on Windows what its own holds too. Why only the closes of links this node accepted were reset, in the measurement that found the defect, and none of those it dialled, is not known."
+      ]
+    },
+    "Round 8477": {
+      "decision_summary": "Three legs that were red after a landing are mended in their tests. The simulated world of the C library took a session's writes to a stranger that dialled as writes to a stream that is gone, while it counted the stream up, so a refused link looked open with nothing due; its stranger now takes what it is written. Over TCP a listener of the pico C library closes a refused link after 100 ms though its peer never hangs up, with the library's own threads and where the program spins, and takes the next. The search of a group's all-or-none put made a simulated world whose clock its sleeps spent, so the model's clock stood; it makes none now. The test of a call whose peer leaves in its wait read the session beside the call on the call's own thread in a build of one thread, which has no other.",
+      "changes_bullets": [
+        "A stranger that dials in the simulated world of the C library takes what it is written, and the test reads it",
+        "The test of a stream that holds what is sent reads the order by what still waits, with no refused batches passed over by the thousand",
+        "New test: a refused link is closed within 200 ms though its peer never hangs up, and its place is the next link's",
+        "The search of a group's all-or-none put runs in no simulated world",
+        "The test of a call whose peer leaves in its wait reads beside the call only in a build with threads"
+      ],
+      "verification_bullets": [
+        "wz-capi-c sim_world, accept_bounds, client_alone and fragmentation with app-transport, config-drive, group and time-base, 12 passed; sim_world in the leg's own form",
+        "The order test and the refused link's test each red with their rule undone, before the branch was moved onto today's main",
+        "wz-capi-coop on_a_group::searches under the model, own_lease 11 passed, lost_in_a_wait 2 passed in the one-thread form and in the default form",
+        "Clippy with all targets of wz-capi-c in one form and of wz-capi-coop in two, no warning"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "In a build of one thread with reader-never-waits a send waiting for room reads nothing of its peer: a Close whose stream stands is found only by the next read, 3.3 s later in the test, and a peer's put lost so is answered as sent; the preset of zenoh-pico is no such build",
+        "That test holds only a client whose stream ended in that build",
+        "The help of handshake-stray-message and a comment of link_step still name the old rule of an Init's batch size"
+      ]
     }
   },
   "inventory_entries": {
