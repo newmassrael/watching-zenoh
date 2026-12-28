@@ -6613,9 +6613,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         told.established = actions.handshake_completed();
         told.close_word = actions.close_reason_word();
         // Read only where the build may take a peer's Close as final: elsewhere no life asks it.
+        let loss = actions.handshake_loss();
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
-            && actions.handshake_loss()
-                == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer;
+            && loss == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer);
+        told.refused_answer = loss.is_some_and(|loss| loss.is_refusal());
         if left.waits_room {
             told.waits_for_room = true;
         }
@@ -9401,10 +9402,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // How the handshake ended is read off the session's one record of why its link ended,
         // which the session keeps and the face's view of the link does not; a link no session was
         // written for was told no end.
-        let loss = records_of(self.slot).map_or(
-            wz_session_core::transport_refusal::HandshakeLoss::Unanswered,
-            |records| records.actions.handshake_loss(),
-        );
+        let loss = records_of(self.slot).and_then(|records| records.actions.handshake_loss());
         // Let go of now and not with the link's parts, which another holder of the row's place may
         // drop later: a link of the peer's that waited for this one is answered by its end.
         #[cfg(feature = "link-admission")]

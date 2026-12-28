@@ -150,6 +150,8 @@ pub enum HandshakeLoss {
     SizesRefused = 3,
     /// This end refused a message out of its step.
     MessageRefused = 4,
+    /// This end refused the far end's InitAck, whose patch is newer than the one it was offered.
+    PatchRefused = 5,
 }
 
 impl HandshakeLoss {
@@ -158,8 +160,16 @@ impl HandshakeLoss {
     pub const fn is_refusal(self) -> bool {
         matches!(
             self,
-            HandshakeLoss::SizesRefused | HandshakeLoss::MessageRefused
+            HandshakeLoss::SizesRefused
+                | HandshakeLoss::MessageRefused
+                | HandshakeLoss::PatchRefused
         )
+    }
+
+    /// Whether an end told as this is told so over the reason of the Close this end sent for it,
+    /// which says less: an answer refused, or none that came.
+    pub const fn says_more_than_its_close(self) -> bool {
+        self.is_refusal() || matches!(self, HandshakeLoss::Unanswered)
     }
 }
 
@@ -174,6 +184,7 @@ impl Refusal {
             Refusal::HandshakeClosed(reason) => reason.as_str(),
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused) => "handshake_sizes_refused",
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => "handshake_message_refused",
+            Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => "handshake_patch_refused",
             Refusal::HandshakeEnded(_) => "handshake_ended",
             Refusal::NoAnswerInTime => "no_answer_in_time",
             Refusal::NoNodeFound => "no_node_found",
@@ -274,6 +285,9 @@ impl core::fmt::Display for Refusal {
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused) => {
                 f.write_str("the peer sent a message the handshake does not wait for")
             }
+            Refusal::HandshakeEnded(HandshakeLoss::PatchRefused) => f.write_str(
+                "the peer answered the handshake with a patch newer than the one offered",
+            ),
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
             Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
             Refusal::LinkLost => f.write_str("the link was lost"),
@@ -523,6 +537,10 @@ mod tests {
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).to_string(),
             "the peer sent a message the handshake does not wait for"
         );
+        assert_eq!(
+            Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).to_string(),
+            "the peer answered the handshake with a patch newer than the one offered"
+        );
     }
 
     /// A link the memory had no room for and one whose handshake this end closed as invalid are
@@ -537,6 +555,7 @@ mod tests {
         assert!(!Refusal::HandshakeClosed(CloseReason::Invalid).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::SizesRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
+        assert!(!Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).retries());
         for why in [
             Refusal::HandshakeClosed(CloseReason::Generic),
             Refusal::Link(LinkOpenError::Exhausted),
@@ -562,6 +581,7 @@ mod tests {
             Refusal::HandshakeEnded(HandshakeLoss::LinkLost),
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
+            Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::LinkLost,

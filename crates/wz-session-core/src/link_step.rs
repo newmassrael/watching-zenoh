@@ -185,7 +185,8 @@ pub const fn judge(step: LinkStep, got: Message, policy: HandshakeStrayMessage) 
                 HandshakeStrayMessage::IgnoreAndReplay if repeats_answered_step(awaited, got) => {
                     Verdict::Replay
                 }
-                _ => judge_refused(policy),
+                // The message the step awaits is still to come, whatever link this one came over.
+                _ => judge_refused(policy, false),
             }
         }
     }
@@ -200,7 +201,9 @@ pub const fn open_takes(got: Message) -> bool {
 
 /// The verdict on a message a step does not take, for what it is or for what it carries, when it
 /// repeats no answered step: rejected under `fail` and dropped under either ignoring value, which
-/// go on waiting for one they take.
+/// go on waiting for one they take. `is_the_last`: the message is the one the step awaits, over a
+/// link that brings each message once, so its peer sends no other for the step, and a wait for one
+/// ends at the deadline alone: it is rejected under every value.
 ///
 /// An OpenSyn whose cookie the acceptor does not admit (`handshake-cookie`) is one: upstream's
 /// acceptor ends the attempt with INVALID on a cookie it cannot decode or did not mint for this
@@ -209,9 +212,10 @@ pub const fn open_takes(got: Message) -> bool {
 /// that enlarges what the InitSyn offered, which zenoh-pico ends the attempt on
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`).
-pub const fn judge_refused(policy: HandshakeStrayMessage) -> Verdict {
+pub const fn judge_refused(policy: HandshakeStrayMessage, is_the_last: bool) -> Verdict {
     match in_build(policy) {
         HandshakeStrayMessage::Fail => Verdict::Reject,
+        _ if is_the_last => Verdict::Reject,
         HandshakeStrayMessage::Ignore | HandshakeStrayMessage::IgnoreAndReplay => Verdict::Drop,
     }
 }
@@ -349,8 +353,9 @@ mod tests {
         }
     }
 
-    /// An awaited message refused for what it carries ends the attempt under `fail` alone, and no
-    /// value answers it again.
+    /// An awaited message refused for what it carries ends the attempt under `fail`, and under
+    /// either ignoring value where its link brings no other; no value answers it again. Turned red
+    /// by a step that waits on over a stream for an answer that came.
     #[test]
     fn a_refused_message_is_rejected_under_fail_and_dropped_under_either_ignore() {
         for policy in POLICIES {
@@ -359,7 +364,8 @@ mod tests {
             } else {
                 Verdict::Drop
             };
-            assert_eq!(judge_refused(policy), expected, "{policy:?}");
+            assert_eq!(judge_refused(policy, false), expected, "{policy:?}");
+            assert_eq!(judge_refused(policy, true), Verdict::Reject, "{policy:?}");
         }
     }
 
