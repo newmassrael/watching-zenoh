@@ -8923,15 +8923,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// close reads to close the row's life (`Session::close_row`), so a read that closes a row
     /// before the close does finds it set, and a loss it reads is no loss of the peer's.
     released: bool,
-    /// Whether a link of the session came up once. The transport of a session that is not a
-    /// client stands from then until the close, with no link in it, as zenoh-pico's peer keeps
-    /// its unicast transport past the last peer it drops, which it clears only at its close
-    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-    /// `return _zp_unicast_failed_result(ztu, executor);`, reached by its client alone).
-    /// A client's transport is its link's, which it loses with the link
-    /// (`Session::has_transport`), and its write filters' verdicts stand as its last link left
-    /// them (`Declarations::publish_verdicts`).
-    link_came_up: bool,
+    /// What the session's links came to so far, read for whether it holds a transport
+    /// ([`transport_under`]).
+    links_so_far: LinksSoFar,
     /// The publishers gated on each link by their history (`link-history-gate`), a table beside
     /// the write filters' that names each by its filter.
     #[cfg(feature = "link-history-gate")]
@@ -10638,9 +10632,35 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
     delivers_own(plane_of(plane), policy) && count_local
 }
 
+/// What a session's links came to since its open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum LinksSoFar {
+    /// None came up.
+    NoneUp = 0,
+    /// None came up and none is waited for: the session has no endpoint to dial, and holds a port
+    /// it listens on, or will once its links are begun, their open ends, or it is listened on again.
+    /// No peer reached such a session, whether or not its port listens yet, so its writes are
+    /// answered alike on either side of that moment: it holds the transport of one that listens.
+    #[cfg(feature = "listen")]
+    PortsAlone = 1,
+    /// One came up once. The transport of a session that is not a client stands from then until
+    /// the close, with no link in it, as zenoh-pico's peer keeps its unicast transport past the last
+    /// peer it drops, which it clears only at its close
+    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `return _zp_unicast_failed_result(ztu, executor);`, reached by its client alone). A client's
+    /// transport is its link's, which it loses with the link (`Session::has_transport`).
+    CameUp = 2,
+}
+
+// SAFETY: the type is one byte, zero is its `NoneUp`, the state of a session just made, and it
+// holds nothing to give back.
+unsafe impl wz_session_core::bounded::ZeroEmpty for LinksSoFar {}
+
 /// Whether the session `state` is the take of holds a transport (`Session::has_transport`): a
 /// peer's stands past its last link or group once one came up, a client's is its link's, and a
-/// group joined is one while it is up. The faces are read by the count of those that stand (`FacesStanding`), which
+/// group joined is one while it is up; one that only listens holds its own before its port listens
+/// ([`LinksSoFar::PortsAlone`]). The faces are read by the count of those that stand (`FacesStanding`), which
 /// each move of a face's facts keeps, so no reader walks them.
 // Out of line where ports or groups are read for it, which each take that asks carried whole; the
 // count of the faces alone is less than a call.
@@ -10649,8 +10669,11 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
 fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> bool {
-    if state.engine.link_came_up && state.engine.config.whatami != WhatAmI::Client {
-        return true;
+    match state.engine.links_so_far {
+        LinksSoFar::CameUp if state.engine.config.whatami != WhatAmI::Client => return true,
+        #[cfg(feature = "listen")]
+        LinksSoFar::PortsAlone => return true,
+        _ => {}
     }
     let standing = state.engine.standing.count();
     #[cfg(feature = "group")]
@@ -10676,7 +10699,7 @@ fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
 fn links_lost<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> bool {
-    state.engine.link_came_up && refuses_unlinked(state)
+    state.engine.links_so_far == LinksSoFar::CameUp && refuses_unlinked(state)
 }
 
 /// Whether the session delivers to its own entities of `plane`'s kind: its subscribers and its
@@ -12896,6 +12919,12 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(feature = "listen-in-background")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal>;
 
+    /// Take from a session that waits on its ports alone ([`LinksSoFar::PortsAlone`]) and was left
+    /// with none, each let go of, the transport it held for them: asked once every port of a walk was
+    /// judged, as a port let go of before the next is opened leaves that one ahead.
+    #[cfg(feature = "listen")]
+    fn settle_ports_alone(&mut self);
+
     /// How a port refused after the open returned is retried: listened on again behind at the
     /// pace of the open's persistence under the session's `listen-in-background` policy
     /// (`PortRetry::Behind`); otherwise let go of and the session judged with nothing ahead,
@@ -13013,6 +13042,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 self.port_refused(refused, retry)?;
             }
+            self.settle_ports_alone();
             Ok(())
         }
         #[cfg(not(feature = "listen"))]
@@ -13153,9 +13183,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if let Err(refused) = listened {
                 self.port_refused(refused, PortRetry::Behind { now_us })?;
+                self.settle_ports_alone();
             }
         }
         Ok(())
+    }
+
+    #[cfg(feature = "listen")]
+    fn settle_ports_alone(&mut self) {
+        if self.engine.links_so_far == LinksSoFar::PortsAlone
+            && !self.engine.transport.links.listens()
+        {
+            self.engine.links_so_far = LinksSoFar::NoneUp;
+        }
     }
 
     #[cfg(feature = "listen")]
@@ -15675,7 +15715,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
         self.engine.transport.links.establish();
-        self.engine.link_came_up = true;
+        self.engine.links_so_far = LinksSoFar::CameUp;
         // The count of the faces' changes its coming up made is the link's alone: a link that
         // comes up later at the same place moves the count on, so the row this link is told by
         // names its facts and no other link's. Truncated to a word, it names another link only
@@ -17361,6 +17401,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // is the dial of until the lookup writes the node's (`direct`'s `lookup_turn`).
             unsafe { (*at).engine.transport.endpoints.dials() }.max(usize::from(config.looks_up())),
         );
+        // A session with a port and nothing to dial waits for no link of its own making.
+        #[cfg(feature = "listen")]
+        let listens_alone = dial_life.2 == 0
+            // SAFETY: as the endpoints to dial's.
+            && unsafe { (*at).engine.transport.endpoints.listens() } != 0;
         #[cfg(any(feature = "listen", feature = "group"))]
         let due = direct::SessionDue::new(
             // SAFETY: the prepare wrote the clock at its place, which nothing writes again.
@@ -17509,7 +17554,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left_empty(addr_of_mut!((*at).engine.released));
             left_empty(addr_of_mut!((*at).engine.lives));
             left_empty(addr_of_mut!((*at).engine.standing));
-            left_empty(addr_of_mut!((*at).engine.link_came_up));
+            left_empty(addr_of_mut!((*at).engine.links_so_far));
+            #[cfg(feature = "listen")]
+            if listens_alone {
+                addr_of_mut!((*at).engine.links_so_far).write(LinksSoFar::PortsAlone);
+            }
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::new());
             #[cfg(feature = "lease-beside-read")]
@@ -17670,7 +17719,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
-                        link_came_up: _,
+                        links_so_far: _,
                         #[cfg(feature = "link-history-gate")]
                             history_gates: _,
                         #[cfg(wz_reached_faces)]

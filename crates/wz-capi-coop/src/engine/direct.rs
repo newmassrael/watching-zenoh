@@ -9513,7 +9513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // bring up: each member comes up as it is heard.
         #[cfg(feature = "group")]
         if self.is_group() {
-            state.engine.link_came_up = true;
+            state.engine.links_so_far = super::LinksSoFar::CameUp;
             return;
         }
         #[cfg(feature = "link-admission")]
@@ -19367,6 +19367,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.end_with_links();
                 return Err(SessionClosed);
             }
+            core.settle_ports_alone();
         }
     }
 

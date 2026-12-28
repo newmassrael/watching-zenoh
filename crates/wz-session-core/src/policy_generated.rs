@@ -2858,7 +2858,9 @@ impl Default for EstablishmentFailure {
 /// or a run of the program's answering what the open would have, and the time the config
 /// gives its connection counts from the first step. A session never stepped, as one whose
 /// task is withdrawn before it runs, has no link, and its close has none to end. What the
-/// program declared meanwhile goes out in each link's first replay.
+/// program declared meanwhile goes out in each link's first replay. A write made meanwhile
+/// is answered as on a session with no link where the session dials, and as on one whose
+/// listener waits for a peer where it only listens.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
