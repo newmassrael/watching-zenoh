@@ -7577,12 +7577,40 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// says so, and the next message its link has room for cuts it.
     #[cfg(all(feature = "alloc", feature = "replay-cache"))]
     pub fn disown_chain(&self, sender: u64) {
+        if sender != 0 {
+            self.give_chain(&|kept| kept == sender, 0);
+        }
+    }
+
+    /// Have the chain a send place of this session keeps under a name `of` answers for be kept under
+    /// `to` from here on: zero, the name of no sender, gives it up as [`Self::disown_chain`] does, and
+    /// one given up is held again for the sender that says it comes back with its message, one of many
+    /// messages ([`crate::tx_deadline::MANY_MESSAGES`]).
+    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[inline(never)]
+    pub fn give_chain(&self, of: &dyn Fn(u64) -> bool, to: u64) {
         #[cfg(feature = "tx-kept-chain")]
-        if !R::SENDS_END_IN_CALL && sender != 0 {
-            self.tx.conduits.disown_chain(sender);
+        if !R::SENDS_END_IN_CALL {
+            self.tx.conduits.give_chain(of, to);
         }
         #[cfg(not(feature = "tx-kept-chain"))]
-        let _ = sender;
+        let _ = (of, to);
+    }
+
+    /// Whether a send place of this session keeps a chain under a name `of` answers for
+    /// ([`Self::keeps_chain_for`]).
+    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[inline(never)]
+    pub fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            !R::SENDS_END_IN_CALL && self.tx.conduits.keeps_chain_of(of)
+        }
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            let _ = of;
+            false
+        }
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`

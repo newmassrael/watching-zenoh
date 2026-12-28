@@ -174,6 +174,13 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         kept
     }
 
+    /// Whether a node waits for the room to go on with the answer to `row` (`AnswerWaits::awaits_room`).
+    #[cfg(wz_answers_go_on)]
+    pub(super) fn awaits_room(&self, row: QueryRow) -> bool {
+        self.waits.load(Ordering::SeqCst)
+            && self.nodes.lock().awaits_room((row.generation, row.rid))
+    }
+
     /// Have `node` stand for the link `of` names, `answers` saying whether its query is answered still
     /// (`AnswerWaits::keep_link`).
     ///

@@ -212,7 +212,7 @@ impl Beside {
 }
 
 /// The query `kept` holds once it came.
-fn asked_row(sim: &Sim, engine: &EngineHold<IpEngine>, kept: &Kept) -> QueryRow {
+pub(super) fn asked_row(sim: &Sim, engine: &EngineHold<IpEngine>, kept: &Kept) -> QueryRow {
     sim.steps_until(engine, 0, "the queryable to be asked", || {
         kept.lock().unwrap().is_some()
     });

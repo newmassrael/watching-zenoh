@@ -449,6 +449,30 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         self.comes_again = if again { run.0 } else { core::ptr::null() };
     }
 
+    /// Whether a node waits for the room of `query` ([`Awaited::Room`]): kept for it and not run since.
+    pub fn awaits_room(&self, (generation, rid): (u64, RequestId)) -> bool {
+        let query = Some(WaitedQuery { generation, rid });
+        let mut asked = 0;
+        let mut left = self.used & self.rooms;
+        while left != 0 {
+            let mask = 1_u32.rotate_left(left.trailing_zeros());
+            left &= !mask;
+            if self.query(mask) == query {
+                asked |= mask;
+            }
+        }
+        let mut at = self.last;
+        // SAFETY: a node in the list stands until it has run for each query it waits for
+        // (`Self::keep`), and it waits for one while it is there.
+        while let Some(node) = unsafe { at.as_ref() } {
+            if node.waits.get() & asked != 0 {
+                return true;
+            }
+            at = node.next.get();
+        }
+        false
+    }
+
     /// Take one run of any node, as [`Self::take_over`], which from here on takes each whatever it is
     /// asked, and keep none from here on. A node passed over for another's turn is left to who ends
     /// that turn.
@@ -742,6 +766,29 @@ mod tests {
             assert!(waits.is_empty());
         }
         assert_eq!(ran.get(), 2);
+    }
+
+    /// A query is waited for its room while a node kept for that has not run, and not by a node that
+    /// waits for its end, nor for another query. Turned red by a query still said waited for once its
+    /// node ran, or by a wait for the end of an answer read as one for its room.
+    #[test]
+    fn a_query_awaits_its_room_until_its_node_ran() {
+        let ran = Cell::new(0);
+        let context = core::ptr::from_ref(&ran).cast_mut().cast();
+        let room = AfterAnswer::awaiting(count, context, Awaited::Room);
+        let end = node(&ran);
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &end, (1, 7)), Ok(()));
+        assert!(!waits.awaits_room((1, 7)), "its end alone");
+        assert_eq!(keep(&mut waits, &room, (1, 7)), Ok(()));
+        assert_eq!(keep(&mut waits, &room, (1, 8)), Ok(()));
+        assert!(waits.awaits_room((1, 7)) && waits.awaits_room((1, 8)));
+        assert!(!waits.awaits_room((2, 7)));
+        run_over(&mut waits, &|_, rid| rid == 7);
+        assert_eq!(ran.get(), 2);
+        assert!(!waits.awaits_room((1, 7)) && waits.awaits_room((1, 8)));
+        run_over(&mut waits, &|_, _| true);
+        assert!(!waits.awaits_room((1, 8)));
     }
 
     /// Every node that waits for one query runs once it is over, and one node that waits for two runs

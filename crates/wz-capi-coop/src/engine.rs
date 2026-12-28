@@ -24847,7 +24847,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(false);
             }
             #[cfg(not(wz_told_at_once))]
-            if !self.owes_no_face(core) {
+            if !self.owes_no_face(core) && !self.answer_goes_on(core, tx, (at, generation), own) {
                 return Err(at);
             }
             let Some(link) = core.answer_wire(at, generation) else {
@@ -24866,6 +24866,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Each change is told as it is made: no face is owed one.
             #[cfg(wz_told_at_once)]
             Err(_) => Some(false),
+        }
+    }
+
+    /// Whether the link of the generation `generation` at place `at` keeps a chain of `own`, a reply
+    /// made again: it goes on before what the link is owed of the declarations, none of which leaves
+    /// behind the chain.
+    #[cfg(all(
+        feature = "queryable",
+        not(wz_plans),
+        not(wz_told_at_once),
+        not(all(wz_send_lock, wz_in_place))
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn answer_goes_on(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        tx: LinkTxOf<'_, C, L>,
+        (at, generation): (usize, u64),
+        own: &OwnMsg<'_, L, C, Abi>,
+    ) -> bool {
+        #[cfg(wz_answers_go_on)]
+        {
+            let OwnMsg::Reply(reply) = own else {
+                return false;
+            };
+            let sender = self.answer_sender(reply.answer.rid);
+            core.answer_wire(at, generation).is_some_and(|link| {
+                with_link(&link, tx, |actions| actions.keeps_chain_for(sender)).unwrap_or(false)
+            })
+        }
+        #[cfg(not(wz_answers_go_on))]
+        {
+            let _ = (core, tx, at, generation, own);
+            false
         }
     }
 
@@ -24984,8 +25019,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each reply waited for its link's room in its call, so no more comes after it.
         #[cfg(not(wz_owes_answers))]
         let waits = |row| self.answers(row) && awaited != Awaited::Room;
+        // Before the wait is kept, whose run may come at once.
+        #[cfg(wz_answers_go_on)]
+        if awaited == Awaited::Room {
+            self.answer_comes_back(row);
+        }
         // SAFETY: the caller's.
-        unsafe { self.answered.keep(node, row, waits) }
+        let kept = unsafe { self.answered.keep(node, row, waits) };
+        #[cfg(wz_answers_go_on)]
+        if awaited == Awaited::Room && kept.is_err() {
+            self.answer_left(row);
+        }
+        kept
     }
 
     /// Have `node` stand for the link the query `row` names came by, whose place and session the
@@ -25092,6 +25137,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(query) => row == query,
             None => !is_of_no_link(row),
         };
+        // The query whose room the run to come was asked for.
+        #[cfg(wz_answers_go_on)]
+        let roomed = core::cell::Cell::new(None);
         self.answered.run(
             &|room, row| {
                 if room {
@@ -25099,7 +25147,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let asked = self.room_asked(row);
                     #[cfg(not(wz_owes_answers))]
                     let asked = false;
-                    !(asked && self.answers(row))
+                    let over = !(asked && self.answers(row));
+                    #[cfg(wz_answers_go_on)]
+                    if over {
+                        roomed.set(Some(row));
+                    }
+                    over
                 } else {
                     names(row) && !self.answers(row)
                 }
@@ -25107,7 +25160,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // As any call into the program: what it sends waits for no link's room, whatever thread
             // it is on, so an answer that goes on here holds up none behind it for a link that is
             // full.
-            &|after| self.deliveries.within(|| Abi::run_after(after)),
+            &|after| {
+                self.deliveries.within(|| Abi::run_after(after));
+                #[cfg(wz_answers_go_on)]
+                if let Some(row) = roomed.take() {
+                    self.answer_left(row);
+                }
+            },
             #[cfg(wz_owes_answers)]
             &|faces| self.puts_looked(faces),
             #[cfg(wz_owes_answers)]

@@ -1156,6 +1156,10 @@ struct Seen {
     /// `None` for a reply.
     #[cfg(feature = "queryable")]
     responses: Vec<Option<Vec<u8>>>,
+    /// The request id and the payload of each reply with a value, in the order they arrived
+    /// (`tests::held_puts::answers` reads it).
+    #[cfg(all(wz_answers_go_on, feature = "listen"))]
+    replies: Vec<(u32, Vec<u8>)>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
     /// extension, the QoS of the query it ends, follows.
     #[cfg(feature = "queryable")]
@@ -2061,6 +2065,23 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         ))]
                         seen.answer_sns.push(record.sn());
                         seen.answer_ids.push(response.request_id);
+                        #[cfg(all(wz_answers_go_on, feature = "listen"))]
+                        if let wz_codecs::response::ResponseViewVariant::CodecZenohReply(reply) =
+                            &response.body
+                        {
+                            if let wz_codecs::reply::ReplyViewVariant::CodecZenohMsgPut(put) =
+                                &reply.body
+                            {
+                                if let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
+                                    payload,
+                                    ..
+                                } = &put.extensions_has_0x12
+                                {
+                                    let payload = payload.into_inner().to_vec();
+                                    seen.replies.push((response.request_id, payload));
+                                }
+                            }
+                        }
                         seen.responses.push(match &response.body {
                             wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => {
                                 Some(err.payload.into_inner().to_vec())

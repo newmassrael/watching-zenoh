@@ -63,6 +63,16 @@ pub(super) const fn link_sender(number: u32) -> u64 {
     (COMES_BACK - 1).wrapping_sub(number as u64)
 }
 
+/// The names of the answers' sends stand apart from every other: past the names the count gives, and
+/// before the program's and those of the puts that come back.
+#[cfg(wz_answers_go_on)]
+const _: () = {
+    use wz_session_core::tx_deadline::{answer_sender, dropped_answer};
+    assert!(
+        dropped_answer(0) > NAMED_SENDER | (1 << 62) && answer_sender(u32::MAX) < PROGRAM_SENDER
+    );
+};
+
 /// Whether `sender` names a send that comes back: one refused where it would be dropped, its chain
 /// kept.
 #[cfg(feature = "replay-cache")]
@@ -888,6 +898,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return PassesEnded::ToReader(wz_capi_port::FanoutError::NoRoom);
         }
+        // No other thread makes an answer go on while this one waits, so a chain kept of one would hold
+        // the send up for its whole wait: it gives way.
+        #[cfg(all(wz_answers_go_on, not(wz_behind_waiters)))]
+        self.answers_give_way(&no_room);
         #[cfg(all(test, feature = "std", feature = "listen", feature = "push"))]
         let _counted = SlotWaiting::begin(&self.takes);
         let mut waiting = self.rooms.waiting();
@@ -1461,6 +1475,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return 0;
         }
         next_sender(&self.chain_senders, wz_host_sync::ONE_THREAD)
+    }
+
+    /// The name of the sends of the answer to the query of `rid` on its link by a sender that waits for
+    /// no room (`Self::waits_for_no_room`), and of a reply held for the link whoever sends it: its
+    /// reply cut at a fragment its link had no room for goes on from there as it is made again, by the
+    /// program that asked for the room (`Self::ask_room`) or off the store. The program's own in a
+    /// session it drives, whose every send comes back by that one.
+    #[cfg(wz_answers_go_on)]
+    pub(super) fn answer_sender(&self, rid: wz_session_core::wire_id::RequestId) -> u64 {
+        self.program_sender()
+            .unwrap_or_else(|| wz_session_core::tx_deadline::answer_sender(rid))
     }
 
     /// The name of a send that comes back whatever thread makes it: a put's of a run that puts
