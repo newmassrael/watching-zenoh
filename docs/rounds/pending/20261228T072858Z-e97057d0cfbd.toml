@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The replay cache's cut answer is told, a slow link has the whole of it
+'''
+changes = '''
+- An answer whose link has no room past its wait ends with an error and then its Final. Both are owed while the link lives, and go with it. The cache counts the answer in answers_short.
+- A wait for room counts from when the link last took bytes, a piece of a message included, and not from the first reply held. A peer that reads slowly has the whole answer.
+- A replay subscriber's round one of whose queries was answered with an error is abandoned as its last query ends, counted once, and not said to be live. Its publisher is asked again only as it appears again.
+'''
+verification = '''
+- sources/session/replay_round.scxml and its generated out/wz-session-core/replay_round*: the event queries.short.
+- wz-runtime-coop: the send half's word keeps whether the stream took bytes of what is owed (took_owed), in a free bit.
+- wz-capi-coop: Session::owed_until, the LATE debt of a Final, the error of a cut answer; the held queries' span without unused types in a build with no other late table.
+- wz-session-core, wz-capi-pico, wz-capi-port, wz-capi-pico-ext: after_answer, FinalTurn, ReplaySubscriber::reply_failed, counts.answers_short, ZEXT_AFTER_ANSWER_CUT, interface minor 14, zext/replay.h.
+'''
+carry = '''
+- wz-capi-coop tests::queryable, engine::owed, tests::held_puts: 86 before
+- the merge
+- wz-capi-pico files::replay_cache_doors, multi-thread: 21 before the merge
+- not run: clippy past the default forms, the size verdict, the in-place forms
+'''
