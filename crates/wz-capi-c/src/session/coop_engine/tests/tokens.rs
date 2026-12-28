@@ -381,9 +381,11 @@ fn a_clients_liveliness_get_is_asked_of_its_peer_and_ends() {
 /// `interest-answer` policy off, the CONTROL, as zenoh-pico's unicast session answers no
 /// Interest, and with the one token the peer holds on the key where its open states nothing,
 /// as zenoh-c's peer answers the Interest the get asks; the get ends once either way. Both in
-/// this binary, the policy and not a build choosing. Turned red by an engine that leaves a
-/// link's Interest unanswered under the policy on (no reply), or answers it past the policy
-/// off (a reply).
+/// this binary, the policy and not a build choosing. In a build whose peer routes for its clients
+/// (`router-node`) the peer answers under the policy off as well: a node that answers no other
+/// Interest answers a liveliness get, as nothing it tells unasked ends one. Turned red by an
+/// engine that leaves a link's Interest unanswered under the policy on (no reply), by one that
+/// answers it past the policy off (a reply), or by a node of that policy that leaves it unanswered.
 #[cfg(all(feature = "interest-answer", feature = "liveliness-get"))]
 #[test]
 fn a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy() {
@@ -395,7 +397,10 @@ fn a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy() {
     let held = CString::new("wz/coop/answered/a").unwrap();
     let asked = CString::new("wz/coop/answered/**").unwrap();
     for (stated, replies) in [
-        (Some(r#"{ policies: { "interest-answer": "off" } }"#), 0),
+        (
+            Some(r#"{ policies: { "interest-answer": "off" } }"#),
+            usize::from(cfg!(feature = "router-node")),
+        ),
         (None, 1),
     ] {
         let world = World::new();

@@ -144,7 +144,7 @@ unsafe fn put_of_each(world: &World, session: &z_owned_session_t, publishers: u3
             &options,
         );
         assert_eq!(put, Z_OK);
-        if eid % 8 == 0 {
+        if eid.is_multiple_of(8) {
             world.for_ms(1);
         }
     }
@@ -270,7 +270,7 @@ fn many_publishers_that_skip_a_number_each_have_it_recovered_or_told() {
                 put_of_each(&world, &listener, publishers, sn);
             }
             // Every fifth publisher's cache has let the skipped sample go.
-            let gone = |eid: u32| eid % 5 == 0;
+            let gone = |eid: u32| eid.is_multiple_of(5);
             let count = usize::try_from(publishers).expect("a small count");
             let mut asked = answer(&world, &listener, &told, gone);
             assert_eq!(

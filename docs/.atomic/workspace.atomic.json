@@ -14480,6 +14480,70 @@
       "carry_forward_bullets": [
         "The form wz-session-core.5b4328153251, which was red, was not run by its name here; the leg 6836c700, red with it, was."
       ]
+    },
+    "Round 8463": {
+      "decision_summary": "The C library's test of a client's liveliness get asks each build for the value its peer has. A peer that routes for its clients, which a build with router-node makes, answers a liveliness get whatever the interest-answer policy says, since nothing it tells unasked ends one; a peer that does not route answers none with the policy off. The test asked every build for the second. The rule itself is not moved here.",
+      "changes_bullets": [
+        "The liveliness get test counts one answer with the policy off where the build has router-node, and none elsewhere"
+      ],
+      "verification_bullets": [
+        "wz-capi-c session::coop_engine::tests::tokens with the default features and the program's transport, 8 passed",
+        "Clippy of wz-capi-c with the default features and all targets, no warning",
+        "The same test with no default features and no router-node, 1 passed before the change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A refused link whose peer does not end its stream leaves a stepped session reporting nothing due, under reading apart"
+      ]
+    },
+    "Round 8464": {
+      "decision_summary": "The heap reading of a node's first client was red in its two legs: beside no peer the node took 14 blocks and 572 bytes where the same client costs a peer that becomes no node 9 and 136. The 5 blocks and 436 bytes over it are what a node that answers no Interest keeps of a client it tells everything unasked, since a node does that where its policy says so. A node that answers takes nothing over the plain peer, as before. The test now reads both, and holds each to its count exactly. The zenoh-pico C library builds no router in either thread arm, so none of its sessions takes these blocks.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/node_heap.rs: the first client's blocks read under both answers to an Interest, 5 more for a node that answers none, 7 with liveliness",
+        "scripts/lib/nondefault_test_legs.toml: the gossip leg of that test carries interest-answer, so it reads both",
+        "crates/wz-capi-coop/src/tests/link_interest.rs: the tests build with interest-answer and no queryable",
+        "docs/design/node-on-first-client.md, crates/wz-capi-coop/Cargo.toml: what a node that answers no Interest takes, and that such a peer becomes a node",
+        "crates/wz-capi-pico/tests/system/files/tls_coop_roundtrip.rs: the comment names the one key bucket the test reads"
+      ],
+      "verification_bullets": [
+        "the blocks over the plain peer's, traced: two for each of two kinds of declaration and one for the interest in every key, 436 bytes",
+        "the node heap tests in the two legs' forms, and with liveliness beside the answer: 3 of 3 each",
+        "under the answer the node takes 9 blocks and 136 bytes, what the plain peer takes; without it 14 and 572, with liveliness 16 and 684",
+        "the manifests: no feature of the zenoh-pico C library names the engine's router or a feature that brings it",
+        "clippy, all targets: the engine in its default form and the gossip leg's, the zenoh-pico library in its default form, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a node that answers no Interest takes 5 blocks of the heap for its first client, as the router's tables of what faces ask for get no room at its open"
+      ]
+    },
+    "Round 8465": {
+      "decision_summary": "Five reds left on main were tests that asked a build for what it does not have. A test of a session of many faces stated faces to a build that takes none beside its dial, whose plan refuses them by design; it now asks for the faces the build admits. The counts of held replies and held queries were raised for a host and stay at eight for a microcontroller and for every build of fixed tables, as the deploy file states; the comparison is made in those builds, where the file is the image. Two test modules copied a run of bytes with a method that exists only with an allocator. Four tests of frames held behind an answer returned in silence in a build whose sessions hold no sends; they now show that such a build refuses the policy before they end. No product code changes.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/arena.rs: the faces of a session of many are those the build admits",
+        "crates/wz-session-core/tests/system/files/session_slot_pool_deploy.rs: `pending_replies` and `pending_finals` compared where tables are fixed",
+        "crates/wz-session-core/src/session_tables/tests.rs, reply_hold.rs: a payload read as its one slice",
+        "crates/wz-capi-pico/tests/it/files/replay_cache_doors/long_answer.rs: the refused policy asserted",
+        "crates/wz-capi-pico/tests/it/files/advanced_subscriber_many_publishers.rs: `is_multiple_of`"
+      ],
+      "verification_bullets": [
+        "clippy of the two red forms of wz-session-core and wz-capi-pico, and of the wz-capi-coop form of one red leg: rc 0",
+        "the many-faces test in the forms of both red legs: 1 of 1 passed in each",
+        "the deploy comparison with growable and with fixed tables, the second armed: 1 of 1 passed in each",
+        "the reply hold and cut get tests: 21 passed; the four held-frame tests: 4 passed",
+        "the static gates and the preflight of the tip: rc 0",
+        "not run: the silent skip gate, and the four held-frame tests in a build that holds no sends"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
