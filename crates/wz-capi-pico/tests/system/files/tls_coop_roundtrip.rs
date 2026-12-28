@@ -577,7 +577,7 @@ fn a_dial_locator_of_long_material_paths_presents_its_client_certificate() {
 /// A dial and a listener whose mutual TLS the sessions' configs alone state, every key before the
 /// endpoint and then every key after it, open and carry a put each way, and so does a dial that
 /// states `enable_mtls` as no to a listener that asks for no certificate. Turned red by a value of
-/// `Z_CONFIG_TLS_ENABLE_MTLS_KEY`, or of a key of the listen key's bucket, read as an endpoint.
+/// `Z_CONFIG_TLS_ENABLE_MTLS_KEY`, a key of the connect key's bucket, read as an endpoint.
 #[test]
 fn mutual_tls_of_the_sessions_keys_opens_whichever_of_them_and_the_endpoint_is_stated_first() {
     let _program = crate::programs::admit();

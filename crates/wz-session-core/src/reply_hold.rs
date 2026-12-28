@@ -115,6 +115,10 @@ const PAYLOAD: usize = 3;
 const SCHEMA: usize = 4;
 const ATTACHMENT: usize = 5;
 
+/// What became of a reply a full hold did not keep for its get's end: its get may be handed another
+/// of its key.
+const HANDED_ON: &str = "handed on as it came, not held for the latest of its key: no room";
+
 /// Why a reply was not held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoldRefused {
@@ -280,6 +284,24 @@ pub fn flush_latest<H: ReplyHold + ?Sized>(
     }
 }
 
+/// Why a row is held, and how much of its reply with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Kept {
+    /// Its key and its stamp, for which later reply of the key is older.
+    Stamp,
+    /// The whole reply, the latest of its key, for the end of its get.
+    Latest,
+    /// The whole reply, let through to a get whose callback ran for another: for the end of that
+    /// call. A chain has these before every other.
+    Waiting,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<Kept>() == core::mem::size_of::<bool>(),
+    "why a row is held takes no room a row had not"
+);
+
 /// One held reply, read as a reply: the row after it in its chain, what it is, and its bytes (the
 /// [`RUNS`] of it, one after another) in the row. It is delivered from the row where it
 /// lies, its get's chain lent out whole ([`HeldView::lend_chain`]), so it is handed on with no lock
@@ -292,7 +314,7 @@ pub struct HeldReply<P: Storage> {
     /// cleared by the hold that fills it.
     free: crate::atomic::AtomicBool,
     kind: ReplyKind,
-    whole: bool,
+    kept: Kept,
     qos: Option<QosLevel>,
     /// The stamp's time, where the row keeps its id.
     time: u64,
@@ -375,7 +397,7 @@ impl<P: Storage> HeldReply<P> {
             next: NIL,
             free: crate::atomic::AtomicBool::new(false),
             kind: ReplyKind::Put,
-            whole: false,
+            kept: Kept::Stamp,
             qos: None,
             time: 0,
             eid: 0,
@@ -444,7 +466,8 @@ impl<P: Storage> HeldReply<P> {
 
     /// Make the row `reply`, written where it lies, its runs in the room the row holds apart where it
     /// holds one; `TooLarge` leaves it to be let go of. Its chain is the caller's to keep.
-    fn fill(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<(), HoldRefused> {
+    fn fill(&mut self, reply: &ReplyRef<'_>, kept_for: Kept) -> Result<(), HoldRefused> {
+        let whole = kept_for != Kept::Stamp;
         let encoding = reply.encoding;
         #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
         let shared = Self::chunk_of(reply, whole);
@@ -479,7 +502,7 @@ impl<P: Storage> HeldReply<P> {
             self.eid = eid;
         }
         self.kind = reply.kind;
-        self.whole = whole;
+        self.kept = kept_for;
         self.qos = reply.qos;
         self.source_info = reply.source_info.map(SourceRef::to_info);
         self.encoding = encoding.map(|(id, _)| id);
@@ -831,7 +854,7 @@ impl<P: Storage> HeldLentChain<P> {
             };
             // SAFETY: the row holds a reply nothing writes while it is lent.
             let row = unsafe { row.as_ref() };
-            if row.whole {
+            if row.kept != Kept::Stamp {
                 each(row);
             }
             at = row.next;
@@ -1028,6 +1051,11 @@ impl<P: Storage<Keys = crate::bounded::InlineKeys>> HeldReplies<P>
 where
     HeldColumn<P>: VecColumn<HeldReply<P>, Lend = ()>,
 {
+    /// The view the tables read the hold through.
+    fn view(&mut self) -> HeldView<'_, P> {
+        self.lend(Default::default(), &crate::bounded::InlineKeys)
+    }
+
     pub(crate) fn len(&mut self) -> usize {
         self.lend(Default::default(), &crate::bounded::InlineKeys)
             .len()
@@ -1169,7 +1197,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     pub(crate) fn each_of(&self, chain: &HeldChain, mut each: impl FnMut(&HeldReply<P>)) {
         let mut at = chain.first;
         while let Some(row) = self.row(at) {
-            if row.whole {
+            if row.kept != Kept::Stamp {
                 each(row);
             }
             at = row.next;
@@ -1204,12 +1232,12 @@ impl<'h, P: Storage> HeldView<'h, P> {
         Some(unsafe { &mut *row.as_ptr() })
     }
 
-    /// The row of `chain` that holds `key`, and the link of the row before it ([`NIL`] for the
-    /// first).
+    /// The row of `chain` that holds `key` for its rule, and the link of the row before it ([`NIL`]
+    /// for the first).
     fn find(&self, chain: &HeldChain, key: &str) -> Option<(u16, u16)> {
         let (mut before, mut at) = (NIL, chain.first);
         while let Some(row) = self.row(at) {
-            if row.key() == key {
+            if row.kept != Kept::Waiting && row.key() == key {
                 return Some((before, at));
             }
             (before, at) = (at, row.next);
@@ -1357,28 +1385,19 @@ impl<'h, P: Storage> HeldView<'h, P> {
             Some((before, at)) => (at, Some(before)),
             None => match self.take_free() {
                 Some(at) => (at, None),
-                None => return Err(self.refuse(HoldRefused::Full)),
+                None => return Err(self.refuse(HoldRefused::Full, HANDED_ON)),
             },
         };
-        let keys = self.keys;
-        let Some(row) = self.row_mut(at) else {
-            return Err(HoldRefused::Full);
-        };
-        if row.holds_room() {
-            Self::give_room(keys, row);
-        }
-        let mut filled = row.fill(reply, whole);
-        if APART && filled.is_err() {
-            filled = self.fill_apart(at, reply, whole);
-        }
+        let kept = if whole { Kept::Latest } else { Kept::Stamp };
+        let mut filled = self.fill(at, reply, kept);
         let mut refused = filled.err();
         if whole && refused.is_some() {
             // A reply with no room for its bytes is handed on now, and its key held for its stamp
             // alone: an older one after it is still stale, and the last its get is handed of the
             // key the newest.
             let row = self.row_mut(at).ok_or(HoldRefused::Full)?;
-            if row.fill(reply, false).is_ok() {
-                refused = refused.map(|why| self.refuse(why));
+            if row.fill(reply, Kept::Stamp).is_ok() {
+                refused = refused.map(|why| self.refuse(why, HANDED_ON));
                 filled = Ok(());
             }
         }
@@ -1388,28 +1407,113 @@ impl<'h, P: Storage> HeldView<'h, P> {
                 self.unlink(chain, before, at);
             }
             self.free_row(at);
-            return Err(self.refuse(why));
+            return Err(self.refuse(why, HANDED_ON));
         }
         if found.is_none() {
-            match self.row_mut(chain.last) {
-                Some(last) => last.next = at,
-                None => chain.first = at,
-            }
-            chain.last = at;
+            self.link_after(chain, chain.last, at);
         }
         refused.map_or(Ok(Offered::Held), Err)
+    }
+
+    /// Make the row `at` `reply`, in the row's own room or in the arena's.
+    #[inline(always)]
+    fn fill(&mut self, at: u16, reply: &ReplyRef<'_>, kept: Kept) -> Result<(), HoldRefused> {
+        let keys = self.keys;
+        let Some(row) = self.row_mut(at) else {
+            return Err(HoldRefused::Full);
+        };
+        if row.holds_room() {
+            Self::give_room(keys, row);
+        }
+        let filled = row.fill(reply, kept);
+        if APART && filled.is_err() {
+            return self.fill_apart(at, reply, kept);
+        }
+        filled
+    }
+
+    /// Put the row `at`, in no chain, into `chain` after its row `before` ([`NIL`] for the first).
+    #[inline(always)]
+    fn link_after(&mut self, chain: &mut HeldChain, before: u16, at: u16) {
+        let next = match self.row_mut(before) {
+            Some(row) => core::mem::replace(&mut row.next, at),
+            None => core::mem::replace(&mut chain.first, at),
+        };
+        if next == NIL {
+            chain.last = at;
+        } else if let Some(row) = self.row_mut(at) {
+            row.next = next;
+        }
+    }
+
+    /// Whether a reply of `chain` waits for the end of a call of its get ([`Self::queue`]).
+    pub(crate) fn waits(&self, chain: &HeldChain) -> bool {
+        self.row(chain.first)
+            .is_some_and(|row| row.kept == Kept::Waiting)
+    }
+
+    /// The last row of `chain` that waits, [`NIL`] where none does.
+    fn last_waiting(&self, chain: &HeldChain) -> u16 {
+        let (mut last, mut at) = (NIL, chain.first);
+        while let Some(row) = self.row(at) {
+            if row.kept != Kept::Waiting {
+                break;
+            }
+            (last, at) = (at, row.next);
+        }
+        last
+    }
+
+    /// Keep `reply` whole in `chain` till the call of its get that runs has returned, after those
+    /// that wait already ([`Self::lend_waiting`]).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn queue(
+        &mut self,
+        chain: &mut HeldChain,
+        reply: &ReplyRef<'_>,
+    ) -> Result<(), HoldRefused> {
+        const LOST: &str = "let go of: no room for it to wait for its get's running call";
+        let Some(at) = self.take_free() else {
+            return Err(self.refuse(HoldRefused::Full, LOST));
+        };
+        if let Err(why) = self.fill(at, reply, Kept::Waiting) {
+            self.free_row(at);
+            return Err(self.refuse(why, LOST));
+        }
+        let last = self.last_waiting(chain);
+        self.link_after(chain, last, at);
+        Ok(())
+    }
+
+    /// Lend out the replies of `chain` that wait, in the order they came, as
+    /// [`Self::lend_chain`] lends all; the others stay.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn lend_waiting(&mut self, chain: &mut HeldChain) -> HeldLentChain<P> {
+        let last = self.last_waiting(chain);
+        let Some(row) = self.row_mut(last) else {
+            return HeldLentChain::none();
+        };
+        let rest = core::mem::replace(&mut row.next, NIL);
+        let waiting = HeldChain {
+            first: core::mem::replace(&mut chain.first, rest),
+            last,
+        };
+        if rest == NIL {
+            chain.last = NIL;
+        }
+        HeldLentChain {
+            chain: waiting,
+            rows: self.places(),
+        }
     }
 
     /// Make the row `at`, which has no room for them, `reply` with its runs in the arena.
     #[cold]
     #[inline(never)]
-    fn fill_apart(
-        &mut self,
-        at: u16,
-        reply: &ReplyRef<'_>,
-        whole: bool,
-    ) -> Result<(), HoldRefused> {
-        let runs = HeldReply::<P>::runs_of(reply, whole);
+    fn fill_apart(&mut self, at: u16, reply: &ReplyRef<'_>, kept: Kept) -> Result<(), HoldRefused> {
+        let runs = HeldReply::<P>::runs_of(reply, kept != Kept::Stamp);
         let lens = runs.iter().flatten().map(ReplyRun::len);
         let bytes = lens.fold(0, usize::saturating_add);
         let room = self.take_room(bytes).ok_or(HoldRefused::TooLarge)?;
@@ -1417,14 +1521,14 @@ impl<'h, P: Storage> HeldView<'h, P> {
         if let Some(apart) = row.apart.first_mut() {
             apart.0 = Some((room, bytes));
         }
-        row.fill(reply, whole)
+        row.fill(reply, kept)
     }
 
-    /// Count a reply not held, and say so in the log at the first and at each doubling of their
-    /// count: its get may be handed another of its key.
+    /// Count a reply not held, and say so in the log, with what became of it, at the first and at each
+    /// doubling of their count.
     #[cold]
     #[inline(never)]
-    fn refuse(&mut self, why: HoldRefused) -> HoldRefused {
+    fn refuse(&mut self, why: HoldRefused, became: &str) -> HoldRefused {
         *self.refused = self.refused.saturating_add(1);
         if self.refused.is_power_of_two() {
             let limit = match why {
@@ -1432,11 +1536,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
                 HoldRefused::TooLarge if APART => "KEY_ARENA_BYTES",
                 HoldRefused::TooLarge => "MAX_REPLY_PAYLOAD_BYTES",
             };
-            crate::diag_warn!(
-                "a reply was handed on as it came, not held for the latest of its key: no room \
-                 ({limit}); {} so far",
-                self.refused
-            );
+            crate::diag_warn!("a reply was {became} ({limit}); {} so far", self.refused);
         }
         why
     }
@@ -1449,7 +1549,7 @@ impl<'h, P: Storage> HeldView<'h, P> {
     ) {
         let mut at = chain.first;
         while let Some(row) = self.row(at) {
-            if row.whole {
+            if row.kept != Kept::Stamp {
                 each(&row.record(rid));
             }
             at = row.next;
@@ -1894,7 +1994,7 @@ mod tests {
         );
         let mut handed = Vec::new();
         hold.of(&mut get).drain(9, &mut |reply| {
-            handed.push(reply.payload.to_vec());
+            handed.push(reply.payload.flat().expect("one slice").to_vec());
         });
         assert_eq!(handed, [b"new".to_vec()], "the last handed is the newest");
         // A key with nothing to hold but its stamp hands nothing at its get's end.
@@ -2380,17 +2480,96 @@ mod tests {
         assert!(held_first > 1);
     }
 
+    /// Replies that wait for a running call of their get stand before what the get holds for its end,
+    /// in the order they came, are lent alone and in that order, and are no reply their key is held
+    /// by: a later one of the key held under `Latest` takes a row of its own. Turned red by a queue
+    /// that links a reply after a held one or before one that waits (`HeldView::queue`), by a lend
+    /// that takes a held one (`HeldView::lend_waiting`), and by a find that answers a waiting row.
+    #[test]
+    fn what_waits_for_a_call_stands_before_what_is_held_in_the_order_it_came() {
+        let mut hold = Hold::default();
+        let mut get = HeldChain::default();
+        let latest = ConsolidationMode::Latest;
+        assert_eq!(
+            apply(&mut hold, &mut get, latest, &put("a", b"held", 1)).0,
+            Consolidated::Held
+        );
+        assert!(
+            !hold.view().waits(&get),
+            "CONTROL: a held reply waits for no call"
+        );
+        for key in ["x", "y", "z"] {
+            assert_eq!(hold.view().queue(&mut get, &put(key, b"wait", 9)), Ok(()));
+        }
+        assert!(hold.view().waits(&get));
+        assert_eq!(
+            apply(&mut hold, &mut get, latest, &put("x", b"held", 1)).0,
+            Consolidated::Held,
+            "older than the one of its key that waits, and held none the less"
+        );
+        assert_eq!(hold.len(), 5);
+        let lent = hold.view().lend_waiting(&mut get);
+        assert_eq!(lent_keys(&lent), ["x", "y", "z"]);
+        assert!(!hold.view().waits(&get));
+        assert_eq!(hold.view().queue(&mut get, &put("w", b"wait", 9)), Ok(()));
+        // SAFETY: the hold was not reached since the lend by a reader of these rows.
+        unsafe { lent.give_back() };
+        assert_eq!(
+            hold.len(),
+            3,
+            "the rows given back are free, the rest stand"
+        );
+        let whole = hold.lend_chain(&mut get);
+        assert_eq!(
+            lent_keys(&whole),
+            ["w", "a", "x"],
+            "what waits, then what is held"
+        );
+        hold.give_chain_back(whole);
+        assert!(hold.is_empty());
+    }
+
+    /// A reply with no row left to wait in is refused, counted, and nothing of the get's is changed.
+    /// Turned red by a queue that takes the row of another reply.
+    #[test]
+    fn a_reply_with_no_row_to_wait_in_is_refused() {
+        let mut hold = Hold::default();
+        let mut get = HeldChain::default();
+        for n in 0..HELD_ROWS {
+            assert_eq!(
+                hold.view()
+                    .queue(&mut get, &put(&std::format!("k/{n}"), b"w", 1)),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            hold.view().queue(&mut get, &put("k/late", b"w", 1)),
+            Err(HoldRefused::Full)
+        );
+        let lent = hold.view().lend_waiting(&mut get);
+        let keys = lent_keys(&lent);
+        assert_eq!(keys.len(), HELD_ROWS);
+        assert_eq!(
+            (keys[0].as_str(), keys[HELD_ROWS - 1].clone()),
+            ("k/0", std::format!("k/{}", HELD_ROWS - 1))
+        );
+        hold.give_chain_back(lent);
+    }
+
     /// A row reads back the key it was filled with, and a fill refused part way leaves the row
     /// with the new key whole or with none, never the part of one. Turned red by a fill that leaves
     /// the earlier key's length in place while the new key's bytes are written.
     #[test]
     fn a_refused_fill_leaves_the_row_no_key() {
         let mut row = HeldReply::<Static>::empty();
-        assert_eq!(row.fill(&put("a", b"x", 1), true), Ok(()));
+        assert_eq!(row.fill(&put("a", b"x", 1), Kept::Latest), Ok(()));
         assert_eq!(row.key(), "a");
         let big = std::vec![0u8; HOLD_ROW_BYTES];
         let too_large = stated("bb", ReplyKind::Put, &big, Some(1));
-        assert_eq!(row.fill(&too_large, true), Err(HoldRefused::TooLarge));
+        assert_eq!(
+            row.fill(&too_large, Kept::Latest),
+            Err(HoldRefused::TooLarge)
+        );
         assert_eq!(
             row.key(),
             "bb",
@@ -2398,7 +2577,7 @@ mod tests {
         );
         let long = std::string::String::from_utf8(std::vec![b'k'; HOLD_ROW_BYTES + 1]).unwrap();
         assert_eq!(
-            row.fill(&put(&long, b"x", 1), true),
+            row.fill(&put(&long, b"x", 1), Kept::Latest),
             Err(HoldRefused::TooLarge)
         );
         assert_eq!(row.key(), "", "no part of a key is read");

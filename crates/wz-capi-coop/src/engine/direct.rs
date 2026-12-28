@@ -18974,20 +18974,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         // Put off out of line where the session answers an id once while its answer is owed; one
         // no row could keep owed is answered as it is read, by the step every session makes.
-        if let Some(record) = read {
-            if super::replay::ANSWER_ONCE_ALLOWED
-                && self.answers_current_once()
-                && held
-                    .0
+        let put_off = read
+            .filter(|_| super::replay::ANSWER_ONCE_ALLOWED && self.answers_current_once())
+            .and_then(|record| {
+                held.0
                     .hand()
                     .owe_link_interest_once(face, record, owed, keeps)
-            {
-                return;
-            }
+            });
+        let told_all = put_off.unwrap_or_else(|| {
+            held.0
+                .hand()
+                .step_link_answer(face, read, owed, keeps, sink)
+        });
+        if wz_session_core::dropped::DroppedLog::WRITES && told_all {
+            cold_path();
+            super::dropped::tell(
+                &mut held.0,
+                face,
+                // A link's peer sends for itself.
+                #[cfg(wz_group_senders)]
+                None,
+                wz_session_core::dropped::Dropped::Interest,
+            );
         }
-        held.0
-            .hand()
-            .step_link_answer(face, read, owed, keeps, sink);
     }
 
     /// A peer's Interest of the face `records` reads, read under the hold `held` into what the

@@ -548,10 +548,12 @@ mod held {
     use super::*;
     use crate::files::replay_cache_doors::{config_under, KEY};
     use wz_capi_pico::{
-        z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
-        z_owned_subscriber_t, z_publisher_move, z_subscriber_move, z_undeclare_publisher,
-        z_undeclare_subscriber,
+        z_closure_sample, z_closure_sample_move, z_config_drop, z_config_move,
+        z_declare_subscriber, z_loaned_sample_t, z_owned_subscriber_t, z_publisher_move,
+        z_subscriber_move, z_undeclare_publisher, z_undeclare_subscriber,
     };
+    use wz_session_core::policy::ReplayServeHoldsSends;
+    use wz_session_core::policy_binding::PolicyValue;
 
     /// How many frames are put behind an answer that has not ended.
     const PUT: usize = 6;
@@ -614,6 +616,28 @@ mod held {
             Z_OK
         );
         (subscriber, live)
+    }
+
+    /// A config whose sessions hold sends while an answer is served; `None` where the build's domain
+    /// refuses the policy.
+    unsafe fn holding() -> Option<z_owned_config_t> {
+        config_under(&[(c"replay-serve-holds-sends", c"on")])
+    }
+
+    /// Whether this build's sessions can hold sends: one whose domain leaves the value out refuses a
+    /// config that states it, and has no frame that waits.
+    unsafe fn sends_are_held() -> bool {
+        let held = ReplayServeHoldsSends::DOMAIN.contains(ReplayServeHoldsSends::On);
+        let mut stated = holding();
+        assert_eq!(
+            stated.is_some(),
+            held,
+            "the config takes what the domain holds"
+        );
+        if let Some(cfg) = &mut stated {
+            z_config_drop(z_config_move(cfg));
+        }
+        held
     }
 
     /// A pair whose askers both take the live frames, the first asked by `asked` over a link that it

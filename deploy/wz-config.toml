@@ -6126,7 +6126,9 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 16
+# Many times the publishers a peer of this build holds (MAX_PUBLISHERS), and not every row a pool
+# names: each declaration of the session walks the Interests a peer asked.
+default = 4096
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6136,10 +6138,18 @@ read = "snapshot"
 # left out.
 wire = "none"
 help = '''
-The peers' interests in this session's subscribers that the session
-remembers, so that a subscriber declared later is announced to them: one
-per publisher a peer holds with a write filter. Past it a peer still gets
-the subscribers of the moment, not the later ones.
+The interests in this session's subscribers that one peer may have it
+remember, so that a subscriber declared later is announced to it: one per
+publisher the peer holds with a write filter. Past it, or past
+SESSION_MAX_INBOUND_SUB_INTERESTS, the log says so once and the peer is told
+of every subscriber by the subscriber's own key until its link is lost. A
+zenoh-pico client's publisher is opened only by a declaration on its own key,
+so past it such a publisher hears of a subscriber on that very key and of
+none on a wider one. The cooperative engine keeps 16 rows for every peer, and
+the rows past them are shared by its peers: address space a host reserves at
+the open and touches only as a peer asks. A build whose sessions lie in a
+static block or a heap's, or whose faces keep their rows in themselves, lays
+out 16 where this is more than 1024: there each is memory from the open on.
 '''
 
 [limit.pico]
@@ -6149,6 +6159,10 @@ reason = "zenoh-pico keeps nothing of an Interest a peer of its unicast session 
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the interests of its peers a session remembers."
+
+[limit.no_os]
+value = 16
+reason = "The peer of a microcontroller's image is one node that holds a few publishers, and each row of the table is memory the image reserves for every link whether a peer asks or not."
 
 [[limit]]
 id = "MAX_INBOUND_KEY_INTERESTS"
@@ -6170,8 +6184,7 @@ The Interests in key expressions that a link to a node this one stands north
 of keeps of its peer under the south-on-interest value of
 key-declaration-demand: one for each publisher, querier and liveliness
 subscriber the peer holds, as a zenoh session asks for key expressions with
-each. The default is MAX_INBOUND_SUB_INTERESTS's, the peer's publishers that
-the session remembers. Past it an Interest is not kept, and the keys it would
+each. Past it an Interest is not kept, and the keys it would
 have let the link be told are sent whole.
 '''
 
@@ -7134,7 +7147,8 @@ id = "MAX_MEMBER_KEYEXPRS"
 kconfig = "WZ_LIMIT_MAX_MEMBER_KEYEXPRS"
 kind = "bound"
 driven = "remote"
-default = 16
+# Every id a declaration's `u16` names but zero, as one peer's of a link.
+default = 65535
 storage = "capacity"
 scope = "session"
 binding_heap = "build"
@@ -7147,11 +7161,12 @@ The key expressions one member of a multicast group may have declared to
 this session at a time, to name them by a short id of its own. Each member
 holds its own, and they are let go of when it leaves. One more is refused
 and counted, and a message that names it is dropped, as one naming an
-undeclared id is. The group's face reserves this many aliases for each of
-its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
-zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
-A session with that policy off holds one peer's for the whole group
-(MAX_PEER_KEYEXPR_ALIASES).
+undeclared id is. The default is every id the wire can name. The members
+share the rows of the group's face: those of one peer
+(MAX_PEER_KEYEXPR_ALIASES), or, in a session that keeps the members' keys
+apart, as zenoh's does and zenoh-pico's with the multicast-declarations
+policy on, no fewer than this many, and 16 where this is more than 1024,
+for each of its MAX_GROUP_MEMBERS members.
 '''
 
 [limit.pico]
@@ -7162,6 +7177,10 @@ reason = "zenoh-pico keeps the key expressions a peer of a group declared on its
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids a peer declared in a map of its face that grows with each declaration, and zenoh-pico keeps the resources each member of a group declared in a list of that peer with no count, dropped with the peer (`vendor/zenoh-pico/src/transport/peer.c` @ `_z_resource_slist_free(&src->_remote_resources);`)."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
+
+[limit.no_os]
+value = 16
+reason = "The member of a microcontroller's group is one node that declares a few keys, and each row of the table is memory the image reserves for every member whether it declares or not."
 
 [[limit]]
 id = "MAX_GOSSIP_NODES"
@@ -7775,7 +7794,7 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 16016
+default = 65535
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -7787,12 +7806,12 @@ wire = "none"
 help = '''
 The interests in this session's subscribers that all its peers may have
 it remember at a time, each peer also held to MAX_INBOUND_SUB_INTERESTS.
-Past it a peer still gets the subscribers of the moment, not the later
-ones, as past a peer's own bound. The cooperative engine keeps them in one
-pool its faces share, the fewer of this and as many as its faces could
-hold. The default is MAX_INBOUND_SUB_INTERESTS for each face of the
-default MAX_FACES and the dial's, so it refuses nothing a face's bound
-admits.
+One more is one past a peer's own bound. The cooperative engine keeps them
+in one pool its faces share: 16 rows for every face, which no other face
+takes, and four times MAX_INBOUND_SUB_INTERESTS rows past them for whichever
+face's peer asks more, first come first served, or this many less the kept
+rows where that is fewer. The default is the most rows the pool names, so
+it refuses nothing the pool of the default MAX_FACES holds.
 '''
 
 [limit.pico]
@@ -7802,6 +7821,10 @@ reason = "zenoh-pico keeps nothing of an Interest a peer of its unicast session 
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the interests of its peers a session remembers."
+
+[limit.no_os]
+value = 16016
+reason = "A microcontroller's image keeps MAX_INBOUND_SUB_INTERESTS (16) for each face of the default MAX_FACES and the dial's, so it refuses nothing a face's bound admits, and an image of fewer faces reserves what they could hold."
 
 [[limit]]
 id = "QUERIER_MAX_PENDING_QUERIES"
@@ -13154,9 +13177,12 @@ help = '''
 Whether a get that ended before every node it was to ask had ended its answer
 tells its program so. On, its callback is called once more, with an error
 reply, after every reply that came and before the get's end: "Timeout" where
-the deadline ended it, as zenoh does, and "Link lost" where a link it was asked on
-ended, by the peer's close or by a failure, still owing the end of its answer.
-What cut it first is what is told.
+the deadline ended it, as zenoh does, "Link lost" where a link it was asked on
+ended, by the peer's close or by a failure, still owing the end of its answer, and
+"Link full" where others were asked and one was not, its link having no room for
+the request to the end of its wait, or refusing it, and "Reply lost" where a reply
+that came while the callback ran for another had no room to wait. One is told: the
+deadline's where it ended the get, else the first of the other three that came.
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a
 whole one. A get the program ended itself, by its cancellation token, its

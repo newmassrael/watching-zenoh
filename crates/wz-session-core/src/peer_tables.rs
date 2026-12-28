@@ -599,9 +599,12 @@ pub struct PeerPoolRows<N = usize> {
     /// The rows of each of those two pools beside the kept ones, for whichever peer declares more
     /// of a kind than was kept for it ([`crate::row_pool::OWN_ROWS`]).
     pub shared_decls: N,
-    /// The peers' subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`); none in a build
-    /// without `interest-future`.
+    /// The rows kept for the peers' subscriber interests (`SESSION_MAX_INBOUND_SUB_INTERESTS`);
+    /// none in a build without `interest-future`.
     pub interests: N,
+    /// The rows of their pool beside the kept ones, for whichever peer asks more than was kept for
+    /// it ([`crate::row_pool::OWN_ROWS`]).
+    pub shared_interests: N,
 }
 
 /// The kind of row of the peer's keyexpr aliases: a key's place and, where the region policy keeps
@@ -676,6 +679,13 @@ impl PeerPoolRows {
         }
     }
 
+    /// The rows of the pool of the peers' subscriber interests: past what a pool names where the sum
+    /// is past it.
+    #[cfg(feature = "peer-row-pools")]
+    const fn interest_rows(&self) -> usize {
+        self.interests.saturating_add(self.shared_interests)
+    }
+
     /// The bytes the rows of the interests' pool take in an arena, past its head: none without
     /// `interest-future` or `peer-row-pools`. `None` past the most rows a pool names, or the
     /// address space.
@@ -686,7 +696,7 @@ impl PeerPoolRows {
             feature = "peer-row-pools"
         ))]
         {
-            crate::pubsub::interest_row_bytes(self.interests)
+            crate::pubsub::interest_row_bytes(self.interest_rows())
         }
         #[cfg(not(all(
             feature = "declare-subscriber",
@@ -761,6 +771,32 @@ impl PeerPoolRows {
             )
         }
         #[cfg(not(feature = "peer-row-pools"))]
+        {
+            (0, 0, 0)
+        }
+    }
+
+    /// The slots of the pool that lies apart from those, the interests', up from the start of the
+    /// pools' bytes ([`lay_peer_pools`]), as [`Self::beside_slots`] states them. None in a build that
+    /// keeps no peer's Interest ([`KEEPS_INTEREST_ROWS`]).
+    pub const fn apart_slots(&self) -> (usize, usize, usize) {
+        #[cfg(all(
+            feature = "declare-subscriber",
+            feature = "interest-future",
+            feature = "peer-row-pools"
+        ))]
+        {
+            (
+                crate::pubsub::INTEREST_SHAPE.slot(),
+                self.interest_rows(),
+                self.interests,
+            )
+        }
+        #[cfg(not(all(
+            feature = "declare-subscriber",
+            feature = "interest-future",
+            feature = "peer-row-pools"
+        )))]
         {
             (0, 0, 0)
         }
@@ -922,7 +958,7 @@ impl PeerPoolRows {
             self.alias_rows(),
             self.decl_rows(),
             self.repeat_rows(),
-            self.interests,
+            self.interest_rows(),
         ]
     }
 }
@@ -1011,12 +1047,12 @@ unsafe fn lend_rows_named_at(
                     _ => SlotSpace::lent_at(head, arena, shape, count)?,
                 };
                 head = head.add(HEAD);
-                // The pools that keep rows for each table: the others' tables share every row.
-                match place {
-                    0 => space.share(rows.shared_aliases),
-                    1 | 2 => space.share(rows.shared_decls),
-                    _ => {}
-                }
+                // The rows past those each pool keeps for each table.
+                space.share(match place {
+                    0 => rows.shared_aliases,
+                    1 | 2 => rows.shared_decls,
+                    _ => rows.shared_interests,
+                });
                 space
             },
         };
@@ -1086,22 +1122,29 @@ pub fn lay_peer_pools(
     debug_assert!(lent.is_ok(), "the span its plan laid out holds the pools");
 }
 
-/// Leave the slots of the pools that lie beside one another, which `keys`, a session's key arena,
-/// names, to be committed as a peer first reaches them, as `late` says: one count for them all, as
-/// a slot of one lies in the pages of the others'. Before any peer takes a row.
+/// Leave the slots of the pools `keys`, a session's key arena, names, to be committed as a peer
+/// first reaches them: those that lie beside one another as `beside` says, one count for them all, as
+/// a slot of one lies in the pages of the others', and those of the pool that lies apart as `apart`
+/// does. Before any peer takes a row.
 ///
 /// # Safety
-/// `late` is what [`OpenCommit::column_down`](wz_heap::late_commit::OpenCommit::column_down)
+/// `beside` is what [`OpenCommit::column_down`](wz_heap::late_commit::OpenCommit::column_down)
 /// handed back of the slots [`PeerPoolRows::beside_slots`] counts, down from the end of the bytes
-/// [`lay_peer_pools`] was handed with `beside`, or a column committed whole.
+/// [`lay_peer_pools`] was handed with `beside`, and `apart` what
+/// [`OpenCommit::column`](wz_heap::late_commit::OpenCommit::column) did of those
+/// [`PeerPoolRows::apart_slots`] counts, up from the start of those bytes; or either a column
+/// committed whole.
 #[cfg(all(feature = "peer-row-pools", wz_rows_late))]
-pub unsafe fn leave_peer_pools(keys: KeySpace, late: wz_heap::late_commit::LateRows) {
+pub unsafe fn leave_peer_pools(
+    keys: KeySpace,
+    beside: wz_heap::late_commit::LateRows,
+    apart: wz_heap::late_commit::LateRows,
+) {
     let left = keys.peer_rows(|spaces| {
         for (place, space) in spaces.slots.iter().enumerate() {
-            if lies_beside(place) {
-                // SAFETY: the caller's.
-                unsafe { space.leave(late) };
-            }
+            let late = if lies_beside(place) { beside } else { apart };
+            // SAFETY: the caller's.
+            unsafe { space.leave(late) };
         }
     });
     debug_assert!(left.is_some(), "the pools were laid out");
@@ -1112,8 +1155,12 @@ pub unsafe fn leave_peer_pools(keys: KeySpace, late: wz_heap::late_commit::LateR
 /// # Safety
 /// None is asked: nothing is read or written.
 #[cfg(all(not(feature = "peer-row-pools"), wz_rows_late))]
-pub unsafe fn leave_peer_pools(keys: KeySpace, late: wz_heap::late_commit::LateRows) {
-    let _ = (keys, late);
+pub unsafe fn leave_peer_pools(
+    keys: KeySpace,
+    beside: wz_heap::late_commit::LateRows,
+    apart: wz_heap::late_commit::LateRows,
+) {
+    let _ = (keys, beside, apart);
 }
 
 /// Nothing to lay out: as [`lend_peer_pools`] of this build.
@@ -2064,6 +2111,7 @@ mod lent_tests {
             remote_decls: 0,
             shared_decls: each,
             interests: each,
+            shared_interests: each,
         };
         lend_peer_pools(
             &mut arena(rows.arena_bytes().expect("small pools")),
@@ -2087,6 +2135,7 @@ mod lent_tests {
             remote_decls: 64,
             shared_decls: 64,
             interests: 64,
+            shared_interests: 64,
         };
         let bytes = rows.arena_bytes().expect("small pools");
         let memory: &'static mut [Block] =
@@ -2122,6 +2171,7 @@ mod lent_tests {
             remote_decls: 5,
             shared_decls: 2,
             interests: 7,
+            shared_interests: 3,
         };
         let heads = rows.directory_bytes().expect("a small directory");
         let apart = rows.row_bytes().expect("small pools");
@@ -2172,6 +2222,7 @@ mod lent_tests {
                 remote_decls,
                 shared_decls: 1,
                 interests: 7,
+                shared_interests: 3,
             };
             let under = rows.beside_bytes().expect("small pools");
             assert_eq!(
@@ -2232,6 +2283,7 @@ mod lent_tests {
             remote_decls: 2 * OWN_ROWS,
             shared_decls: REST,
             interests: 1,
+            shared_interests: 0,
         };
         lend_peer_pools(
             &mut arena(rows.arena_bytes().expect("small pools")),
@@ -2311,6 +2363,7 @@ mod lent_tests {
             remote_decls: 5,
             shared_decls: 2,
             interests: 7,
+            shared_interests: 3,
         };
         let bytes = rows.arena_bytes().expect("small pools");
         let space = keys(1024);
@@ -2321,7 +2374,7 @@ mod lent_tests {
             feature = "declare-subscriber",
             feature = "interest-future"
         )) {
-            7
+            10
         } else {
             0
         };

@@ -456,13 +456,21 @@ const _: () = assert!(
 /// session (`net/filtering.c` `_z_write_filter_create` emits exactly one
 /// Interest per declared publisher), retired on that publisher's
 /// `Interest(Final)`. A peer with more concurrently-declared publishers than
-/// this simply does not get the surplus ones registered: they still receive
-/// the CURRENT dump (which is answered from the message, before registration),
-/// so the loss is confined to the FUTURE half — a later local subscriber is
-/// not pushed to them. Sized against [`MAX_SUBSCRIPTIONS`] rather than
-/// generously: the table is a linear scan on every inbound Interest and every
-/// local declare.
+/// this does not get the surplus ones registered: a link's is told every subscriber by the
+/// subscriber's own key from then on, which opens no aggregated filter on another key. The table
+/// is a linear scan on every inbound Interest and every local declare.
 pub const MAX_INBOUND_SUB_INTERESTS: usize = generated::MAX_INBOUND_SUB_INTERESTS;
+
+/// The interests of a table that lays its rows out in itself, on a policy with no pool and no
+/// allocator behind it: [`MAX_INBOUND_SUB_INTERESTS`], but 16 where a host's build bounds a peer by
+/// more than 1,024, as [`INLINE_REMOTE_DECLS`] is held.
+pub const INLINE_SUB_INTERESTS: usize = if MAX_INBOUND_SUB_INTERESTS > 1024
+    && !cfg!(any(target_os = "none", feature = "bounded-heapless"))
+{
+    16
+} else {
+    MAX_INBOUND_SUB_INTERESTS
+};
 
 /// Maximum number of a peer's Interests in key expressions one link keeps under the
 /// `south-on-interest` value of `key-declaration-demand`
@@ -698,10 +706,19 @@ pub const INLINE_GROUP_MEMBERS: usize =
 pub const MAX_SESSION_GROUPS: usize = generated::MAX_SESSION_GROUPS;
 
 /// The keyexpr ids one member of a multicast group may hold declared to a session whose group
-/// lends its records: no member takes the room of another's. A declaration of one more new id is
-/// refused and counted as one past the alias table's room is, and a key the member names by it is
-/// dropped, as one naming an undeclared id is.
+/// lends its records. A declaration of one more new id is refused and counted as one past the alias
+/// table's room is, and a key the member names by it is dropped, as one naming an undeclared id is.
 pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
+
+/// The rows a group's face is held to for each of its members, together and at least:
+/// [`MAX_MEMBER_KEYEXPRS`], but 16 where a host's build lets a member declare more than 1,024, as
+/// [`INLINE_KEY_ALIASES`] is held.
+pub const KEPT_MEMBER_KEYEXPRS: usize =
+    if MAX_MEMBER_KEYEXPRS > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        16
+    } else {
+        MAX_MEMBER_KEYEXPRS
+    };
 
 /// The nodes a session's gossip holds beside its own: the rows of the nodes a face reached or a
 /// list told of. A node told of when every row is held is not kept, not dialled and counted, and
