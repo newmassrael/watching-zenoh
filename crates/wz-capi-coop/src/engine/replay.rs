@@ -714,6 +714,16 @@ impl Replay {
         }
     }
 
+    /// When the replay last told its peer something, where a turn since then told it nothing: its
+    /// link takes nothing now. `None` while each turn tells, at the pace `pacing` names.
+    #[cfg(wz_holds_chains)]
+    fn stalled_since_ms(&self, pacing: Option<ReplayPacing>) -> Option<u64> {
+        let interval_ms = pacing.map_or(0, |pace| pace.interval_ms());
+        let next_ms = self.last_progress_ms.saturating_add(interval_ms);
+        let tells = self.next_turn_ms().is_some_and(|due_ms| due_ms <= next_ms);
+        (!tells).then_some(self.last_progress_ms)
+    }
+
     /// The end taken ([`Self::take_end`]) was not sent: it is owed again.
     #[cfg(all(not(wz_told_at_once), wz_initial_final))]
     fn owe_end_again(&mut self) {
@@ -1270,6 +1280,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// may take a fragment for a fault.
     #[cfg(wz_holds_chains)]
     fn holds_chains(&self, at: usize) -> bool;
+
+    /// When the peer of the face at `at`, which owes it the end of its declarations
+    /// ([`Self::holds_chains`]), was last told one, where its link takes none now: `None` while
+    /// each turn of the replay tells it some.
+    #[cfg(wz_holds_chains)]
+    fn stalled_since_ms(&self, at: usize) -> Option<u64>;
 
     /// Whether the face at `at` is up and takes changes of the declarations
     /// ([`Self::owes_changes`]), and, of such a face, whether it is owed something.
@@ -2650,6 +2666,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .faces
                 .face(at)
                 .is_some_and(|place| place.replay.owes_end())
+    }
+
+    #[cfg(wz_holds_chains)]
+    fn stalled_since_ms(&self, at: usize) -> Option<u64> {
+        let place = self.faces.face(at)?;
+        place.replay.stalled_since_ms(self.replay_pacing)
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -6659,6 +6681,40 @@ mod tests {
         assert_eq!(replay.refused(false, 30, pace), TurnEnd::Kept);
         replay.discard();
         assert!(!replay.held_back(), "the link is gone");
+    }
+
+    /// A replay whose turns tell its peer something, at the pace's interval, is no stalled one,
+    /// however late the next turn is made; one whose last turn told nothing stands still since the
+    /// turn that did, until a turn tells again. So does one with no pace, whose link had no room.
+    /// Turned red by a stall read of a turn that waits its time (`Replay::stalled_since_ms`), or by
+    /// one told by the time of the turn that told nothing.
+    #[cfg(wz_holds_chains)]
+    #[test]
+    fn a_replay_stalls_since_the_last_turn_that_told_something() {
+        let mut replay = Replay::default();
+        replay.start(5);
+        assert_eq!(replay.stalled_since_ms(None), None, "its first turn is due");
+        replay.goes_on(true, 7, None);
+        assert_eq!(
+            replay.stalled_since_ms(None),
+            Some(7),
+            "no room for the rest"
+        );
+        // A build that reaches no pace has no turn to time (`Replay::next_turn_ms`).
+        let pace = ReplayPacing::new(1, 10);
+        if pace.is_none() {
+            return;
+        }
+        let mut replay = Replay::default();
+        replay.start(0);
+        replay.goes_on(true, 3, pace);
+        assert_eq!(replay.stalled_since_ms(pace), None);
+        replay.goes_on(false, 14, pace);
+        assert_eq!(replay.stalled_since_ms(pace), Some(3));
+        replay.goes_on(false, 24, pace);
+        assert_eq!(replay.stalled_since_ms(pace), Some(3));
+        replay.goes_on(true, 34, pace);
+        assert_eq!(replay.stalled_since_ms(pace), None, "told again");
     }
 
     /// A turn that leaves something owed waits the interval, its budget a burst when it is due and

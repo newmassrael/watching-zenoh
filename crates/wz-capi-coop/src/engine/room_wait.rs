@@ -522,7 +522,7 @@ pub(super) struct Spending {
     counted: usize,
     /// When the wait began, on the session's clock, which a link that states a wait of its own
     /// counts from.
-    #[cfg(feature = "link-times")]
+    #[cfg(any(feature = "link-times", wz_holds_chains))]
     from_us: u64,
     /// When something of the message last left, on the session's clock, which a link that states
     /// a window of its own counts from.
@@ -538,7 +538,7 @@ impl Spending {
             deadline,
             at_us: now_us,
             counted: 0,
-            #[cfg(feature = "link-times")]
+            #[cfg(any(feature = "link-times", wz_holds_chains))]
             from_us: now_us,
             #[cfg(feature = "link-times")]
             moved_us: now_us,
@@ -603,6 +603,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whose want of room is a blocking message's expiry, which the session's
     /// `tx-expiry-keeps-session` policy settles, and a droppable message's drop, its chain cut
     /// there. What the last pass came to.
+    ///
+    /// The time a link is still told the declarations of its coming up, before whose end it begins
+    /// no chain (`Self::hold_chains_of`), is no wait for its room and none of the message's: the
+    /// deadline counts from when that end left, or from when the link took no more of them
+    /// (`Self::tells_on`).
     ///
     /// A sender that waits for no room (`Self::waits_for_no_room`) has a pass that found no room
     /// end the send as `to_reader` answers it, handed what its caller is told, the session kept
@@ -709,6 +714,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _counted = SlotWaiting::begin(&self.takes);
         let mut waiting = self.rooms.waiting();
         let mut spending: Option<Spending> = None;
+        #[cfg(all(wz_holds_chains, not(wz_behind_waiters)))]
+        let mut spoke_us = None;
         loop {
             #[cfg(wz_holds_chains)]
             let untold = self.untold_of(&no_room);
@@ -724,6 +731,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wait,
                 &mut spending,
                 Some(&mut owing),
+                #[cfg(wz_holds_chains)]
+                &untold,
                 #[cfg(feature = "link-times")]
                 (&mut no_room, &mut ended.faces),
             ) else {
@@ -758,6 +767,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wait,
                 &mut spending,
                 None,
+                #[cfg(wz_holds_chains)]
+                &untold,
                 #[cfg(feature = "link-times")]
                 (&mut no_room, &mut ended.faces),
             ) else {
@@ -786,6 +797,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_lists(&no_room);
             #[cfg(wz_holds_chains)]
             self.tell_untold(&untold);
+            #[cfg(all(wz_holds_chains, not(wz_behind_waiters)))]
+            if !untold.is_empty() {
+                self.speak_in_wait(&mut spoke_us);
+            }
             let mut found = DroppedOn::none(mark);
             pass.call(spent, again, &mut found);
             if apart {
@@ -815,6 +830,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         super::wait_owed(self.rooms.waits(), None, left_us);
     }
 
+    /// Whether a link of `untold` (`Self::untold_of`), read before the wait at hand, was told its
+    /// declarations on in it: it was told the end, it takes them at their pace, or it took one since
+    /// `from_us`. What a send waits for there is that end, and no room.
+    #[cfg(wz_holds_chains)]
+    fn tells_on(
+        &self,
+        core: &super::EngineState<L, C, Abi>,
+        untold: &DroppedOn,
+        from_us: Option<u64>,
+    ) -> bool {
+        let mut from = 0;
+        while let Some(at) = untold.next_from(from) {
+            from = at.saturating_add(1);
+            if !core.holds_chains(at) {
+                return true;
+            }
+            let Some(told_ms) = core.stalled_since_ms(at) else {
+                return true;
+            };
+            if from_us.is_some_and(|from_us| told_ms >= from_us / 1_000) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Send a KeepAlive on every link once an interval of the session's went by since `spoke_us`,
+    /// in a wait for the end of a link's declarations, which no wait of the message's bounds: on the
+    /// one thread of the build no read sends one beside the wait, and the other links' peers would
+    /// hear nothing for their lease.
+    #[cfg(all(wz_holds_chains, not(wz_behind_waiters)))]
+    fn speak_in_wait(&self, spoke_us: &mut Option<u64>) {
+        let due = self.live().is_some_and(|core| {
+            let now_us = core.0.now_us();
+            let config = &core.0.engine.config;
+            let interval_us = config
+                .keep_alive
+                .interval_ms(config.lease_ms)
+                .saturating_mul(1_000);
+            let due = now_us.saturating_sub(*spoke_us.get_or_insert(now_us)) >= interval_us;
+            if due {
+                *spoke_us = Some(now_us);
+            }
+            due
+        });
+        if due {
+            let _ = self.send_keep_alive();
+        }
+    }
+
     /// The links the message of `wait` waited on are gone, or the session with them: a message none
     /// of them took is one its link failed, where the session answers such a write
     /// (`Session::answers_unsent`).
@@ -831,7 +896,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is closed. Under `link-times` each of the faces waited on, the first of `faces`, is waited
     /// on for the wait its link's statement names (`LinkSettings::send_ms`), or else for the
     /// message's, and the send for the least left of them: the wait made, a face it is spent on
-    /// goes to the second.
+    /// goes to the second. A wait in which a link of `untold` was told its declarations on spends
+    /// nothing (`Self::tells_on`): the deadline is whole again after it.
     // Out of line: a wait takes the session before it and after it.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     #[inline(never)]
@@ -840,6 +906,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         spending: &mut Option<Spending>,
         owing: Option<&mut Owing>,
+        #[cfg(wz_holds_chains)] untold: &DroppedOn,
         #[cfg(feature = "link-times")] faces: (&mut DroppedOn, &mut DroppedOn),
     ) -> Option<u64> {
         #[cfg(feature = "link-times")]
@@ -864,6 +931,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = core.0.now_us();
         let config = &core.0.engine.config;
         if wait.turned_to_the_end() {
+            *spending = None;
+        }
+        #[cfg(wz_holds_chains)]
+        if self.tells_on(
+            &core.0,
+            untold,
+            spending.as_ref().map(|spent| spent.from_us),
+        ) {
             *spending = None;
         }
         // A lowlatency transport has no block-first
