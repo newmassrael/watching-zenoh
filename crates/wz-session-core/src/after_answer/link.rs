@@ -341,6 +341,16 @@ impl LinkRun {
         self.lacked.set(true);
     }
 
+    /// What the run took of the [`MOST_PUTS`] of the call it was made in: the puts it began, all of them
+    /// where it made its count, and one where it made none.
+    pub fn spent(&self) -> u32 {
+        if self.paused.get() {
+            MOST_PUTS
+        } else {
+            self.begun.get().max(1)
+        }
+    }
+
     /// The puts its program gave up as it let go of its node in the run: lost on its link. None of a run
     /// that comes again, nor of one whose link went first.
     pub fn lost(&self) -> u32 {
@@ -540,18 +550,15 @@ impl<P: SeqsGrow> AnswerWaits<P> {
     /// The run of a node that stands for a link, the one kept longest of those due: its answer ended,
     /// its link was looked at, it was asked for, or its link went. `None` while another run that puts is
     /// under way. The caller has it stand in the list ([`Self::begin_link`]) before it lets the table go.
-    pub fn take_link(&mut self, ask: &LinkAsk<'_>) -> Option<LinkRun> {
+    /// With `spent` those whose link went alone, each of which has one run more.
+    pub fn take_link(&mut self, ask: &LinkAsk<'_>, spent: bool) -> Option<LinkRun> {
         if self.puts_now() {
             return None;
         }
         let goes =
             |node: &AfterLink| self.closed || !(ask.stands)(node.place.get(), node.link.get());
-        let ended = |node: &AfterLink| {
-            let WaitedQuery { generation, rid } = node.query();
-            !node.is(TOLD) && (ask.over)(generation, rid) && !(ask.asks)(node.place.get())
-        };
-        let due =
-            |node: &&AfterLink| goes(node) || node.is(AGAIN) || (!node.is(WAITS) && ended(node));
+        let ended = |node: &AfterLink| node.is_ended(ask);
+        let due = |node: &&AfterLink| goes(node) || (!spent && node.is_due(ask));
         let node = self.links().filter(due).last()?;
         let (last, ended) = (goes(node), ended(node));
         let cut = last || (ended && !node.is(WHOLE));
@@ -593,6 +600,17 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         let after = unsafe { &*core::ptr::from_ref(&node.after) };
         self.unlink(after);
         Some(run)
+    }
+
+    /// The place of a link whose node is due and was not taken ([`Self::take_link`]), its caller having
+    /// `spent` what it may: for a look to be asked for there, which brings the run. None while another
+    /// run is under way, whose caller looks for it.
+    pub fn left_due(&self, ask: &LinkAsk<'_>) -> Option<u32> {
+        if self.puts_now() {
+            return None;
+        }
+        let node = self.links().filter(|node| node.is_due(ask)).last()?;
+        Some(node.place.get())
     }
 
     /// Have `run`, taken under this hold ([`Self::take_link`]), stand in the list for its node, its run
@@ -676,6 +694,17 @@ impl<P: SeqsGrow> AnswerWaits<P> {
 }
 
 impl AfterLink {
+    /// Whether its answer ended, which it was not told yet.
+    fn is_ended(&self, ask: &LinkAsk<'_>) -> bool {
+        let WaitedQuery { generation, rid } = self.query();
+        !self.is(TOLD) && (ask.over)(generation, rid) && !(ask.asks)(self.place.get())
+    }
+
+    /// Whether it is to be run while its link stands: asked for, looked at, or its answer ended.
+    fn is_due(&self, ask: &LinkAsk<'_>) -> bool {
+        self.is(AGAIN) || (!self.is(WAITS) && self.is_ended(ask))
+    }
+
     /// Whether this is `node` in the list, itself or by a run of it that has not let go of it.
     fn is_of(&self, node: NonNull<AfterLink>) -> bool {
         if self.is(RUNS) {
@@ -777,7 +806,7 @@ mod tests {
             asks: &|place| asks.contains(&place),
             lost: &|_, _, _| {},
         };
-        let Some(run) = waits.take_link(&ask) else {
+        let Some(run) = waits.take_link(&ask, false) else {
             return false;
         };
         // SAFETY: the run stays here until it is ended below.

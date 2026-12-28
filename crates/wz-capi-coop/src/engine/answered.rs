@@ -37,7 +37,7 @@ use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wz_capi_port::{AfterAnswer, AfterRefused, AfterRun, EngineCallbacks, FanoutError, QueryRow};
 use wz_platform::os::{self, Mutex};
 #[cfg(wz_owes_answers)]
-use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun};
+use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun, MOST_PUTS};
 use wz_session_core::after_answer::{AnswerWaits, LeftPut};
 
 #[cfg(wz_owes_answers)]
@@ -251,7 +251,10 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// made its count of puts, which `ask` is told, as its link's room brings no such look. One that came
     /// again and did not make that put has `leave` let go of what the links keep of it. `call` calls the
     /// program with each. A node that stands for a link runs as `link` says, asked for and left by the
-    /// same calls. Called with nothing of the session held.
+    /// same calls. The runs of those make as many puts as one may ([`MOST_PUTS`]) and then no more, but for
+    /// the last of a node whose link went: whoever calls this is stepping a link or in a put of the
+    /// program's, and other threads make nodes due meanwhile. One that is due still then has `ask` bring
+    /// a look at its link, which goes on from there. Called with nothing of the session held.
     pub(super) fn run(
         &self,
         over: &dyn Fn(bool, QueryRow) -> bool,
@@ -261,6 +264,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         #[cfg(wz_owes_answers)] leave: &dyn Fn(&PutFaces, u64),
         #[cfg(wz_owes_answers)] link: &LinkAsk<'_>,
     ) {
+        #[cfg(wz_owes_answers)]
+        let mut left = MOST_PUTS;
         while self.waits.load(Ordering::SeqCst) {
             let mut nodes = self.nodes.lock();
             #[cfg(wz_owes_answers)]
@@ -283,7 +288,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             let links = taken.is_none() && nodes.stands_for_links();
             drop(nodes);
             #[cfg(wz_owes_answers)]
-            if links && self.run_a_link(link, call, ask, leave) {
+            if links && self.run_a_link(link, call, ask, leave, &mut left) {
                 continue;
             }
             let Some(after) = taken else {
@@ -318,7 +323,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     }
 
     /// Run the node that stands for a link and is due, if one is, whether one was: the run has a node of
-    /// its own on this call's stack, so none of the program's is read once it let go of it.
+    /// its own on this call's stack, so none of the program's is read once it let go of it. `left` is how
+    /// many puts the caller's runs have still ([`Self::run`]).
     #[cfg(wz_owes_answers)]
     #[cold]
     #[inline(never)]
@@ -328,9 +334,20 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         call: &dyn Fn(AfterRun),
         ask: &dyn Fn(&PutFaces, bool),
         leave: &dyn Fn(&PutFaces, u64),
+        left: &mut u32,
     ) -> bool {
         let mut nodes = self.nodes.lock();
-        let Some(run) = nodes.take_link(link) else {
+        let Some(run) = nodes.take_link(link, *left == 0) else {
+            let due = if *left == 0 {
+                nodes.left_due(link)
+            } else {
+                None
+            };
+            // Asked with no run under way: whoever looks at the link meanwhile runs the node itself.
+            drop(nodes);
+            if let Some(place) = due {
+                ask(&one_face(place), true);
+            }
             return false;
         };
         // SAFETY: the run stays in its place until this call ends it below.
@@ -343,6 +360,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         call(run.call());
         self.run_on.store(0, Ordering::Relaxed);
         self.link.store(core::ptr::null_mut(), Ordering::Relaxed);
+        *left = left.saturating_sub(run.spent());
         let on = one_face(run.at().0);
         if run.waits() {
             // Asked before the node waits, as a run that puts asks for the links of its put.
@@ -725,6 +743,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                     &Abi::run_after,
                     &|_, _| {},
                     &|_, _| {},
+                    &mut 0,
                 ) {
                     continue;
                 }
@@ -899,13 +918,12 @@ mod tests {
         run(false);
         assert_eq!((program.ran.get(), asked.get()), (0, 0), "CONTROL");
         assert_eq!(table.run_again(NonNull::from(&nodes[0])), Ok(()));
-        let most = wz_session_core::after_answer::MOST_PUTS;
         for calls in 1..=3 {
             run(false);
-            assert_eq!((program.ran.get(), asked.get()), (calls * most, calls));
+            assert_eq!((program.ran.get(), asked.get()), (calls * MOST_PUTS, calls));
         }
         run(true);
-        assert_eq!(program.ran.get(), 3 * most + 2, "each its last run");
+        assert_eq!(program.ran.get(), 3 * MOST_PUTS + 2, "each its last run");
         assert_eq!(asked.get(), 3);
         assert!(!table.waits.load(Ordering::SeqCst));
     }
