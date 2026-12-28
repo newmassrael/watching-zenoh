@@ -460,7 +460,9 @@ impl LinkSettings {
         handshake_ms, with_handshake_ms: u64 = Handshake;
         /// How long a message that may not be dropped waits for room on the link or the group, in
         /// milliseconds; `None` for the session's `wait_before_close`. On a link it ends no later
-        /// than the lease the link advertises, as the session's does at the session's.
+        /// than the lease the link advertises, as the session's does at the session's. A reply made
+        /// outside its callback by a thread of the program counts it from the last byte the link's
+        /// peer acknowledged.
         #[cfg(feature = "link-times")]
         send_ms, with_send_ms: u64 = Send;
         /// How long the link's Init exchange may take within `handshake_ms`, in milliseconds: from
