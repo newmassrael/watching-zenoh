@@ -6172,7 +6172,14 @@ mod tests {
             let (_, stopped) = answer_link(tables, &aggregate, start, FaceLink::UNNAMED, &link);
             let stopped = stopped.expect("CONTROL: it waits for room ahead of its declaration");
             for row in rows {
-                assert!(tables.undeclare_subscriber(row.handle).is_some());
+                assert!(tables
+                    .undeclare(
+                        DeclaredRow::of(row.handle),
+                        None,
+                        wz_session_core::session_tables::Going::Told,
+                        false
+                    )
+                    .is_some());
             }
             link.room.set(usize::MAX);
             let (told, again) = answer_link(tables, &aggregate, stopped, FaceLink::UNNAMED, &link);
