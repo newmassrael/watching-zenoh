@@ -5445,8 +5445,11 @@ mod sessions {
         // and is let go before the frame ends.
         unsafe {
             let hub = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
-            let x = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
-            let y = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
+            // Two peers: each ends its first declarations, which a client's face is never told.
+            let [x, y] = [(), ()].map(|()| {
+                world.peer_next_open();
+                open(&world, Z_CONFIG_CONNECT_KEY, c"off")
+            });
             let mut subscribers = [
                 subscribe(z_session_loan(&*x), "demo/addr/both/**", &to_x),
                 subscribe(z_session_loan(&*y), "demo/addr/both/**", &to_y),
