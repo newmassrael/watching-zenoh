@@ -2690,6 +2690,10 @@ impl DispatchStage {
     /// The mark of such a message and its priority, the three bits past it.
     #[cfg(wz_first_waits)]
     const FIRST_PLACE: u16 = Self::FIRST | 0b111 << 12;
+    /// Another link took the message, whose sender is answered that it was sent: one this link has
+    /// no room for is lost on it.
+    #[cfg(all(feature = "alloc", feature = "link-loss-count"))]
+    const BESIDE: u16 = 1 << 15;
 
     /// The caller's own send: observed, and scheduled if it is block-first.
     const FRESH: Self = Self(Self::OWN | Self::COUNTS | Self::SCHEDULES);
@@ -2976,10 +2980,16 @@ macro_rules! answer_no_room {
     (
         $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
         lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr,
-        told: $told:expr, messages: $messages:expr $(,)?
+        told: $told:expr, messages: $messages:expr, stage: $stage:ident $(,)?
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
+        #[cfg(all(feature = "alloc", feature = "link-loss-count"))]
+        let beside = $stage.has(DispatchStage::BESIDE);
+        #[cfg(all(feature = "alloc", feature = "link-loss-count"))]
+        if beside {
+            Self::count_lost($actions, $messages, &$route, $reliability, $priority);
+        }
         #[cfg(feature = "alloc")]
         if $lane_held {
             return Err(SendWireError::HeldConduit);
@@ -3000,7 +3010,11 @@ macro_rules! answer_no_room {
         }
         // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
         // above holds no message the session accepted.
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(all(feature = "alloc", feature = "link-loss-count"))]
+        if !beside {
+            Self::count_lost($actions, $messages, &$route, $reliability, $priority);
+        }
+        #[cfg(all(not(feature = "alloc"), feature = "link-loss-count"))]
         Self::count_lost($actions, $messages, &$route, $reliability, $priority);
         Ok(Dispatched::Sent)
     }};
@@ -3080,6 +3094,9 @@ pub enum PushAsk {
     /// The caller's own send after it spent the message's wait for room with nothing of the
     /// session held: no wait again, and the gate asked its QoS alone.
     Spent,
+    /// As [`Self::Spent`], another link having taken the put: its caller is answered that it was
+    /// sent, so one this link has no room for is counted lost on it.
+    SpentBeside,
 }
 
 /// How [`SessionLinkActions::send_put`]'s body is asked for a Push: as its caller asks
@@ -3100,6 +3117,12 @@ impl PutAsk {
             Self::Asked(PushAsk::Send(_)) => DispatchStage::FRESH,
             Self::Asked(PushAsk::Offer(_) | PushAsk::Pass | PushAsk::Try) => DispatchStage::PROBE,
             Self::Asked(PushAsk::Spent) => DispatchStage::SPENT,
+            #[cfg(feature = "link-loss-count")]
+            Self::Asked(PushAsk::SpentBeside) => {
+                DispatchStage(DispatchStage::SPENT.0 | DispatchStage::BESIDE)
+            }
+            #[cfg(not(feature = "link-loss-count"))]
+            Self::Asked(PushAsk::SpentBeside) => DispatchStage::SPENT,
             Self::Promised(stage) => stage,
         }
     }
@@ -13027,6 +13050,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     droppable: droppable,
                     told: told,
                     messages: u64::from(conduit.rides.messages()),
+                    stage: stage,
                 )
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
@@ -16155,7 +16179,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let gate = match ask {
             PutAsk::Asked(PushAsk::Send(ask) | PushAsk::Offer(ask)) => Some(ask),
             PutAsk::Asked(PushAsk::Pass | PushAsk::Try) => Some(EgressAsk::Admission),
-            PutAsk::Asked(PushAsk::Spent) => cfg!(wz_egress_qos).then_some(EgressAsk::Qos),
+            PutAsk::Asked(PushAsk::Spent | PushAsk::SpentBeside) => {
+                cfg!(wz_egress_qos).then_some(EgressAsk::Qos)
+            }
             PutAsk::Promised(_) => None,
         };
         #[cfg(wz_egress_gate)]
@@ -18262,6 +18288,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             droppable: droppable,
             told: message.told,
             messages: messages,
+            stage: stage,
         )
     }
 

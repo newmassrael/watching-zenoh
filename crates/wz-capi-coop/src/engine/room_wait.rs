@@ -345,6 +345,20 @@ impl SendWait {
         }
     }
 
+    /// How a pass whose wait is spent sends to a link: as beside another that took the message, whose
+    /// caller is answered that it was sent, where one did on a pass before.
+    #[cfg(all(
+        wz_send_waits,
+        any(feature = "push", all(wz_send_legs, wz_send_lock, not(wz_in_place)))
+    ))]
+    pub(super) fn sends_spent(&self) -> wz_session_core::face_send::FaceSend {
+        #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
+        if self.took.get() {
+            return wz_session_core::face_send::FaceSend::SpentBeside;
+        }
+        wz_session_core::face_send::FaceSend::Spent
+    }
+
     /// Whether a face's link, or a group beside the faces, took the message on any pass.
     #[cfg(wz_puts_let_go)]
     pub(super) fn took(&self) -> bool {

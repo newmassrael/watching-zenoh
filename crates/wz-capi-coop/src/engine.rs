@@ -11350,7 +11350,8 @@ impl GetSend<'_> {
     ) -> LegFate {
         use wz_session_core::session_actions::RoomAsk;
         let before = actions.set_room_ask(match how {
-            wz_session_core::face_send::FaceSend::Spent => RoomAsk::Spent,
+            wz_session_core::face_send::FaceSend::Spent
+            | wz_session_core::face_send::FaceSend::SpentBeside => RoomAsk::Spent,
             // Sent once where every send ends in its call, its link's room waited for there.
             #[cfg(wz_in_place)]
             wz_session_core::face_send::FaceSend::Send => RoomAsk::Waits,
@@ -21680,7 +21681,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
             let fan = Fan {
                 how: if spent {
-                    wz_session_core::face_send::FaceSend::Spent
+                    wait.sends_spent()
                 } else {
                     wz_session_core::face_send::FaceSend::Probe
                 },
