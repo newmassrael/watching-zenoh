@@ -23,7 +23,7 @@ use core::marker::PhantomData;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
-use wz_capi_port::{AfterAnswer, AfterRefused, EngineCallbacks, FanoutError, QueryRow};
+use wz_capi_port::{AfterAnswer, AfterRefused, AfterRun, EngineCallbacks, FanoutError, QueryRow};
 use wz_platform::os::{self, Mutex};
 use wz_session_core::after_answer::AnswerWaits;
 
@@ -134,11 +134,12 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// Run each node of a query `over` answers for, once for the query, asked with whether the node
     /// waits for its room and not for its end. A run that puts and found links with no room has `ask`
     /// mark their faces, and runs again once `looked` answers that each was looked at. One that came
-    /// again and did not make that put has `leave` let go of what the links keep of it. Called with
-    /// nothing of the session held.
+    /// again and did not make that put has `leave` let go of what the links keep of it. `call` calls the
+    /// program with each. Called with nothing of the session held.
     pub(super) fn run(
         &self,
         over: &dyn Fn(bool, QueryRow) -> bool,
+        call: &dyn Fn(AfterRun),
         #[cfg(wz_owes_answers)] looked: &dyn Fn(&PutFaces) -> bool,
         #[cfg(wz_owes_answers)] ask: &dyn Fn(&PutFaces),
         #[cfg(wz_owes_answers)] leave: &dyn Fn(&PutFaces),
@@ -164,11 +165,11 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                 return;
             };
             let Some(turn) = after.puts() else {
-                Abi::run_after(after);
+                call(after);
                 continue;
             };
             self.puts_on.store(this_thread(), Ordering::Relaxed);
-            Abi::run_after(after);
+            call(after);
             self.puts_on.store(0, Ordering::Relaxed);
             #[cfg(wz_owes_answers)]
             let again = match self.run_ended() {
@@ -365,6 +366,7 @@ mod tests {
         let run = |over: &dyn Fn(bool, QueryRow) -> bool| {
             table.run(
                 over,
+                &PortCallbacks::run_after,
                 #[cfg(wz_owes_answers)]
                 &|_| true,
                 #[cfg(wz_owes_answers)]

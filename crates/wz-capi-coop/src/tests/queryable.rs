@@ -3051,6 +3051,83 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
     });
 }
 
+/// What an answer's end runs waits for no link's room, whatever thread ended it: a reply it makes
+/// past those held for a link that takes nothing is refused at once, as in a callback. The CONTROL
+/// is the same reply made by the thread that ends the answer, outside the run, which waits. Turned
+/// red by a run that is no delivery of its session's (`Session::run_answered`), where one link that
+/// takes nothing holds up what the run does for the others.
+#[cfg(all(wz_owes_answers, wz_send_waits, feature = "replay-cache"))]
+#[test]
+fn what_an_answers_end_runs_waits_for_no_room() {
+    use wz_capi_port::AfterAnswer;
+    /// The session, the query the run replies to, and the waits of its replies.
+    struct Runs<'a> {
+        sim: &'a Sim,
+        engine: &'a super::sim::IpEngine,
+        row: QueryRow,
+        waited: core::cell::Cell<Option<bool>>,
+    }
+    impl Runs<'_> {
+        /// Whether a reply past those held for the link waited before it was refused.
+        fn waits_when_full(&self) -> bool {
+            while reply_kept(self.engine, self.row, "demo/run/b", &[0x5a; 512]).is_ok() {}
+            let _ = self.sim.take_waits();
+            let past = reply_kept(self.engine, self.row, "demo/run/b", &[0x5a; 512]);
+            assert_eq!(past, Err(ReplyError::NoRoom));
+            self.sim.take_waits().iter().any(|&wait| wait > 0)
+        }
+    }
+    unsafe extern "C" fn run(context: *mut core::ffi::c_void) {
+        // SAFETY: the test's, which outlives its session, run on the test's thread.
+        let runs = unsafe { &*context.cast::<Runs<'_>>() };
+        runs.sim.withhold_room(STAND_IN_AT);
+        runs.waited.set(Some(runs.waits_when_full()));
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf2),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let into = kept.clone();
+        declare(&engine, "demo/run/**", move |engine, _query, row| {
+            let kept = engine.keep_query(row).expect("room to keep the query");
+            into.lock().unwrap().extend(kept);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(5, "demo/run/a"));
+        router.send(Command::Query(6, "demo/run/b"));
+        sim.steps_until(&engine, 0, "both queries", || {
+            kept.lock().unwrap().len() == 2
+        });
+        let [ends, row] = kept.lock().unwrap()[..] else {
+            unreachable!("two were kept");
+        };
+        let runs = Runs {
+            sim: &sim,
+            engine: &engine,
+            row,
+            waited: core::cell::Cell::new(None),
+        };
+        let node = AfterAnswer::new(run, core::ptr::from_ref(&runs).cast_mut().cast());
+        // SAFETY: the node outlives the session, which runs it as the release below ends the answer.
+        let kept = unsafe { engine.after_answer(ends, core::ptr::NonNull::from(&node)) };
+        assert_eq!(kept, Ok(()));
+        engine.release_query(ends);
+        assert_eq!(runs.waited.get(), Some(false), "the run waited for no room");
+        assert!(runs.waits_when_full(), "CONTROL: its thread does, outside");
+        engine.release_query(row);
+    });
+}
+
 /// How many replies and Errs and Finals of the query `rid` the router heard.
 pub(super) fn heard_of(router: &super::sim::StandIn, rid: u32) -> (usize, usize, usize) {
     router.seen(|s| {
