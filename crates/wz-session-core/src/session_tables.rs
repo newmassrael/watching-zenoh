@@ -9097,6 +9097,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Each get that stands ends closed, its row left for the close's walk
+    /// ([`GetsPicked::Each`]) and named by no claim: asked before the links go, whose ends would
+    /// else be why it ended.
+    pub fn close_gets(&mut self) {
+        let mut cursor = 0;
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+            if let Some(row) = self.kept_pending_get_mut(handle) {
+                if row.give_fate(GetFate::Closed) {
+                    row.until = u64::MAX;
+                }
+            }
+        }
+    }
+
     /// The Interest id the liveliness snapshot `handle` names is asked under, which every answer of
     /// a peer names ([`Self::snapshot_get`]): `None` for a get that stands no more, or a query.
     #[cfg(feature = "liveliness-get")]

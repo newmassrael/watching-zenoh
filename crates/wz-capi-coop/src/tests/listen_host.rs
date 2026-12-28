@@ -3784,9 +3784,9 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     assert_eq!(issued, Ok(1), "the staying face's leg alone is issued");
     until("the get to end", || leg.lock().unwrap().ended);
     assert_eq!(
-        leg.lock().unwrap().replies.len(),
-        1,
-        "CONTROL: the staying face's reply"
+        super::get::errors_after(&leg.lock().unwrap().replies),
+        (1, vec![&b"Link lost"[..]]),
+        "CONTROL: the staying face's reply, then that the other's link was lost"
     );
     assert_eq!(leg.lock().unwrap().minted, 1, "one callback, ended once");
     assert_eq!(

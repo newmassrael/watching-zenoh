@@ -28094,6 +28094,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A key the program keeps past the close copies and gives back its hold at its row, with
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.app).close_keyexpr_counts();
+        #[cfg(feature = "query")]
+        tables_mut(&mut core.app).close_gets();
         core.end_links();
         // Its one link's own end drains its close, with the session held: no row beside it keeps a
         // reader that waits for the session.

@@ -5404,8 +5404,9 @@ fn a_retired_get_hands_back_every_row_it_held() {
 /// how it stood, the first saying another follows and the last none; and so does the close's, of
 /// gets that ended before it, whose ends it leaves as they were. The CONTROL is the rows the
 /// get holds before the take. Turned red by a take that retires a get before it lent what it held
-/// (the chain left on the row by `SessionTables::take_get`), one that hands a lost
-/// get a timeout, a close that marks an ended get as its own, a lent row freed before it is given back, or a give back that keeps it.
+/// (the chain left on the row by `SessionTables::take_get`), one that hands a lost get a timeout, a
+/// close that marks an ended get as its own, a lent row freed before it is given back, or a give
+/// back that keeps it.
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
@@ -5450,6 +5451,9 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     assert_eq!(held(&mut tables), 2, "CONTROL: a row a key held");
     assert!(tables.time_out_get(late));
     tables.lose_face_legs(ASKED_AT);
+    if closes {
+        tables.close_gets();
+    }
     let claim = tables.take_ended_gets().expect("both gets ended");
     let picked = if closes {
         GetsPicked::Each
