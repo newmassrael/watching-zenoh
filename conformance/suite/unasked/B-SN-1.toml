@@ -1,13 +1,4 @@
 [[unasked]]
-text = "2^14 - 1 for 16 bits"
-beside = ["TP-SN-6", "TP-SN-10"]
-because = "unwritten"
-why = '''
-It is asked of what the implementation takes and of the first number it states itself. What it
-sends after that is followed to the largest of 8 bits alone.
-'''
-
-[[unasked]]
 text = "2^28 - 1 for 32 bits and 2^63 - 1 for 64 bits"
 beside = ["TP-SN-6"]
 because = "unobservable"

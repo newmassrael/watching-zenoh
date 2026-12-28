@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-BATCH-5 (purposes/transport.toml): no batch on a group is larger than the default size where a member
+  TP-BATCH-5 (purposes/transport): no batch on a group is larger than the default size where a member
   states none.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

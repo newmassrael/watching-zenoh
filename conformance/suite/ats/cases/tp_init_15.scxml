@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-15 (purposes/transport.toml): the reserved bits of the byte that holds the role of an InitAck
+  TP-INIT-15 (purposes/transport): the reserved bits of the byte that holds the role of an InitAck
   say nothing.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

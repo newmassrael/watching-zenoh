@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-PUSH-9 (purposes/network.toml): a Push whose body is neither a Put nor a Del is not
+  TP-PUSH-9 (purposes/network): a Push whose body is neither a Put nor a Del is not
   taken.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

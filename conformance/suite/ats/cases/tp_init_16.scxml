@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-16 (purposes/transport.toml): an InitAck that states a region name is taken.
+  TP-INIT-16 (purposes/transport): an InitAck that states a region name is taken.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

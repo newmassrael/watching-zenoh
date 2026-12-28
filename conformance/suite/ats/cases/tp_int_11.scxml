@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-11 (purposes/network.toml): an Interest in key expressions alone is answered with no entity, and
+  TP-INT-11 (purposes/network): an Interest in key expressions alone is answered with no entity, and
   ended.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

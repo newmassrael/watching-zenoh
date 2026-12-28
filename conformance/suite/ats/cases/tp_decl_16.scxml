@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-16 (purposes/network.toml): what follows a final declaration that has an extension is read.
+  TP-DECL-16 (purposes/network): what follows a final declaration that has an extension is read.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

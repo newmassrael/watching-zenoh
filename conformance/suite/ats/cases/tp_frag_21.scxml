@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-21 (purposes/transport.toml): a Frame between the Fragments of a message ends
+  TP-FRAG-21 (purposes/transport): a Frame between the Fragments of a message ends
   that message, and what follows is taken.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

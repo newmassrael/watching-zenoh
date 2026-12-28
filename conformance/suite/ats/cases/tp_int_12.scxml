@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-12 (purposes/network.toml): after an Interest of mode final a peer reads no undeclaration.
+  TP-INT-12 (purposes/network): after an Interest of mode final a peer reads no undeclaration.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

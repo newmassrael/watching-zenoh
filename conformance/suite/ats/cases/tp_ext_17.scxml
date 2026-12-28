@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-17 (purposes/transport.toml): a Push whose Put has a byte-sequence extension of
+  TP-EXT-17 (purposes/transport): a Push whose Put has a byte-sequence extension of
   a length past 32 bits is not taken.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

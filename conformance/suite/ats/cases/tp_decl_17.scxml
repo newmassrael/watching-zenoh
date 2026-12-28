@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-17 (purposes/network.toml): a Declare of the default quality of service leaves its extension out.
+  TP-DECL-17 (purposes/network): a Declare of the default quality of service leaves its extension out.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

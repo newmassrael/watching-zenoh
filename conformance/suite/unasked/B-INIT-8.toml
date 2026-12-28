@@ -1,8 +1,0 @@
-[[unasked]]
-text = "and the session runs at the value the InitAck states."
-beside = ["TP-SN-2", "TP-SN-10"]
-because = "unwritten"
-why = '''
-It is asked of the sequence numbers: no InitAck a case sends states less for the request ids
-than the implementation did.
-'''

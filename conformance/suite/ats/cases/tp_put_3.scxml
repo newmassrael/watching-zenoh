@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-PUT-3 (purposes/network.toml): the attachment that follows a source info on a Put is given.
+  TP-PUT-3 (purposes/network): the attachment that follows a source info on a Put is given.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

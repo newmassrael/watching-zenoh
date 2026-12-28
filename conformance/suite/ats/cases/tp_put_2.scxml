@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-PUT-2 (purposes/network.toml): a Push whose Put says a payload of a length past 32
+  TP-PUT-2 (purposes/network): a Push whose Put says a payload of a length past 32
   bits is not taken.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

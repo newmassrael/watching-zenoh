@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-16 (purposes/transport.toml): a Push whose Put has the extension of an
+  TP-EXT-16 (purposes/transport): a Push whose Put has the extension of an
   attachment in the reserved encoding is not taken.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

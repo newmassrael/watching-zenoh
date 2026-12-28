@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode final with the same id", "and sends a peer none."] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE"]
+with = "The UT has opened a peer session that listens, the LT has established a session with it as a peer, sent an Interest for subscribers restricted to a/**, of mode current and future, with interest id 9, and read the declaration of the subscriber the UT then declared on a/b; the LT has sent an Interest of mode final with interest id 9, and the implementation has read it."
+when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 8."
+then = "Before the ResponseFinal of request id 8 the LT reads no undeclaration of the id the subscriber was declared under."

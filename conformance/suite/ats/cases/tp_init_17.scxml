@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-17 (purposes/transport.toml): the ids of the Requests of a session of 8 bits are of 8 bits.
+  TP-INIT-17 (purposes/transport): the ids of the Requests of a session of 8 bits are of 8 bits.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-12 (purposes/transport.toml): after a sequence number of the largest of 16 bits, the client sends 0.
+  TP-SN-12 (purposes/transport): after a sequence number of the largest of 16 bits, the client sends 0.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
