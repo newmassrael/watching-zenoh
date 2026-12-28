@@ -172,6 +172,11 @@ const QUIET_WAITS: u32 = 100_000;
 /// them with the clock standing (`Sim::end_room_waits_at_once`).
 const SPINS: usize = 1_000;
 
+/// The time in all the waits for a wake no thread makes may be asked for (`Sim::no_wake_comes`):
+/// more than any session waits for a holder.
+#[cfg(wz_close_waits_place)]
+const NEVER_WAITED_US: u64 = 1_000_000_000;
+
 /// A seed's second stream, so the stand-in's draws are not the session's.
 const STAND_IN_STREAM: u64 = 0x5354_414e_445f_494e;
 
@@ -632,6 +637,10 @@ struct NetState {
     /// What the thread asleep on a wake alone is woken by, by the wake's handle.
     #[cfg(wz_close_waits_place)]
     bells: BTreeMap<usize, Arc<Bell>>,
+    /// The time the waits for a wake alone ran out, in microseconds, where no wake comes
+    /// ([`Sim::no_wake_comes`]).
+    #[cfg(wz_close_waits_place)]
+    ran_out_us: Option<u64>,
     /// Whether the stack makes readiness sets (`LinkWaits::ready_set`), which a session's read
     /// gives its faces to a pool's owners over: set for a session the world reads as a team
     /// (`Sim::hand_team`).
@@ -2284,8 +2293,9 @@ impl LinkWaits for SimWaits {
         room
     }
 
-    // The host's wait on one wake alone, which turns no world: the calling thread sleeps until the
-    // wake is woken or the host's time ran out, under a search as well.
+    // The host's wait on one wake alone, which turns no world. No clock ends it: the thread sleeps
+    // until another wakes the session, or, where the test says none does, the time ran out at once,
+    // the world's clock left where it stands.
     #[cfg(wz_close_waits_place)]
     fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
         let WaitOn::Wake(id) = wake else {
@@ -2294,23 +2304,34 @@ impl LinkWaits for SimWaits {
         let bell = uncounted(|| {
             let mut state = self.net.state();
             if state.wakes.get_mut(&id).is_none_or(core::mem::take) {
+                return Some(None);
+            }
+            if let Some(ran_out_us) = state.ran_out_us.as_mut() {
+                *ran_out_us = ran_out_us.saturating_add(within_us);
+                // The caller goes round its wait with the clock standing: a test ends there
+                // rather than running for good.
+                assert!(
+                    *ran_out_us < NEVER_WAITED_US,
+                    "the waits for a wake that never comes were asked for {ran_out_us} us in all"
+                );
                 return None;
             }
             let bell = Arc::new(Bell::default());
             state.bells.insert(id, Arc::clone(&bell));
-            Some(bell)
+            Some(Some(bell))
         });
         let Some(bell) = bell else {
-            return true;
+            return false;
         };
-        let ran_out = bell.sleep(within_us);
-        uncounted(move || {
-            let mut state = self.net.state();
-            state.bells.remove(&id);
-            drop(bell);
-            let woken = state.wakes.get_mut(&id).is_some_and(core::mem::take);
-            woken || !ran_out
-        })
+        if let Some(bell) = bell {
+            bell.sleep();
+            uncounted(move || {
+                let mut state = self.net.state();
+                state.bells.remove(&id);
+                state.wakes.insert(id, false);
+            });
+        }
+        true
     }
 
     // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
@@ -2484,19 +2505,16 @@ impl Wake for SimWake {
 /// wake nobody sleeps on so rings none.
 #[cfg(wz_close_waits_place)]
 struct Bell {
-    lock: wz_host_sync::RawLock,
-    changed: wz_host_sync::RawCondvar,
-    /// Read and written under `lock`.
-    rung: core::sync::atomic::AtomicBool,
+    rung: wz_host_sync::Mutex<bool>,
+    changed: wz_host_sync::Condvar,
 }
 
 #[cfg(wz_close_waits_place)]
 impl Default for Bell {
     fn default() -> Self {
         Self {
-            lock: wz_host_sync::RawLock::new(),
-            changed: wz_host_sync::RawCondvar::new(),
-            rung: core::sync::atomic::AtomicBool::new(false),
+            rung: wz_host_sync::Mutex::new(false),
+            changed: wz_host_sync::Condvar::new(),
         }
     }
 }
@@ -2504,27 +2522,15 @@ impl Default for Bell {
 #[cfg(wz_close_waits_place)]
 impl Bell {
     fn ring(&self) {
-        self.lock.lock();
-        self.rung.store(true, core::sync::atomic::Ordering::Relaxed);
-        // SAFETY: this thread holds the lock.
-        unsafe { self.lock.unlock() };
+        *self.rung.lock() = true;
         self.changed.notify_all();
     }
 
-    /// One wait of the calling thread for the ring, of at most `within_us`: whether that time ran
-    /// out. The model's clock counts it under a search. With no other thread to ring it, it runs
-    /// out however the host is loaded.
-    fn sleep(&self, within_us: u64) -> bool {
-        self.lock.lock();
-        let ran_out = !self.rung.load(core::sync::atomic::Ordering::Relaxed)
-            // SAFETY: this thread holds the lock.
-            && unsafe {
-                self.changed
-                    .wait_for(&self.lock, within_us.saturating_mul(1_000))
-            };
-        // SAFETY: the wait gave the lock back to this thread.
-        unsafe { self.lock.unlock() };
-        ran_out
+    fn sleep(&self) {
+        let mut rung = self.rung.lock();
+        while !*rung {
+            rung = self.changed.wait(rung);
+        }
     }
 }
 
@@ -5970,6 +5976,34 @@ impl Sim {
     /// An ask with no bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         beside_the_next_withheld_room(beside);
+    }
+
+    /// Say that no thread wakes a session of this world from here on: a wait for a wake alone
+    /// (`LinkWaits::wait_wake`) that finds none made runs out at once, the clock standing, where it
+    /// otherwise sleeps until one comes, with no end of its own.
+    #[cfg(all(
+        wz_face_places,
+        wz_close_waits_place,
+        feature = "query",
+        feature = "queryable",
+        feature = "model",
+        debug_assertions
+    ))]
+    pub(super) fn no_wake_comes(&self) {
+        self.net.state().ran_out_us = Some(0);
+    }
+
+    /// The time those waits ran out, added up ([`Self::no_wake_comes`]).
+    #[cfg(all(
+        wz_face_places,
+        wz_close_waits_place,
+        feature = "query",
+        feature = "queryable",
+        feature = "model",
+        debug_assertions
+    ))]
+    pub(super) fn ran_out(&self) -> std::time::Duration {
+        std::time::Duration::from_micros(self.net.state().ran_out_us.unwrap_or(0))
     }
 
     /// Run `f` with this thread's world held still: a wait `f` makes turns no session and no

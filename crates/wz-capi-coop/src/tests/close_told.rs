@@ -215,10 +215,11 @@ fn a_session_on_a_given_clock_opens_and_closes_with_no_read_of_the_hosts() {
     });
 }
 
-/// The host's time a close took beside holds of the send places of the first `rows` faces, each of
-/// which outlasts it, on a session whose clock stands, or, over the program's time `moves`, moves on
-/// by a quarter of the close's wait each millisecond of the host's meanwhile, the program saying so.
-/// The host's clock is read for none of it.
+/// The time a close waited beside holds of the send places of the first `rows` faces, each of which
+/// outlasts it. On a session whose clock stands and that nothing wakes, it is the time its waits ran
+/// out; over the program's time `moves`, which moves on by a quarter of the close's wait each
+/// millisecond of the model's meanwhile, the program saying so, it is the model's. The host's clock
+/// is read for none of it.
 #[cfg(all(
     wz_face_places,
     wz_close_waits_place,
@@ -231,6 +232,7 @@ fn closed_under_holds(
     rows: usize,
     moves: Option<crate::ClockMovesWord>,
 ) -> std::time::Duration {
+    let stands = moves.is_none();
     let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
     let _router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
     let _second = sim.tcp_stand_in(second_at, 0xd9, CatchAll::None);
@@ -251,6 +253,9 @@ fn closed_under_holds(
     }
     sim.rest(&engine);
     assert_eq!(engine.faces_up(), rows, "CONTROL: a link on each row");
+    if stands {
+        sim.no_wake_comes();
+    }
     let parkers = [const { (Parker::new(), Parker::new()) }; 2];
     #[cfg(feature = "time-base")]
     let (clock, over) = (sim.clock(), AtomicBool::new(false));
@@ -304,6 +309,9 @@ fn closed_under_holds(
             holder.join();
         }
     });
+    if stands {
+        return sim.ran_out();
+    }
     std::time::Duration::from_nanos(took_ns)
 }
 
@@ -333,7 +341,8 @@ fn a_close_waits_for_a_holder_by_the_sessions_clock_and_not_the_hosts() {
 
 /// Where the program leaves its clock where it stands, a close gives the holder of a send place its
 /// time once, by its own wait's length, so no close hangs on a clock that nothing moves. Turned red
-/// by a due on the session's clock alone, which the close never comes to.
+/// by a due on the session's clock alone, which the close never comes to, and by a wait that ran out
+/// counted at any other length.
 #[cfg(all(
     wz_face_places,
     wz_close_waits_place,
@@ -345,11 +354,8 @@ fn a_close_waits_for_a_holder_by_the_sessions_clock_and_not_the_hosts() {
 fn a_close_waits_for_a_holder_by_its_own_waits_where_the_sessions_clock_stands() {
     let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
     every_schedule(move |sim| {
-        let took = closed_under_holds(sim, 1, None);
-        assert!(
-            (bound..bound * 3 / 2).contains(&took),
-            "the holder was given its time by the close's waits, {took:?}"
-        );
+        let waited = closed_under_holds(sim, 1, None);
+        assert_eq!(waited, bound, "the holder was given its time by the waits");
     });
 }
 
@@ -413,11 +419,8 @@ fn the_let_go_of_a_send_place_ends_the_wait_of_a_close_for_it() {
 fn a_close_gives_the_holders_of_two_places_the_one_time() {
     let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
     every_schedule(move |sim| {
-        let took = closed_under_holds(sim, 2, None);
-        assert!(
-            (bound..bound * 3 / 2).contains(&took),
-            "one time for both rows, {took:?}"
-        );
+        let waited = closed_under_holds(sim, 2, None);
+        assert_eq!(waited, bound, "one time for both rows");
     });
 }
 
