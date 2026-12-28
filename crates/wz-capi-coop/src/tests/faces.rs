@@ -430,7 +430,7 @@ fn a_watcher_is_told_what_the_link_of_the_face_said() {
 /// The listing of the faces says what a link said beyond its row while a send holds the link's place,
 /// as it says it with the place free: the band and the class the dialled endpoint stated. CONTROL: the
 /// listing made with the place free. Turned red by a listing that asks the link itself, which its
-/// place's holder keeps from answering, so the band is told as every priority.
+/// place's holder keeps from answering, so neither the band nor the class is told.
 #[cfg(all(
     feature = "threads",
     feature = "told-link-facts",
