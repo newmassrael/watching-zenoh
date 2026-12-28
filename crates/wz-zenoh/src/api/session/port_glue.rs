@@ -728,8 +728,8 @@ pub(super) fn publish_error(
         )
         .into(),
         FanoutError::TookInPart => zerror!(
-            "the publication on {} may not be dropped, and a link that stands did not take it: \
-             the peers of the others were sent it",
+            "the publication on {} was not taken by a link it waited for, which had no room for it \
+             or was lost: the peers of the others were sent it",
             publication.key
         )
         .into(),

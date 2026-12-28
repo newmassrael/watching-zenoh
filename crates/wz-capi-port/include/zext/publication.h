@@ -300,9 +300,11 @@ typedef uint8_t zext_send_outcome_t;
 #define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
 /* Some of the links the write was made for took it, and some link did not. Of a
  * write that may not be dropped (Z_CONGESTION_CONTROL_BLOCK), where a link that
- * stands had not taken it as its wait ended: the code is then
- * ZEXT_ERR_TRANSPORT_TX_FAILED, from the upstream twin and with no report given
- * too, and the link counts it in messages_lost_this_life. The peers that took
+ * stands had not taken it as its wait ended, which that link counts in
+ * messages_lost_this_life; and of any write that waited for a link, one that
+ * may be dropped among them, where that link was lost, or the session closed,
+ * before it took the write. The code is then ZEXT_ERR_TRANSPORT_TX_FAILED, from
+ * the upstream twin and with no report given too. The peers that took
  * the write have it: one who sends the same write again to all sends it to them
  * twice. link_report names the node at the end of each link that did not take
  * it (an entry that reads ZEXT_SEND_DROPPED); a put or delete with those nodes
@@ -663,9 +665,10 @@ typedef struct zext_publisher_options_t {
  * link's queue holds, and is sent to none while one has not: a dropping write
  * is ZEXT_SEND_DROPPED then, and a blocking one is refused as the upstream call
  * is once its wait for room ends. Once begun it goes on to its end on every
- * link, however long that takes. A link lost on the way is a lost link as any
- * other, as one lost with a short write still in its stack is: the code does
- * not count it, and the node at its end may have received none of the write.
+ * link, however long that takes. Where a link it waits for is lost on the way,
+ * the others have the write whole and the node at that link's end may have
+ * received none of it: ZEXT_SEND_PARTIAL. One lost with a short write still in
+ * its stack is not told.
  * The payload, the attachment and the options' moved values are
  * consumed on every path that read the struct, as the upstream call consumes
  * them; each refusal sends nothing. In this order:

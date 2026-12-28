@@ -144,8 +144,8 @@ fn refused_code(refused: FanoutError) -> ZResult {
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
-        // A write that may not be dropped and that a standing link did not take among them, whatever
-        // the other links took (`FanoutError::TookInPart`).
+        // A write that some link it was made for did not take among them, whatever the other links
+        // took (`FanoutError::TookInPart`).
         _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }

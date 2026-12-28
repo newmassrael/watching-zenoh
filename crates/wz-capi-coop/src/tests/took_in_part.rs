@@ -27,7 +27,7 @@ use wz_session_core::sink::SampleRef;
 use super::delivering_locally as listener_policy;
 use super::listen::{host, world_client, world_listener_under};
 #[cfg(not(wz_in_place))]
-use super::sim::beside_the_next_withheld_room;
+use super::sim::{beside_the_next_withheld_room, turn_beside};
 use super::sim::{
     each_seed, leave_stream_beside, room_again, HandedSession, IpEngine, Leaves, Sim, SESSION_HOST,
 };
@@ -422,7 +422,7 @@ fn answered_as_its_wait_ends(
                 leave_stream_beside(full, leaves);
                 #[cfg(not(wz_in_place))]
                 while beside.faces_up() > 1 {
-                    let _ = wz_capi_port::SessionDrive::read(&*beside, false);
+                    turn_beside();
                 }
             }
             #[cfg(not(wz_in_place))]
@@ -509,7 +509,7 @@ fn a_write_one_link_of_which_goes_while_it_waits_for_another_is_told_in_part() {
                     if goes {
                         leave_stream_beside(gone, Leaves::Reset);
                         while beside.faces_up() > 1 {
-                            let _ = wz_capi_port::SessionDrive::read(&*beside, false);
+                            turn_beside();
                         }
                     } else {
                         room_again(gone);
@@ -564,7 +564,7 @@ fn a_retried_put_whose_link_goes_in_a_pause_is_told_in_part() {
                     if goes {
                         leave_stream_beside(full, Leaves::Reset);
                         while beside.faces_up() > 1 {
-                            let _ = wz_capi_port::SessionDrive::read(&*beside, false);
+                            turn_beside();
                         }
                     } else {
                         room_again(full);

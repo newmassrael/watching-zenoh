@@ -651,9 +651,9 @@ fn a_begun_all_or_none_put_outlasts_its_deadline() {
 
 /// An all-or-none put longer than a link's ring whose link takes nothing more after the chain's
 /// first write ends once a whole lease passed with nothing of the put leaving: the link is lost,
-/// as its peer's lease would end it, so the put is answered as sent to the faces left and the link
-/// is closed for congestion. Turned red by a put that waits on past the lease, which the wait's own
-/// end at two leases ends the test on, or by a stalled link that fails the put.
+/// as its peer's lease would end it, so the put is told it was taken in part, by the faces left, and
+/// the link is closed for congestion. Turned red by a put that waits on past the lease, which the wait's own
+/// end at two leases ends the test on, or by a stalled link that ends the put for the others.
 #[test]
 fn a_begun_all_or_none_put_gives_a_link_up_after_a_lease_with_nothing_leaving() {
     each_seed(|seed| {
@@ -673,7 +673,10 @@ fn a_begun_all_or_none_put_gives_a_link_up_after_a_lease_with_nothing_leaving() 
         beside_a_wait_past(sim.clock(), began_us + 2 * lease_us, || {
             panic!("the put waits on past two leases")
         });
-        assert_eq!(put_all_or_none(&listener, "lab/long", &long), Ok(0));
+        assert_eq!(
+            put_all_or_none(&listener, "lab/long", &long),
+            Err(wz_capi_port::FanoutError::TookInPart)
+        );
         assert!(
             clock.now_us() - began_us >= lease_us,
             "CONTROL: the put waited a lease for the link"

@@ -1224,11 +1224,11 @@ fn a_put_begun_on_the_last_pass_of_its_wait_goes_on_past_it() {
 
 /// A blocking put to both clients longer than a link's ring, whose clients' connections are reset
 /// while it waits for their links to take the rest of their chains: with one reset the put goes on
-/// to the other client, which hears it whole, and is answered as sent; with both reset no link took
-/// it, and it is answered unreached, as a put made once a node of the set is gone is.
+/// to the other client, which hears it whole, and is told it was taken in part; with both reset no
+/// link took it, and it is answered unreached, as a put made once a node of the set is gone is.
 /// CONTROL: the connections were reset inside the put. Turned red by a set's answer that is one
 /// link's loss whatever the others took (`Session::nodes_answer` past `SendWait::answer`), or by one
-/// that is sent where no link took it.
+/// that hides the reset link.
 #[test]
 fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset() {
     for resets in [&[1][..], &[0, 1][..]] {
@@ -1267,7 +1267,7 @@ fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset()
             if left == 0 {
                 assert_eq!(sent, unreached(), "no link took it");
             } else {
-                assert_eq!(sent, Ok(0), "one link took it");
+                assert_eq!(sent, Err(FanoutError::TookInPart), "one link took it");
                 sim.turns_until("the client left to hear the put", || {
                     world.heard() == [1, 0]
                 });
