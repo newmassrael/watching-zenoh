@@ -24127,6 +24127,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 None
             };
+            // Whether the session closed, or a link's end closed it, before the get was settled.
+            let mut closed = false;
             while unsettled {
                 cold_path();
                 // Run between the rounds and after the last, never in one: a round holds its row's place
@@ -24149,7 +24151,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "group"))]
                 let held = self.live();
                 let Some(mut guard) = held else {
-                    break 'legs issued_so_far(issued, send.passes_ended.get());
+                    closed = true;
+                    break;
                 };
                 let core = &mut guard.0;
                 // What this hold takes back of the get's legs, in one write with the read of its end
@@ -24325,6 +24328,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !stands {
                     break 'legs Ok(issued);
                 }
+            }
+            // The rows of a session a link's end closed stand until the program's close: what the issue
+            // still owes the get goes back there, and the get ends refused where the call answers the
+            // close, so its callback says nothing more, or cut short of its peers.
+            if closed {
+                let answer = issued_so_far(issued, send.passes_ended.get());
+                if let Some(mut guard) = self.unreleased() {
+                    let mut back = given_back;
+                    #[cfg(any(feature = "group", wz_issue_waits))]
+                    let _ = back.owe(
+                        registry::ISSUE_PLACE,
+                        wz_session_core::get_legs::LegOwes::Final,
+                    );
+                    #[cfg(feature = "local-queryable")]
+                    let _ = back.owe(
+                        registry::LOCAL_PLACE,
+                        wz_session_core::get_legs::LegOwes::Final,
+                    );
+                    let cut = Some(GetFate::Lost);
+                    let refused = refuses(&answer);
+                    if !self.settle_issue(&mut guard.0, get, &back, cut, ended, refused) {
+                        break 'legs Ok(issued);
+                    }
+                }
+                break 'legs answer;
             }
             #[cfg(test)]
             self.hand_out_mid_issue(ended);

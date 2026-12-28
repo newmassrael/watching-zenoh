@@ -3214,9 +3214,9 @@ fn a_close_inside_an_ended_gets_callback_leaves_the_others_their_own_end() {
             assert_eq!(issued, Ok(1));
             leg
         });
-        sim.steps_with_time(&engine, 10, "the deadline of both", || {
-            gets.iter().all(ended)
-        });
+        sim.rest(&engine);
+        sim.advance_ms(u64::from(opts.timeout_ms) + 1);
+        sim.reads_until(&engine, "the end of both", || gets.iter().all(ended));
         assert!(SessionDrive::is_closed(&*engine), "CONTROL: closed by one");
         for (leg, which) in gets.iter().zip(["first", "second"]) {
             assert_eq!(
