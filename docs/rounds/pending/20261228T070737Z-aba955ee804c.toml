@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of a session run again as its last run ends asked for a start that comes back while a stop is under way, which no start does
+'''
+changes = '''
+- The test "a run begun as another ends sits once that run is over" is deleted. It let a stopped run's callback go only after the next start had returned. A start waits for a stop under way, by design, so the test waited for itself and never ended.
+- What it meant to hold is held in the model: a start beside a stop waits for the stopped task's callback, in every order of the two.
+'''
+verification = '''
+- The other tests of the listening host pass in the form with a driven reader, link tasks, listening and queries (52 passed, 1 ignored).
+- The compiler's lints pass on the engine in its default form and in that form.
+- The landing preflight of the tip answers 0.
+'''
+carry = '''
+- None.
+'''
