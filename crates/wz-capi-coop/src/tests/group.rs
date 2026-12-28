@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::{
     BatchStep, FanoutError, FilterPlane, PeerLists, SessionDrive, SubscriberSink, WireKey,
 };
+use wz_host_test_support::stall::until;
 use wz_runtime_coop::group_transport::UDP_GROUP_DATAGRAM;
 use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
@@ -46,15 +47,6 @@ use crate::{OpenError, Session};
 #[cfg(feature = "multicast-beside-unicast")]
 fn group_on(port: u16) -> String {
     format!("udp/239.7.7.7:{port}#iface=lan7")
-}
-
-/// Wait, for at most five seconds, until `done`: each session is stepped by its read task.
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }
 
 /// A pico group that sends nothing between its JOINs keeps itself alive with a KeepAlive at the
@@ -714,10 +706,10 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
     // [`GROUP`]'s port under another endpoint, by a key every rule reads: the same endpoint
     // again is a join of the same group, which the links do not refuse.
     let mut retried = with(&group_on(7448), &format!("{GROUP};tout=2"));
-    // Past what the assertion below admits, so a refusal tried again is red, not a hang.
     retried.persistence.listen = OpenRetry::For { ms: 10_000 };
-    let started = Instant::now();
-    match open_member(&network, 1, retried) {
+    let turns = Turns::new(0x5eed_9207);
+    let started = turns.now_us();
+    match turns.open(&network, 1, retried) {
         Err(OpenError::Group(refused)) => {
             assert_eq!(refused.endpoint, EndpointAt::Group(2), "{refused}");
             assert_eq!(refused.why, Refusal::Link(LinkOpenError::GroupPortShared));
@@ -725,9 +717,10 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
         Err(other) => panic!("refused as {other:?}"),
         Ok(_) => panic!("opened"),
     }
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "the open did not wait out its listen retry"
+    assert_eq!(
+        turns.now_us(),
+        started,
+        "the open waited for no try of its listen again"
     );
     assert_eq!(
         network.joins_of(1),
@@ -768,7 +761,7 @@ fn offer(engine: &Engine, keyexpr: &str, payload: &[u8]) -> Result<usize, Fanout
 /// (`group_congested::under_the_pico_profile_a_put_behind_a_held_group_session_is_told`), and its
 /// caller puts again, as zenoh-pico's does after its put failed.
 fn sent_beside_the_reads(mut put: impl FnMut() -> Result<usize, FanoutError>) {
-    eventually("the put to be sent", || match put() {
+    until("the put to be sent", || match put() {
         Ok(_) => true,
         Err(FanoutError::HeldConduit) => false,
         Err(other) => panic!("a put the group carries: {other:?}"),
@@ -1629,7 +1622,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     // A filter a member's declaration elsewhere opens.
     let elsewhere = write_filter("other/group/x");
     let wanted = std::cell::Cell::new(Some(subscriber(&second, "demo/group/**")));
-    eventually("the announcement to open the first's filter", || {
+    until("the announcement to open the first's filter", || {
         !first.write_filter_active(filter)
     });
     // The puts wait for the send lock, which a step of the first's read task holds as it beacons:
@@ -1679,7 +1672,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
             "a member's declaration moved another filter's verdict",
             &|| {
                 let _ = subscriber(&second, "other/group/**");
-                eventually(
+                until(
                     "the declaration elsewhere to open the first's filter",
                     || !first.write_filter_active(elsewhere),
                 );
@@ -1689,7 +1682,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
             "a member's retraction moved the put's own filter's verdict",
             &|| {
                 second.undeclare_entity(wanted.take().expect("declared at the start"));
-                eventually("the retraction to shut the first's filter", || {
+                until("the retraction to shut the first's filter", || {
                     first.write_filter_active(filter)
                 });
             },
@@ -1726,7 +1719,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     kept_now("a third member joined");
     let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
     SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-    eventually("the first to list the third", || {
+    until("the first to list the third", || {
         first.group_member_zids().len() == 2
     });
     assert!(
@@ -1741,7 +1734,7 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
     // A member that leaves writes the groups' member table alone too.
     kept_now("the third member left");
     SessionDrive::close(&*third);
-    eventually("the first to drop the third", || {
+    until("the first to drop the third", || {
         first.group_member_zids().len() == 1
     });
     assert!(
@@ -1970,13 +1963,13 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
     // The member's beacon is due every 100 ms (`member_config`).
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
     SessionDrive::start_read_task(&*member).expect("the read task starts");
-    eventually("the beacon of the open", || network.beacons_of(1) >= 1);
+    until("the beacon of the open", || network.beacons_of(1) >= 1);
     let held_at = member
         .holding_the_group_place(|| {
             let beacons = network.beacons_of(1);
             let waits = member.takes.group_step_waits.load(Ordering::Relaxed);
             // The witness that a beacon fell due: the read's step at the due waits for the place.
-            eventually("the read to wait for the group's place at its due", || {
+            until("the read to wait for the group's place at its due", || {
                 member.takes.group_step_waits.load(Ordering::Relaxed) > waits
             });
             assert_eq!(
@@ -1987,7 +1980,7 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
             beacons
         })
         .expect("the group's row holds its send part");
-    eventually("the beacon once the place is let go of", || {
+    until("the beacon once the place is let go of", || {
         network.beacons_of(1) > held_at
     });
     SessionDrive::close(&*member);
@@ -1998,7 +1991,8 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 /// made while the run waits, is written onto the group and returns, in every form of the
 /// engine's locks, the one-lock form's included, where the put takes the lock the run's hand
 /// holds. No read task runs, so the run is the one this thread makes. Turned red by a wait that
-/// keeps the lock (`GroupHand::waiting`), where the put returns only once the run ends.
+/// keeps the lock (`GroupHand::waiting`), where the put never returns and the run, which waits for
+/// it, never ends.
 #[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_put_of_another_thread_reaches_the_group_while_a_run_of_its_reads_waits() {
@@ -2008,27 +2002,19 @@ fn a_put_of_another_thread_reaches_the_group_while_a_run_of_its_reads_waits() {
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
     let waits = member.takes.group_run_waits.load(Ordering::Relaxed);
     let done = AtomicBool::new(false);
-    // The other thread is joined as the scope ends, after the run let go of the lock: a put held
-    // off by a run that keeps it returns then, and the test ends red rather than stalled.
-    let put_in_the_wait = std::thread::scope(|other| {
+    std::thread::scope(|other| {
         member
             .waiting_in_a_group_run(|| {
                 other.spawn(|| {
                     put(&member, "demo/group/waited", b"put-in-the-wait");
                     done.store(true, Ordering::Release);
                 });
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !done.load(Ordering::Acquire) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                done.load(Ordering::Acquire)
+                until("the other thread's put to return in the wait", || {
+                    done.load(Ordering::Acquire)
+                });
             })
-            .expect("the member's group holds its session and no read holds its slot")
+            .expect("the member's group holds its session and no read holds its slot");
     });
-    assert!(
-        put_in_the_wait,
-        "the put of the other thread returned while the run waited"
-    );
     assert_eq!(
         member.takes.group_run_waits.load(Ordering::Relaxed),
         waits + 1,
@@ -2081,7 +2067,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
             .holding_the_group_place(|| {
                 let closer = scope.spawn(move || SessionDrive::close(engine));
                 // The witness that the close reached the group: its leave waits for the place.
-                eventually("the close to wait for the group's place", || {
+                until("the close to wait for the group's place", || {
                     engine.takes.group_leave_waits.load(Ordering::Relaxed) > 0
                 });
                 assert_eq!(
@@ -2188,7 +2174,7 @@ fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
             .holding_the_group_place(|| {
                 let waits = engine.takes.group_join_waits.load(Ordering::Relaxed);
                 let asker = scope.spawn(move || engine.send_join_on_groups());
-                eventually("the ask to wait for the group's place", || {
+                until("the ask to wait for the group's place", || {
                     engine.takes.group_join_waits.load(Ordering::Relaxed) > waits
                 });
                 std::thread::sleep(Duration::from_millis(100));
@@ -2227,8 +2213,7 @@ fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 /// holds. The second member's JOINs are counted on either side of the call, which only that
 /// thread sends from meanwhile. CONTROL: the callback is called. Turned red by a read that hands
 /// records out with the group's place held (`GroupHost::sent` not letting it go), whose read task
-/// then waits on itself: the wait for the answer is bounded, and the sessions are left unclosed
-/// then, since a close waits for the read task.
+/// then waits on itself and no answer ever comes.
 #[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
@@ -2240,11 +2225,10 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
     SessionDrive::start_read_task(&*second).expect("the second's read task starts");
     until_members_know_each_other(&first, &second);
 
-    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let answered: Arc<Mutex<Option<Answer>>> = Arc::default();
     let session = EngineHold::downgrade(&second);
     let sink = {
-        let called = Arc::clone(&called);
+        let called = std::sync::atomic::AtomicBool::new(false);
         let answered = Arc::clone(&answered);
         let network = Arc::clone(&network);
         SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
@@ -2270,22 +2254,9 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
         .expect("a session with ids left declares");
     put_beside_the_reads(&first, "demo/group/ask", b"ask");
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let answer = loop {
-        if let Some(answer) = answered.lock().unwrap().take() {
-            break answer;
-        }
-        if Instant::now() >= deadline {
-            let reached = called.load(Ordering::Acquire);
-            std::mem::forget(first);
-            std::mem::forget(second);
-            panic!(
-                "the callback's ask did not return in five seconds (callback called: {reached})"
-            );
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    let (asked, before, after) = answer;
+    let (asked, before, after) = until("the callback's ask to return", || {
+        answered.lock().unwrap().take()
+    });
     assert_eq!(asked, Ok(1), "the one group is asked");
     assert_eq!(after, before + 1, "its JOIN left inside the call");
     SessionDrive::close(&*second);
@@ -2308,12 +2279,12 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
     config.groups[0].profile.join_interval_ms = 60_000;
     let member = open_member(&network, 1, config).expect("the member joins");
     SessionDrive::start_read_task(&*member).expect("the read task starts");
-    eventually("the beacon of the open", || network.beacons_of(1) == 1);
+    until("the beacon of the open", || network.beacons_of(1) == 1);
     member
         .holding_the_group_place(|| {
             let looks = member.takes.group_looks.load(Ordering::Relaxed);
             network.cut(1);
-            eventually("the read to wait for the group's place at the end", || {
+            until("the read to wait for the group's place at the end", || {
                 member.takes.group_looks.load(Ordering::Relaxed) > looks
             });
             assert_eq!(
@@ -2323,7 +2294,7 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
             );
         })
         .expect("the group's row holds its send part");
-    eventually("the group joined again once the place is let go of", || {
+    until("the group joined again once the place is let go of", || {
         network.joins_of(1) == 2
     });
     SessionDrive::close(&*member);
@@ -2345,8 +2316,6 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sen
     use wz_capi_port::FanoutError;
     use wz_session_core::qos::CongestionControl;
 
-    // Bounds a broken wait only: a put that waits behind a send is read as red past it.
-    const STUCK: Duration = Duration::from_secs(10);
     let network = Arc::new(Network::default());
     let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
     let engine: &Engine = &member;
@@ -2387,7 +2356,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sen
                 scope.spawn(move || {
                     let _ = answered.send(droppable(b"behind-the-sessions-hold"));
                 });
-                eventually("the put to find the group's place held", || {
+                until("the put to find the group's place held", || {
                     engine.takes.puts_found_held.load(Ordering::SeqCst) > found
                 });
                 assert!(
@@ -2397,7 +2366,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sen
             })
             .expect("the group's row holds its send part");
         let sent = answer
-            .recv_timeout(STUCK)
+            .recv()
             .expect("the put returns once the place is let go of");
         assert!(
             sent.is_ok(),
@@ -2416,7 +2385,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_the_groups_place_not_a_sen
                 scope.spawn(move || {
                     let _ = answered.send(droppable(b"behind-a-send"));
                 });
-                answer.recv_timeout(STUCK)
+                answer.recv()
             })
             .expect("the group's row holds its send part");
         assert_eq!(
@@ -2515,7 +2484,7 @@ fn a_declaration_decided_while_the_groups_place_is_held_is_written_once_it_is_le
         let mut declaring = None;
         let held = member.holding_the_group_place(|| {
             declaring = Some(scope.spawn(|| subscribe(&member, "demo/group/held")));
-            eventually("the leg's writer to wait for the group's place", || {
+            until("the leg's writer to wait for the group's place", || {
                 member.takes.plan_place_waits.load(Ordering::SeqCst) > waits
             });
             assert!(
@@ -3235,7 +3204,7 @@ fn world_put(member: &WorldMember, keyexpr: &str, payload: &[u8]) {
 /// Wait until the two members each list the other, which is when a member reads what the other
 /// sends: a group admits a member's frames only once it heard that member's JOIN.
 fn until_members_know_each_other(first: &Engine, second: &Engine) {
-    eventually("each member to list the other", || {
+    until("each member to list the other", || {
         first.group_member_zids() == [vec![2u8; 4]] && second.group_member_zids() == [vec![1u8; 4]]
     });
 }
@@ -4578,15 +4547,16 @@ mod asked {
     }
 
     /// The Final a member owes a get it has no queryable for, made by its read while another
-    /// thread holds its group's row's send place, is kept in its query's row, and the walk after
-    /// the query's record (`Session::send_answers_owed`) waits for the place to send it, so it is
-    /// neither sent nor dropped while the place is held, and leaves once that thread lets go of
-    /// it: the get ends with it, long before its deadline would end it. The other member's
-    /// beacons, read while the place is held, owe the read no send, so no step waits for the
-    /// place before the query. Turned red by
-    /// a Final sent past the held place, or one dropped or left in its row once the place is free
-    /// (`keep_final`, `Session::write_owed`), or by a step
-    /// that waits for the place once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
+    /// thread holds its group's row's send place, is kept in its query's row: the walk after the
+    /// query's record tries the place, finds it held and leaves the Final owed
+    /// (`Session::send_owed_at`), so it is neither sent nor dropped while the place is held, and
+    /// leaves at the member's next step once that thread lets go of it: the get ends with it, long
+    /// before its deadline would end it. The other member's beacons, read while the place is held,
+    /// owe the read no send, so no step waits for the place. Turned red by a Final sent past the
+    /// held place, or one dropped or left in its row once the place is free (`keep_final`,
+    /// `Session::write_owed`), or by a step that waits for the place once a member's JOIN re-armed
+    /// its due (`GroupPump::owes_sends`). Run under each seed of `SEEDS`, both members stepped by
+    /// the test's turns; the other thread only holds the place.
     #[cfg(all(
         feature = "threads",
         feature = "std",
@@ -4596,49 +4566,66 @@ mod asked {
     #[test]
     fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
         use std::sync::atomic::Ordering::Relaxed;
-        use std::time::{Duration, Instant};
 
-        use super::{eventually, open_member, until_members_know_each_other};
+        use wz_host_sync::Parker;
 
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        // No beacon of the second's own falls due while the test runs: a step at its own beacon
-        // waits for the place before it reads (`a_beacon_due_while_the_groups_place_is_held_...`).
-        // The first beacons every 100 ms.
-        let mut config = member_config(2, GROUP);
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
-        let second = open_member(&network, 2, config).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
+        /// Lets go of the place as it is dropped, however the closure that holds it ends, so the
+        /// thread that holds the place never outlives it.
+        struct LetsGo<'a>(&'a Parker);
 
-        let seen = second
-            .holding_the_group_place(|| {
+        impl Drop for LetsGo<'_> {
+            fn drop(&mut self) {
+                self.0.unpark();
+            }
+        }
+
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            // The first beacons every 100 ms. No beacon of the second's own falls due while the
+            // test runs: a step at its own beacon waits for the place before it reads
+            // (`a_beacon_due_while_the_groups_place_is_held_...`).
+            let (first, second) = two_world_members(&turns, &network, |member| {
+                let mut config = member_config(member, GROUP);
+                if member == 2 {
+                    config.groups[0].profile.lease_ms = 180_000;
+                    config.groups[0].profile.join_interval_ms = 60_000;
+                }
+                config
+            });
+            members_know_each_other(&turns, &first, &second);
+
+            let (held, released) = (Parker::new(), Parker::new());
+            let seen = std::thread::scope(|threads| {
+                let let_go = LetsGo(&released);
+                let engine: &WorldMember = &second;
+                let holder = threads.spawn(|| {
+                    let answer = engine.holding_the_group_place(|| {
+                        held.unpark();
+                        released.park();
+                    });
+                    // Woken too where there was no place to hold, which the join below tells.
+                    held.unpark();
+                    answer
+                });
+                held.park();
+
                 let waits = second.takes.group_step_waits.load(Relaxed);
                 // Two of the first's beacons: the second reads the first of them, whose JOIN
                 // re-arms its due, before the query comes.
                 let beacons = network.beacons_of(1);
-                eventually("two beacons of the first", || {
+                turns.until("two beacons of the first", || {
                     network.beacons_of(1) >= beacons + 2
                 });
-                let sends = second.takes.owed_place_waits.load(Relaxed);
-                // Asked by a thread that holds nothing: where the faces share a session's send
-                // lock, the first's is not waited for under the second's place.
-                let (issued, seen) = std::thread::scope(|scope| {
-                    scope
-                        .spawn(|| ask(&first, "demo/group/unserved"))
-                        .join()
-                        .expect("the get is asked")
-                });
+                let tries = second.takes.owed_place_waits.load(Relaxed);
+                let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
-                // The second reads the query and keeps the Final it owes in the query's row; the
-                // walk after the record finds it owed and waits for the place this thread holds: the
-                // wait is the witness that the Final was made.
-                eventually(
-                    "the second's walk to wait to send the Final it owes",
-                    || second.takes.owed_place_waits.load(Relaxed) > sends,
-                );
+                // The try is the witness that the Final was made and is owed.
+                turns.until("the second's walk to try the Final it owes", || {
+                    second.takes.owed_place_waits.load(Relaxed) > tries
+                });
+                // Steps enough for a Final sent past the hold to have reached the first.
+                turns.for_ms(20);
                 assert!(
                     !seen.lock().unwrap().ended,
                     "no Final leaves while the group's place is held"
@@ -4648,20 +4635,23 @@ mod asked {
                     waits,
                     "no step of the second waited for the place: it owed no beacon"
                 );
+                drop(let_go);
+                holder
+                    .join()
+                    .expect("the holder ends without a panic")
+                    .expect("the second's group row holds its send part");
                 seen
-            })
-            .expect("the second's group row holds its send part");
-        let let_go = Instant::now();
-        eventually("the leg to end once the place is let go of", || {
-            seen.lock().unwrap().ended
+            });
+            // Far inside the get's timeout (`ask_under`).
+            turns.for_ms(100);
+            assert!(
+                seen.lock().unwrap().ended,
+                "the Final ended the leg, not the get's deadline"
+            );
+            assert!(seen.lock().unwrap().replies.is_empty(), "a Final alone");
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
         });
-        assert!(
-            let_go.elapsed() < Duration::from_millis(2_000),
-            "the Final ended the leg, not the get's deadline"
-        );
-        assert!(seen.lock().unwrap().replies.is_empty(), "a Final alone");
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
     }
 
     /// Whether `datagram` carries `payload` anywhere in it.
@@ -6390,7 +6380,7 @@ mod cut {
                     wire: Arc::clone(&wire),
                     link: Arc::clone(&link),
                 },
-                None,
+                Some(crate::calling_thread),
             );
             *own.lock().unwrap() = Some(TransportHold::loose(&transport));
             let mut config = member_config(member, GROUP).with(|config| CoopConfig {
@@ -6521,7 +6511,7 @@ mod cut {
         };
 
         let heard = ask("demo/group/room");
-        eventually("the get with room to end", || {
+        until("the get with room to end", || {
             Arc::strong_count(&heard) == 1
         });
         assert_eq!(
@@ -6538,7 +6528,7 @@ mod cut {
         answers.lock().unwrap().clear();
         second.full.store(true, Ordering::SeqCst);
         let heard = ask("demo/group/full");
-        eventually("the queryable to be refused a reply", || {
+        until("the queryable to be refused a reply", || {
             answers.lock().unwrap().last().is_some_and(Result::is_err)
         });
         let answered = std::mem::take(&mut *answers.lock().unwrap());
@@ -6551,7 +6541,7 @@ mod cut {
         );
         assert!(went.iter().all(Result::is_ok), "{answered:?}");
         second.writable();
-        eventually("the get to end by its Final", || {
+        until("the get to end by its Final", || {
             Arc::strong_count(&heard) == 1
         });
         let kept: Vec<Vec<u8>> = (0..went.len()).map(|at| [at as u8; 512].to_vec()).collect();
@@ -6733,14 +6723,14 @@ mod cut {
         };
         assert_eq!(ask("demo/group/a"), Ok(1), "one leg: the group");
         assert_eq!(ask("demo/group/b"), Ok(1), "one leg: the group");
-        eventually("the second to keep two queries", || {
+        until("the second to keep two queries", || {
             kept.lock().unwrap().len() == 2
         });
 
         second.full.store(true, Ordering::SeqCst);
         let before = second.engine.group_drops();
         let answered = |count: usize| {
-            eventually("the refused query's Final to be kept or dropped", || {
+            until("the refused query's Final to be kept or dropped", || {
                 second
                     .engine
                     .takes
@@ -6936,7 +6926,7 @@ mod cut {
         // Past the member's beacon interval (`member_config`), so the next step owes a JOIN too.
         std::thread::sleep(Duration::from_millis(150));
         first.writable();
-        eventually("the JOIN that fell due behind the refused frame", || {
+        until("the JOIN that fell due behind the refused frame", || {
             SessionDrive::read(engine, false).expect("the session reads");
             at(before, &of_kind(T_MID_JOIN)).is_some()
         });
@@ -6980,24 +6970,24 @@ mod cut {
         config.idle_wait_ms = u32::MAX;
         let member = open_member(&network, 1, config).expect("the member joins");
         SessionDrive::start_read_task(&*member).expect("the member's read task starts");
-        // The reader settles into its wait: nothing is due before the beacon a minute away.
-        std::thread::sleep(Duration::from_millis(300));
+        // Nothing is due before the beacon a minute away.
+        until("the reader to wait on its inputs", || {
+            member.takes.polls.load(Ordering::SeqCst) > 0
+        });
         assert_eq!(
             network.beacons_of(1),
             1,
             "CONTROL: the open's JOIN alone has left"
         );
-        let asked = Instant::now();
         assert_eq!(
             member.send_join_on_groups(),
             Ok(1),
             "the one group is asked"
         );
-        eventually("the JOIN asked to leave", || network.beacons_of(1) >= 2);
-        assert!(
-            asked.elapsed() < Duration::from_millis(1_000),
-            "the JOIN left at once, not at the next beacon: {:?}",
-            asked.elapsed()
+        assert_eq!(
+            network.beacons_of(1),
+            2,
+            "the JOIN left inside the call, not at the next beacon"
         );
         SessionDrive::close(&*member);
     }
@@ -7060,7 +7050,7 @@ mod cut {
         let heard = subscribe(&second, "demo/group/**");
         // The first's JOIN at its open admits it at the second, which reads its frames from then.
         let first = GatedMember::open(&network, 1);
-        eventually("the second to list the first", || {
+        until("the second to list the first", || {
             second.group_member_zids() == [vec![1u8; 4]]
         });
 
@@ -7097,11 +7087,11 @@ mod cut {
         let joins_in_the_cut = joins_on(&first.wire);
         first.writable();
         SessionDrive::start_read_task(&*first.engine).expect("the first's read task starts");
-        eventually("the JOIN asked during the cut to leave", || {
+        until("the JOIN asked during the cut to leave", || {
             joins_on(&first.wire) > joins_in_the_cut
         });
         put_beside_the_reads(&first.engine, "demo/group/small", b"after-the-cut");
-        eventually("the second to hear the put after the cut", || {
+        until("the second to hear the put after the cut", || {
             heard
                 .lock()
                 .unwrap()
@@ -7236,19 +7226,22 @@ mod woken {
         fn close(&self, _link: LinkHandle) {}
     }
 
-    /// A member whose beacon is due a minute after its open and whose read waits at most
+    /// A member whose beacon is due ten hours after its open and whose read waits at most
     /// `idle_wait_ms` for input, alone on the group over a stack of its own, on `clock`.
     fn open_alone<C: ClockSource + Clone + 'static>(
         clock: C,
         idle_wait_ms: u32,
     ) -> (EngineHold<Session<AppLinks, C>>, Arc<Alone>, TransportHold) {
         let mut config = member_config(1, GROUP);
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
+        config.groups[0].profile.lease_ms = 108_000_000;
+        config.groups[0].profile.join_interval_ms = 36_000_000;
         config.idle_wait_ms = idle_wait_ms;
         let stack = Arc::new(Alone::default());
-        let transport =
-            AppTransport::over_port(AppLinkTable::new(), AlonePort(Arc::clone(&stack)), None);
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            AlonePort(Arc::clone(&stack)),
+            Some(crate::calling_thread),
+        );
         let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         let engine =
             Session::open_stated(links, clock, host::Entropy, config).expect("the member joins");
@@ -7271,11 +7264,13 @@ mod woken {
         SessionDrive::close(&*member);
     }
 
-    /// A read with nothing due for five seconds waits on the group's socket: no tick ends it, and
-    /// the datagram handed in does, long before its wait is out.
+    /// A read with nothing due waits on the group's socket: no tick ends it, and the datagram handed
+    /// in does. Its idle wait and its next beacon are far past any run, so nothing else ends it.
+    /// Turned red by a read that ends before the datagram came; one the datagram does not wake never
+    /// ends.
     #[test]
     fn a_datagram_handed_in_wakes_a_read_that_waits_on_the_group() {
-        let (member, stack, transport) = open_alone(host::Clock, 5_000);
+        let (member, stack, transport) = open_alone(host::Clock, u32::MAX);
         let link = stack.link.lock().unwrap().expect("the group was joined");
         let waits_before = member.takes.polls.load(Ordering::SeqCst);
         let reading = {
@@ -7287,23 +7282,19 @@ mod woken {
         };
         // The datagram is handed in once the read made its wait on the inputs, however long its
         // thread takes to reach it.
-        eventually("the read to wait on its inputs", || {
+        until("the read to wait on its inputs", || {
             member.takes.polls.load(Ordering::SeqCst) > waits_before
         });
         let handed_in = Instant::now();
         transport
             .received(link, &[0u8; 4], Some(source(9).as_str()))
             .expect("handed in");
+        until("the read to end", || reading.is_finished());
         let returned = reading.join().expect("the read");
         assert!(
             returned >= handed_in,
             "the read returned {:?} before the datagram came",
             handed_in.duration_since(returned)
-        );
-        assert!(
-            returned.duration_since(handed_in) < Duration::from_millis(2_500),
-            "woken by the datagram, not the end of its wait: {:?}",
-            returned.duration_since(handed_in)
         );
         SessionDrive::close(&*member);
     }
@@ -7715,7 +7706,7 @@ mod in_place {
     use wz_session_core::push_build::build_push_literal;
     use wz_session_core_test_support as fx;
 
-    use super::{eventually, member_config, open_member, subscribe, Network, GROUP};
+    use super::{member_config, open_member, subscribe, until, Network, GROUP};
     use crate::tests::group_said::{beacon, hand_in, params};
 
     /// One reliable frame numbered `sn` whose records are a Put of `b"x"` on each of `keys`, in
@@ -7769,14 +7760,14 @@ mod in_place {
             ));
             hand_in(&network, 1, member, &datagram);
         }
-        eventually("each member's subscriber to open its filter", || {
+        until("each member's subscriber to open its filter", || {
             !session.write_filter_active(on_a) && !session.write_filter_active(on_b)
         });
 
         let mut close = [0u8; 8];
         let len = encode_multicast_close_into_slice(&mut close).expect("a close");
         hand_in(&network, 1, 9, &close[..len]);
-        eventually("the leaving member's subscriber to be retracted", || {
+        until("the leaving member's subscriber to be retracted", || {
             session.write_filter_active(on_a)
         });
         assert!(
@@ -7798,7 +7789,7 @@ mod in_place {
         let mut datagram = beacon(7);
         datagram.extend_from_slice(&frame_of_puts(0, &keys));
         hand_in(&network, 1, 7, &datagram);
-        eventually("the three samples", || heard.lock().unwrap().len() >= 3);
+        until("the three samples", || heard.lock().unwrap().len() >= 3);
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(
             heard.lock().unwrap().len(),
@@ -7900,7 +7891,7 @@ mod in_place {
 
         let out = b"from the send place, ".repeat(24);
         put_beside_the_reads(&first, "demo/crossed/out", &out);
-        eventually("the second member to hear the put", || {
+        until("the second member to hear the put", || {
             heard.lock().unwrap().contains(&out)
         });
         let written: Vec<Vec<u8>> = network
@@ -7965,7 +7956,7 @@ mod in_place {
             "CONTROL: lz4 shortens this frame"
         );
         hand_in(&network, 2, 9, &batch);
-        eventually("the second member to hear the link form's put", || {
+        until("the second member to hear the link form's put", || {
             heard.lock().unwrap().contains(&inbound)
         });
         assert!(
@@ -8707,8 +8698,8 @@ mod in_place {
         let mut datagram = beacon(7);
         datagram.extend_from_slice(&frame_of_puts(0, &keys));
         hand_in(&network, 1, 7, &datagram);
-        eventually("the three samples", || heard.lock().unwrap().len() >= 3);
-        eventually("the three records counted", || {
+        until("the three samples", || heard.lock().unwrap().len() >= 3);
+        until("the three records counted", || {
             session.transport_stats().rx.n_msgs_total() >= 3
         });
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -9284,8 +9275,11 @@ mod link_slots {
         second.endpoint = SECOND.to_owned();
         config.groups.push(second);
         let sent = Arc::new(Sent::default());
-        let transport =
-            AppTransport::over_port(AppLinkTable::new(), GroupsPort(Arc::clone(&sent)), None);
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            GroupsPort(Arc::clone(&sent)),
+            Some(crate::calling_thread),
+        );
         let links = app_links(SessionTransport::new(transport, &config.limits));
         let engine =
             Engine::open_stated_under(links, host::Clock, host::Entropy, config, sets_policy())
@@ -9690,7 +9684,7 @@ mod member_gap {
     use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy, WriteFilterScope};
     use wz_session_core::push_build::build_push_literal;
 
-    use super::{eventually, member_config, subscribe, Engine, EngineHold, Network, GROUP};
+    use super::{member_config, subscribe, until, Engine, EngineHold, Network, GROUP};
     use crate::tests::group_said::{beacon, hand_in};
     use crate::tests::group_stack::open_member_under;
 
@@ -9760,7 +9754,7 @@ mod member_gap {
         let mut datagram = beacon(MEMBER);
         datagram.extend_from_slice(&numbered(0));
         hand_in(network, 1, MEMBER, &datagram);
-        eventually("the member to be known", || {
+        until("the member to be known", || {
             session.group_member_zids().len() == 1
         });
     }
@@ -9792,13 +9786,13 @@ mod member_gap {
             SessionDrive::start_read_task(&*session).expect("the read task starts");
             let heard = subscribe(&session, "demo/gap/**");
             arrive(&network, &session);
-            eventually(
-                &format!("{mode:?}: CONTROL: the put before the jump"),
+            until(
+                format!("{mode:?}: CONTROL: the put before the jump"),
                 || heard.lock().unwrap().len() == 1,
             );
             hand_in(&network, 1, MEMBER, &numbered(5));
             hand_in(&network, 1, MEMBER, &numbered(6));
-            eventually(&format!("{mode:?}: the puts from the jump on"), || {
+            until(format!("{mode:?}: the puts from the jump on"), || {
                 heard.lock().unwrap().len() >= 3
             });
             settle();
@@ -9823,7 +9817,7 @@ mod member_gap {
             &network,
             under(ReliableGapReconnect::Always, WriteFilterScope::Session),
         );
-        eventually("CONTROL: the filter's Interest at its declaration", || {
+        until("CONTROL: the filter's Interest at its declaration", || {
             asked(&network) == 1
         });
         arrive(&network, &session);
@@ -9845,18 +9839,18 @@ mod member_gap {
             &network,
             under(ReliableGapReconnect::Off, WriteFilterScope::Session),
         );
-        eventually("CONTROL: the filter's Interest at its declaration", || {
+        until("CONTROL: the filter's Interest at its declaration", || {
             asked(&network) == 1
         });
         arrive(&network, &session);
         let mut close = [0u8; 8];
         let len = encode_multicast_close_into_slice(&mut close).expect("a close");
         hand_in(&network, 1, MEMBER, &close[..len]);
-        eventually("the member to leave", || {
+        until("the member to leave", || {
             session.group_member_zids().is_empty()
         });
         hand_in(&network, 1, MEMBER, &beacon(MEMBER));
-        eventually("the member to be known again", || {
+        until("the member to be known again", || {
             session.group_member_zids().len() == 1
         });
         settle();
@@ -10473,8 +10467,8 @@ mod shared_memory {
     use wz_shm_host::shm_buffer::IssuedBuffer;
 
     use super::{
-        eventually, member_config, open_member, sent_beside_the_reads,
-        until_members_know_each_other, Engine, Network, GROUP,
+        member_config, open_member, sent_beside_the_reads, until, until_members_know_each_other,
+        Engine, Network, GROUP,
     };
     use crate::{CoopConfig, EngineHold, SessionShm};
 
@@ -10523,10 +10517,10 @@ mod shared_memory {
         Arc::new(issued)
     }
 
-    /// What `kept` was handed, once `eventually` it was, and whether the owner of `issued` then
+    /// What `kept` was handed, once it was, and whether the owner of `issued` then
     /// held it alone; `kept` let go of after.
     fn handed(kept: &Kept, issued: &IssuedBuffer) -> (Vec<Vec<u8>>, bool) {
-        eventually("the second member to be handed the buffer", || {
+        until("the second member to be handed the buffer", || {
             !kept.lock().unwrap().is_empty()
         });
         let heard = kept

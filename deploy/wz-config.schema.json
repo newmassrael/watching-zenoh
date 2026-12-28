@@ -1337,7 +1337,8 @@
               "description": "When a session opens its links: its listeners, its groups and its dials.",
               "enum": [
                 "at-open",
-                "at-first-run"
+                "at-first-run",
+                "dials-at-first-run"
               ],
               "default": "at-open",
               "x-zext-scope": "session",

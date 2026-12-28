@@ -482,6 +482,18 @@ impl<'a> From<&'a EncodingHint> for EncodingRef<'a> {
 }
 
 impl<'a> EncodingRef<'a> {
+    /// The default encoding, id 0 with no schema: what a message without an encoding reads as.
+    pub const DEFAULT: Self = Self {
+        packed_id: 0,
+        schema: None,
+    };
+
+    /// Whether this is [`Self::DEFAULT`], which no message carries: zenoh and
+    /// zenoh-pico write the field of another encoding alone, and read a message without one as this.
+    pub const fn is_default(&self) -> bool {
+        self.packed_id >> 1 == 0 && self.schema.is_none()
+    }
+
     /// The encoding `hint` holds, read where it holds it.
     #[cfg(feature = "alloc")]
     pub fn of(hint: &'a EncodingHint) -> Self {

@@ -58,6 +58,11 @@ impl<'a> ReplyEncoding<'a> {
         }
     }
 
+    /// Whether this is the default encoding, which no message carries ([`EncodingParts::is_default`]).
+    pub const fn is_default(&self) -> bool {
+        self.packed_id >> 1 == 0 && self.schema.is_none()
+    }
+
     /// [`Self::of`] of an encoding that may be absent.
     pub const fn of_some(encoding: Option<EncodingParts<'a>>) -> Option<Self> {
         match encoding {

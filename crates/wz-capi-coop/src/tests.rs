@@ -1134,6 +1134,14 @@ struct Seen {
     /// (`tests::queryable` reads it).
     #[cfg(all(wz_owes_answers, not(wz_told_at_once)))]
     declares_before: Vec<usize>,
+    /// The sequence number of the frame each of `answers` came in, in their order
+    /// (`tests::router_role` reads which of them one frame carried).
+    #[cfg(all(
+        feature = "router",
+        feature = "queryable",
+        feature = "query-replies-with-final"
+    ))]
+    answer_sns: Vec<u64>,
     /// The request id each of `answers` names, in their order.
     #[cfg(any(feature = "queryable", feature = "request-put-del"))]
     answer_ids: Vec<u32>,
@@ -2030,6 +2038,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.declares_before.push(heard);
                         }
                         seen.answers.push("reply");
+                        #[cfg(all(
+                            feature = "router",
+                            feature = "queryable",
+                            feature = "query-replies-with-final"
+                        ))]
+                        seen.answer_sns.push(record.sn());
                         seen.answer_ids.push(response.request_id);
                         seen.responses.push(match &response.body {
                             wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => {
@@ -2062,6 +2076,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.declares_before.push(heard);
                         }
                         seen.answers.push("final");
+                        #[cfg(all(
+                            feature = "router",
+                            feature = "queryable",
+                            feature = "query-replies-with-final"
+                        ))]
+                        seen.answer_sns.push(record.sn());
                         seen.answer_ids.push(response_final.request_id);
                         #[cfg(feature = "queryable")]
                         seen.final_headers.push(response_final.header);
@@ -3509,6 +3529,15 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         let _ = SessionDrive::read(engine, false);
     }
+}
+
+/// Step `engine` until `filter`, which nothing matches, holds back what it is given: its router
+/// ended its answer, before which the filter lets every write go.
+#[cfg(feature = "push")]
+fn until_held_back(engine: &Engine, filter: wz_capi_port::FilterId) {
+    until(engine, "the router to end its answer", || {
+        engine.write_filter_holds_back(filter)
+    });
 }
 
 // Told by the stages of the tests whose runs have stopped on a host: a listening peer's dials
@@ -5087,10 +5116,10 @@ fn a_droppable_publish_behind_a_read_working_out_its_wait_spins_and_is_sent() {
     });
 }
 
-/// A write filter asks the router who subscribes and suppresses until a subscriber is declared,
-/// then lets a put through; a session that is closed answers every step as closed. The router
-/// holds no subscriber of its own until the test declares one, so what opens the filter is that
-/// declaration alone.
+/// A write filter asks the router who subscribes, and once the router ended its answer suppresses
+/// until a subscriber is declared, then lets a put through; a session that is closed answers every
+/// step as closed. The router holds no subscriber of its own until the test declares one, so what
+/// opens the filter is that declaration alone.
 #[test]
 #[cfg(feature = "push")]
 fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
@@ -5111,9 +5140,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
         )
         .expect("a session with ids left declares")
         .id;
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
+    until_held_back(&engine, filter);
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
@@ -5173,9 +5200,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )
         .expect("a session with ids left declares")
         .id;
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
+    until_held_back(&engine, filter);
     let opts = PublishOptions::put();
     assert_eq!(
         engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&opts)),

@@ -10150,8 +10150,9 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "none"
-# The router passes on a key whatever set the image declares.
-on_node = ["open"]
+# The router takes a face's sample or reply on the keys of the set alone
+# (`router_forward/taken_keys.rs`).
+on_node = "router"
 since = 2
 help = '''
 Which keys the receive path takes a message on (the closed key set). `open` takes
@@ -10159,7 +10160,8 @@ any key a peer sends. `closed` takes only the keys the image declares as its key
 which the build generates into a read-only table: a message on any other key is dropped
 before a subscriber is looked up, and counted by reason. A closed build that is given
 no table takes no key at all. The selectors a peer asks with, a query or an interest,
-are patterns and not data keys, and are answered as in an open build. `closed` needs the
+are patterns and not data keys, and are answered as in an open build. A session that routes
+for other nodes passes on no sample or reply on a key outside the set either. `closed` needs the
 cargo feature `key-set-closed` of wz-session-core, which compiles the mode in; a build that
 states it without the feature does not compile, and an open build has neither the code
 nor its bytes.
@@ -11061,9 +11063,9 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: which links are sent a write, and whether a peer is asked an Interest at all.
 wire = "visible"
-# Under `off` the peers declare nothing, and the router sends a write only where a declaration
-# asks for it.
-on_node = ["session", "link", "peer-told"]
+# The router sends the writes of its own session to every node under `off` (`every_node` of
+# wz-router-core), and by what each node declared under the others, as zenoh's router does.
+on_node = "router"
 since = 2
 help = '''
 Which links a put, a delete or a get is sent on, of those its entity may use.
@@ -11082,7 +11084,9 @@ group whose members declare nothing is always sent the write, and it alone.
 The filter's answer for the whole session, which a matching status reports,
 is the same under every value. `off` asks no peer what it declared and holds
 no write back: every write goes to every link its entity may use, for a
-deployment whose peers declare nothing. `peer-told` is zenoh's: the filter
+deployment whose peers declare nothing. A session that routes for other nodes sends its own
+writes so too, and what another node sends it goes on where a declaration asks for it.
+`peer-told` is zenoh's: the filter
 holds writes back as under `session`, and every put and delete, a publisher's
 or not, passes over a unicast link whose peer said it wants none of it. Two
 peers tell each other all they hold and then that this was all, so once that
@@ -11651,8 +11655,9 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
-# The router answers every face's Interest, so a session that answers none stays without one.
-on_node = ["on"]
+# The router answers its faces' Interests, or none and tells each everything
+# (`told_unasked` of wz-router-core).
+on_node = "router"
 since = 2
 help = '''
 Whether a session answers a peer's Interest on a unicast face. Off, as
@@ -11662,9 +11667,11 @@ On, the peer is answered the session's declarations its Interest reaches and
 its DeclareFinal, and for a future Interest the ones declared later, kept
 current through interest-future, which a session that turns this on turns on
 too, as zenoh's and zenoh-c's sessions answer. A build without the
-interest-answer capability has only off. A peer with it off does not become a
-node with its first client, so it hands none of its clients what another puts:
-off is the choice of a session that does not route.
+interest-answer capability has only off. A peer that routes for other nodes does
+the same for each of them: off, a client is told everything the peer holds as it
+connects and each later declaration as it comes, whatever it asked for, and of its
+Interests only a liveliness get is answered, which nothing told unasked ends. A
+router answers its faces' Interests in every build, whatever this says.
 '''
 
 [policy.original_default]
@@ -11688,8 +11695,7 @@ mutability = "fixed"
 # `wire` is visible: a peer receives a second answer under the id, or does not, and which of
 # two Interests of one id in a frame is answered.
 wire = "visible"
-# The router answers each Interest as it reads it.
-on_node = ["answer-each"]
+on_node = "router"
 since = 2
 help = '''
 What a session answers when a peer asks again, under an id whose answer is
@@ -12008,8 +12014,10 @@ scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "timing"
-# The router sends each reply as it is made.
-on_node = ["off"]
+# The router asks the session of the face that asked to hold the replies of a queryable of the
+# node's own until that queryable returns (`FaceIo::hold_replies` of wz-router-core), and the
+# session reads the policy.
+on_node = "session"
 since = 2
 help = '''
 Whether the replies a queryable's callbacks make leave with the query's Final.
@@ -12965,8 +12973,8 @@ binding = "open"
 mutability = "fixed"
 # `wire` is visible: a retraction carries the entity's key beside its id, or does not.
 wire = "visible"
-# The router names a retraction by the id and the whole key, which no package answers for.
-on_node = ["none", "declared"]
+# The router retracts what it told a face for others (`RetractionKeys` of wz-router-core).
+on_node = "router"
 since = 2
 help = '''
 What a session's retraction of a subscriber, a queryable or a liveliness token
@@ -12979,7 +12987,10 @@ alone, as zenoh-pico does a client's subscribers and queryables, is retracted so
 entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the
 key as `declared` names it, or the whole key as one text, which a peer reads
 without the declaration. Every peer finds the entity by its id under each value,
-and a key that cannot be composed within the bound of a key goes by the id alone. The retraction of a key expression and the end of an
+and a key that cannot be composed within the bound of a key goes by the id alone.
+A session that routes for other nodes numbers what it tells one of another itself,
+as zenoh's router does, and retracts it by that id: with the whole key beside it
+where the package answers the whole key, and alone otherwise. The retraction of a key expression and the end of an
 Interest carry no key under any value. A session opens at the value its
 document or profile states, else at the build's; a build that keeps one value
 has no other.
@@ -13247,7 +13258,7 @@ fin = "upstream: zenoh-pico writes no Close on the link of a handshake that fail
 id = "link-activation"
 kind = "choice"
 kconfig = "WZ_POLICY_LINK_ACTIVATION"
-choices = ["at-open", "at-first-run"]
+choices = ["at-open", "at-first-run", "dials-at-first-run"]
 default = "at-open"
 upstream = "Opens the session's links in its open: the runtime's start binds its listeners and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @ `runtime.start().await?;`)."
 scope = "session"
@@ -13267,12 +13278,21 @@ the steps after it complete them, on the thread that makes each, the library's
 read task, a task the program runs or a step or a read of the program's. Links
 that do not come up then close the session, a step, a read or a run of the
 program's answering what the open would have, and the time the config gives its
-connection counts from the first step. A session never stepped, as one whose
+connection counts from the first step: in zenoh-pico's API a client or a peer
+whose config states neither connect key dials without end, as no open waits for
+the node it dials. A session never stepped, as one whose
 task is withdrawn before it runs, has no link, and its close has none to end.
 What the program declared meanwhile goes out in each link's first replay. A
 write made meanwhile is answered as on a session with no link where the session
 dials, and as on one whose listener waits for a peer where it only listens.
+`dials-at-first-run` has the open bind the listeners and join the groups, and
+fail where one it requires does not come up, and leaves the dials to the first
+step, as `at-first-run` leaves all three: a peer reaches the session and a write
+is taken from the open on, and no endpoint is waited for.
 '''
+
+[policy.basis]
+dials-at-first-run = "use: A node others reach stands its listeners before its program goes on, and does not hold that program up for the nodes it dials itself."
 
 [policy.original_default]
 # zenoh-pico opens the session's transport in its open, before the read task the options may start

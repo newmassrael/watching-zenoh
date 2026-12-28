@@ -119,7 +119,7 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
 /// and the world's clock stands still from the declaration to the answer, so no wait stands in for
 /// the telling. The second peer joins once the first is gone, and is told again what the first was;
 /// what it was told of answers it. Turned red by a link that comes up and is told only what is
-/// declared after it, or only what its peer asks for (`tell_owing` in `crate::engine::replay`).
+/// declared after it, or only what its peer asks for (`tell_owed` in `crate::engine::replay`).
 #[cfg(feature = "listen")]
 #[test]
 fn a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins() {

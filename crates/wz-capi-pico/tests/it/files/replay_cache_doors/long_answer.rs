@@ -67,10 +67,11 @@ fn joined(at: std::ops::Range<usize>) -> Vec<u8> {
 /// Which frames `bytes` hold, one behind the other, by the count each begins with, and what is left
 /// of a frame at their end: what a failure says of an answer.
 fn frames_in(bytes: &[u8]) -> (Vec<u64>, usize) {
-    let frames = bytes.chunks_exact(FRAME_BYTES);
-    let left = frames.remainder().len();
-    let counts = frames.map(|frame| u64::from_le_bytes(frame[..8].try_into().expect("8 bytes")));
-    (counts.collect(), left)
+    let (frames, left) = bytes.as_chunks::<FRAME_BYTES>();
+    let counts = frames
+        .iter()
+        .map(|frame| u64::from_le_bytes(frame[..8].try_into().expect("8 bytes")));
+    (counts.collect(), left.len())
 }
 
 /// What a get was handed.

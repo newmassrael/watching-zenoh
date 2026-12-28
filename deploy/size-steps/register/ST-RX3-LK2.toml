@@ -1,0 +1,17 @@
+title = "the faces a session owes are found and judged in one walk"
+design = "docs/size/steps/turn-work.md"
+section = "13"
+status = "branch"
+branch = "st-lk-1228"
+change = "I304b9e534dbc74941e96f3ab909e67c79be128bc"
+families = ["declare", "interest-replay"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Three bodies found the faces owed and two judged each. Estimated: 3 to 5 lines less for an open, by a trace whose three bodies touch 13.
+# It wins no cell alone. RAM +0.
+estimate = [0, 0]
+deletes = [
+    "the walk that marked what another walk filtered (Replays::owing_changes)",
+    "the question in line before a body of its own (Replays::tell_owing)",
+]
+after = ["ST-RX3-17h"]
