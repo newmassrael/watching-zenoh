@@ -8225,6 +8225,7 @@ unsafe fn assemble_stated<'a>(
         #[cfg(feature = "object-pool-region")]
             _region_claim: _,
     } = stated;
+    use wz_session_core::policy::LinkActivation;
     let policy = snapshots.policy();
     // Nothing of the open refuses from here: what follows states on the session what its tables are
     // made with.
@@ -8239,14 +8240,19 @@ unsafe fn assemble_stated<'a>(
     // stated on the session here, where the policy is at hand, and read off it by the open's step
     // that would open them (`open_session_links`): a build whose domain leaves the value out holds
     // neither. One the application drives is one before that step.
-    let at_first_run =
-        policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun;
-    if at_first_run {
+    let activation = policy.link_activation();
+    let at_first_run = activation == LinkActivation::AtFirstRun;
+    if activation != LinkActivation::AtOpen {
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         if *app_driven {
             prepared.driven_by_program();
         }
-        prepared.hold_links_to_first_step();
+        if at_first_run {
+            prepared.hold_links_to_first_step();
+        } else {
+            // The open's own step stands the ports and the groups, and leaves the dial.
+            opening.until = wz_capi_coop::OpenUntil::PortsStand;
+        }
     }
     // A prepared session's wait for its start, which then opens them as its open would have or
     // hands them on to the session's first step.

@@ -2858,7 +2858,10 @@ impl Default for EstablishmentFailure {
 /// task is withdrawn before it runs, has no link, and its close has none to end. What the
 /// program declared meanwhile goes out in each link's first replay. A write made meanwhile
 /// is answered as on a session with no link where the session dials, and as on one whose
-/// listener waits for a peer where it only listens.
+/// listener waits for a peer where it only listens. `dials-at-first-run` has the open bind
+/// the listeners and join the groups, and fail where one it requires does not come up, and
+/// leaves the dials to the first step, as `at-first-run` leaves all three: a peer reaches
+/// the session and a write is taken from the open on, and no endpoint is waited for.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
@@ -2868,6 +2871,8 @@ pub enum LinkActivation {
     AtOpen,
     /// `at-first-run`.
     AtFirstRun,
+    /// `dials-at-first-run`.
+    DialsAtFirstRun,
 }
 
 impl LinkActivation {
@@ -2876,11 +2881,12 @@ impl LinkActivation {
         match self {
             Self::AtOpen => "at-open",
             Self::AtFirstRun => "at-first-run",
+            Self::DialsAtFirstRun => "dials-at-first-run",
         }
     }
 
-    const CHOICES: [&str; 2] = ["at-open", "at-first-run"];
-    const ALL: [Self; 2] = [Self::AtOpen, Self::AtFirstRun];
+    const CHOICES: [&str; 3] = ["at-open", "at-first-run", "dials-at-first-run"];
+    const ALL: [Self; 3] = [Self::AtOpen, Self::AtFirstRun, Self::DialsAtFirstRun];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LINK_ACTIVATION");
@@ -17734,13 +17740,14 @@ type LinkActivationBound = Bound<LinkActivation, { LinkActivation::HELD }>;
 
 impl PolicyValue for LinkActivation {
     const POLICY: &'static str = "link-activation";
-    const ALL: &'static [Self] = &[Self::AtOpen, Self::AtFirstRun];
-    const IDS: &'static [&'static str] = &["at-open", "at-first-run"];
-    const NAMES: &'static str = "link-activation\x07at-open\x0cat-first-run";
+    const ALL: &'static [Self] = &[Self::AtOpen, Self::AtFirstRun, Self::DialsAtFirstRun];
+    const IDS: &'static [&'static str] = &["at-open", "at-first-run", "dials-at-first-run"];
+    const NAMES: &'static str = "link-activation\x07at-open\x0cat-first-run\x12dials-at-first-run";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_OPEN"),
             option_env!("WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_FIRST_RUN"),
+            option_env!("WZ_POLICY_LINK_ACTIVATION_ALLOWS_DIALS_AT_FIRST_RUN"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
@@ -19013,7 +19020,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b11,
     0b11,
-    0b11,
+    0b111,
     0b11,
     0b11,
     0b11,

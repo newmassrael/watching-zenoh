@@ -1523,8 +1523,10 @@ fn the_first_step_that_cannot_listen_answers_as_the_open_would_have() {
 /// (`link-activation` `at-first-run`) writes its history at once: every put of its replay publisher
 /// is taken and kept from the first on, before a step made the port listen, and a subscriber that
 /// comes later asks for its history and hears them all, in order. The CONTROL is a session that dials
-/// under the same policy, whose put before its first step no transport took. Turned red by a put
-/// refused while the port is not listening yet (`-100`, `transport_under` of the engine).
+/// under the same policy, whose put before its first step no transport took. Under
+/// `dials-at-first-run` the port listens from the open on, and all of it holds alike. Turned red by a
+/// put refused while the port is not listening yet (`-100`, `transport_under` of the engine), or an
+/// open that leaves the port to the first step.
 #[cfg(all(
     feature = "link-history-gate",
     feature = "config-policy",
@@ -1532,6 +1534,18 @@ fn the_first_step_that_cannot_listen_answers_as_the_open_would_have() {
 ))]
 #[test]
 fn a_replay_publisher_keeps_every_put_made_before_its_port_listens() {
+    for activation in [c"at-first-run", c"dials-at-first-run"] {
+        first_puts_are_kept(activation);
+    }
+}
+
+/// [`a_replay_publisher_keeps_every_put_made_before_its_port_listens`] under `activation`.
+#[cfg(all(
+    feature = "link-history-gate",
+    feature = "config-policy",
+    feature = "reconnect-pace"
+))]
+fn first_puts_are_kept(activation: &'static CStr) {
     use crate::advanced::{
         ze_advanced_publisher_loan, ze_advanced_publisher_move,
         ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
@@ -1545,7 +1559,7 @@ fn a_replay_publisher_keeps_every_put_made_before_its_port_listens() {
     let heard: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
     let world = World::new();
     world.peer_next_open();
-    policies_next_open(&world, &[(c"link-activation", c"at-first-run")]);
+    policies_next_open(&world, &[(c"link-activation", activation)]);
     let listening = world.listening();
     // SAFETY: the view is plain data the door writes, of this frame, and the text a C string.
     let key = unsafe {
@@ -1640,7 +1654,7 @@ fn a_replay_publisher_keeps_every_put_made_before_its_port_listens() {
             Z_OK
         );
     }
-    policies_next_open(&world, &[(c"link-activation", c"at-first-run")]);
+    policies_next_open(&world, &[(c"link-activation", activation)]);
     let dials_later = world.driven();
     assert_eq!(
         put(&dials_later),
