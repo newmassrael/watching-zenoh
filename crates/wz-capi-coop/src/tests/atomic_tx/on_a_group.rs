@@ -571,8 +571,11 @@ mod searches {
     /// A member that puts under the all-or-none form, over a group's socket behind `room`, whose link
     /// keeps a datagram the socket refuses where `keeps`; and its transport.
     fn narrow_member(room: &Arc<Room>, keeps: bool) -> (EngineHold<Engine>, TransportHold) {
-        let transport =
-            AppTransport::over_port(AppLinkTable::new(), Narrow(Arc::clone(room)), None);
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            Narrow(Arc::clone(room)),
+            Some(crate::calling_thread),
+        );
         let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.tx_queue.batching = false;
         let mut policy = atomic_policy();
