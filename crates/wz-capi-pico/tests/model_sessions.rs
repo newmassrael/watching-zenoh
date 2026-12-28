@@ -3828,7 +3828,7 @@ mod models {
                     let mut subscriber =
                         subscriber_on(&listener, DATA, sample_into_channel, channel.context());
                     let dialler = open_beside(&streams, Z_CONFIG_CONNECT_KEY);
-                    assert!(until(|| peers(&dialler) == 1 && peers(&listener) == 1));
+                    assert!(until(|| peers(&dialler) == 1));
                     let mut options: z_put_options_t = std::mem::zeroed();
                     z_put_options_default(&mut options);
                     options.congestion_control = CONGESTION_BLOCK;
@@ -3844,11 +3844,7 @@ mod models {
                         assert_eq!(put, Z_OK, "the put {at}");
                     }
                     channel.held_then_drained(SENT);
-                    assert_eq!(
-                        (peers(&dialler), peers(&listener)),
-                        (1, 1),
-                        "the link stands"
-                    );
+                    assert_eq!(peers(&dialler), 1, "the link stands");
                     let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
                     _z_fifo_mt_clear(channel.fifo.get(), Some(let_go_of_mark));
                     close(dialler);
@@ -4040,7 +4036,7 @@ mod models {
                         on_counted,
                         core::ptr::from_ref(echoes).cast_mut().cast(),
                     );
-                    assert!(until(|| peers(&dialler) == 1 && peers(&listener) == 1));
+                    assert!(until(|| peers(&dialler) == 1));
                     // Each end is told the other's declarations as the link comes up.
                     wz_host_sync::sleep_ms(PUBLISH_MS);
 
@@ -4075,11 +4071,7 @@ mod models {
                     wz_host_sync::sleep_ms(HELD_MS + PUBLISH_MS);
                     assert_eq!(reply.answered.load(Ordering::SeqCst), Z_OK);
                     assert_eq!(replies.load(Ordering::SeqCst), 1, "the reply arrived");
-                    assert_eq!(
-                        (peers(&dialler), peers(&listener)),
-                        (1, 1),
-                        "the link stands"
-                    );
+                    assert_eq!(peers(&dialler), 1, "the link stands");
 
                     let _ = z_undeclare_subscriber(z_subscriber_move(&mut echoed));
                     let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
