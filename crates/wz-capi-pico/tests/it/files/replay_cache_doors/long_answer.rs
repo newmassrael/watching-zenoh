@@ -665,7 +665,7 @@ mod held {
                     ZEXT_REPLAY_SEND_EVENT,
                     &mut dispatch,
                 );
-                assert_eq!(code, Z_OK);
+                assert_eq!(code, Z_OK, "frame {at}, held {}, {dispatch}", self.holds);
                 assert_eq!(self.pair.world.now_ms(), from, "it waited for a link");
                 let held = [ZEXT_REPLAY_DEFERRED, ZEXT_REPLAY_DEFERRED_OVERWROTE];
                 assert!(if self.holds {
