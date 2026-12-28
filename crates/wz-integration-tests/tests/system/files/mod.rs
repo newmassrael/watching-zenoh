@@ -20,6 +20,7 @@ mod pico_close_told_twice_and_diff;
 mod pico_close_unread_twice_and_diff;
 mod pico_dropped_facts_twice_and_diff;
 mod pico_encoding_values_twice_and_diff;
+mod pico_key_inclusion_twice_and_diff;
 mod pico_key_past_session_twice_and_diff;
 mod pico_link_timeout_twice_and_diff;
 #[cfg(target_os = "linux")]

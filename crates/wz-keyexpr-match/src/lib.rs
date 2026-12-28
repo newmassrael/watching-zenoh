@@ -141,8 +141,10 @@ pub fn keyexpr_intersects(a: &str, b: &str) -> bool {
     relate(a, b, INTERSECTS)
 }
 
-/// Whether every key `subset` matches is matched by `superset`: zenoh's `includes` (zenoh-pico
-/// `_z_keyexpr_includes`, `left` includes `right`). Directional: an ACL rule `deny home/*` does
+/// Whether every key `subset` matches is matched by `superset`, a key in canon form: zenoh's
+/// `includes` (zenoh-pico `_z_keyexpr_includes`, `left` includes `right`), but for a run of `*` that
+/// ends in a `**`, which covers here what it names (cell
+/// `z_keyexpr_includes 0 scene-run-before-double-star`). Directional: an ACL rule `deny home/*` does
 /// not cover a `home/**` declaration, which it does intersect. See the module docs for what it
 /// refuses.
 #[cfg(feature = "keyexpr-includes")]
