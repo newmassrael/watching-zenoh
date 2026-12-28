@@ -1044,6 +1044,79 @@ mod tests {
         }
     }
 
+    /// Each of zenoh-pico's twelve keys, stated in a session's config before the endpoint and after
+    /// it, leaves an open that takes that endpoint and no other, to dial and to listen on, over
+    /// every sealed link of the build. A `dtls/` link reads none of them and opens as it does with
+    /// none stated. The rest of the material is stated with it, so that no key is refused for the
+    /// want of another. Turned red by a key's value read as an endpoint, or by a side whose reading
+    /// refuses a key of the other.
+    #[test]
+    fn a_tls_key_of_the_session_opens_the_endpoint_whichever_is_stated_first() {
+        /// A file every checkout holds, for the keys that name one.
+        const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        const MATERIAL: [u8; 5] = [
+            Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+            Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+            Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+            Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
+            Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
+        ];
+        // The keys zenoh-pico defines, from the first to the last
+        // (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+        // `#define Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY 0x56`).
+        let mut picos = KEY_IDS;
+        picos.sort_unstable();
+        assert!(picos.into_iter().eq(0x4B..=0x56), "a key left out");
+
+        let endpoints = [
+            "tls/127.0.0.1:7447",
+            #[cfg(feature = "transport-link-quic")]
+            "quic/127.0.0.1:7447",
+            #[cfg(feature = "link-dtls")]
+            "dtls/127.0.0.1:7447#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n",
+        ];
+        let sides = [
+            Z_CONFIG_CONNECT_KEY,
+            #[cfg(feature = "peer")]
+            Z_CONFIG_LISTEN_KEY,
+        ];
+        for (side, endpoint) in sides
+            .into_iter()
+            .flat_map(|side| endpoints.map(|endpoint| (side, endpoint)))
+        {
+            for key in KEY_IDS {
+                let stated: &[&str] = match key {
+                    Z_CONFIG_TLS_ENABLE_MTLS_KEY | Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY => {
+                        &["true", "false"]
+                    }
+                    _ if MATERIAL.contains(&key) => &[SESSION_B64],
+                    _ => &[FILE],
+                };
+                for &value in stated {
+                    let own = [(key, value)];
+                    let at = [(side, endpoint)];
+                    let rest = MATERIAL.map(|key| (key, OWN_B64));
+                    for order in [[&own[..], &at[..]], [&at[..], &own[..]]] {
+                        let mut entries = rest.to_vec();
+                        entries.retain(|(held, _)| *held != key);
+                        entries.extend(order.concat());
+                        let cfg = config(&entries);
+                        let said = format!("{key:#x}={value} of {side:#x} {endpoint}: {order:?}");
+                        let open = crate::session::open_config(&cfg);
+                        let mut read = crate::session::ReadEndpoints::unread();
+                        let mut limits = crate::config_limits::Stated::OPENING;
+                        let refused =
+                            crate::session::read_open(&cfg, &open, &mut read, limits.at()).err();
+                        assert_eq!(refused, None, "{said}");
+                        let dials = read.dials.iter().map(|dial| dial.written());
+                        let listens = read.listens.iter().map(|listen| listen.written());
+                        assert!(dials.chain(listens).eq([endpoint]), "{said}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Mutual TLS is on for a value pico reads as yes, `"1"` among them, and only then are the
     /// client's chain and key read. Turned red by [`Keys::mutual`] comparing with `"true"`.
     #[test]
