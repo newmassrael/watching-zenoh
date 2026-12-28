@@ -1204,14 +1204,12 @@ mod held {
         let _program = crate::programs::admit();
         // SAFETY: as the test above; what the callback reads outlives the session.
         unsafe {
-            if holding(true).is_none() {
-                return;
-            }
             let own = [
                 (c"replay-serve-holds-sends", c"on"),
                 (c"local-subscriber", c"on"),
             ];
-            let mut cfg = config_under(&own).expect("the build delivers to its own");
+            let mut cfg = config_under(&own)
+                .expect("a test build's domain holds the sends and delivers to its own");
             let world = World::new();
             let streams = Streams::new();
             let answers = streams.next_session();
@@ -1359,9 +1357,7 @@ mod held {
         // SAFETY: fresh sessions and handles, let go of before the test ends.
         for &sample in samples {
             unsafe {
-                let Some(mut cfg) = holding(true) else {
-                    return;
-                };
+                let mut cfg = holding(true).expect("a test build's domain holds the sends");
                 let world = World::new();
                 let streams = Streams::new();
                 let answers = streams.next_session();
