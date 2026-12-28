@@ -578,13 +578,18 @@ fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
             if sends.fetch_add(1, Ordering::SeqCst) + 1 != OPEN_ACK {
                 return;
             }
-            // SAFETY: the session is open and in its place for as long as it sends.
-            unsafe {
-                let session = &*(at as *const z_owned_session_t);
-                assert_eq!(list_transports(session, inside), Z_OK);
-                assert_eq!(list_links(session, std::ptr::null_mut(), inside), Z_OK);
-                let _replayed = transport_listener(session, true, history);
-            }
+            // From another thread of the program: the session refuses its doors to the one inside
+            // its transport's call.
+            let asked = std::thread::spawn(move || {
+                // SAFETY: the session is open and in its place for as long as it sends.
+                unsafe {
+                    let session = &*(at as *const z_owned_session_t);
+                    assert_eq!(list_transports(session, inside), Z_OK);
+                    assert_eq!(list_links(session, std::ptr::null_mut(), inside), Z_OK);
+                    let _replayed = transport_listener(session, true, history);
+                }
+            });
+            asked.join().expect("the thread asks");
             if refused {
                 net.upgrade().expect("the test holds the streams").cut();
             }
