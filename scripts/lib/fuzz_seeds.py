@@ -711,6 +711,8 @@ def pico_ext_seeds(target: str) -> list[bytes]:
     if target == "pico_statements":
         segments = SEGMENT_PROFILE + b"\0" + SEGMENT_VALUES + b"\0"
         ops = [b"\x00\x00" + struct.pack("<Q", 0) + segments, b"\x01" + struct.pack("<H", 4) + b"\xff" + b"a frame",
+               # Two pieces, of which the callback takes one.
+               b"\x01" + struct.pack("<H", 4) + b"\x01" + b"a frame",
                b"\x01" + struct.pack("<H", 0) + b"\x01" + b"x", b"\x02" + bytes(16) + b"\x00", b"\x03" + bytes(64),
                b"\x04" + bytes(4) + struct.pack("<Q", 0) + b"\x00" + b"tcp/127.0.0.1:7447",
                b"\x05text/plain;utf-8", b"\x05application/json", b"\x06\x01\x01\x01\x01demo/a",

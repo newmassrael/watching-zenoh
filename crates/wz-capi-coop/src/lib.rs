@@ -312,6 +312,8 @@ pub const LINK_MEMORY_REFUSES: bool =
         || cfg!(any(feature = "group", feature = "serial-host"));
 #[cfg(feature = "group-host")]
 pub mod host_group;
+#[cfg(any(feature = "group-host", feature = "listen"))]
+mod host_refusal;
 #[cfg(feature = "serial-host")]
 pub mod host_serial;
 #[cfg(all(

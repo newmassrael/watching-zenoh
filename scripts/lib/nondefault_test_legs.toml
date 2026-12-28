@@ -2897,6 +2897,16 @@
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d std" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d threads" = ""
 
+# The history of an advanced subscriber (`advanced`) on a group no member of which came yet, asked of
+# the first that comes.
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes|"
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 advanced" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 app-transport" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 group" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 liveliness" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 query" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 queryable" = ""
+
 # A member's token the session has no row for (`tests::group::alive::`), which an advanced
 # subscriber (`advanced`) asks its publisher's cache for by a get over the group.
 "wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for|"
@@ -3681,6 +3691,13 @@
 "wz-capi-coop:tests::listen_names:::8a695cb7" = "wz-capi-coop|hook|tests::listen_names::|"
 "wz-capi-coop:tests::listen_names:::8a695cb7 listen-host-names" = ""
 "wz-capi-coop:tests::listen_names:::8a695cb7 listen-in-background" = ""
+
+# What the log says of a port the session goes on without (`listen-in-background`), a `tcp/` one and
+# a `udp/` one (`udp-listen`): each told at its first refusal and at each doubling, and as it is let
+# go of (`tests::listener_refused::`).
+"wz-capi-coop:tests::listener_refused:::63bbc233" = "wz-capi-coop|hook|tests::listener_refused::|"
+"wz-capi-coop:tests::listener_refused:::63bbc233 listen-in-background" = ""
+"wz-capi-coop:tests::listener_refused:::63bbc233 udp-listen" = ""
 
 # A subscriber's history handed on one thread while another reads the session, under the model
 # checker (`model`): each token told once, the session's own among them (`liveliness-to-self`), and
@@ -4942,6 +4959,20 @@
 "wz-capi-coop:tests::told_at_once:::e0f31c71 std" = ""
 "wz-capi-coop:tests::told_at_once:::e0f31c71 threads" = ""
 
+# What a write is answered that one of its links took and another did not, where each face has a send
+# place of its own (`face-send-places`): the link stands or is gone, found in a wait or in the pause
+# of an admission retry.
+"wz-capi-coop:tests::took_in_part:::5295080a" = "wz-capi-coop|hook|tests::took_in_part::|"
+"wz-capi-coop:tests::took_in_part:::5295080a admission-retry" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a face-send-places" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a link-report" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a listen" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a local-subscriber" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a publish-reached-targets" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a publish-target" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a query" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a queryable" = ""
+
 # The rate and size limits and the QoS overwrite of a session's traffic policy
 # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
 # limited on its own, a limit naming another link protocol leaving the face unlimited, a put
@@ -5057,13 +5088,17 @@
 "wz-capi-coop:tests::unasked:::954c16eb std" = ""
 "wz-capi-coop:tests::unasked:::954c16eb threads" = ""
 
-# The same where each face has a send place of its own.
+# The same where each face has a send place of its own, with what each link counts of the puts it
+# dropped (`transport-stats`).
 "wz-capi-coop:tests::unasked:::ffc859e8" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::ffc859e8 app-transport" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 link-facts" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 listen" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 liveliness" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 liveliness-get" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 query" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 transport-stats" = ""
 
 # The walk that looks its node up over the simulated network's scouting group, its node's
 # answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node

@@ -204,6 +204,8 @@ use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+#[cfg(feature = "listen")]
+use wz_session_core::diag::Doublings;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::entropy::EntropySource;
 #[cfg(any(
@@ -1312,6 +1314,22 @@ enum PortRetry {
     /// and the session judged with what the open still opens past it (`ahead`: a port after it,
     /// the dial role's walk, or a group; nothing after the open).
     Spent { ahead: bool },
+}
+
+/// Say in the log that the session does not listen on `port`, one of its own, for `why`: the
+/// `so_far`th refusal in a row of one listened on again, and one let go of for `None`.
+#[cfg(feature = "listen")]
+#[cold]
+#[inline(never)]
+fn tell_not_listening(port: &str, why: Refusal, so_far: Option<u32>) {
+    let what = "the session does not listen on it";
+    let (port, why) = (format_args!("listener {port}"), why.told());
+    match so_far {
+        Some(so_far) => {
+            crate::host_refusal::tell(port, what, format_args!("{why}; {so_far} so far"))
+        }
+        None => crate::host_refusal::tell(port, what, format_args!("{why}; not tried again")),
+    }
 }
 
 /// What a session its program drives (opened with [`OpenUntil::DialBegun`]) keeps of that drive:
@@ -3359,7 +3377,8 @@ pub struct Session<
     unsent_drops: AtomicU64,
     /// The messages dropped on receive because their first fragment found no buffer in the
     /// session's pool of chain buffers (a best-effort message, or a reliable one on a link that
-    /// keeps no datagram to read on from): counted by the session and not by the face, so a drop
+    /// keeps no datagram to read on from), or because their fragments took them past the longest
+    /// message the session rejoins: counted by the session and not by the face, so a drop
     /// is still read after the face that made it is gone. Charged to the transport's received
     /// drops in [`Self::transport_stats`].
     #[cfg(feature = "transport-stats")]
@@ -11197,6 +11216,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         }
     }
 
+    /// The session reaches a node more: the bookkeeping tells the columns that wait for one.
+    fn node_came(&mut self) {
+        if self.get_room.node_came() {
+            self.owe_get_room();
+        }
+    }
+
     /// The bookkeeping is owed by the time the columns that wait are told.
     // Out of line: no get's end comes here while no column waits.
     #[cold]
@@ -13455,12 +13481,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), TransportRefusal> {
         let TransportRefusal::Listen(EndpointRefusal {
             endpoint: EndpointAt::Listen(row),
-            ..
+            why,
         }) = &refused
         else {
             return self.judge_ports(refused, false);
         };
-        let row = *row;
+        let (row, why) = (*row, *why);
         #[cfg(all(feature = "listen-in-background", feature = "link-times"))]
         let listen_pace = self.engine.port_pace(row);
         let links = &mut self.engine.transport.links;
@@ -13482,6 +13508,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let wait_us = persistence.listen_next(listen_pace, &mut kept, now_us)?;
                     kept.map(|pace| (pace, now_us.saturating_add(wait_us)))
                 }) {
+                    if Doublings::TELLS {
+                        let so_far = links.port_refusals(row);
+                        if so_far.is_power_of_two() {
+                            let port = self.engine.transport.endpoints.listen_locator(row);
+                            tell_not_listening(port, why, Some(so_far));
+                        }
+                    }
                     return Ok(());
                 }
                 false
@@ -13496,6 +13529,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ahead
             }
         };
+        if Doublings::TELLS {
+            let port = self.engine.transport.endpoints.listen_locator(row);
+            tell_not_listening(port, why, None);
+        }
         self.judge_ports(refused, ahead)
     }
 
@@ -15951,6 +15988,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // before it no longer holds (`LinkSupervisor::generation`).
         self.engine.transport.links.establish();
         self.engine.links_so_far = LinksSoFar::CameUp;
+        #[cfg(all(feature = "advanced", feature = "query"))]
+        self.engine.node_came();
         // The count of the faces' changes its coming up made is the link's alone: a link that
         // comes up later at the same place moves the count on, so the row this link is told by
         // names its facts and no other link's. Truncated to a word, it names another link only
@@ -20852,7 +20891,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `tx.n_dropped`, where a link's session charges the messages it dropped for congestion,
     /// the droppable publishes this engine dropped before they reached a link (one each,
     /// whatever the number of links), and in `rx.n_dropped` the messages dropped for want of a
-    /// chain buffer in the session's pool, whichever face dropped them. A link's counters leave
+    /// chain buffer in the session's pool or past the longest the session rejoins, whichever face
+    /// dropped them. A link's counters leave
     /// with it, as a tokio session's
     /// leave with that session; a closed session reports the engine's drops alone.
     #[cfg(feature = "transport-stats")]
@@ -29221,6 +29261,70 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
+    /// The session's [`SessionApi::awaits_node`]: no link is up and no group holds a member.
+    // Read and noted under the lock a link comes up and a member is told under.
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn awaits_node(&self) -> bool {
+        let Some(mut held) = self.live() else {
+            return false;
+        };
+        let core = &mut held.0;
+        let reaches = core
+            .faces
+            .placed()
+            .any(|(_, place)| FaceRec::up_wire(place).is_some());
+        #[cfg(feature = "group")]
+        let reaches = reaches
+            || groups_of(&core.faces)
+                .placed()
+                .any(|(_, group)| group.member_count() > 0);
+        if !reaches {
+            core.engine.get_room.awaits_node();
+        }
+        !reaches
+    }
+
+    /// The session's [`SessionApi::links_moved`].
+    #[cfg(all(
+        feature = "advanced",
+        feature = "query",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) fn links_moved(&self) -> u64 {
+        self.live()
+            .map_or(0, |held| held.0.engine.transport.links.generation())
+    }
+
+    /// The session's [`SessionApi::may_declare`]: a link that is up joins it to another peer whose
+    /// initial declarations did not end ([`told_whole`]), or to `node`, a client south of it.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "query",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn may_declare(&self, node: &[u8], since: u64) -> bool {
+        self.live().is_some_and(|held| {
+            let moved = held.0.engine.transport.links.generation() != since;
+            held.0.faces.placed().any(|(_, face)| {
+                let Some(facts) = FaceRec::facts(face) else {
+                    return false;
+                };
+                let south = moved
+                    && facts.client_south
+                    && facts
+                        .peer
+                        .as_ref()
+                        .is_some_and(|peer| peer.as_slice() == node);
+                FaceRec::up_wire(face).is_some()
+                    && (south || (facts.meets_as_peers() && !told_whole(face)))
+            })
+        })
+    }
+
     /// The session's [`SessionApi::cancel_gets_of`].
     // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
     // left to its call's end is let go of by the session's walk of its tables.
@@ -30495,6 +30599,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn tells_get_room(&self) -> bool {
         Session::tells_get_room(self)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query"))]
+    #[inline(always)]
+    fn awaits_node(&self) -> bool {
+        Session::awaits_node(self)
+    }
+
+    #[cfg(all(
+        feature = "advanced",
+        feature = "query",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline(always)]
+    fn links_moved(&self) -> u64 {
+        Session::links_moved(self)
+    }
+
+    #[cfg(all(
+        feature = "advanced",
+        feature = "query",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline(always)]
+    fn may_declare(&self, node: &[u8], since: u64) -> bool {
+        Session::may_declare(self, node, since)
     }
 
     #[cfg(feature = "query")]

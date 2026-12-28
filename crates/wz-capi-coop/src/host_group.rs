@@ -208,10 +208,13 @@ fn config_of(group: &UdpGroup, link_requires_iface: bool, loopback: Loopback) ->
 #[cold]
 #[inline(never)]
 fn refused<S: MulticastSocket>(group: &UdpGroup, e: MulticastError<S::Error>) -> LinkOpenError {
-    wz_session_core::diag_warn!(
-        "group {}: the host did not join it: {e}",
-        AddrText(group.group())
-    );
+    if wz_session_core::diag::Doublings::TELLS {
+        crate::host_refusal::tell(
+            format_args!("group {}", AddrText(group.group())),
+            "the host did not join it",
+            format_args!("{e}"),
+        );
+    }
     LinkOpenError::Refused
 }
 

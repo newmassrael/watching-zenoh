@@ -1826,15 +1826,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// holds.
     #[inline(always)]
     fn hand(&mut self, event: IterationEvent<'_, '_>) {
-        // A message dropped for want of a chain buffer is the session's count, which outlives the
-        // face that dropped it.
+        // A message dropped for want of a chain buffer, or past the longest the session rejoins, is
+        // the session's count, which outlives the face that dropped it.
         #[cfg(feature = "transport-stats")]
-        if matches!(
-            event,
-            IterationEvent::ReassemblyDropped(
-                wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted
-            )
-        ) {
+        if matches!(event, IterationEvent::ReassemblyDropped(why)
+            if wz_session_core::dropped::Dropped::of_chain(why).is_some())
+        {
             self.engine.reassembly_drops.fetch_add(1, Ordering::Relaxed);
         }
         // A verdict that ends the link, or an outcome of its loop that is no side effect, named
@@ -1885,6 +1882,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if let Some(group) = &self.group {
             let at = self.records.face.at();
             group.notes.tell_member(&event, &held.0.watchers, at);
+        }
+        #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
+        if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
+            held.0.engine.node_came();
         }
         self.engine
             .dispatch_records(&mut held, &self.records, event);
@@ -2932,14 +2933,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     );
                     return;
                 }
-                IterationEvent::ReassemblyDropped(
-                    wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted,
-                ) => self.tell_dropped(
-                    // The fragment's member is not named ahead of it, as a record's is.
-                    #[cfg(wz_group_senders)]
-                    None,
-                    wz_session_core::dropped::Dropped::Fragments,
-                ),
+                IterationEvent::ReassemblyDropped(why) => {
+                    if let Some(what) = wz_session_core::dropped::Dropped::of_chain(why) {
+                        self.tell_dropped(
+                            // The fragment's member is not named ahead of it, as a record's is.
+                            #[cfg(wz_group_senders)]
+                            None,
+                            what,
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -22126,7 +22129,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// One pass of the faces' legs of a publish that states an admission retry, whose take read
     /// `reached` (`Self::retry_on_faces`): `offer` on each face that take found up and,
-    /// after the first pass, `again` names, its send place held or tried as
+    /// after the first pass, `again` names beside the put's wait, its send place held or tried as
     /// [`Self::on_face_legs`] holds or tries it. What each face made of the offer is noted in
     /// `passes`, and a face that had no room is put in `no_room`, the faces the next pass offers
     /// the leg to. The faces' places are numbered by the face table, a set of which lies on the
@@ -22143,14 +22146,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         droppable: bool,
         reached: &DroppedOn,
-        again: Option<&DroppedOn>,
+        again: Option<(&DroppedOn, &SendWait)>,
         no_room: &mut DroppedOn,
         passes: &mut RetryPasses,
         offer: &mut impl FnMut(LinkTxOf<'_, C, L>) -> (Result<usize, FanoutError>, Option<Offered>),
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         for (at, face) in self.direct.walked_at() {
-            if !face.reached_by(reached, at) || again.is_some_and(|again| !again.contains(at)) {
+            if !face.reached_by(reached, at) || again.is_some_and(|(faces, _)| !faces.contains(at))
+            {
                 continue;
             }
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
@@ -22163,7 +22167,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let sent = self
                 .face_leg(droppable, face, at, reached, &mut leg, &mut ())
-                .unwrap_or_else(|told| Some(self.dropped_on_face(told)));
+                .unwrap_or_else(|told| {
+                    // Dropped behind another holder of its place, on a link that stands.
+                    if let Some((_, wait)) = again {
+                        wait.settled();
+                    }
+                    Some(self.dropped_on_face(told))
+                });
             if let Some(made) = offered {
                 passes.note(made);
                 if made == Offered::NoRoom {

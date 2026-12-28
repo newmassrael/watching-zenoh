@@ -4890,6 +4890,164 @@
         "A blocking put a callback makes on a full link is refused to it and counted lost nowhere, as before: it is its caller's to send again",
         "No test here asks the count of transport-stats of a drop made in a callback"
       ]
+    },
+    "Round 8514": {
+      "decision_summary": "A message longer than the longest a session rejoins is told in the log and counted\n\nA message received in fragments whose joined length, its key and headers with it, passes PICO_FRAG_MAX_BYTES (or the session's transport/link/rx/max_message_size) is dropped by its receiver and the link goes on. The drop was said nowhere: the engine told and counted only the messages refused a chain buffer. A put, a reply and a query were lost alike, and a program had nothing to read.\n\nThe drop is now a warning in the library's log, at the first and at each doubling, that names the limit, and one more in rx.n_dropped where the build counts. A payload just under the limit can be past it, because the key and the headers count. Where the policy reassembly-router is on, the Router already warned of the first such message; it stays the only line, names the limit too, and the count is the same. The sender is told nothing: it does not know the bound of its peer.\n\nHistory, so that the older behaviour is not looked for again: the -78 that release 0.1.0 answered near this size was no check of a message's length. It was the refusal of the block a copying constructor asked for, whose largest was 300,272 bytes. It went with the payload arena, by the owner's decision of 2026-12-18 that -78 answers only a request the memory cannot hold. A put never measured its message against this limit in either version.",
+      "changes_bullets": [
+        "wz-session-core: Dropped::Overlong is a drop of its own with its text, and Dropped::of_chain names what an ended chain lost here, read by the log and by the count.",
+        "wz-session-core: DroppedLog keeps the two causes in the 4 bytes one counter took, 16 bits each, so it stays 40 bytes and the first overlong message is told whatever was refused a buffer before it.",
+        "wz-session-core: the reassembly Router's warning names PICO_FRAG_MAX_BYTES.",
+        "wz-capi-coop: the engine tells and counts a chain ended by the bound; it adds no line of its own where the Router rejoins.",
+        "docs/design/reassembly-pool.md says what is counted, what is logged and that the sender is told nothing."
+      ],
+      "verification_bullets": [
+        "The 11 tests of tests::dropped in wz-capi-coop pass with transport-stats and reassembly-router on together: a put, a reply and a query just within the bound and past it, and a put with the policy on; 9 pass with transport-stats alone and 11 with the Router alone.",
+        "The tests of dropped in wz-session-core pass, two of them new: the separate counts with the unchanged size, and what each ended chain is named.",
+        "Clippy with warnings denied passes for wz-capi-coop and wz-session-core, each in its default form, with all features, and in one narrow form.",
+        "The type checks of the shipped library for linux-x86_64-glibc and of host-peer-ext-admin-st passed on this change merged with two other items, as the coordinating session ran them; they were not run on this commit alone.",
+        "The images were not yet measured when this was written."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The size verdict of this change is open: it was still running when the change was submitted.",
+        "The host-peer-ext-admin profiles build the log and not transport-stats, so there the log alone tells of the drop; a build without the log and without the counts says nothing, as before."
+      ]
+    },
+    "Round 8515": {
+      "decision_summary": "A subscriber that recovers asks for a hole before it tells it as missed",
+      "changes_bullets": [
+        "When a get of a source ends, a subscriber with recovery hands on what it holds up to the first hole no recovery asked for, and asks for that hole. It handed everything on and told every hole, so what a bounded history left out after a lost link was told as missed while its publisher's cache still held it (wz-ext-pubsub advanced_subscriber)",
+        "A hole is given up only once a get that asked for it from its first number, with a later sample held, ended with none of it. A get that brought a part of it is followed by one for the rest, as its answer may have been cut short on the way. A heartbeat's bounded get, and one asked with nothing held, do not count as asking",
+        "The same at the end of a history get of every publisher, one source after another once the last such get ended",
+        "The tokio runtime issues the recoveries a get's end asks for with the state's lock let go of, and gives the hole up where its session is gone (wz-runtime-tokio advanced_subscriber)",
+        "zenoh and zenoh-pico give such a hole up unasked; a subscriber without recovery still does as they do"
+      ],
+      "verification_bullets": [
+        "The shipped threaded form, the subscriber's six tests of the C doors with a link lost and dialled again: 32 forms (paced or not, who dialled, 40 more declarations or none, 32 or 1000 bytes, a history of 2 or without bound) each hand on every value once, in order, with no miss; what the cache had let go of is told as one miss",
+        "The machine's 208 tests with every feature, the 14 of the tokio runtime and 17 of the coop engine whose names hold \"advanced\"",
+        "Without the fix, both new tests of the C doors and 8 of the machine's are red",
+        "Clippy with warnings refused: wz-ext-pubsub by default, wz-runtime-tokio with every feature, wz-capi-pico in the threaded form. The single-thread form was checked by the compiler and its tests were not run",
+        "All of the above on the tip but for the merge of main, except the C doors' tests, run on it as well",
+        "Not run at the time of writing: the other clippy forms, the size verdict, Windows, real sockets, the zenoh interop tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A recovery get that ended because its link was lost, or that reached nobody, still counts as asked: the reason of a get's end does not reach the subscriber's machine",
+        "A hold-back with no room left gives its holes up without asking, as before",
+        "A value lost at the end of what a publisher put, with no later value and no heartbeat heard, is not noticed",
+        "Each hole left behind another costs one more get, asked after the one before it ended"
+      ]
+    },
+    "Round 8516": {
+      "decision_summary": "A port a session does not listen on is told in the log by its address and why, at each doubling.",
+      "changes_bullets": [
+        "a listener the host refuses, one another program holds among them, is a warning of the session at its first refusal and at each doubling of the refusals in a row, and once more where it is tried no more; with `listen-in-background` the open went on without it and nothing said so",
+        "each port is counted on its own, by the pace of its retry; the line names its locator, without the configuration written after it",
+        "why is the word of the refusal; a tcp, udp, tls, ws, unixsock or vsock port refused for another reason than its address in use is told with the code the host left",
+        "the group's warning and the port's are written by one body; the group is told of at each try as before",
+        "a build without the log holds no count, no code and no text"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, simulated network: a tcp port another holds is told at refusals 1, 2, 4 and 8 of nine, listened on once free and a peer's link up; a udp port counted beside it on its own; a port let go of at its time's end told so: 3 tests",
+        "wz-session-core: transport_refusal 6 tests, link_life 66; wz-runtime-coop faces 149; wz-runtime-posix: the code of a refused port, 1 test"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a quic, serial or unixpipe port refused is told by its word alone, without the host's code"
+      ]
+    },
+    "Round 8517": {
+      "decision_summary": "The fuzz targets that open a session (pico_replies, pico_session, pico_links) ended at their first corpus input with a LeakSanitizer report of 120 bytes an input. The bytes are the harness's and not the library's: the far end leaked the storage of its time base at every open. A time base's storage may never be freed, and may be given to another time base once the first one's drop has run, so the far end now keeps the storages whose drop ran and lies the next time base in one of them. The pico_statements target held a stopped split's refusal to a text the door no longer writes; it holds it to what the door states: a refusal is left, and the result says which piece did not go.",
+      "changes_bullets": [
+        "crates/wz-fuzz/pico-ext/src/far_end.rs: a far end takes its time base's storage from the ones given back, and gives it back at its close.",
+        "The close waits for the time base's drop beside the transport's, under the one bound it already had.",
+        "crates/wz-fuzz/pico-ext/fuzz_targets/pico_statements.rs: a stopped split leaves a refusal; its number and pieces are held through the result.",
+        "scripts/lib/fuzz_seeds.py: a pico_statements seed stops a split after one of two pieces."
+      ],
+      "verification_bullets": [
+        "cargo test of wz-fuzz-pico-ext, filter far_end: 8 passed; far_ends_closed_in_turn_share_a_time_bases_storage is red with the give-back removed.",
+        "cargo clippy of wz-fuzz-pico-ext, all targets, warnings denied: clean.",
+        "scripts/lib/fuzz_seeds.py --selftest passes.",
+        "The targets under AddressSanitizer (scripts/fuzz.sh regress) are Layer Fz's, not run by hand."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8518": {
+      "decision_summary": "A late advanced subscriber is handed the history its publisher's cache holds, where a setting sends declarations at a pace and an open answers before its link stands. A history get that found no node to ask is no history answered: it is asked once the session reaches a node, and what is live from then on is held for it. The first live sample of a numbered source asks that source's cache where word of the source's token may still be on its way.",
+      "changes_bullets": [
+        "crates/wz-ext-pubsub/src/advanced_subscriber/host.rs, state.rs: a startup get with no node to ask is owed until one is reached, asked at the engine's word or at the first live sample, whichever is first; the wait of a get refused for want of a row does not end it (await_node, node_came, ask_awaited). A subscriber that gates its links, asks its own session alone or wants no history waits for none.",
+        "the same: a subscriber that detects late publishers stops at the first live sample of a numbered source nothing was asked of; where the engine says its node may still declare, the source's cache is asked as its token would have it asked, and the sample is held (admit_first).",
+        "crates/wz-capi-port/src/engine.rs: SessionApi::awaits_node, links_moved and may_declare, each with an answer for an engine that knows none of it.",
+        "crates/wz-capi-coop/src/engine.rs, engine/get_room.rs, engine/direct.rs: the columns that wait for a node are told as a link comes up or a group's first member is met; a peer may declare until its initial declarations end, and a client south of the session, which ends none, where a link moved since the subscriber was made.",
+        "scripts/lib/nondefault_test_legs.toml: a leg for the group's test."
+      ],
+      "verification_bullets": [
+        "wz-ext-pubsub, advanced_subscriber: 215 passed; wz-capi-pico, the integration tests named advanced_: 10 passed; wz-capi-coop, advanced, get_room and two of the group's: 8 passed; all on the tip merged with main, before the leg's row was added",
+        "advanced_history_paced, two and three sessions of a simulated world, at five paces, with 0 and 40 other declarations a node: a subscriber that dials, declared 0, 5 and 1,000 ms after its open; one that is dialled, declared before the publisher's node came or at each of twelve turns after its open; a second publisher, a peer and a client. Each value is handed from the first, once and in order",
+        "faults put in, each read red: no node read as one to ask; a link's coming up told to nobody; a member's coming told to nobody; a history with no node noted by nothing; a client's first sample asking nothing; a peer's asking nothing; a publisher of the session itself asked; a first sample's stop that starts no job",
+        "a first form of the paced tests bounded the history and took a run of live values alone for a whole one; a fault that lived showed it, and the tests now ask for every value",
+        "clippy with warnings as errors, all targets: wz-ext-pubsub, wz-capi-coop, wz-capi-pico, wz-capi-port in the default form, and the first three in the form their tests ran in",
+        "the static gates and wz-verify facade_forward_gate, prose_feature_gate, deterministic_test_layer_gate, fact_owner_gate exit 0; land_preflight --tip rc 0",
+        "not shown: that the tests turn red where a lone session's own samples are held, or where a subscriber that gates its links waits for a node; the size of the images; clippy with every feature"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a subscriber that detects no late publisher asks a node that links after its first history nothing, as upstream",
+        "a source whose first sample asked its cache is asked once more by its token, as every token asks",
+        "a publisher with no token, on a client that linked after the subscriber was made or beside a peer that never ends its initial declarations, costs one get at its first sample, which waits for the answer",
+        "a member of a group that comes after the first is asked by its token alone, so a paced one's values may still come before its history",
+        "an answer past the room of its link loses its last values where the program steps the session itself; a value after them or the publisher's beacon has them asked for, and with neither nothing tells of them",
+        "a build that passes over peers known to answer nothing (get-asks-answerers) reads a client as having told all it declares, so a history asked while a paced client still declares may leave it out; the C library has no such build"
+      ]
+    },
+    "Round 8519": {
+      "decision_summary": "A put, a publisher's put or a delete that waited for one link's room while another link had taken it was answered as sent where the wait ended with the first link gone: the session closed by another thread, the peer closed or reset, the lease ran out, or the link went in the pause of a retry. The value was on one link and would be on the other never, and nobody was told. The loss was noted at the end of the wait and then hidden by the other link's taking; and a link that went while the message still waited for a third was noted by nobody. It is the third defect of its kind, each found at another cause of a wait's end, so the causes are no longer read one by one. A wait has one place where what is left is read: each pass made after a wait counts the links it is offered to, each link says once that it took the message, refused it or has no room again, and a link that says nothing is gone. Close, a link's end, a lease, a stop and the clean-up of a callback all end there, as does each pass of a retry and of a put to a set of nodes. Such a write now answers -100 and reports itself taken in part, one that may be dropped among them, and by the same reading a put to a set, or to all or none, whose link is lost while it goes on: its headers had said the code does not count that link. A put is written to every link whether or not its peer asked for the key, so a peer that wants nothing hides the loss no more. A drop for want of room is as before: a droppable write whose wait is spent on a link that stands is answered as sent where another took it. A session that accepts what no link sent answers as before. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/room_wait.rs: Session::pass_over makes every pass after a wait and Session::legs_left reads what it left; SendWait::lost says so whether or not another link took the message, and SendWait::answer tells it as taken in part",
+        "crates/wz-capi-coop/src/engine/push/put.rs: the passes of a retry, of a set of nodes and of an all-or-none put count their links the same way; the two reads of a retry's end of their own are gone",
+        "crates/wz-capi-coop/src/engine/direct.rs: a retry's leg dropped behind another holder of its face's place says so",
+        "crates/wz-capi-coop/src/tests/took_in_part.rs: a write whose wait each cause ends, one whose first link goes while it waits for a second, and a retried put whose link goes in its pause",
+        "crates/wz-capi-coop/src/tests/unasked.rs: a droppable put is one loss of each full link, whether it waited or not; and a get made in a callback is asked while the full link still stands",
+        "crates/wz-capi-port/include/zext/publication.h, crates/wz-capi-c/include/wz_capi_c.h: when a write that waited is taken in part, a link lost in a chain counted",
+        "scripts/lib/nondefault_test_legs.toml: the tests of a write taken in part run where each face has its own send place, and those of the gets left out with the counts of the transport"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop, the tests of a write taken in part, of a wait that ends, of puts to sets, all-or-none puts, gets left out and the reader's room, with the calls beside a loss: exit 0, 84 passed with the engine features of the shipped multi-threaded form and std, 58 with those of the shipped single-threaded form and std",
+        "The same names before main was last merged: exit 0, 14 in the default form, 27 with a listener and a retry beside it, 24 in the leg's form, 25 in the one-lock form, 24 where the faces share the send lock, and those of the gets left out with the counts of the transport 6, the last again after the merge",
+        "cargo test of the writes taken in part and of a wait's end where a send waits in place, a form no leg runs them in: exit 101, 8 passed with the new one among them, 1 failed at a control of its own, that a write is sent before one waits, where the first already waits",
+        "The same tests on the engine without the change, in the multi-threaded form: exit 101, 5 of 32 failed, the three new ones and two of a long put to a set; the new one of a wait's end by 80 combinations of a write, its congestion control, the second peer's asking and the cause",
+        "On a kernel's sockets, of the first commits: the put whose link waits as the session closes answers -100 in 24 of 24 runs, and no write, delete or reply answered 0 for a value lost in 728 combinations with the package's profile, twice, and 364 of the default settings",
+        "cargo check -p wz-capi-pico in a multi-threaded and a single-threaded form of the shipped library: exit 0",
+        "cargo clippy --all-targets -D warnings of wz-capi-coop in its default form, with every feature, in the one-lock form and in the C library's form, and of wz-capi-port and wz-capi-c: exit 0",
+        "land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "Correction of the round of a get a program drives (driven-get-1230): its text and the message of its commit say a droppable put of a session its program drives is dropped too; such a session drops nothing for want of room, it refuses the put to its caller and counts nothing lost on the link, as before. The code was right",
+        "That round's test of a get made in a callback failed in the leg where a build counts spent waits in a row, whose full link it had closed; the test fills the link once here",
+        "Not judged: the size of the images, the bytes of a session, the shipped Windows and 32-bit forms, the runs on a kernel's sockets after the merge"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "In the zenoh-c library a write whose one link is lost answers Z_OK and one that another link took answers Z_EGENERIC: which of the two is right there is not decided",
+        "A write's report reads a link lost in the wait as dropped or as no route, by when the link was found gone; it is to be no route always",
+        "A put to a set of nodes that waits for room, taken by none yet, answers 0 and no route where a link of the set is lost or the session closed",
+        "A get that waits for room as the program closes the session answers 0 where another peer was asked, and its callback ends with no word of the peer that was not, as the header says of a close",
+        "A test of a write taken in part assumes a write is sent before one waits, which a send that waits in place does not do; no leg runs it there",
+        "The counts of the transport, read in a build whose faces share one send lock, take a face's place with that lock not held: a debug build stops there"
+      ]
     }
   },
   "inventory_entries": {

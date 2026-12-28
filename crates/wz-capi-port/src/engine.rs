@@ -1067,6 +1067,31 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
+    /// Whether the session reaches no other node now, so a get asks none, and tells the machines
+    /// it holds as columns once it reaches one ([`crate::column::Entry::GetRoom`]): what a machine
+    /// may wait for whose get is of no use until a node answers it. Read and noted at one instant,
+    /// so a node reached after the answer is told of. The provided answer is no, for an engine
+    /// without columns or that tells nothing.
+    fn awaits_node(&self) -> bool {
+        false
+    }
+
+    /// A number that moves as a link of the session comes up or goes, by which
+    /// [`Self::may_declare`] is asked.
+    fn links_moved(&self) -> u64 {
+        0
+    }
+
+    /// Whether word of what the node `node` declared may still be on its way, so a sample of it may
+    /// come first: a peer of the session did not end its initial declarations, or `node` is a
+    /// client of the session, which ends none, and a link came up or went since
+    /// [`Self::links_moved`] answered `since`. The provided answer is no, for an engine that knows
+    /// neither.
+    fn may_declare(&self, node: &[u8], since: u64) -> bool {
+        let _ = (node, since);
+        false
+    }
+
     /// End every get asked for `owner` (`QueryAsk::owner`) that is still in flight, as
     /// a cancellation of each does: no reply of it is handed after, and each ends once, its
     /// callback let go of with the tag it kept. With `wait`, returns only once no call of them
