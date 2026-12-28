@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two builds of one feature alone compile again
+
+A build of the pico library with publisher-metadata alone named a result code nothing imported for it, and a test build of the session core with shared memory and no encodings imported a type none of its tests reads. Each import now stands under the features whose bodies name it.
+'''
+changes = '''
+- wz-capi-pico: publication.rs imports Z_OK under publisher-metadata too, whose PublisherRoom::reserve answers it.
+- wz-session-core: the staged reply tests import PartsBody under pubsub-encoding alone, which every test that names it asks for.
+'''
+verification = '''
+- cargo test -p wz-capi-pico --features publisher-metadata --lib -- publisher_record:: ran 5 tests and passed.
+- cargo clippy -p wz-session-core --features codec-response,session-extshm --all-targets -- -D warnings exited 0.
+- The fourteen static gates exited 0. The two red units themselves were not asked again here.
+'''
+carry = '''
+- None.
+'''
