@@ -3618,4 +3618,541 @@ mod models {
             }
         });
     }
+
+    /// Sessions whose `lease-beside-read` policy is on, each with a lease task of its own: their
+    /// peers hear them while a callback, or a full channel, holds their read.
+    #[cfg(all(
+        feature = "lease-beside-read",
+        feature = "config-policy",
+        feature = "link-tcp"
+    ))]
+    mod own_lease {
+        use std::ffi::c_char;
+
+        use wz_capi_pico::config_policy::zext_config_set_policy;
+        use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
+        use wz_capi_pico::get::z_query_consolidation_none;
+        use wz_capi_pico::handlers::{
+            _z_fifo_mt_clear, _z_fifo_mt_init, _z_fifo_mt_pull, _z_fifo_mt_push, _z_fifo_mt_t,
+        };
+        use wz_capi_pico::lent_query::z_query_keyexpr;
+        use wz_capi_pico::session_task::{zext_session_get_task_count, zext_session_get_task_name};
+        use wz_capi_pico::{
+            z_bytes_copy_from_buf, z_query_reply, zp_lease_task_is_running, zp_start_lease_task,
+            zp_stop_lease_task,
+        };
+
+        use super::*;
+
+        /// The runs drawn of a scenario that spans several leases: what holds a read is the same in
+        /// every schedule, and what the draws vary is the lease task's turns beside it.
+        const LEASES: Search = Search {
+            sampled: Some(Sampled {
+                seed: 0x77a7_5eed,
+                runs: 48,
+                depth: 3,
+            }),
+            ..SAMPLED
+        };
+
+        /// How long a read is held in these tests: past a peer's lease of the session whatever it
+        /// heard last, several times over.
+        const HELD_MS: u64 = 4 * LEASE_MS;
+
+        /// The room of a channel, how many messages are sent into it, and the bytes of each.
+        const ROOM: usize = 16;
+        const SENT: usize = 200;
+        const PAYLOAD: [u8; 1_000] = [0x5a; 1_000];
+
+        /// What a peer's stack keeps for a session that does not read: more than all that is sent, as
+        /// a host's socket buffers are, so no send of these tests waits for room.
+        const STACK_BYTES: usize = 4 * SENT * PAYLOAD.len();
+
+        const DATA: &CStr = c"wz/own/lease/data";
+        const ECHO: &CStr = c"wz/own/lease/echo";
+
+        /// [`open`], the session's `lease-beside-read` policy on.
+        ///
+        /// # Safety
+        /// As [`open`].
+        unsafe fn open_beside(streams: &Arc<Streams>, key: u8) -> z_owned_session_t {
+            // SAFETY: the caller's; the names are C strings.
+            unsafe {
+                open_with(streams, key, |config| {
+                    assert_eq!(state_policy(config), Z_OK, "the build carries the policy");
+                })
+            }
+        }
+
+        unsafe fn state_policy(config: &mut z_owned_config_t) -> ZResult {
+            // SAFETY: the caller's config, and two C strings.
+            unsafe {
+                zext_config_set_policy(
+                    z_config_loan_mut(config),
+                    c"lease-beside-read".as_ptr(),
+                    c"on".as_ptr(),
+                )
+            }
+        }
+
+        /// How many tasks `session` counts.
+        ///
+        /// # Safety
+        /// `session` is a session of the test's.
+        unsafe fn tasks(session: &z_owned_session_t) -> usize {
+            let mut count = usize::MAX;
+            // SAFETY: the caller's.
+            let counted =
+                unsafe { zext_session_get_task_count(z_session_loan(session), &mut count) };
+            assert_eq!(counted, Z_OK);
+            count
+        }
+
+        /// A fifo channel of [`ROOM`] places, as `z_fifo_channel_sample_new` makes one, whose
+        /// elements are marks: a push into a full one waits for the program's pull.
+        struct Channel {
+            fifo: std::cell::UnsafeCell<_z_fifo_mt_t>,
+            pushed: AtomicUsize,
+        }
+
+        // SAFETY: the library's calls take the channel's own lock.
+        unsafe impl Sync for Channel {}
+
+        unsafe extern "C" fn let_go_of_mark(_mark: *mut *mut c_void) {}
+        unsafe extern "C" fn take_mark(_into: *mut c_void, _mark: *mut c_void) {}
+
+        impl Channel {
+            fn new() -> &'static Self {
+                // SAFETY: the library writes the whole struct over the zeroes; it is leaked, so it
+                // stays where it was made.
+                unsafe {
+                    let made: &'static Self = Box::leak(Box::new(Self {
+                        fifo: std::cell::UnsafeCell::new(std::mem::zeroed()),
+                        pushed: AtomicUsize::new(0),
+                    }));
+                    assert_eq!(_z_fifo_mt_init(made.fifo.get(), ROOM), Z_OK);
+                    made
+                }
+            }
+
+            fn context(&'static self) -> *mut c_void {
+                core::ptr::from_ref(self).cast_mut().cast()
+            }
+
+            /// Push a mark, as the channel's callback pushes its clone of what it was called with.
+            fn push(&'static self) {
+                // SAFETY: the channel is made and never freed; the mark is its own address, which
+                // nothing reads.
+                let pushed = unsafe {
+                    _z_fifo_mt_push(self.context(), self.fifo.get().cast(), Some(let_go_of_mark))
+                };
+                assert_eq!(pushed, Z_OK);
+                self.pushed.fetch_add(1, Ordering::SeqCst);
+            }
+
+            /// Pull `count` marks, waiting for each.
+            fn pull(&'static self, count: usize) {
+                for at in 0..count {
+                    let mut into = core::ptr::null_mut::<c_void>();
+                    // SAFETY: as in `push`; the element's move reads neither place.
+                    let pulled = unsafe {
+                        _z_fifo_mt_pull(
+                            (&raw mut into).cast(),
+                            self.fifo.get().cast(),
+                            Some(take_mark),
+                        )
+                    };
+                    assert_eq!(pulled, Z_OK, "the mark {at} of {count}");
+                }
+            }
+
+            /// Hold the read behind the full channel for [`HELD_MS`], then take all that was sent.
+            fn held_then_drained(&'static self, sent: usize) {
+                assert!(
+                    until(|| self.pushed.load(Ordering::SeqCst) == ROOM),
+                    "CONTROL: the channel never filled"
+                );
+                wz_host_sync::sleep_ms(HELD_MS);
+                assert_eq!(
+                    self.pushed.load(Ordering::SeqCst),
+                    ROOM,
+                    "CONTROL: the read went on past a full channel"
+                );
+                self.pull(sent);
+            }
+        }
+
+        unsafe extern "C" fn sample_into_channel(
+            _sample: *const z_loaned_sample_t,
+            channel: *mut c_void,
+        ) {
+            // SAFETY: the channel the test made, leaked.
+            unsafe { &*channel.cast::<Channel>() }.push();
+        }
+
+        unsafe extern "C" fn reply_into_channel(
+            _reply: *mut z_loaned_reply_t,
+            channel: *mut c_void,
+        ) {
+            // SAFETY: the channel the test made, leaked.
+            unsafe { &*channel.cast::<Channel>() }.push();
+        }
+
+        /// [`PAYLOAD`], owned.
+        fn payload() -> wz_capi_pico::z_owned_bytes_t {
+            // SAFETY: a zeroed owned value is the gravestone the copy overwrites.
+            unsafe {
+                let mut bytes = std::mem::zeroed();
+                assert_eq!(
+                    z_bytes_copy_from_buf(&mut bytes, PAYLOAD.as_ptr(), PAYLOAD.len()),
+                    Z_OK
+                );
+                bytes
+            }
+        }
+
+        /// A subscriber whose fifo channel is full holds the session's read for four leases, and the
+        /// session that puts into it keeps its link: every put answered 0 is taken out of the channel
+        /// once the program pulls. Turned red by a session with no lease task: the putting session
+        /// ends the link a lease in, and what it had sent is lost with it.
+        #[test]
+        fn a_full_channel_of_a_subscriber_costs_neither_the_link_nor_a_put() {
+            model::check_with(LEASES, || {
+                let streams = Streams::new();
+                streams.keep_refused(STACK_BYTES);
+                // SAFETY: every object is the test's own, alive while it is used; the channel is
+                // leaked.
+                unsafe {
+                    let listener = open_beside(&streams, Z_CONFIG_LISTEN_KEY);
+                    let channel = Channel::new();
+                    let mut subscriber =
+                        subscriber_on(&listener, DATA, sample_into_channel, channel.context());
+                    let dialler = open_beside(&streams, Z_CONFIG_CONNECT_KEY);
+                    assert!(until(|| peers(&dialler) == 1));
+                    let mut options: z_put_options_t = std::mem::zeroed();
+                    z_put_options_default(&mut options);
+                    options.congestion_control = CONGESTION_BLOCK;
+                    let view = key(DATA);
+                    for at in 0..SENT {
+                        let mut bytes = payload();
+                        let put = z_put(
+                            z_session_loan(&dialler),
+                            z_view_keyexpr_loan(&view),
+                            z_bytes_move(&mut bytes),
+                            &options,
+                        );
+                        assert_eq!(put, Z_OK, "the put {at}");
+                    }
+                    channel.held_then_drained(SENT);
+                    assert_eq!(peers(&dialler), 1, "the link stands");
+                    let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                    _z_fifo_mt_clear(channel.fifo.get(), Some(let_go_of_mark));
+                    close(dialler);
+                    close(listener);
+                }
+            });
+        }
+
+        unsafe extern "C" fn answer_many(query: *const z_loaned_query_t, _context: *mut c_void) {
+            for at in 0..SENT {
+                // SAFETY: the query is the call's, the payload made here.
+                let replied = unsafe {
+                    let mut bytes = payload();
+                    z_query_reply(
+                        query,
+                        z_query_keyexpr(query),
+                        z_bytes_move(&mut bytes),
+                        std::ptr::null(),
+                    )
+                };
+                assert_eq!(replied, Z_OK, "the reply {at}");
+            }
+        }
+
+        /// The replies of a get into a full fifo channel hold the asking session's read as the
+        /// samples of a subscriber do: its link stands, and every reply answered 0 is taken out of
+        /// the channel. Turned red by an asking session with no lease task.
+        #[test]
+        fn a_full_channel_of_a_get_costs_neither_the_link_nor_a_reply() {
+            model::check_with(LEASES, || {
+                let streams = Streams::new();
+                streams.keep_refused(STACK_BYTES);
+                // SAFETY: as above.
+                unsafe {
+                    let answering = open_beside(&streams, Z_CONFIG_LISTEN_KEY);
+                    let mut closure = std::mem::zeroed();
+                    assert_eq!(
+                        z_closure_query(
+                            &mut closure,
+                            Some(answer_many),
+                            None,
+                            std::ptr::null_mut()
+                        ),
+                        Z_OK
+                    );
+                    let view = key(DATA);
+                    let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+                    assert_eq!(
+                        z_declare_queryable(
+                            z_session_loan(&answering),
+                            &mut queryable,
+                            z_view_keyexpr_loan(&view),
+                            z_closure_query_move(&mut closure),
+                            std::ptr::null(),
+                        ),
+                        Z_OK
+                    );
+                    let asking = open_beside(&streams, Z_CONFIG_CONNECT_KEY);
+                    assert!(until(|| peers(&asking) == 1));
+                    // The queryable is told as the link comes up.
+                    wz_host_sync::sleep_ms(PUBLISH_MS);
+                    let channel = Channel::new();
+                    let mut closure = std::mem::zeroed();
+                    assert_eq!(
+                        z_closure_reply(
+                            &mut closure,
+                            Some(reply_into_channel),
+                            None,
+                            channel.context()
+                        ),
+                        Z_OK
+                    );
+                    let mut options: z_get_options_t = std::mem::zeroed();
+                    z_get_options_default(&mut options);
+                    options.timeout_ms = 10 * HELD_MS;
+                    options.consolidation = z_query_consolidation_none();
+                    assert_eq!(
+                        z_get(
+                            z_session_loan(&asking),
+                            z_view_keyexpr_loan(&view),
+                            std::ptr::null(),
+                            z_closure_reply_move(&mut closure),
+                            &mut options,
+                        ),
+                        Z_OK
+                    );
+                    channel.held_then_drained(SENT);
+                    assert_eq!(peers(&asking), 1, "the link stands");
+                    let _ = z_undeclare_queryable(z_queryable_move(&mut queryable));
+                    _z_fifo_mt_clear(channel.fifo.get(), Some(let_go_of_mark));
+                    close(asking);
+                    close(answering);
+                }
+            });
+        }
+
+        /// What a callback that sleeps past the lease does before it returns, and what it answered.
+        struct Late {
+            session: AtomicPtr<z_owned_session_t>,
+            answered: AtomicI8,
+        }
+
+        /// Nothing answered yet.
+        const UNANSWERED: ZResult = ZResult::MAX;
+
+        impl Late {
+            fn new() -> &'static Self {
+                Box::leak(Box::new(Self {
+                    session: AtomicPtr::new(std::ptr::null_mut()),
+                    answered: AtomicI8::new(UNANSWERED),
+                }))
+            }
+
+            fn context(&'static self) -> *mut c_void {
+                core::ptr::from_ref(self).cast_mut().cast()
+            }
+        }
+
+        unsafe extern "C" fn echo_late(_sample: *const z_loaned_sample_t, late: *mut c_void) {
+            // SAFETY: the context the test made, leaked, and its session, open while this runs.
+            unsafe {
+                let late = &*late.cast::<Late>();
+                wz_host_sync::sleep_ms(HELD_MS);
+                let session = &*late.session.load(Ordering::SeqCst);
+                let put = put_with(session, ECHO, c"echo", None);
+                late.answered.store(put, Ordering::SeqCst);
+            }
+        }
+
+        unsafe extern "C" fn reply_late(query: *const z_loaned_query_t, late: *mut c_void) {
+            // SAFETY: as above; the query is the call's.
+            unsafe {
+                let late = &*late.cast::<Late>();
+                wz_host_sync::sleep_ms(HELD_MS);
+                let mut bytes = payload();
+                let replied = z_query_reply(
+                    query,
+                    z_query_keyexpr(query),
+                    z_bytes_move(&mut bytes),
+                    std::ptr::null(),
+                );
+                late.answered.store(replied, Ordering::SeqCst);
+            }
+        }
+
+        unsafe extern "C" fn count_reply(_reply: *mut z_loaned_reply_t, count: *mut c_void) {
+            // SAFETY: the counter the test made, leaked.
+            unsafe { (*count.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst) };
+        }
+
+        /// A put a callback makes once it has blocked for four leases, and a reply a queryable's
+        /// callback makes then, each answered 0, reach the peer. Turned red by a session with no
+        /// lease task: the peer is gone by then, and both are answered 0 and reach nobody.
+        #[test]
+        fn a_put_and_a_reply_of_a_callback_past_the_lease_reach_the_peer() {
+            model::check_with(LEASES, || {
+                let streams = Streams::new();
+                // SAFETY: as above; the listener's place outlives the callbacks that read it.
+                unsafe {
+                    let listener = open_beside(&streams, Z_CONFIG_LISTEN_KEY);
+                    let (put, reply) = (Late::new(), Late::new());
+                    put.session
+                        .store(core::ptr::from_ref(&listener).cast_mut(), Ordering::SeqCst);
+                    let mut subscriber = subscriber_on(&listener, DATA, echo_late, put.context());
+                    let mut closure = std::mem::zeroed();
+                    assert_eq!(
+                        z_closure_query(&mut closure, Some(reply_late), None, reply.context()),
+                        Z_OK
+                    );
+                    let view = key(DATA);
+                    let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+                    assert_eq!(
+                        z_declare_queryable(
+                            z_session_loan(&listener),
+                            &mut queryable,
+                            z_view_keyexpr_loan(&view),
+                            z_closure_query_move(&mut closure),
+                            std::ptr::null(),
+                        ),
+                        Z_OK
+                    );
+                    let dialler = open_beside(&streams, Z_CONFIG_CONNECT_KEY);
+                    let counted =
+                        || -> &'static AtomicUsize { Box::leak(Box::new(AtomicUsize::new(0))) };
+                    let (echoes, replies) = (counted(), counted());
+                    let mut echoed = subscriber_on(
+                        &dialler,
+                        ECHO,
+                        on_counted,
+                        core::ptr::from_ref(echoes).cast_mut().cast(),
+                    );
+                    assert!(until(|| peers(&dialler) == 1));
+                    // Each end is told the other's declarations as the link comes up.
+                    wz_host_sync::sleep_ms(PUBLISH_MS);
+
+                    assert_eq!(put_with(&dialler, DATA, c"block", None), Z_OK);
+                    wz_host_sync::sleep_ms(HELD_MS + PUBLISH_MS);
+                    assert_eq!(put.answered.load(Ordering::SeqCst), Z_OK);
+                    assert_eq!(echoes.load(Ordering::SeqCst), 1, "the put arrived");
+
+                    let mut closure = std::mem::zeroed();
+                    assert_eq!(
+                        z_closure_reply(
+                            &mut closure,
+                            Some(count_reply),
+                            None,
+                            core::ptr::from_ref(replies).cast_mut().cast()
+                        ),
+                        Z_OK
+                    );
+                    let mut options: z_get_options_t = std::mem::zeroed();
+                    z_get_options_default(&mut options);
+                    options.timeout_ms = 10 * HELD_MS;
+                    assert_eq!(
+                        z_get(
+                            z_session_loan(&dialler),
+                            z_view_keyexpr_loan(&view),
+                            std::ptr::null(),
+                            z_closure_reply_move(&mut closure),
+                            &mut options,
+                        ),
+                        Z_OK
+                    );
+                    wz_host_sync::sleep_ms(HELD_MS + PUBLISH_MS);
+                    assert_eq!(reply.answered.load(Ordering::SeqCst), Z_OK);
+                    assert_eq!(replies.load(Ordering::SeqCst), 1, "the reply arrived");
+                    assert_eq!(peers(&dialler), 1, "the link stands");
+
+                    let _ = z_undeclare_subscriber(z_subscriber_move(&mut echoed));
+                    let _ = z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                    let _ = z_undeclare_queryable(z_queryable_move(&mut queryable));
+                    close(dialler);
+                    close(listener);
+                }
+            });
+        }
+
+        /// The lease task at the doors of the C ABI: counted and named beside the read task, started
+        /// by the open and by a start of the read task alone, once however both are asked, ended by
+        /// its own stop, by the read task's and by the close; none for a session whose policy is off
+        /// or that the application drives; and an open that fails leaves none, as a thread left
+        /// running would keep the model's run from ending. Turned red by a start that makes a second
+        /// thread, or a stop that leaves the first.
+        #[test]
+        fn the_lease_task_stands_with_the_read_task_at_the_doors() {
+            model::check_with(LEASES, || {
+                let streams = Streams::new();
+                // SAFETY: as above.
+                unsafe {
+                    let mut session = open_beside(&streams, Z_CONFIG_LISTEN_KEY);
+                    let runs = |session: &z_owned_session_t| {
+                        (
+                            zp_read_task_is_running(z_session_loan(session)),
+                            zp_lease_task_is_running(z_session_loan(session)),
+                        )
+                    };
+                    assert_eq!((tasks(&session), runs(&session)), (2, (true, true)));
+                    let mut name: *const c_char = std::ptr::null();
+                    assert_eq!(
+                        zext_session_get_task_name(z_session_loan(&session), 1, &mut name),
+                        Z_OK
+                    );
+                    assert_eq!(CStr::from_ptr(name), c"lease");
+                    let session_mut = z_session_loan_mut(&mut session);
+                    assert_eq!(zp_start_lease_task(session_mut, std::ptr::null()), Z_OK);
+                    assert_eq!(zp_start_read_task(session_mut, std::ptr::null()), Z_OK);
+                    assert_eq!(runs(&session), (true, true));
+                    assert_eq!(zp_stop_lease_task(session_mut), Z_OK);
+                    assert_eq!(runs(&session), (true, false));
+                    assert_eq!(zp_start_lease_task(session_mut, std::ptr::null()), Z_OK);
+                    assert_eq!(runs(&session), (true, true));
+                    assert_eq!(zp_stop_read_task(session_mut), Z_OK);
+                    assert_eq!(runs(&session), (false, false));
+                    assert_eq!(zp_start_read_task(session_mut, std::ptr::null()), Z_OK);
+                    assert_eq!(runs(&session), (true, true), "the read task's start alone");
+                    close(session);
+
+                    let off = open(&Streams::new(), Z_CONFIG_LISTEN_KEY);
+                    assert_eq!((tasks(&off), runs(&off)), (1, (true, true)), "the read's");
+                    close(off);
+
+                    let driven = open_with(&Streams::new(), Z_CONFIG_LISTEN_KEY, |config| {
+                        assert_eq!(state_policy(config), Z_OK);
+                        assert_eq!(
+                            zext_config_set_drive(
+                                z_config_loan_mut(config),
+                                ZEXT_DRIVE_APPLICATION
+                            ),
+                            Z_OK
+                        );
+                    });
+                    assert_eq!((tasks(&driven), runs(&driven)), (0, (false, false)));
+                    close(driven);
+
+                    // Nobody listens on these streams.
+                    let streams = Streams::new();
+                    let mut config: z_owned_config_t = std::mem::zeroed();
+                    assert_eq!(z_config_default(&mut config), Z_OK);
+                    state_in(&mut config, Z_CONFIG_CONNECT_KEY, Streams::LOCATOR);
+                    assert_eq!(state_policy(&mut config), Z_OK);
+                    streams.carry(&mut config);
+                    let mut refused: z_owned_session_t = std::mem::zeroed();
+                    assert_eq!(
+                        z_open(&mut refused, z_config_move(&mut config), std::ptr::null()),
+                        Z_ERR_TRANSPORT_OPEN_FAILED
+                    );
+                }
+            });
+        }
+    }
 }

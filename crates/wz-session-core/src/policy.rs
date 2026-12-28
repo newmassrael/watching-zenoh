@@ -790,6 +790,7 @@ mod tests {
         carried!(ListenInBackground, "carries-listen-in-background");
         carried!(AcceptPendingClose, "carries-accept-pending-close");
         carried!(ConcurrentReads, "carries-concurrent-reads");
+        carried!(LeaseBesideRead, "carries-lease-beside-read");
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");

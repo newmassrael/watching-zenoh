@@ -1601,6 +1601,17 @@ concurrent-reads = [
     "wz-capi-coop?/concurrent-reads",
     "wz-session-core/carries-concurrent-reads",
 ]
+# `lease-beside-read`: a session whose policy of the same name is on has a lease task of its own,
+# one thread that sends the keep-alives of its links apart from its read, started with the read
+# task and stopped by `zp_stop_lease_task`, by the read task's stop and by `z_close`; the session
+# task doors count it. Off, as zenoh-pico's read, lease and keep-alive run on one executor, the read
+# sends them, and a callback that runs past the peers' lease has them end their links. Only the
+# multi-threaded library starts threads, so it implies `multi-thread`.
+lease-beside-read = [
+    "multi-thread",
+    "wz-capi-coop?/lease-beside-read",
+    "wz-session-core/carries-lease-beside-read",
+]
 # `thread-names`: each thread the library starts (the read task, a team's owners, a stream's
 # supervision) names itself by its role and how many of the role's threads were started before it
 # (`wz-host-sync`'s `thread-names`), as zenoh names each thread of its runtimes, so the system's
@@ -2180,6 +2191,7 @@ pinning-lock = [
     "rx-key-plans",
     "push-runs",
     "concurrent-reads",
+    "lease-beside-read",
     "thread-names",
     "reassembly-router",
     "config-document",

@@ -141,7 +141,7 @@ the transport's own task writes the frame (`io/zenoh-transport/src/common/pipeli
 reference is almost always gone, and the one peer of a put sees a buffer it may write.
 
 A wz session can write the frame on the sender's own thread, inside the put (a quiet link under a
-paced window, `lease-beside-read`). A put that took one more reference for the frame and gave the
+paced window, `paced-window`). A put that took one more reference for the frame and gave the
 owner's back after it then leaves the header at two while the peer reads it. So a put whose
 caller gave the buffer up (`IssuedBuffer::into_send_handle` of the owner's last `Arc`) consumes
 it: the owner's reference is moved into a frame rather than copied beside it.

@@ -254,13 +254,26 @@ threads = [
     "wz-session-core/told-rows",
     "wz-node-time?/threads",
 ]
-# `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
+# `paced-window`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
 # which is zenoh-pico's one executor, the read sends them and the type the config holds has no value.
 # The same thread writes the windows the session's senders pace (`wz-session-core`'s
-# `paced-window`), which no build without it carries.
-lease-beside-read = ["threads", "wz-session-core/paced-window"]
+# `paced-window`), which no build without it carries, and ends its gets at their deadlines.
+paced-window = ["threads", "wz-session-core/paced-window"]
+# `lease-beside-read`: a lease task of the session's own (`src/engine/path_tasks.rs`), one thread a
+# session that sends the keep-alives of every link of it apart from its read, started and stopped
+# with the read task, for a session whose policy of the same name is on: a callback that blocks the
+# read, or a burst of samples handed on back to back, leaves the peers hearing the session. It is a
+# path's lease task over every link, and like it calls nothing of the program's and holds no send
+# back: the gets end and the peers' leases are judged in the read. An ABI that hands those and its
+# senders' windows to a thread of its own names `paced-window` instead. Off, as zenoh-pico's one
+# executor, the read sends the keep-alives.
+lease-beside-read = [
+    "threads",
+    "wz-platform/thread-stacks",
+    "wz-session-core/carries-lease-beside-read",
+]
 # `driven-reader`: the session's read made turn by turn by a driver of the program's executor
 # (`Session::arm_driven_reader`, `wz_capi_port::DrivenSession`): each turn steps the session
 # with no wait and hands the driver the handles the read would wait on next, so the program's async
@@ -2110,6 +2123,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+paced-window = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 declare = "use: A node that only puts carries no code for declarations it neither makes nor reads."
 get-asks-answerers = "use: A get of a peer that holds many sessions waits only for those that can answer it, and one that nobody can answer ends at once, in place of waiting for each peer's end of an answer it has none of."

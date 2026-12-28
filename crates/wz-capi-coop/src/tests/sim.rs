@@ -226,6 +226,7 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     feature = "model",
     any(
         feature = "router",
+        all(feature = "push", feature = "listen", feature = "lease-beside-read"),
         all(
             wz_atomic_tx,
             feature = "group",
@@ -1908,7 +1909,11 @@ pub(super) fn answer_inside_the_write() {
         feature = "query-replies-with-final",
         any(feature = "threads", feature = "listen", feature = "group")
     ),
-    all(feature = "push", feature = "lease-beside-read", feature = "model")
+    all(
+        feature = "push",
+        any(feature = "paced-window", feature = "lease-beside-read"),
+        feature = "model"
+    )
 ))]
 pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     WORLD.with(World::net).addressed_to(at)
@@ -5353,11 +5358,23 @@ impl Sim {
     /// [`Self::stand_in`] whose session advertises `lease_ms`, which the session that dials it
     /// holds it for.
     pub(super) fn stand_in_leasing(&self, lease_ms: u64, catch_all: CatchAll) -> StandIn {
+        self.stand_in_leasing_as(STAND_IN_AT, ROUTER_ZID, lease_ms, catch_all)
+    }
+
+    /// [`Self::stand_in_as`] whose session advertises `lease_ms`, as [`Self::stand_in_leasing`]'s
+    /// does.
+    pub(super) fn stand_in_leasing_as(
+        &self,
+        at: SocketAddr,
+        zid: u8,
+        lease_ms: u64,
+        catch_all: CatchAll,
+    ) -> StandIn {
         self.stand_in_of(
-            STAND_IN_AT,
+            at,
             StandInNode {
                 lease_ms,
-                ..stand_in_node(ROUTER_ZID, WhatAmI::Router, catch_all)
+                ..stand_in_node(zid, WhatAmI::Router, catch_all)
             },
         )
     }
@@ -6470,6 +6487,7 @@ impl Sim {
         feature = "time-base",
         any(
             feature = "link-tasks",
+            feature = "paced-window",
             feature = "lease-beside-read",
             all(
                 feature = "listen",
@@ -6509,7 +6527,11 @@ impl Sim {
         feature = "threads",
         feature = "model",
         feature = "time-base",
-        any(feature = "link-tasks", feature = "lease-beside-read")
+        any(
+            feature = "link-tasks",
+            feature = "paced-window",
+            feature = "lease-beside-read"
+        )
     ))]
     pub(super) fn heard_in_program_time(
         &self,
@@ -6604,7 +6626,7 @@ impl Sim {
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
-    #[cfg(any(feature = "lease-beside-read", feature = "query", feature = "ticker"))]
+    #[cfg(any(feature = "paced-window", feature = "query", feature = "ticker"))]
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);

@@ -3374,15 +3374,15 @@
 "wz-capi-coop:tests::late_rows:::64f22dc4 memory-rows" = ""
 "wz-capi-coop:tests::late_rows:::64f22dc4 push" = ""
 
-# The keep-alives of a session sent beside its read (`lease-beside-read`,
+# The keep-alives of a session sent beside its read (`paced-window`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
 # a turn with no read sends each silent tick's KeepAlive, a callback that blocks past the lease
 # leaves them going, and a session that leaves them to its read refuses the turn; and the thread
 # that makes the turns keeps the time a program supplies (`time-base`), searched (`model`).
 "wz-capi-coop:tests::lease_turn:::9baef017" = "wz-capi-coop|hook|tests::lease_turn::|"
-"wz-capi-coop:tests::lease_turn:::9baef017 lease-beside-read" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 model" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 open-plan" = ""
+"wz-capi-coop:tests::lease_turn:::9baef017 paced-window" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 time-base" = ""
 
 # The NICs a link said, read back by where its row names them (`link-accessors`): the simulated
@@ -4010,6 +4010,31 @@
 "wz-capi-coop:tests::owed_interests:::38295bd1 queryable" = ""
 "wz-capi-coop:tests::owed_interests:::38295bd1 std" = ""
 "wz-capi-coop:tests::owed_interests:::38295bd1 threads" = ""
+
+# The lease task a session runs beside its read (`lease-beside-read`), whose module only that feature
+# compiles (`tests::own_lease::`), searched (`model`): the peers hear a session whose callback blocks
+# past the lease, and the task starts and ends with the read task; alone, and in a build whose paths
+# have tasks of their own (`link-tasks`), beside which it is one more of the session's.
+"wz-capi-coop:tests::own_lease:::308f6986" = "wz-capi-coop|hook|tests::own_lease::|"
+"wz-capi-coop:tests::own_lease:::308f6986 declare" = ""
+"wz-capi-coop:tests::own_lease:::308f6986 lease-beside-read" = ""
+"wz-capi-coop:tests::own_lease:::308f6986 listen" = ""
+"wz-capi-coop:tests::own_lease:::308f6986 model" = ""
+"wz-capi-coop:tests::own_lease:::308f6986 push" = ""
+"wz-capi-coop:tests::own_lease:::308f6986 query" = ""
+"wz-capi-coop:tests::own_lease:::308f6986 queryable" = ""
+"wz-capi-coop:tests::own_lease:::308f6986 time-base" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f" = "wz-capi-coop|hook|tests::own_lease::|"
+"wz-capi-coop:tests::own_lease:::95ce875f declare" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f lease-beside-read" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f link-dispatch" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f link-tasks" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f listen" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f model" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f push" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f query" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f queryable" = ""
+"wz-capi-coop:tests::own_lease:::95ce875f time-base" = ""
 
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
@@ -5167,6 +5192,7 @@
 "wz-capi-pico:*:24b1f6a5 interest-answer" = ""
 "wz-capi-pico:*:24b1f6a5 interest-future" = ""
 "wz-capi-pico:*:24b1f6a5 keep-alive-after-send" = ""
+"wz-capi-pico:*:24b1f6a5 lease-beside-read" = ""
 "wz-capi-pico:*:24b1f6a5 link-admission" = ""
 "wz-capi-pico:*:24b1f6a5 link-takeover" = ""
 "wz-capi-pico:*:24b1f6a5 listen-in-background" = ""
@@ -5357,6 +5383,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 handshake-sieve" = ""
 "wz-capi-pico:--test-target=it:80ccec16 interest-answer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 interest-future" = ""
+"wz-capi-pico:--test-target=it:80ccec16 lease-beside-read" = ""
 "wz-capi-pico:--test-target=it:80ccec16 link-admission" = ""
 "wz-capi-pico:--test-target=it:80ccec16 link-takeover" = ""
 "wz-capi-pico:--test-target=it:80ccec16 listen-in-background" = ""
@@ -7276,6 +7303,23 @@
 "wz-capi-pico:message_payload:::9f9f5e21" = "wz-capi-pico|hook|message_payload::|"
 "wz-capi-pico:message_payload:::9f9f5e21 message-payload" = ""
 "wz-capi-pico:message_payload:::9f9f5e21 object-pool" = ""
+
+# The lease task at the pico ABI (`lease-beside-read`), searched (`model`): a full channel, and a
+# callback past the lease, cost neither the link nor what was answered as sent (`models::own_lease::`).
+"wz-capi-pico:models::own_lease:::107b7a7d" = "wz-capi-pico|hook|models::own_lease::|"
+"wz-capi-pico:models::own_lease:::107b7a7d advanced" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d app-transport" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d config-drive" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d config-policy" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d lease-beside-read" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d liveliness" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d model" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d peer" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d placed-channels" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d query" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d queryable" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d session-step" = ""
+"wz-capi-pico:models::own_lease:::107b7a7d time-base" = ""
 
 # The object pools (`zext_object_pool_*`): the unit tests of the doors, of the pools' plan and
 # layout, and of the place an object is taken
@@ -10510,6 +10554,7 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-initial-final-every-peer-link" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-answer" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-interest-future" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-lease-beside-read" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-link-admission" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-link-takeover" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-listen-in-background" = ""

@@ -449,7 +449,7 @@ pub use engine::HeldWriteFilter;
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
 /// The thread that runs those turns beside the read, on a host with `std`.
-#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+#[cfg(all(feature = "paced-window", feature = "std"))]
 pub use engine::LeaseTask;
 /// A place of the ABI's own a door gives back wherever its thread is ([`Session::give_back_place`]).
 #[cfg(feature = "app-transport")]
@@ -505,7 +505,7 @@ pub use engine::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
 #[cfg(any(feature = "engine-rows", test))]
 pub use engine::{EngineHandle, RowClaim, RowsRefused};
 /// A turn of the keep-alives of a session that sends them beside the read, and why one was not made.
-#[cfg(feature = "lease-beside-read")]
+#[cfg(feature = "paced-window")]
 pub use engine::{LeaseTurn, LeaseTurnRefused};
 /// What a program states of a thread the engine makes for a session's task.
 #[cfg(feature = "task-attributes")]
