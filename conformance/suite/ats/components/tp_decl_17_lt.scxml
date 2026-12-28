@@ -7,7 +7,8 @@
   The lower tester of TP-DECL-17, in CF-UC-IUT-DIALS: it opens the session the client dials, and the
   upper tester declares a subscriber on a/b. No Declare the client sends, up to that of the subscriber,
   may have the QoS extension of the priority 5, drop and not express, which is what it says without one.
-  An extension of another quality of service is the client's to choose.
+  An extension of another quality of service is the client's to choose. The Declare of the key
+  expression and that of the subscriber may stand in one Frame.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -81,7 +82,7 @@
     <transition cond="shares" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="inconclusive"
-                      reason="'a Declare stands beside other messages or extensions, which the case does not tell apart'"/>
+                      reason="'a Declare stands beside more than one message or another extension, which the case does not tell apart'"/>
     </transition>
     <transition cond="subscribed" target="resetting">
       <sce:stop-timer timer="t_answer"/>
@@ -102,7 +103,7 @@
                 <assign location="subscribed" expr="true"/>
               </if>
               <if cond="network.arm.extensions !== null">
-                <if cond="len(_event.data.batch.messages) > 1 || len(transport.arm.messages) > 1 || len(network.arm.extensions.value) > 1">
+                <if cond="len(_event.data.batch.messages) > 1 || len(transport.arm.messages) > 2 || len(network.arm.extensions.value) > 1">
                   <assign location="shares" expr="true"/>
                 </if>
               </if>

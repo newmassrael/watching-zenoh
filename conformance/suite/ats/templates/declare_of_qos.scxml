@@ -4,8 +4,8 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  A batch of one Frame of one Declare, whose one extension is the network QoS (id 0x1, a 64-bit
-  integer, not mandatory) of the value `qos`.
+  A batch of one Frame of a Declare, alone or beside one other message, whose one extension is the
+  network QoS (id 0x1, a 64-bit integer, not mandatory) of the value `qos`.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -25,26 +25,70 @@
               <sce:any-value field="header_x6"/>
               <sce:any-value field="sn"/>
               <sce:any-value-or-none field="extensions"/>
-              <sce:list-match field="messages">
-                <sce:record-match>
-                  <sce:union-match field="arm" variant="declare">
-                    <sce:record-match>
-                      <sce:any-value field="header_x6"/>
-                      <sce:any-value-or-none field="interest_id"/>
-                      <sce:list-match field="extensions">
-                        <sce:record-match>
-                          <sce:union-match field="arm" variant="other">
-                            <sce:record-match>
-                              <sce:specific field="header" value="33"/>
-                              <sce:union-match field="arm" variant="body_z64">
-                                <sce:record-match>
-                                  <sce:specific field="value" param="qos"/>
-                                </sce:record-match>
-                              </sce:union-match>
-                            </sce:record-match>
-                          </sce:union-match>
-                        </sce:record-match>
+              <sce:value-list field="messages">
+                <sce:list-match>
+                  <sce:record-match>
+                    <sce:union-match field="arm" variant="declare">
+                      <sce:record-match>
+                        <sce:any-value field="header_x6"/>
+                        <sce:any-value-or-none field="interest_id"/>
+                        <sce:list-match field="extensions">
+                          <sce:record-match>
+                            <sce:union-match field="arm" variant="other">
+                              <sce:record-match>
+                                <sce:specific field="header" value="33"/>
+                                <sce:union-match field="arm" variant="body_z64">
+                                  <sce:record-match>
+                                    <sce:specific field="value" param="qos"/>
+                                  </sce:record-match>
+                                </sce:union-match>
+                              </sce:record-match>
+                            </sce:union-match>
+                          </sce:record-match>
                       </sce:list-match>
+                <sce:list-match>
+                  <sce:record-match>
+                    <sce:union-match field="arm" variant="declare">
+                      <sce:record-match>
+                        <sce:any-value field="header_x6"/>
+                        <sce:any-value-or-none field="interest_id"/>
+                        <sce:list-match field="extensions">
+                          <sce:record-match>
+                            <sce:union-match field="arm" variant="other">
+                              <sce:record-match>
+                                <sce:specific field="header" value="33"/>
+                                <sce:union-match field="arm" variant="body_z64">
+                                  <sce:record-match>
+                                    <sce:specific field="value" param="qos"/>
+                                  </sce:record-match>
+                                </sce:union-match>
+                              </sce:record-match>
+                            </sce:union-match>
+                          </sce:record-match>
+                        <sce:any-value/>
+                </sce:list-match>
+                <sce:list-match>
+                  <sce:any-value/>
+                  <sce:record-match>
+                    <sce:union-match field="arm" variant="declare">
+                      <sce:record-match>
+                        <sce:any-value field="header_x6"/>
+                        <sce:any-value-or-none field="interest_id"/>
+                        <sce:list-match field="extensions">
+                          <sce:record-match>
+                            <sce:union-match field="arm" variant="other">
+                              <sce:record-match>
+                                <sce:specific field="header" value="33"/>
+                                <sce:union-match field="arm" variant="body_z64">
+                                  <sce:record-match>
+                                    <sce:specific field="value" param="qos"/>
+                                  </sce:record-match>
+                                </sce:union-match>
+                              </sce:record-match>
+                            </sce:union-match>
+                          </sce:record-match>
+                      </sce:list-match>
+              </sce:value-list>
                       <sce:any-value field="declaration"/>
                     </sce:record-match>
                   </sce:union-match>

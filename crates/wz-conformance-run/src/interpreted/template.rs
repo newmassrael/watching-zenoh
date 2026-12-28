@@ -411,6 +411,7 @@ impl Matcher {
 mod tests {
     use wz_conformance_suite::documents::DOCUMENTS;
 
+    use super::super::codec_named;
     use super::super::source::tests::written;
     use super::*;
 
@@ -512,6 +513,28 @@ mod tests {
         assert!(longer.unwrap_err().contains("past the 2"));
         let other = read("string[4]", r#"<sce:specific value="a"/>"#);
         assert!(other.unwrap_err().contains("is no message"));
+    }
+
+    #[test]
+    fn a_declare_of_a_qos_is_told_apart_beside_one_other_message() {
+        // Each undeclares the subscriber 1.
+        const DEFAULT: [u8; 5] = [0x9e, 0x21, 0x05, 0x03, 1];
+        const OTHER: [u8; 5] = [0x9e, 0x21, 0x08, 0x03, 1];
+        const PLAIN: [u8; 3] = [0x1e, 0x03, 1];
+        let template = Template::read("ats/templates/declare_of_qos.scxml").unwrap();
+        let codec = codec_named(&template.record).unwrap();
+        let matches = |messages: &[&[u8]]| {
+            let frame = [&[0x25, 0], &messages.concat()[..]].concat();
+            let length = u16::try_from(frame.len()).unwrap().to_le_bytes();
+            let batch = codec.decode(&[&length[..], &frame].concat()).unwrap();
+            template.matches(&batch, &[Datum::Integer(5)])
+        };
+        assert!(matches(&[&DEFAULT]));
+        assert!(matches(&[&DEFAULT, &PLAIN]));
+        assert!(matches(&[&OTHER, &DEFAULT]));
+        assert!(!matches(&[&OTHER]));
+        assert!(!matches(&[&PLAIN, &OTHER]));
+        assert!(!matches(&[&PLAIN, &PLAIN, &DEFAULT]));
     }
 
     #[test]

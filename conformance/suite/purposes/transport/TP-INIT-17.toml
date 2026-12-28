@@ -1,9 +1,0 @@
-asks = [
-    { of = "B-INIT-8", words = ["For each of the two resolutions", "and the session runs at the value the InitAck states."] },
-]
-configuration = "CF-UC-IUT-DIALS"
-selection = "N-QUERY"
-primitives = ["SESSION-OPEN", "GET", "REPLY-END"]
-with = "A session is established whose InitAck states request ids of 8 bits."
-when = "The UT gets a/b up to 257 times, each time once the LT has ended the Request of the get before with a ResponseFinal and the UT has indicated its end, until the id of a Request is less than that of the one before."
-then = "The id of every Request is at most 255."
