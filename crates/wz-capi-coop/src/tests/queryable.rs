@@ -4407,8 +4407,12 @@ fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
         let count = asked.clone();
         declare(&engine, "demo/full/**", move |engine, query, row| {
             *count.lock().unwrap() += 1;
-            for _ in 0..HELD_FOR_A_FULL_STACK {
-                let _ = reply_own(engine, query, row, &[0x5a; 64]);
+            // Past what the link's own batches take in any build, so the session owes the rest.
+            let full = query.keyexpr.ends_with("/a");
+            for _ in 0..if full { 1000 } else { HELD_FOR_A_FULL_STACK } {
+                if reply_own(engine, query, row, &[0x5a; 512]).is_err() {
+                    break;
+                }
             }
         });
         sim.rest(&engine);
