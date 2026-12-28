@@ -1129,19 +1129,24 @@ impl<T: TransportFaces> TransportState<T> {
         let resolves = links.resolves_on(carrier);
         #[cfg(not(all(feature = "link-settings", feature = "listen-host-names")))]
         let resolves = cfg!(feature = "listen-host-names") && links.resolves();
-        let mut walk = HostWalk::NONE;
-        let mut next = match read_listen_target(text, resolves) {
-            Ok(DialTarget::At(at)) => Some(at),
-            Ok(DialTarget::Named(name)) => walk.begin(name.link(), |found| {
-                #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
-                {
-                    links.resolve_on(carrier, &name, found)
-                }
-                #[cfg(not(all(feature = "link-settings", feature = "listen-host-names")))]
-                links.resolve(&name, found)
-            }),
+        let name = match read_listen_target(text, resolves) {
+            Ok(DialTarget::At(at)) => {
+                return self
+                    .listen_at(row, at)
+                    .map_err(|why| refused(Refusal::Link(why)));
+            }
+            Ok(DialTarget::Named(name)) => name,
             Err(why) => return Err(refused(Refusal::Locator(why))),
         };
+        let mut walk = HostWalk::NONE;
+        let mut next = walk.begin(name.link(), |found| {
+            #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+            {
+                links.resolve_on(carrier, &name, found)
+            }
+            #[cfg(not(all(feature = "link-settings", feature = "listen-host-names")))]
+            links.resolve(&name, found)
+        });
         // A host its network answers no address of now may be answered later, so the open's retry
         // follows it, as it follows a dial of one (`crate::dial`).
         let mut why = Refusal::Link(LinkOpenError::Refused);
@@ -1150,15 +1155,16 @@ impl<T: TransportFaces> TransportState<T> {
                 Ok(()) => return Ok(()),
                 Err(link) => why = Refusal::Link(link),
             }
-            next = if resolves { walk.next_locator() } else { None };
+            next = walk.next_locator();
         }
         Err(refused(why))
     }
 
     /// Listen at `at`, the locator of the endpoint the config lists in `row`.
-    // Always inlined: it has the one caller.
+    // Out of line: the address an endpoint states and each of a named host's go through this one
+    // body, so an address is listened on with no room for a host's in the frame.
     #[cfg(feature = "listen")]
-    #[inline(always)]
+    #[inline(never)]
     fn listen_at(
         &mut self,
         row: usize,
