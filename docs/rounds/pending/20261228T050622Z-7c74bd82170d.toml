@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of the widest host form of the pico library compile again
+
+The form of the pico library that turns on every host feature at once did not compile its tests, and
+its integration test did not pass clippy. The session's perform takes the link whose effects it does
+since the change that waits for nothing inside the transport's own call, and the test of the receive place, built
+only where that capability is on, still called it with the effects alone. The reader of a long answer's
+frames cut them with chunks_exact at a constant size, which the clippy of this toolchain refuses for
+as_chunks. The test names its link, and the frames are read as arrays.
+'''
+changes = '''
+- crates/wz-capi-pico/src/receive_place.rs: the test's read of a held run performs the effects of its let-go on the link it read.
+- crates/wz-capi-pico/tests/it/files/replay_cache_doors/long_answer.rs: frames_in reads the frames with as_chunks, their remainder with them.
+'''
+verification = '''
+- cargo clippy -p wz-capi-pico --all-targets -D warnings in the widest host form named first by nondefault_legs.py forms: exit 0 (exit 101 on the main it starts from, with these two errors).
+- cargo test of the same form, --lib and --test wz_capi_pico_it, filtered to receive_place and long_answer: 6 and 7 passed, 0 failed.
+- land_preflight.py --tip: rc 0.
+'''
+carry = '''
+- No product line changes, so no image was measured.
+'''
