@@ -859,7 +859,7 @@ mod tests {
     /// The link going ends what stands for it, with one more run that is told so, though it waited for the
     /// link's room, and the close ends every node so. Its last run is asked for no other and lets go of
     /// its node by itself. Turned red by a node left standing for a link that is gone, which nothing would
-    /// run, or by a last run told that the answer went whole.
+    /// run, by a last run told that the answer went whole, or by one told as any other.
     #[test]
     fn a_node_runs_a_last_time_as_its_link_goes() {
         for closes in [false, true] {
@@ -874,6 +874,7 @@ mod tests {
                 assert!(!run.is_last(), "the one kept longest first");
                 run.lacks();
             }));
+            assert_ne!(nodes[0].after.number() & super::super::LINK, 0, "CONTROL");
             if closes {
                 assert!(waits.close().is_none(), "no node of the other kind");
             }
@@ -890,6 +891,7 @@ mod tests {
                     assert!(node.let_go_here(HERE), "in its run");
                 }));
                 assert_eq!(node.told(), (true, true));
+                assert_eq!(node.after.number() & super::super::LINK, 0, "told apart");
             }
             assert!(waits.is_empty());
             assert_eq!(ran.each_ref().map(Cell::get), [2, 1]);

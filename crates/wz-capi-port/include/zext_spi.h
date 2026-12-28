@@ -350,9 +350,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * It runs: once the answer is over, awaits then having ZEXT_AFTER_ANSWER_ENDED
  * set from there on, with ZEXT_AFTER_ANSWER_CUT as said above; once more after
  * each ZEXT_ERR_BUSY; whenever it is asked to; and a last time once the link or
- * the session is gone, both bits set and its puts refused, after which the
- * library lets go of it by itself and touches it no more. No two runs of one are
- * under way at once.
+ * the session is gone, both bits set, ZEXT_AFTER_ANSWER_LINK cleared by the
+ * library and its puts refused, after which the library lets go of it by itself
+ * and touches it no more. No two runs of one are under way at once.
  *
  * A NULL query names the struct itself. With ZEXT_AFTER_ANSWER_LINK in awaits
  * the call asks for one more run, made on this thread before it returns, or by

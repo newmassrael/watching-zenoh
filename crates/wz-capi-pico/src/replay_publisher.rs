@@ -2025,7 +2025,8 @@ mod tests {
         let mut storage = alloc::vec![0u8; shape.storage_bytes().expect("a shape that fits")];
         let mut cache = ReplayPublisher::new(&mut storage, shape, Quota::at_most(1), false)
             .expect("a cache over its rings");
-        let answer = cache.begin_answer().expect("a place");
+        let answer = cache.take_place().expect("a place");
+        cache.begin_answer(answer, 0);
         let Next::Whole(went) = cache.next_frame(answer, &mut [0; 4]) else {
             panic!("an empty cache answers no frame");
         };
@@ -2055,8 +2056,9 @@ mod tests {
     }
 
     /// The storage a cache takes is the rings, what is kept of them and two frames' room, less what
-    /// the handle's rows took of it, and no less than the rings and the rooms. Turned red by a size
-    /// that leaves the rooms out, or one that wraps below them.
+    /// the handle holds of its answers and of the links it keeps apart, which are as many as the frames
+    /// kept for them pay for, four at least. Turned red by a size that leaves the rooms out, one that
+    /// wraps below them, or by links no storage was given up for.
     #[test]
     fn the_storage_size_is_the_rings_and_what_the_answers_need_and_zero_for_a_shape_refused() {
         let shape = zext_replay_shape_t {
@@ -2072,15 +2074,29 @@ mod tests {
         };
         assert_eq!(
             storage_bytes_of(&small),
-            small.storage_bytes().map(|rings| rings + 2),
-            "too small to keep a frame"
+            small
+                .storage_bytes()
+                .map(|rings| rings + small.kept_cell() + 2),
+            "too small to keep more than a frame"
+        );
+        assert_eq!(beside_of(&small).map(|beside| beside.links), Some(4));
+        let large = Shape {
+            frame_max: 10_000,
+            ..model
+        };
+        assert_eq!(
+            beside_of(&large).map(|beside| beside.links),
+            Some(MOST_ANSWERS)
         );
         let mut out = usize::MAX;
         // SAFETY: a local shape and out, and null ones.
         unsafe {
             assert_eq!(zext_replay_publisher_storage_size(&shape, &mut out), Z_OK);
-            // Two words of each of the six cells and five frames, then the two rooms.
-            let kept = 12 * size_of::<usize>() + 5 * 1000 - IN_THE_ROWS;
+            // A frame and a word for five of the six cells, for each instance and for half a ring.
+            let each = 1000 + size_of::<usize>();
+            let links = 3 * each / size_of::<Lane>();
+            assert!((LINKS_LEAST..MOST_ANSWERS).contains(&links));
+            let kept = 8 * each - IN_THE_ROWS - links * size_of::<Lane>();
             assert_eq!(out, model.storage_bytes().unwrap() + kept + 2 * 1000);
             out = usize::MAX;
             assert_eq!(

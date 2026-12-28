@@ -543,8 +543,8 @@ const _: () = {
 ///
 /// It runs: once the answer is over, `awaits` then having `ZEXT_AFTER_ANSWER_ENDED` set from there on,
 /// and `ZEXT_AFTER_ANSWER_CUT` beside it as said above; once more after each `ZEXT_ERR_BUSY`; whenever
-/// it is asked to; and a last time once the link or the session is gone, both bits set, its puts
-/// refused, after which the library lets go of it by itself and touches it no more. No two runs of one
+/// it is asked to; and a last time once the link or the session is gone, both bits set,
+/// `ZEXT_AFTER_ANSWER_LINK` cleared by the library, its puts refused, after which the library lets go of it by itself and touches it no more. No two runs of one
 /// are under way at once.
 ///
 /// A null `query` names no answer, but the struct itself. With `ZEXT_AFTER_ANSWER_LINK` in `awaits` it

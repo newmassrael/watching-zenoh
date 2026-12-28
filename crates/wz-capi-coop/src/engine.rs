@@ -7074,8 +7074,14 @@ struct Fan<'s> {
     /// (`LinkRooms::skips`). The send-lock form hands no publish to the session.
     #[cfg(all(feature = "push", not(wz_send_lock)))]
     skip: Option<&'s DroppedOn>,
-    /// The faces the put goes to, where those are not all it reaches (`Session::put_goes_to`).
-    #[cfg(all(feature = "push", feature = "replay-cache", wz_owes_answers))]
+    /// The faces the put goes to, where those are not all it reaches (`Session::put_goes_to`). The
+    /// send-lock form hands its passes no others.
+    #[cfg(all(
+        feature = "push",
+        feature = "replay-cache",
+        wz_owes_answers,
+        not(wz_send_lock)
+    ))]
     to: Option<&'s DroppedOn>,
     /// What the passes before found (`Session::until_room`): the faces the last found no room
     /// on, the only ones sent to, and the send's places in their lines; `None` on a put's first
