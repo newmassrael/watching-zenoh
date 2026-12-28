@@ -92,7 +92,8 @@ fn open_filling_with(
 /// A datagram the host refuses one member of a group is lost alone: the put is answered dropped,
 /// the group's link and the members it lists stand, and the next put is heard. The CONTROL is that
 /// each refusal met a datagram. Turned red by a table of refused sends that reads a code it does
-/// not name as the socket's end (`LossRows::lost`), whose member leaves its group and lists nobody.
+/// not name as the socket's end (`LossRows::lost`), whose member leaves its group and lists nobody,
+/// or by a refused datagram its group does not count lost (`messages_lost_this_life`).
 /// Run under each seed of `SEEDS`.
 #[cfg(all(
     feature = "push",
@@ -104,7 +105,8 @@ fn open_filling_with(
 #[test]
 fn a_datagram_the_host_refuses_a_group_is_lost_alone_and_its_members_stand() {
     use std::sync::{Arc, Mutex};
-    use wz_capi_port::{ListenerAsk, SampleRef, SubscriberSink};
+    use wz_capi_port::{ListenerAsk, PeerLists, SubscriberSink};
+    use wz_session_core::sink::SampleRef;
 
     /// EPERM, EACCES, ENETDOWN, ENETUNREACH, EHOSTUNREACH and ECONNREFUSED, as Linux numbers them.
     const REFUSALS: [i32; 6] = [1, 13, 100, 101, 113, 111];
@@ -160,6 +162,12 @@ fn a_datagram_the_host_refuses_a_group_is_lost_alone_and_its_members_stand() {
         assert_eq!(
             *heard.lock().unwrap(),
             vec![b"next".to_vec(); REFUSALS.len()]
+        );
+        #[cfg(feature = "link-facts")]
+        assert_eq!(
+            wz_capi_port::SessionApi::session_link_counts(&*sender).messages_lost_this_life,
+            REFUSALS.len() as u64,
+            "each refused put is counted lost, and no other"
         );
     });
 }
