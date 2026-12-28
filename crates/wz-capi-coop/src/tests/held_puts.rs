@@ -39,6 +39,11 @@ const HISTORY: &str = "demo/history";
 
 type Told = Result<usize, FanoutError>;
 
+/// The bytes of a long payload: some batches of a stand-in's link, and a chain it still rejoins.
+const LONG: usize = 3_500;
+/// More long puts than a link keeps for its peer.
+const MANY: u8 = 24;
+
 /// A program that puts `waits`, oldest first, once an answer is over.
 struct Program {
     put: Box<dyn Fn(&[u8]) -> Told>,
@@ -241,7 +246,7 @@ fn heard(node: &super::sim::StandIn) -> Vec<Vec<u8>> {
 /// The puts held for an answer whose Final took the link's last room wait for the link and go out
 /// once it has room, all of them, in order, under both congestion controls: with the answer ended by
 /// the program's thread and by the session's reader, which finds the Final gone. No wait is made of
-/// the clock's, no run comes while the link has no room, and what a program puts from its thread
+/// the clock's, none is taken for sent while the link has no room, and what a program puts from its thread
 /// meanwhile is behind them in a cache's own order, not the session's. Turned red by a put dropped as
 /// its congestion control says, by one refused with no run after it, or by one sent twice.
 #[test]
@@ -249,7 +254,7 @@ fn puts_held_for_an_answer_wait_for_the_links_room_and_go_in_order() {
     each_seed(|seed| {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
             for by_reader in [false, true] {
-                let waits = payloads(9, 40_000);
+                let waits = payloads(MANY, LONG);
                 let world = Dialled::new(seed);
                 let (sim, engine) = (&world.sim, &world.engine);
                 let program = Program::holding(engine, waits.clone(), congestion);
@@ -272,10 +277,10 @@ fn puts_held_for_an_answer_wait_for_the_links_room_and_go_in_order() {
                     assert_eq!(program.runs.get(), 1, "the answer is over");
                 }
                 world.steps();
-                let (runs, back) = (program.runs.get(), program.came_back());
-                assert!(back >= 1, "CONTROL: the link filled");
+                assert!(program.came_back() >= 1, "CONTROL: the link filled");
+                let left = program.waits.borrow().len();
                 world.steps();
-                assert_eq!(program.runs.get(), runs, "no run while there is no room");
+                assert_eq!(program.waits.borrow().len(), left, "none goes with no room");
                 sim.give_room(STAND_IN_AT);
                 sim.rest(engine);
                 program.assert_all_sent(&waits);
@@ -295,7 +300,7 @@ fn puts_held_for_an_answer_wait_for_the_links_room_and_go_in_order() {
 fn a_long_put_goes_on_from_the_fragment_its_link_stopped_at() {
     each_seed(|seed| {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
-            let waits = payloads(3, 400_000);
+            let waits = payloads(MANY, LONG);
             let world = Dialled::new(seed);
             let (sim, engine) = (&world.sim, &world.engine);
             let program = Program::holding(engine, waits.clone(), congestion);
@@ -303,7 +308,7 @@ fn a_long_put_goes_on_from_the_fragment_its_link_stopped_at() {
             let _closes = Closes(engine);
             // SAFETY: both stand until the session is closed.
             let row = unsafe { asked(sim, engine, &world.kept, &node) };
-            sim.bound_streams(100_000);
+            sim.bound_streams(1_000);
             engine.release_query(row);
             sim.steps_until(engine, 0, "every put to end", || {
                 program.waits.borrow().is_empty()
@@ -326,25 +331,32 @@ fn a_long_put_goes_on_from_the_fragment_its_link_stopped_at() {
 #[test]
 fn a_put_given_up_leaves_its_link_to_the_others() {
     each_seed(|seed| {
-        let world = Dialled::new(seed);
-        let (sim, engine) = (&world.sim, &world.engine);
-        let program = Program::holding(engine, payloads(1, 400_000), CongestionControl::Block);
-        let node = program.node();
-        let _closes = Closes(engine);
-        // SAFETY: both stand until the session is closed.
-        let row = unsafe { asked(sim, engine, &world.kept, &node) };
-        sim.bound_streams(100_000);
-        engine.release_query(row);
-        assert_eq!(program.came_back(), 1, "CONTROL: a part of it went");
-        program.waits.borrow_mut().clear();
-        sim.steps_until(engine, 0, "the run to come again", || {
-            program.runs.get() == 2
-        });
-        sim.rest(engine);
-        let other = Program::holding(engine, [], CongestionControl::Drop);
-        assert!((other.put)(b"other").is_ok());
-        sim.rest(engine);
-        assert_eq!(world.heard(), [b"other"]);
+        // Chains of three fragments and of four: the link fills inside one of the two.
+        for len in [LONG - 1_000, LONG] {
+            let waits = payloads(MANY, len);
+            let world = Dialled::new(seed);
+            let (sim, engine) = (&world.sim, &world.engine);
+            let program = Program::holding(engine, waits.clone(), CongestionControl::Block);
+            let node = program.node();
+            let _closes = Closes(engine);
+            // SAFETY: both stand until the session is closed.
+            let row = unsafe { asked(sim, engine, &world.kept, &node) };
+            sim.bound_streams(1_000);
+            engine.release_query(row);
+            assert_eq!(program.came_back(), 1, "CONTROL: the link filled");
+            let went = waits.len() - program.waits.borrow().len();
+            program.waits.borrow_mut().clear();
+            sim.steps_until(engine, 0, "the run to come again", || {
+                program.runs.get() == 2
+            });
+            sim.rest(engine);
+            let other = Program::holding(engine, [], CongestionControl::Drop);
+            assert!((other.put)(b"other").is_ok());
+            sim.rest(engine);
+            let heard = world.heard();
+            assert!(heard[..went] == waits[..went]);
+            assert_eq!(heard[went..], [b"other"], "{len}");
+        }
     });
 }
 
@@ -354,7 +366,7 @@ fn a_put_given_up_leaves_its_link_to_the_others() {
 #[test]
 fn puts_that_wait_as_the_session_closes_are_refused_and_told() {
     each_seed(|seed| {
-        let waits = payloads(4, 40_000);
+        let waits = payloads(MANY, LONG);
         let world = Dialled::new(seed);
         let (sim, engine) = (&world.sim, &world.engine);
         let program = Program::holding(engine, waits.clone(), CongestionControl::Block);
@@ -426,7 +438,7 @@ fn listening(sim: &Sim) -> (EngineHold<IpEngine>, [(StandIn, SocketAddr); 2], Ke
 fn a_put_comes_back_for_the_link_alone_that_did_not_take_it() {
     each_seed(|seed| {
         for congestion in [CongestionControl::Block, CongestionControl::Drop] {
-            let waits = payloads(5, 40_000);
+            let waits = payloads(MANY, LONG);
             let sim = Sim::new(seed);
             let (engine, [slow, asker], kept) = listening(&sim);
             let program = Program::holding(&engine, waits.clone(), congestion);
@@ -462,7 +474,7 @@ fn a_put_comes_back_for_the_link_alone_that_did_not_take_it() {
 #[test]
 fn a_link_lost_while_a_put_waits_for_it_holds_the_rest_no_longer() {
     each_seed(|seed| {
-        let waits = payloads(5, 40_000);
+        let waits = payloads(MANY, LONG);
         let sim = Sim::new(seed);
         let (engine, [slow, asker], kept) = listening(&sim);
         let program = Program::holding(&engine, waits.clone(), CongestionControl::Block);

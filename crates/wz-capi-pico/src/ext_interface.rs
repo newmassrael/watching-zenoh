@@ -476,8 +476,9 @@ const _: () = {
 /// thread that is, and is not dropped for want of it, whatever its congestion control: it goes to
 /// each link that has room, and answers `ZEXT_ERR_BUSY` where one had none, as does every put of the
 /// run after it, which is sent nowhere. The run then returns, `after` stands, and it runs again once
-/// that link has room or is gone, first making the same put again, which goes to the links alone that
-/// did not take it. Every other answer is that of a put made outside a run, and ends the put. One such
+/// the session looked at that link again, or it is gone, first making the same put again, which goes
+/// to the links alone that did not take it and answers `ZEXT_ERR_BUSY` again where there is no room
+/// yet. Every other answer is that of a put made outside a run, and ends the put. One such
 /// `after` of a session is run at a time until it is through, and one the session's close runs is not
 /// run again.
 ///

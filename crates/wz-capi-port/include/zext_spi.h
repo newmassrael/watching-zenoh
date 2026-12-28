@@ -291,9 +291,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * congestion control: it goes to each link that has room, and answers
  * ZEXT_ERR_BUSY where one had none, as does every put of the run after it,
  * which is sent nowhere. run then returns, after stands, and run comes once
- * more when that link has room or is gone: it makes the same put again first,
- * which goes only to the links that did not take it. Any other answer is that
- * of a put made outside run, and ends the put. One such after of a session has
+ * more when the session looked at that link again, or it is gone: it makes the
+ * same put again first, which goes only to the links that did not take it, and
+ * answers ZEXT_ERR_BUSY again where there is no room yet. Any other answer is
+ * that of a put made outside run, and ends the put. One such after of a session has
  * its turn at a time, until it is through; as the session closes each runs
  * once, its puts refused. A library whose every put waits for room in its call
  * waits there instead, and answers none so.
