@@ -709,7 +709,13 @@ enum Command {
     #[cfg(feature = "query")]
     ReplyBatch(wz_session_core::wire_id::RequestId, &'static str, u8),
     /// Reply once to request `.0` on the key `.1` and end its replies, both in one frame.
-    #[cfg(feature = "query")]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "listen",
+        feature = "push",
+        feature = "threads"
+    ))]
     ReplyAndEnd(wz_session_core::wire_id::RequestId, &'static str),
     /// End the replies to request `.0`, asked or not.
     #[cfg(feature = "query")]
@@ -723,14 +729,24 @@ enum Command {
     MuteInterests,
     /// End the answer to Interest `.0`, and answer Interest `.1` whole with a token on the key `.2`, all
     /// in one frame.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(feature = "liveliness-get", feature = "listen", feature = "threads"))]
     EndAndAnswer(u64, u64, &'static str),
     /// Answer Interest `.0` with a token on the key `.1` and no DeclFinal.
-    #[cfg(feature = "liveliness-get")]
+    #[cfg(all(
+        feature = "liveliness-get",
+        feature = "listen",
+        feature = "push",
+        feature = "threads"
+    ))]
     AnswerToken(u64, &'static str),
     /// Answer Interest `.0` whole with a token on the key `.2` and Interest `.1` with the same token, then
     /// put on the key `.3`, all in one frame.
-    #[cfg(all(feature = "liveliness-get", feature = "push"))]
+    #[cfg(all(
+        feature = "liveliness-get",
+        feature = "listen",
+        feature = "push",
+        feature = "threads"
+    ))]
     AnswerBothAndPut(u64, u64, &'static str, &'static str),
     /// End the answer to Interest `.0`, as a router does once it told what it holds of it.
     #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
@@ -2441,12 +2457,22 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     self.seen.lock().unwrap().settled = true;
                 }
             }
-            #[cfg(feature = "liveliness-get")]
+            #[cfg(all(
+                feature = "liveliness-get",
+                feature = "listen",
+                feature = "push",
+                feature = "threads"
+            ))]
             Command::AnswerToken(answered, key) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 let _ = self.actions.send_declare_token_reply(8, key, answered);
             }
-            #[cfg(all(feature = "liveliness-get", feature = "push"))]
+            #[cfg(all(
+                feature = "liveliness-get",
+                feature = "listen",
+                feature = "push",
+                feature = "threads"
+            ))]
             Command::AnswerBothAndPut(whole, begun, key, put) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 let _ = self.actions.batch_start();
@@ -2456,7 +2482,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.send_push_literal(put, b"v", true);
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(feature = "liveliness-get")]
+            #[cfg(all(feature = "liveliness-get", feature = "listen", feature = "threads"))]
             Command::EndAndAnswer(ended, answered, key) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 let _ = self.actions.batch_start();
@@ -3061,7 +3087,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.apply(Command::TellTimeout(second));
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(feature = "query")]
+            #[cfg(all(
+                feature = "query",
+                feature = "queryable",
+                feature = "listen",
+                feature = "push",
+                feature = "threads"
+            ))]
             Command::ReplyAndEnd(rid, key) => {
                 let reply = wz_session_core::response_build::build_response_reply(
                     rid,
