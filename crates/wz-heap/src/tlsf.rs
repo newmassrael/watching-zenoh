@@ -51,6 +51,11 @@
 //! ([`Tlsf::new`], [`Tlsf::control_bytes`]): before the area in the same span, or apart from
 //! it, beside what the holder writes first, so a fresh area costs no page of its own. Links and
 //! heads are granule indices of 32 bits.
+//!
+//! The control is not written when the allocator is laid, and may hold any bytes: the first-level
+//! bitmap, which the allocator holds itself, says which second-level bitmaps stand, and one that
+//! stands says which heads do. Neither is read before that, so a line of the control is written
+//! with the first free block of a class that lies in it.
 
 use core::mem::size_of;
 use core::ptr::NonNull;
@@ -133,7 +138,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
 
     /// The allocator of the area of `bytes` bytes at `area`, from its first granule, its control
     /// at `control` ([`Self::control_bytes`] of `bytes`), every byte of the area free and none
-    /// of it written; `None` for a control not aligned to its words, or an area of no least block.
+    /// of it or of the control written; `None` for a control not aligned to its words, or an area of no least block.
     ///
     /// # Safety
     /// The control's bytes and the area's are valid for reads and writes, apart from each other,
@@ -154,7 +159,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         // SAFETY: `skip` is inside the area, which is at least `skip` bytes.
         let area = unsafe { area.add(skip) };
         let first_levels = Self::first_levels_of(granules);
-        let tlsf = Self {
+        Some(Self {
             area,
             granules,
             fresh: 0,
@@ -164,22 +169,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             free: 0,
             #[cfg(test)]
             steps: 0,
-        };
-        const {
-            assert!(
-                NONE == u32::MAX,
-                "a list of no block is a word of bytes of 0xff"
-            )
-        };
-        let bitmaps = first_levels as usize;
-        // SAFETY: the control's words, `control_bytes` of the area, aligned (checked above): a
-        // bitmap of each first level, no list free, then the lists' heads, none with a block.
-        unsafe {
-            let words = tlsf.control.as_ptr();
-            words.write_bytes(0, bitmaps);
-            words.add(bitmaps).write_bytes(0xff, bitmaps << SLI);
-        }
-        Some(tlsf)
+        })
     }
 
     /// Where the blocks start: a block lies a whole number of granules past it.
@@ -455,7 +445,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
     fn find(&mut self, first: u32, second: u32) -> Option<u32> {
         self.step();
         // SAFETY: a first-level class under the count.
-        let here = unsafe { self.second_bitmap(first).read() } & (u32::MAX << second);
+        let here = unsafe { self.lists_of(first) } & (u32::MAX << second);
         let (first, seconds) = if here != 0 {
             (first, here)
         } else {
@@ -478,7 +468,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             return None;
         }
         // SAFETY: a class under the count.
-        let mut at = unsafe { self.head(first, second).read() };
+        let mut at = unsafe { self.first_of(first, second) };
         while at != NONE {
             self.step();
             // SAFETY: a free block of that list.
@@ -607,6 +597,33 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         unsafe { self.control.as_ptr().add(first as usize) }
     }
 
+    /// The bitmap of the lists of first-level class `first` that hold a block, none for a class
+    /// the first-level bitmap says holds none, whose word is not read.
+    ///
+    /// # Safety
+    /// `first` is under the count of first-level classes.
+    unsafe fn lists_of(&self, first: u32) -> u32 {
+        if self.first_bitmap & (1 << first) == 0 {
+            return 0;
+        }
+        // SAFETY: the caller's; the class holds a block, so its word was written.
+        unsafe { self.second_bitmap(first).read() }
+    }
+
+    /// The first block of a list, [`NONE`] for one that holds none, whose head is not read.
+    ///
+    /// # Safety
+    /// As [`Self::head`]'s.
+    unsafe fn first_of(&self, first: u32, second: u32) -> u32 {
+        // SAFETY: the caller's; a list that holds a block had its head written.
+        unsafe {
+            if self.lists_of(first) & (1 << second) == 0 {
+                return NONE;
+            }
+            self.head(first, second).read()
+        }
+    }
+
     /// # Safety
     /// `first` is under the count, `second` under the second level's.
     unsafe fn head(&self, first: u32, second: u32) -> *mut u32 {
@@ -623,15 +640,19 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         // SAFETY: the caller's; the class of a block of the area is under the count.
         unsafe {
             let head = self.head(first, second);
-            let next = head.read();
+            let lists = self.lists_of(first);
+            let next = if lists & (1 << second) == 0 {
+                NONE
+            } else {
+                head.read()
+            };
             self.links(block).write(next);
             self.links(block).add(1).write(NONE);
             if next != NONE {
                 self.links(next).add(1).write(block);
             }
             head.write(block);
-            let bitmap = self.second_bitmap(first);
-            bitmap.write(bitmap.read() | (1 << second));
+            self.second_bitmap(first).write(lists | (1 << second));
         }
         self.first_bitmap |= 1 << first;
         self.free += granules as usize * GRANULE;
@@ -646,18 +667,20 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         unsafe {
             let next = self.links(block).read();
             let previous = self.links(block).add(1).read();
-            if previous == NONE {
-                self.head(first, second).write(next);
-            } else {
-                self.links(previous).write(next);
-            }
             if next != NONE {
                 self.links(next).add(1).write(previous);
             }
-            if self.head(first, second).read() == NONE {
+            if previous != NONE {
+                self.links(previous).write(next);
+            } else if next != NONE {
+                self.head(first, second).write(next);
+            } else {
+                // The list's one block: neither its head nor, for the class's one list, the
+                // class's bitmap is read until a block is laid there again.
                 let bitmap = self.second_bitmap(first);
-                bitmap.write(bitmap.read() & !(1 << second));
-                if bitmap.read() == 0 {
+                let lists = bitmap.read() & !(1 << second);
+                bitmap.write(lists);
+                if lists == 0 {
                     self.first_bitmap &= !(1 << first);
                 }
             }
@@ -675,7 +698,7 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             for second in 0..Self::SECOND {
                 // SAFETY: classes under the counts, their lists' free blocks.
                 unsafe {
-                    let mut at = self.head(first, second).read();
+                    let mut at = self.first_of(first, second);
                     while at != NONE {
                         each(
                             at as usize * GRANULE,
