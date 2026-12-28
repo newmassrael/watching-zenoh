@@ -377,7 +377,6 @@ fn a_get_made_in_a_callback_is_told_of_a_peer_whose_link_is_full() {
         for &asks in EACH {
             let case = format!("seed {seed:#x}, {asks:?}");
             let world = World::new(seed, true);
-            world.stall(&[0]);
             let inner: Arc<Mutex<Option<Made>>> = Arc::default();
             let (into, engine) = (
                 Arc::clone(&inner),
@@ -396,12 +395,24 @@ fn a_get_made_in_a_callback_is_told_of_a_peer_whose_link_is_full() {
                 None,
                 callback,
             );
-            assert_eq!(outer, Ok(1), "CONTROL: {case}: the peer with room alone");
+            assert_eq!(
+                outer,
+                Ok(2),
+                "CONTROL: {case}: asked before the link filled"
+            );
+            // Filled by the one wait a link is spared for: a build that counts them
+            // (`tx-expiry-run`) closes a link at a run of spent waits.
+            world.stall(&[0]);
             world
                 .sim
                 .steps_until(&world.engine, 0, "the callback's get", || {
                     inner.lock().unwrap().is_some()
                 });
+            assert_eq!(
+                world.engine.faces_up(),
+                2,
+                "CONTROL: {case}: the full link stands"
+            );
             let (issued, told) = inner.lock().unwrap().take().expect("made in the callback");
             assert_eq!(issued, Ok(1), "{case}: the peer with room alone");
             let expected = (1, vec![b"Link full".to_vec()]);
