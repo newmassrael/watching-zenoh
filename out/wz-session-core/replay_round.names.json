@@ -2,7 +2,7 @@
   "format": "sce-name-table",
   "v": 1,
   "machine": "replay_round",
-  "source_hash": "763835ec476ae6fddd269ecc23adcd05ec50366af95bbf0b202520396bc208c6",
+  "source_hash": "69e39874ad9efe9c3071762fc1c75bca1ca4151821f762000dba93e0fbab2a78",
   "states": [
     "Idle",
     "Asking",
@@ -15,6 +15,7 @@
     "hold.full",
     "publisher.appeared",
     "queries.done",
+    "queries.short",
     "reply.arrived",
     ""
   ]
