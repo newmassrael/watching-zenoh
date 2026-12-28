@@ -845,16 +845,55 @@ mod world_tests {
         }
     }
 
+    /// Have the next session `world` opens state that its endpoints are dialled once
+    /// (`Z_CONFIG_CONNECT_TIMEOUT_KEY`).
+    #[cfg(feature = "unstable-api")]
+    fn dials_once_next_open(world: &World) {
+        world.configure_next_open(|config| {
+            // SAFETY: the config the open is about to consume, loaned, and a C string.
+            let told = unsafe {
+                crate::zp_config_insert(
+                    config,
+                    crate::config::Z_CONFIG_CONNECT_TIMEOUT_KEY,
+                    c"0".as_ptr(),
+                )
+            };
+            assert_eq!(told, Z_OK);
+        });
+    }
+
+    /// An application-driven client or peer that states no connect key, whose dial the program
+    /// answers as under way and then reports refused, dials again and holds its link: its open
+    /// returned before the dial could fail it. Turned red by such a session given the one dial of an
+    /// open that waits (`waits_for_links`), which the refusal ends.
+    #[test]
+    fn a_dial_reported_refused_after_the_open_is_made_again_where_no_key_is_stated() {
+        for peer in [false, true] {
+            let world = World::new();
+            let listening = world.listening();
+            if peer {
+                world.peer_next_open();
+            }
+            let driven = world.driven_dial_late();
+            world.report_dial_refused();
+            assert_eq!(step(&driven), Z_OK, "peer {peer}: the refusal is heard");
+            world.turns_until("the link of the dial made again", || faces_up(&driven) == 1);
+            world.end([driven, listening]);
+        }
+    }
+
     /// An application-driven client whose dial the program answers as under way and then reports
-    /// refused (`zext_transport_failed`): the open required its endpoints to dial (a client's
-    /// default, `Z_CONFIG_CONNECT_EXIT_ON_FAILURE`) and tries none again, so the step that hears
+    /// refused (`zext_transport_failed`), and that states its endpoints are dialled once
+    /// (`Z_CONFIG_CONNECT_TIMEOUT_KEY`): the open tries none again, so the step that hears
     /// the refusal ends the session and answers zenoh-pico's code for a closed session, as every
     /// step after it does, and the program opens again. The CONTROL is the step before the
     /// report. Turned red by a refused dial no step judges, which leaves the session stepping
     /// with no link and every put refused.
+    #[cfg(feature = "unstable-api")]
     #[test]
     fn a_dial_the_program_reports_refused_after_the_open_ends_the_session() {
         let world = World::new();
+        dials_once_next_open(&world);
         let driven = world.driven_dial_late();
         assert_eq!(
             step(&driven),
@@ -873,8 +912,8 @@ mod world_tests {
 
     /// An application-driven peer that dials and listens on nothing, whose one dial the program
     /// answers as under way and then reports refused, after as many steps of the session as each
-    /// round names: the peer's open does not require its endpoints to dial
-    /// (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_PEER_DEFAULT`), but with the dial refused it holds no
+    /// round names, where it states its endpoints are dialled once: the peer's open does not require
+    /// them (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_PEER_DEFAULT`), but with the dial refused it holds no
     /// transport, as zenoh-pico's open of such a peer fails
     /// (`vendor/zenoh-pico/src/net/session.c` @
     /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`), so the
@@ -882,11 +921,13 @@ mod world_tests {
     /// session, and the program opens again. The CONTROL is each step before the report. Turned
     /// red by a refusal heard at one step and not another, which leaves the session stepping with
     /// nothing due, no link and no dial again.
+    #[cfg(feature = "unstable-api")]
     #[test]
     fn a_peers_one_dial_refused_after_any_number_of_steps_ends_the_session() {
         for steps in 0..4 {
             let world = World::new();
             world.peer_next_open();
+            dials_once_next_open(&world);
             let driven = world.driven_dial_late();
             for at in 0..steps {
                 assert_eq!(

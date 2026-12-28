@@ -2689,7 +2689,7 @@ fn open_persistence(
     whatami: WhatAmI,
     policy: &SessionPolicy,
 ) -> Result<OpenPersistence, ZResult> {
-    let unstated = UnstatedKeys::of(whatami, policy);
+    let unstated = UnstatedKeys::of(whatami, policy, waits_for_links(cfg, policy));
     #[cfg(feature = "unstable-api")]
     {
         use crate::config::{
@@ -2738,6 +2738,19 @@ fn open_persistence(
     })
 }
 
+/// Whether the open of `cfg` under `policy` returns only once its links are up or refused. One that
+/// leaves its dials to the first step (`link-activation`) does not, nor one of a session the
+/// application drives, whose steps complete the handshake.
+fn waits_for_links(cfg: &ConfigState, policy: &SessionPolicy) -> bool {
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    if cfg.drive == crate::drive_mode::Drive::Application {
+        return false;
+    }
+    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
+    let _ = cfg;
+    policy.link_activation() == wz_session_core::policy::LinkActivation::AtOpen
+}
+
 /// What a session's open keys mean where its config does not state them: the one reading of the
 /// listen keys and the connect keys.
 ///
@@ -2745,8 +2758,8 @@ fn open_persistence(
 /// client's, on a node it did not reach (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
 /// `#define Z_CONFIG_CONNECT_TIMEOUT_DEFAULT "0"`, `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`).
 /// A peer or a router under `listen-in-background` starts with what it could open and goes on with the
-/// rest behind its open, so it requires neither. An open that leaves its dials to the session's first
-/// step (`link-activation`) has returned before one could fail it: no session requires them there, a
+/// rest behind its open, so it requires neither. An open that does not wait for its links
+/// ([`waits_for_links`]) has returned before a dial could fail it: no session requires them there, a
 /// client no more than a peer, and one started before the node it dials reaches it once it is there.
 struct UnstatedKeys {
     /// Whether the open goes on without a listener it could not open.
@@ -2758,11 +2771,10 @@ struct UnstatedKeys {
 }
 
 impl UnstatedKeys {
-    fn of(whatami: WhatAmI, policy: &SessionPolicy) -> Self {
+    fn of(whatami: WhatAmI, policy: &SessionPolicy, waits: bool) -> Self {
         let client = whatami == WhatAmI::Client;
         let listen_behind = !client && policy.listen_in_background();
-        let connect_behind = listen_behind
-            || policy.link_activation() != wz_session_core::policy::LinkActivation::AtOpen;
+        let connect_behind = listen_behind || !waits;
         Self {
             listen_behind,
             connect_behind,
@@ -3416,6 +3428,31 @@ mod open_persistence_tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A session the application drives dials without end where it states no connect key, a client as
+    /// a peer: its open returns with the dial under way, whatever `link-activation` says. The CONTROL
+    /// is the same config of a session the library drives. Turned red by the meaning of the keys read
+    /// off `link-activation` alone (`waits_for_links`).
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    #[test]
+    fn a_session_the_application_drives_dials_without_end_where_nothing_is_stated() {
+        let driven = ConfigState {
+            drive: crate::drive_mode::Drive::Application,
+            ..ConfigState::default()
+        };
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            let read = |cfg: &ConfigState| {
+                open_persistence(cfg, whatami, &opening_policy())
+                    .map(|read| (read.connect_timeout_ms, read.connect_exit_on_failure))
+            };
+            assert_eq!(
+                read(&ConfigState::default()),
+                Ok((0, whatami == WhatAmI::Client)),
+                "CONTROL: {whatami:?}"
+            );
+            assert_eq!(read(&driven), Ok((-1, false)), "{whatami:?}");
         }
     }
 

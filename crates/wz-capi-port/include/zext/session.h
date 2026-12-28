@@ -209,8 +209,10 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                from the open; once that time is over, or at once where it
  *                tries nothing again, the open fails, or the step that hears
  *                it ends the session, where the open requires its connect
- *                locators (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, on by default
- *                for a client) or nothing else is left to listen on or join;
+ *                locators (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY) or nothing else
+ *                is left to listen on or join. A config that states neither
+ *                connect key has it dialled again without end, a client's as
+ *                a peer's, since the open returned before it could fail;
  *                otherwise it is passed over and never dialled again. A group
  *                reported CLOSED while the open is under way fails the open
  *                as a group whose link did not open. A step that ends the

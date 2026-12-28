@@ -1299,8 +1299,9 @@ fn a_put_waiting_on_a_world_its_own_thread_turns_ends_the_run_by_name() {
 /// (`commons/zenoh-config/src/defaults.rs` @ `peer: Some(-1),`,
 /// `zenoh/src/net/runtime/orchestrator.rs` @
 /// `if let Err(e) = self.spawn_peer_connector(endpoint.clone()).await {`). Off, the open is
-/// zenoh-pico's: the endpoint is dialled once and, nothing else held, the open fails.
-/// The CONTROL is the off cell. Turned red by a session that starts alone and rests with no link
+/// zenoh-pico's where it waits, the library driving: the endpoint is dialled once and, nothing else
+/// held, the open fails. The open of a session the application drives does not wait, and its steps
+/// dial again there too. The CONTROL is the off cell the library drives. Turned red by a session that starts alone and rests with no link
 /// and no dial again (`OpenPersistence` read with pico's connect timeout under the policy).
 #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
 #[test]
@@ -1326,7 +1327,7 @@ fn a_peer_starting_alone_dials_its_refused_endpoint_until_its_link_is_up() {
                     unsafe { crate::z_open(session, config, options) }
                 })
             };
-            if !background {
+            if !background && !driven {
                 assert_eq!(
                     opened.err(),
                     Some(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED),
@@ -1663,18 +1664,23 @@ fn first_puts_are_kept(policies: &'static [(&'static CStr, &'static CStr)]) {
     world.end([dials_later, dialling, listening]);
 }
 
-/// A session whose open leaves its dials to its first step (`link-activation`) and that starts
-/// before the node it dials, whose locator refuses it for 0, 1 and 5 seconds, holds its link
+/// What the open of a session the application drives leaves to its steps, under each value of
+/// `link-activation`: all its links, its dials, or the handshake of a dial the open began.
+#[cfg(feature = "config-policy")]
+const RETURNING: [&[(&CStr, &CStr)]; 3] = [
+    &[(c"link-activation", c"at-first-run")],
+    &[(c"link-activation", c"dials-at-first-run")],
+    &[(c"link-activation", c"at-open")],
+];
+
+/// A session whose open returns before its link ([`RETURNING`]) and that starts before the node it
+/// dials, whose locator refuses it for 0, 1 and 5 seconds, holds its link
 /// within a second of that node's coming, a client as a peer, with no connect key stated. The
 /// CONTROL is the open that waits, a client's, which dials once and fails. Turned red by a client's
 /// one dial read into an open that no longer waits for it (`UnstatedKeys`), which ends the session.
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
-    const LATE: [&[(&CStr, &CStr)]; 2] = [
-        &[(c"link-activation", c"at-first-run")],
-        &[(c"link-activation", c"dials-at-first-run")],
-    ];
     let world = World::new();
     let listening = world.listening();
     world.refuse_dials();
@@ -1690,7 +1696,7 @@ fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
     assert_eq!(world.dials(), 1, "CONTROL: dialled once");
     world.end([listening]);
 
-    for stated in LATE {
+    for stated in RETURNING {
         for peer in [false, true] {
             for late_ms in [0, 1_000, 5_000] {
                 let cell = format!("{stated:?}, peer {peer}, {late_ms} ms late");
@@ -1725,47 +1731,44 @@ fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
     }
 }
 
-/// A session whose open leaves its dials to its first step (`link-activation`) and whose first
-/// InitSyn is lost on the way dials again once that try's time is over, though no error told it of
-/// the loss, and holds its link: a client as a peer, over a stream and over datagrams, with no
-/// connect key stated. The CONTROL is the same session with nothing lost, which dials once. Turned
+/// A session whose open returns before its link and whose first handshake loses any one of its four
+/// messages on the way dials again once that try's time is over, though no error told it of the
+/// loss, and holds its link, up at both ends: a client as a peer, over a stream and over datagrams,
+/// under each `link-activation` of a session the application drives, with no connect key stated. The CONTROL is the same session with nothing lost, which dials once. Turned
 /// red by a client's one try read into an open that no longer waits for it (`UnstatedKeys`), which
 /// ends the session as the try's time is over.
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_session_whose_first_handshake_goes_unanswered_dials_again() {
-    const LATE: [&[(&CStr, &CStr)]; 2] = [
-        &[(c"link-activation", c"at-first-run")],
-        &[(c"link-activation", c"dials-at-first-run")],
-    ];
     type Carries = fn() -> std::sync::Arc<World>;
+    const HANDSHAKE: [&str; 4] = ["InitSyn", "InitAck", "OpenSyn", "OpenAck"];
     let worlds: &[(&str, Carries)] = &[
         ("streams", World::new),
         #[cfg(feature = "udp-listen")]
         ("datagrams", World::datagram),
     ];
     for (carried, world_of) in worlds {
-        for stated in LATE {
-            for (peer, lost) in [(false, false), (false, true), (true, false), (true, true)] {
-                let cell = format!("{carried}, {stated:?}, peer {peer}, lost {lost}");
+        for stated in RETURNING {
+            let scenes = [false, true]
+                .into_iter()
+                .flat_map(|peer| [None, Some(0), Some(1), Some(2), Some(3)].map(|at| (peer, at)));
+            for (peer, lost) in scenes {
+                let named = lost.map(|at: usize| HANDSHAKE[at]);
+                let cell = format!("{carried}, {stated:?}, peer {peer}, lost {named:?}");
                 let world = world_of();
                 let listening = world.listening();
                 if peer {
                     world.peer_next_open();
                 }
                 policies_next_open(&world, stated);
-                let dialling = world.driven();
-                assert_eq!(world.dials(), 0, "{cell}: the open dialled");
-                if lost {
-                    // Taken whole by the program's stack, and carried nowhere.
-                    world.answer_next_send(
-                        &dialling,
-                        crate::app_transport::ZEXT_LINK_OK,
-                        crate::sim_world::Taken::All,
-                    );
+                if let Some(at) = lost {
+                    world.lose_batch(at);
                 }
-                world.turns_until("the link", || faces_up(&dialling) == 1);
-                assert_eq!(world.dials(), if lost { 2 } else { 1 }, "{cell}");
+                let dialling = world.driven();
+                world.turns_until(&format!("the link: {cell}"), || {
+                    faces_up(&dialling) == 1 && faces_up(&listening) == 1
+                });
+                assert_eq!(world.dials(), if lost.is_some() { 2 } else { 1 }, "{cell}");
                 world.end([dialling, listening]);
             }
         }

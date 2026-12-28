@@ -193,6 +193,9 @@ struct State {
     renumber_acks: Option<u64>,
     /// How many `OpenAck`s were carried renumbered.
     renumbered: usize,
+    /// How many batches the world carries before the one it loses (`World::lose_batch`).
+    #[cfg(feature = "config-policy")]
+    loses: Option<usize>,
     /// The ends whose stream went with nothing told to them: what they send is taken and goes
     /// nowhere, and nothing reaches them, as a socket whose far end's program let it go while
     /// the connection stands.
@@ -672,7 +675,8 @@ impl World {
         feature = "config-limits",
         feature = "config-policy",
         feature = "entropy-source",
-        feature = "link-tasks"
+        feature = "link-tasks",
+        feature = "unstable-api"
     ))]
     pub(crate) fn configure_next_open(
         &self,
@@ -826,6 +830,14 @@ impl World {
         self.state()
             .scripted
             .push((node.transport(), answer, taken));
+    }
+
+    /// Lose the batch the world is handed after `before` more of them, whichever end sends it: taken
+    /// whole by the program's stack and carried nowhere, as a network loses a datagram, with
+    /// neither end told.
+    #[cfg(feature = "config-policy")]
+    pub(crate) fn lose_batch(&self, before: usize) {
+        self.state().loses = Some(before);
     }
 
     /// The program's stack loses the stream `node`'s session holds, as `fault` says: `node`'s
@@ -1182,6 +1194,17 @@ impl World {
             }
             if state.orphans.contains(&from) {
                 return Some((ZEXT_LINK_OK, bytes.len()));
+            }
+            #[cfg(feature = "config-policy")]
+            if !bytes.is_empty() {
+                match state.loses {
+                    Some(0) => {
+                        state.loses = None;
+                        return Some((ZEXT_LINK_OK, bytes.len()));
+                    }
+                    Some(before) => state.loses = Some(before - 1),
+                    None => {}
+                }
             }
             if let Some(at) = state
                 .scripted
