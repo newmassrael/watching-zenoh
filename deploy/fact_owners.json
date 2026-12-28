@@ -490,6 +490,7 @@
         "wz-capi-pico::config_plan",
         "wz-capi-pico::log_sink",
         "wz-capi-pico::session_places",
+        "wz-capi-pico::handlers",
         "wz-capi-c::string_array",
         "wz-capi-c::shm",
         "wz-capi-c::handlers",

@@ -64,14 +64,16 @@ use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{fence, AtomicPtr, AtomicUsize, Ordering};
 
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
+use wz_platform::sync::Lock;
 
+use crate::abi::{HoldingOf, KeepCopy};
 use crate::bytes::NoRoom;
 use crate::prelude::*;
 
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_CLOSED,
-    Z_RES_CHANNEL_NODATA,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    Z_RES_CHANNEL_CLOSED, Z_RES_CHANNEL_NODATA,
 };
 
 // ---------------------------------------------------------------------------
@@ -537,6 +539,263 @@ unsafe fn channel<'a>(slot: *mut c_void) -> Result<&'a Channel, ZResult> {
     Ok(&*handle.cast::<Channel>())
 }
 
+/// A take of a lent element refused for want of memory or room (`crate::abi::element_take_into`),
+/// kept for the channel the empty element is handed to next: zenoh-pico's channel macro takes the
+/// element and pushes it without reading what the take answered
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @ `elem_take_f(internal_elem, elem);`),
+/// and what lent the element outlives both calls.
+#[derive(Clone, Copy)]
+pub(crate) struct RefusedTake {
+    pub(crate) dst: *mut u8,
+    pub(crate) src: *mut u8,
+    pub(crate) size: usize,
+    pub(crate) cell: usize,
+    pub(crate) holding: HoldingOf,
+    pub(crate) keep: KeepCopy,
+    pub(crate) code: ZResult,
+}
+
+// SAFETY: the pointers are read by the thread that kept the take alone, as it pushes the element
+// they name.
+unsafe impl Send for RefusedTake {}
+
+impl RefusedTake {
+    /// The take made again.
+    ///
+    /// # Safety
+    /// The push of the element is under way, so the element and what lends it both stand.
+    unsafe fn again(&self) -> ZResult {
+        // SAFETY: the caller's, and the arguments are those the take was made with.
+        let code = unsafe {
+            crate::abi::take_into_block(
+                self.dst,
+                self.src,
+                self.size,
+                self.cell,
+                self.holding,
+                self.keep,
+            )
+        };
+        if code != Z_OK {
+            // Kept again by the refusal: this push knows of it.
+            let _ = refused_take_of(self.dst);
+        }
+        code
+    }
+}
+
+/// How many refused takes are kept at once: one for each thread between a take and its push. One
+/// of a program's own take, which no push follows, gives its place to a later one.
+const REFUSED_TAKES: usize = if cfg!(feature = "multi-thread") {
+    16
+} else {
+    1
+};
+
+static REFUSED: Lock<RefusedTakes> = Lock::new(RefusedTakes {
+    rows: [None; REFUSED_TAKES],
+    next: 0,
+});
+
+/// How many rows of [`REFUSED`] are held, so a push with none reads one word.
+static REFUSED_HELD: AtomicUsize = AtomicUsize::new(0);
+
+struct RefusedTakes {
+    rows: [Option<RefusedTake>; REFUSED_TAKES],
+    /// The row the next one takes where none is free: the oldest.
+    next: usize,
+}
+
+impl RefusedTakes {
+    fn count_held(&self) {
+        let held = self.rows.iter().flatten().count();
+        REFUSED_HELD.store(held, Ordering::Relaxed);
+    }
+}
+
+/// Keep `take` for the push of its element.
+#[cold]
+#[inline(never)]
+pub(crate) fn keep_refused_take(take: RefusedTake) {
+    REFUSED.with(|refused| {
+        let next = refused.next;
+        let free = refused
+            .rows
+            .iter()
+            .position(|row| row.is_none_or(|row| core::ptr::eq(row.dst, take.dst)));
+        if free.is_none() {
+            refused.next = next.wrapping_add(1).checked_rem(REFUSED_TAKES).unwrap_or(0);
+        }
+        if let Some(row) = refused.rows.get_mut(free.unwrap_or(next)) {
+            *row = Some(take);
+        }
+        refused.count_held();
+    });
+}
+
+/// The refused take that left the element at `elem` empty, kept no longer.
+fn refused_take_of(elem: *mut u8) -> Option<RefusedTake> {
+    REFUSED.with(|refused| {
+        let mut rows = refused.rows.iter_mut();
+        let take = rows
+            .find(|row| row.is_some_and(|row| core::ptr::eq(row.dst, elem)))?
+            .take();
+        refused.count_held();
+        take
+    })
+}
+
+/// How a push ends the take of an element it was handed empty.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// The element holds what it was to hold, for which the channel gave up so many it held.
+    Taken(usize),
+    /// The channel closed first.
+    Closed,
+    /// No memory came for it.
+    Lost(usize),
+}
+
+/// End the take of the element at `elem` where it was refused, as [`push`] is asked to put the
+/// element into `channel`: a channel with no memory for a new element is one with no place for it.
+/// `None` where the element is one to push; else what the push answers, the element released but
+/// where the channel is closed, whose push leaves it to its caller.
+///
+/// # Safety
+/// As [`push`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn settle_refused_take(
+    channel: &Channel,
+    elem: *mut c_void,
+    free_f: z_element_free_f,
+    policy: FullPolicy,
+) -> Option<ZResult> {
+    let refused = refused_take_of(elem.cast())?;
+    // SAFETY: the caller's: the element the take nulled, its handle its first word. A take kept of
+    // a program's own whose place this element was made in since left it a handle.
+    if unsafe { !elem.cast::<*mut c_void>().read().is_null() } {
+        return None;
+    }
+    // SAFETY: the caller's, and the take is this element's.
+    let settled = unsafe {
+        match policy {
+            #[cfg(feature = "multi-thread")]
+            FullPolicy::Block => wait_for_memory(channel, &refused),
+            FullPolicy::EvictOldest => evict_for_memory(channel, &refused, free_f),
+            // Nobody to wait for, as with no place for it.
+            #[cfg(not(feature = "multi-thread"))]
+            FullPolicy::DropNewest => Settled::Lost(1),
+        }
+    };
+    match settled {
+        Settled::Taken(gone) => {
+            tell_lost(gone);
+            None
+        }
+        Settled::Closed => Some(Z_RES_CHANNEL_CLOSED),
+        Settled::Lost(gone) => {
+            tell_lost(gone);
+            if let Some(free) = free_f {
+                let mut raw = elem;
+                // SAFETY: the caller's: the element is this call's to release.
+                unsafe { free(&mut raw) };
+            }
+            Some(refused.code)
+        }
+    }
+}
+
+/// The most a push waits, in milliseconds, with nothing given back and nothing left in its channel:
+/// zenoh-pico's own lease, past which the peers of a session whose thread waits here count it gone.
+#[cfg(feature = "multi-thread")]
+const MEMORY_PATIENCE_MS: u64 = if cfg!(test) { 20 } else { 10_000 };
+
+/// Make `refused` again as the program gives back what it holds. While the channel holds an element
+/// this is a full fifo's wait: the program takes the elements out and drops them, which makes the
+/// room. A channel with none left is no reason the memory is held, so a program that holds all there
+/// is elsewhere and drops none of it is given up on ([`MEMORY_PATIENCE_MS`]), and one that holds
+/// nothing at once, as no drop would make room.
+///
+/// # Safety
+/// As [`RefusedTake::again`]'s.
+#[cfg(feature = "multi-thread")]
+unsafe fn wait_for_memory(channel: &Channel, refused: &RefusedTake) -> Settled {
+    let room = crate::process_pool::RoomWait::begin();
+    loop {
+        let seen = room.seen();
+        if channel.state.lock().closed {
+            return Settled::Closed;
+        }
+        let may_come = crate::process_pool::room_may_come();
+        // SAFETY: the caller's.
+        match unsafe { refused.again() } {
+            Z_OK => return Settled::Taken(0),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY if may_come => {}
+            _ => return Settled::Lost(1),
+        }
+        let told = room.past(seen, MEMORY_PATIENCE_MS);
+        if !told && channel.state.lock().items.is_empty() {
+            return Settled::Lost(1);
+        }
+    }
+}
+
+/// Make `refused` again as the ring lets go of its elements, the oldest first, until it has the
+/// memory or holds none.
+///
+/// # Safety
+/// As [`RefusedTake::again`]'s and [`push`]'s.
+unsafe fn evict_for_memory(
+    channel: &Channel,
+    refused: &RefusedTake,
+    free_f: z_element_free_f,
+) -> Settled {
+    let mut gone: usize = 0;
+    let Some(free) = free_f else {
+        return Settled::Lost(1);
+    };
+    loop {
+        let oldest = {
+            let mut state = channel.state.lock();
+            if state.closed {
+                return Settled::Closed;
+            }
+            state.items.pop_front()
+        };
+        gone = gone.saturating_add(1);
+        let Some(mut raw) = oldest else {
+            return Settled::Lost(gone);
+        };
+        // SAFETY: the caller's: an element of the ring, taken out of it, freed with no lock held.
+        unsafe { free(&mut raw) };
+        // SAFETY: the caller's.
+        match unsafe { refused.again() } {
+            Z_OK => return Settled::Taken(gone),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY => {}
+            _ => return Settled::Lost(gone.saturating_add(1)),
+        }
+    }
+}
+
+/// Tell the program's log of `gone` more elements its channels lost for want of memory: the first,
+/// and each time their count doubles.
+fn tell_lost(gone: usize) {
+    static LOST: AtomicUsize = AtomicUsize::new(0);
+    if gone == 0 {
+        return;
+    }
+    let before = LOST.fetch_add(gone, Ordering::Relaxed);
+    let lost = before.wrapping_add(gone);
+    if before.leading_zeros() != lost.leading_zeros() {
+        wz_session_core::diag_warn!(
+            "{lost} elements of the program's channels are lost: there is no memory for more of \
+             what a program holds at once (HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES, \
+             HELD_PAYLOAD_BYTES)"
+        );
+    }
+}
+
 /// Push one element, applying the collection's [`FullPolicy`].
 ///
 /// # Safety
@@ -555,6 +814,11 @@ unsafe fn push(
         Ok(channel) => channel,
         Err(refused) => return refused,
     };
+    if REFUSED_HELD.load(Ordering::Relaxed) != 0 {
+        if let Some(settled) = settle_refused_take(channel, elem.cast_mut(), free_f, policy) {
+            return settled;
+        }
+    }
     let mut state = channel.state.lock();
     // The element the ring evicted, released AFTER the lock is dropped: the
     // free function is C code that may re-enter this library (a
@@ -694,6 +958,9 @@ unsafe fn close(slot: *mut c_void) -> ZResult {
     drop(state);
     channel.not_empty.notify_all();
     channel.not_full.notify_all();
+    // A push that waits for memory waits on no condition of the channel's.
+    #[cfg(feature = "multi-thread")]
+    crate::process_pool::tell_room();
     Z_OK
 }
 
@@ -1387,6 +1654,278 @@ mod ring_tests {
                 before + 1,
                 "nothing was kept"
             );
+        }
+    }
+}
+
+/// A channel handed an element whose take was refused (`crate::abi::element_take_into`): what it
+/// holds, frees and answers. Each keep below refuses as a full pool does, and names the call that
+/// has room by what the test counts, so no pool of the process is filled for it.
+#[cfg(test)]
+mod refused_take_tests {
+    use super::*;
+    use crate::abi::{element_take_into, Holding, KeepCopy, TypeFacts};
+    use crate::bytes::LayIn;
+    use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+
+    /// An owned element as a program's channel allocates one: its handle first.
+    type Element = [usize; 8];
+
+    unsafe fn lends(_: *const c_void) -> Holding {
+        Holding::Lends
+    }
+
+    /// The keep of an element there is room for: its handle is the lent cell's.
+    unsafe fn keeps(dst: *mut u8, src: *const c_void, _: LayIn<'_>) -> ZResult {
+        dst.cast::<usize>().write(src.cast::<usize>().read());
+        Z_OK
+    }
+
+    unsafe fn refuses(_: *mut u8, _: *const c_void, _: LayIn<'_>) -> ZResult {
+        Z_ERR_SYSTEM_OUT_OF_MEMORY
+    }
+
+    /// The channel macro's free of an element: its box.
+    unsafe extern "C" fn release(slot: *mut *mut c_void) {
+        drop(Box::from_raw((*slot).cast::<Element>()));
+        *slot = core::ptr::null_mut();
+    }
+
+    /// The channel macro's mover: the element copied out and its box released.
+    unsafe extern "C" fn moves(dst: *mut c_void, src: *mut c_void) {
+        dst.cast::<Element>()
+            .write(*Box::from_raw(src.cast::<Element>()));
+    }
+
+    /// What the channel macro's send does with the lent element `handle` names: an owned one
+    /// allocated, the lent one taken into it by `keep`, and it pushed, whatever the take answered.
+    unsafe fn send(
+        handle: usize,
+        keep: KeepCopy,
+        push: unsafe extern "C" fn(*const c_void, *mut c_void, z_element_free_f) -> ZResult,
+        context: *mut c_void,
+        free: z_element_free_f,
+    ) -> ZResult {
+        const FACTS: TypeFacts = TypeFacts::of(size_of::<Element>(), None);
+        let mut lent = handle;
+        let elem = Box::into_raw(Box::new([usize::MAX; 8]));
+        let _ = element_take_into(
+            elem.cast(),
+            core::ptr::from_mut(&mut lent).cast(),
+            FACTS,
+            size_of::<usize>(),
+            lends,
+            keep,
+        );
+        push(elem.cast_const().cast(), context, free)
+    }
+
+    /// The handle of the next element `try_pull` hands out, or what it answers with none.
+    unsafe fn next(
+        try_pull: unsafe extern "C" fn(*mut c_void, *mut c_void, z_element_move_f) -> ZResult,
+        context: *mut c_void,
+    ) -> Result<usize, ZResult> {
+        let mut out: Element = [0; 8];
+        match try_pull(core::ptr::from_mut(&mut out).cast(), context, Some(moves)) {
+            Z_OK => Ok(out[0]),
+            code => Err(code),
+        }
+    }
+
+    /// A ring with no memory for a new element lets go of its oldest ones until there is, and keeps
+    /// the newest. Turned red by a push that keeps the empty element, or that loses the new one.
+    #[test]
+    fn a_ring_out_of_memory_gives_up_its_oldest_for_the_newest() {
+        static FREED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counts(slot: *mut *mut c_void) {
+            FREED.fetch_add(1, Ordering::Relaxed);
+            release(slot);
+        }
+        unsafe fn keeps_past_two(dst: *mut u8, src: *const c_void, into: LayIn<'_>) -> ZResult {
+            if FREED.load(Ordering::Relaxed) < 2 {
+                return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            }
+            keeps(dst, src, into)
+        }
+        let mut ring = core::mem::MaybeUninit::<_z_ring_mt_t>::uninit();
+        // SAFETY: a ring of this frame, and elements of the kinds the functions above take.
+        unsafe {
+            assert_eq!(_z_ring_mt_init(ring.as_mut_ptr(), 4), Z_OK);
+            let at = ring.as_mut_ptr().cast::<c_void>();
+            for handle in 1..=3 {
+                let sent = send(handle, keeps, _z_ring_mt_push, at, Some(counts));
+                assert_eq!(sent, Z_OK);
+            }
+            let sent = send(4, keeps_past_two, _z_ring_mt_push, at, Some(counts));
+            assert_eq!(sent, Z_OK);
+            assert_eq!(FREED.load(Ordering::Relaxed), 2, "the two oldest went");
+            assert_eq!(next(_z_ring_mt_try_pull, at), Ok(3));
+            assert_eq!(next(_z_ring_mt_try_pull, at), Ok(4));
+            assert_eq!(next(_z_ring_mt_try_pull, at), Err(Z_RES_CHANNEL_NODATA));
+            _z_ring_mt_clear(ring.as_mut_ptr(), Some(counts));
+        }
+    }
+
+    /// A channel no memory comes for frees the element it was handed once, holds nothing for it
+    /// and answers the refusal. Turned red by a push that keeps the empty element.
+    #[test]
+    fn a_channel_never_holds_an_element_whose_take_was_refused() {
+        static FREED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn counts(slot: *mut *mut c_void) {
+            FREED.fetch_add(1, Ordering::Relaxed);
+            release(slot);
+        }
+        let mut ring = core::mem::MaybeUninit::<_z_ring_mt_t>::uninit();
+        let mut fifo = core::mem::MaybeUninit::<_z_fifo_mt_t>::uninit();
+        // SAFETY: collections of this frame, and elements of the kinds the functions above take.
+        unsafe {
+            assert_eq!(_z_ring_mt_init(ring.as_mut_ptr(), 4), Z_OK);
+            assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), 4), Z_OK);
+            let at = ring.as_mut_ptr().cast::<c_void>();
+            let sent = send(1, refuses, _z_ring_mt_push, at, Some(counts));
+            assert_eq!(sent, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+            assert_eq!(FREED.load(Ordering::Relaxed), 1);
+            assert_eq!(next(_z_ring_mt_try_pull, at), Err(Z_RES_CHANNEL_NODATA));
+            let at = fifo.as_mut_ptr().cast::<c_void>();
+            let sent = send(1, refuses, _z_fifo_mt_push, at, Some(counts));
+            assert_eq!(sent, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+            assert_eq!(FREED.load(Ordering::Relaxed), 2);
+            assert_eq!(next(_z_fifo_mt_try_pull, at), Err(Z_RES_CHANNEL_NODATA));
+            assert_eq!(send(2, keeps, _z_fifo_mt_push, at, Some(counts)), Z_OK);
+            assert_eq!(next(_z_fifo_mt_try_pull, at), Ok(2), "the next one is held");
+            _z_ring_mt_clear(ring.as_mut_ptr(), Some(counts));
+            _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(counts));
+        }
+    }
+
+    /// A fifo with no memory for a new element waits for a give-back and takes it then, though none
+    /// of its places was full. Turned red by a push that keeps the empty element or gives up at
+    /// once, and by a give-back that tells of no room.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_fifo_out_of_memory_takes_the_element_once_something_is_given_back() {
+        static HELD: std::sync::Mutex<Option<crate::abi::z_owned_bytes_t>> =
+            std::sync::Mutex::new(None);
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        /// Refuses twice, the program's drop of what it holds falling between the second refusal
+        /// and the wait that follows it.
+        unsafe fn keeps_at_the_third(dst: *mut u8, src: *const c_void, into: LayIn<'_>) -> ZResult {
+            if ASKED.fetch_add(1, Ordering::Relaxed) == 2 {
+                return keeps(dst, src, into);
+            }
+            if ASKED.load(Ordering::Relaxed) == 2 {
+                let mut held = HELD.lock().unwrap().take().expect("held until now");
+                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut held));
+            }
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        }
+        let mut fifo = core::mem::MaybeUninit::<_z_fifo_mt_t>::uninit();
+        // SAFETY: a fifo of this frame, and elements of the kinds the functions above take.
+        unsafe {
+            let mut held = core::mem::zeroed();
+            let made = crate::bytes::z_bytes_copy_from_buf(&mut held, [7; 64].as_ptr(), 64);
+            assert_eq!(made, Z_OK);
+            *HELD.lock().unwrap() = Some(held);
+            assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), 4), Z_OK);
+            let at = fifo.as_mut_ptr().cast::<c_void>();
+            let sent = send(5, keeps_at_the_third, _z_fifo_mt_push, at, Some(release));
+            assert_eq!(sent, Z_OK);
+            assert_eq!(next(_z_fifo_mt_try_pull, at), Ok(5));
+            _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(release));
+        }
+    }
+
+    /// A fifo that still holds an element the program has not taken out waits for memory past the
+    /// time an empty one is given, as a full one waits. Turned red by a push that gives up by the
+    /// clock alone, and by one that keeps the empty element.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_fifo_that_holds_an_element_waits_for_memory_without_a_limit() {
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn keeps_at_the_fifth(dst: *mut u8, src: *const c_void, into: LayIn<'_>) -> ZResult {
+            if ASKED.fetch_add(1, Ordering::Relaxed) < 4 {
+                return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            }
+            keeps(dst, src, into)
+        }
+        let mut fifo = core::mem::MaybeUninit::<_z_fifo_mt_t>::uninit();
+        // SAFETY: a fifo of this frame, and elements of the kinds the functions above take.
+        unsafe {
+            let mut held = core::mem::zeroed();
+            let made = crate::bytes::z_bytes_copy_from_buf(&mut held, [7; 64].as_ptr(), 64);
+            assert_eq!(made, Z_OK, "something is held, so the push waits");
+            assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), 4), Z_OK);
+            let at = fifo.as_mut_ptr().cast::<c_void>();
+            assert_eq!(send(1, keeps, _z_fifo_mt_push, at, Some(release)), Z_OK);
+            let sent = send(2, keeps_at_the_fifth, _z_fifo_mt_push, at, Some(release));
+            assert_eq!(sent, Z_OK);
+            assert_eq!(next(_z_fifo_mt_try_pull, at), Ok(1));
+            assert_eq!(next(_z_fifo_mt_try_pull, at), Ok(2));
+            _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(release));
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut held));
+        }
+    }
+
+    /// A fifo closed while its push waits for memory ends the push with the closure and holds
+    /// nothing of it. Turned red by a wait that does not read the closure.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_fifo_closed_while_a_push_waits_for_memory_ends_it() {
+        static FIFO: std::sync::atomic::AtomicPtr<c_void> =
+            std::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        /// Refuses each time, the fifo closed by the second one.
+        unsafe fn closes(_: *mut u8, _: *const c_void, _: LayIn<'_>) -> ZResult {
+            if ASKED.fetch_add(1, Ordering::Relaxed) == 1 {
+                _z_fifo_mt_close(FIFO.load(Ordering::Relaxed).cast());
+            }
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        }
+        let mut fifo = core::mem::MaybeUninit::<_z_fifo_mt_t>::uninit();
+        // SAFETY: a fifo of this frame, and elements of the kinds the functions above take.
+        unsafe {
+            let mut held = core::mem::zeroed();
+            let made = crate::bytes::z_bytes_copy_from_buf(&mut held, [7; 64].as_ptr(), 64);
+            assert_eq!(made, Z_OK, "something is held, so the push waits");
+            assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), 4), Z_OK);
+            let at = fifo.as_mut_ptr().cast::<c_void>();
+            FIFO.store(at, Ordering::Relaxed);
+            let sent = send(5, closes, _z_fifo_mt_push, at, Some(release));
+            assert_eq!(sent, Z_RES_CHANNEL_CLOSED);
+            assert_eq!(ASKED.load(Ordering::Relaxed), 2, "closed as it was asked");
+            assert_eq!(next(_z_fifo_mt_try_pull, at), Err(Z_RES_CHANNEL_CLOSED));
+            _z_fifo_mt_clear(fifo.as_mut_ptr(), Some(release));
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut held));
+        }
+    }
+
+    /// A program's own refused take, whose element it never pushes, is no push's: an element made
+    /// in its place since is pushed as it is. Turned red by a push that makes that take again.
+    #[test]
+    fn an_element_made_where_a_refused_one_was_is_pushed_as_it_is() {
+        const FACTS: TypeFacts = TypeFacts::of(size_of::<Element>(), None);
+        let mut ring = core::mem::MaybeUninit::<_z_ring_mt_t>::uninit();
+        // SAFETY: a ring of this frame, and one element, written again where it lies.
+        unsafe {
+            assert_eq!(_z_ring_mt_init(ring.as_mut_ptr(), 2), Z_OK);
+            let at = ring.as_mut_ptr().cast::<c_void>();
+            let elem = Box::into_raw(Box::new([0usize; 8]));
+            let mut lent: usize = 9;
+            let code = element_take_into(
+                elem.cast(),
+                core::ptr::from_mut(&mut lent).cast(),
+                FACTS,
+                size_of::<usize>(),
+                lends,
+                refuses,
+            );
+            assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
+            assert_eq!(*elem, [0; 8], "a refused take leaves the element empty");
+            *elem = [3; 8];
+            let sent = _z_ring_mt_push(elem.cast_const().cast(), at, Some(release));
+            assert_eq!(sent, Z_OK);
+            assert_eq!(next(_z_ring_mt_try_pull, at), Ok(3));
+            _z_ring_mt_clear(ring.as_mut_ptr(), Some(release));
         }
     }
 }

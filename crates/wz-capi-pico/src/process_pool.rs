@@ -94,11 +94,15 @@
 
 use core::alloc::Layout;
 use core::ptr::NonNull;
+#[cfg(feature = "multi-thread")]
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::AnyMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
+#[cfg(feature = "multi-thread")]
+use wz_platform::os::{StaticCondvar, StaticMutex};
 use wz_platform::sync::Lock;
 use wz_session_core::caps;
 #[cfg(any(test, feature = "object-pool"))]
@@ -2718,10 +2722,102 @@ pub(crate) fn lies_in_payloads(place: NonNull<u8>) -> bool {
 /// it, and in line each of them carried the region's lookup and the pool's free-list write.
 #[inline(never)]
 pub(crate) fn give_back(place: NonNull<u8>) -> bool {
-    RESERVED.with(|reserved| {
+    let given = RESERVED.with(|reserved| {
         reserved
             .pools_mut()
             .is_some_and(|pools| pools.give_back(place))
+    });
+    #[cfg(feature = "multi-thread")]
+    tell_room();
+    given
+}
+
+/// How many threads wait for the pools' room ([`RoomWait`]), so a give-back with none reads one
+/// word past the pools' lock.
+#[cfg(feature = "multi-thread")]
+static ROOM_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+/// How often room was told of ([`tell_room`]), which a thread that waits reads before it asks the
+/// pools, so room made after that is never missed.
+#[cfg(feature = "multi-thread")]
+static ROOM_TOLD: StaticMutex<usize> = StaticMutex::new(0);
+
+#[cfg(feature = "multi-thread")]
+static ROOM: StaticCondvar = StaticCondvar::new();
+
+/// A thread's wait for a slot or a block of the pools to be given back.
+#[cfg(feature = "multi-thread")]
+pub(crate) struct RoomWait(());
+
+#[cfg(feature = "multi-thread")]
+impl RoomWait {
+    /// Every give-back from here on tells of its room: one before it is found by the take this
+    /// thread makes next, under the lock the give-back let go of.
+    pub(crate) fn begin() -> Self {
+        ROOM_WAITERS.fetch_add(1, Ordering::Relaxed);
+        Self(())
+    }
+
+    /// The count [`Self::past`] is asked past, read before the take it follows.
+    pub(crate) fn seen(&self) -> usize {
+        *ROOM_TOLD.get().lock()
+    }
+
+    /// Wait until room was told of since `seen`: `false` where `ms` milliseconds pass with none.
+    pub(crate) fn past(&self, seen: usize, ms: u64) -> bool {
+        let mut told = ROOM_TOLD.get().lock();
+        while *told == seen {
+            let (held, ran_out) = ROOM.get().wait_timeout_ms(told, ms);
+            told = held;
+            if ran_out {
+                return *told != seen;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(feature = "multi-thread")]
+impl Drop for RoomWait {
+    fn drop(&mut self) {
+        ROOM_WAITERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Have each thread that waits for room ([`RoomWait`]) ask again: something was given back, or a
+/// channel one waits for closed.
+#[cfg(feature = "multi-thread")]
+#[inline(always)]
+pub(crate) fn tell_room() {
+    if ROOM_WAITERS.load(Ordering::Relaxed) != 0 {
+        wake_for_room();
+    }
+}
+
+#[cfg(feature = "multi-thread")]
+#[cold]
+#[inline(never)]
+fn wake_for_room() {
+    let mut told = ROOM_TOLD.get().lock();
+    *told = told.wrapping_add(1);
+    drop(told);
+    ROOM.get().notify_all();
+}
+
+/// Whether the program holds any element or payload whose drop would give room back.
+#[cfg(feature = "multi-thread")]
+pub(crate) fn room_may_come() -> bool {
+    RESERVED.with(|reserved| {
+        reserved.pools_mut().is_some_and(|pools| {
+            let blocks = pools
+                .arena
+                .as_ref()
+                .is_some_and(|arena| arena.free_bytes() != arena.area_bytes());
+            blocks
+                || [Kind::Sample as usize, REPLY_POOL, QUERY_POOL]
+                    .into_iter()
+                    .any(|pool| pools.table.free_in(pool) != pools.table.capacity(pool))
+        })
     })
 }
 

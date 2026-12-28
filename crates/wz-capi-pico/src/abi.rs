@@ -678,7 +678,7 @@ pub(crate) unsafe fn element_take_into(
 /// # Safety
 /// As [`element_take_into`]'s, for a block of `size` bytes.
 #[inline(never)]
-unsafe fn take_into_block(
+pub(crate) unsafe fn take_into_block(
     dst: *mut u8,
     src: *mut u8,
     size: usize,
@@ -706,7 +706,17 @@ unsafe fn take_into_block(
         return crate::result::Z_OK;
     }
     let code = keep(dst, src.cast_const().cast(), crate::bytes::LayIn::ARENA);
-    if code == crate::result::Z_OK && how == Holding::Lends {
+    if code != crate::result::Z_OK {
+        crate::handlers::keep_refused_take(crate::handlers::RefusedTake {
+            dst,
+            src,
+            size,
+            cell,
+            holding,
+            keep,
+            code,
+        });
+    } else if how == Holding::Lends {
         null_block(src, cell);
     }
     code
