@@ -1169,7 +1169,7 @@ mod held {
             each(|mut stopped| {
                 let lost = |pair: &Pair| {
                     let mut links = zext_session_links_t::default();
-                    let session = z_session_loan(&**pair.peer.session);
+                    let session = z_session_loan(&*pair.peer.session);
                     assert_eq!(zext_session_get_links(session, &mut links), Z_OK);
                     links.counts.messages_lost_this_life
                 };
