@@ -1337,6 +1337,19 @@ mod enforcement {
         )
     }
 
+    /// The declarations handed to a table held to the build's own bound: a host's bound is past what
+    /// a test fills, each new key looked for among those held.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber"
+    ))]
+    const DECLARED: usize = if caps::MAX_REMOTE_DECLS > 1024 {
+        1024
+    } else {
+        caps::MAX_REMOTE_DECLS
+    };
+
     /// `MAX_REMOTE_DECLS` with nothing stated, in each declaration table the build carries.
     #[cfg(any(
         feature = "declare-subscriber",
@@ -1347,22 +1360,18 @@ mod enforcement {
     fn max_remote_decls_with_nothing_stated_admits_what_the_build_admitted() {
         #[cfg(feature = "declare-subscriber")]
         declarations_admit_what_the_build_admitted(
-            caps::MAX_REMOTE_DECLS,
+            DECLARED,
             remote_subscriber,
             remote_subscriber_tally,
         );
         #[cfg(feature = "declare-queryable")]
         declarations_admit_what_the_build_admitted(
-            caps::MAX_REMOTE_DECLS,
+            DECLARED,
             remote_queryable,
             remote_queryable_tally,
         );
         #[cfg(feature = "liveliness-subscriber")]
-        declarations_admit_what_the_build_admitted(
-            caps::MAX_REMOTE_DECLS,
-            peer_token,
-            peer_token_tally,
-        );
+        declarations_admit_what_the_build_admitted(DECLARED, peer_token, peer_token_tally);
     }
 
     /// `MAX_REMOTE_DECLS` stated as two, in each declaration table the build carries: one

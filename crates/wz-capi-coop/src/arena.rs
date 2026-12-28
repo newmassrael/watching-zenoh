@@ -2406,6 +2406,10 @@ pub struct PlaceRows {
     /// Where it laid out the ABI's places the open does not write, past every row it does
     /// ([`PlacesPer::with_the_open`]).
     kept_places_at: At,
+    /// Where it laid out the memory of the session's advanced caches, its bytes, and those at its
+    /// start the first cache writes: none for a session that keeps none ([`ArenaPlan::waits`]).
+    #[cfg(wz_rows_late)]
+    cache: (At, Count, Count),
     /// Where it laid the link admission's place out.
     #[cfg(feature = "link-admission")]
     admission_at: At,
@@ -2539,6 +2543,8 @@ impl PlaceRows {
         waits: Count::NONE,
         waits_at: At::START,
         kept_places_at: At::BODY,
+        #[cfg(wz_rows_late)]
+        cache: (At::BODY, Count::NONE, Count::NONE),
         #[cfg(feature = "link-admission")]
         admission_at: At::START,
         #[cfg(feature = "link-admission")]
@@ -2780,7 +2786,8 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// What an open of this plan leaves waiting of the block it takes, where the memory commits its
     /// pages in parts: the rows after the arena, which their owner walks, where `rows` says some
-    /// wait, and the slots the peers share beside those kept for each. `None` where nothing does.
+    /// wait, the slots the peers share beside those kept for each, and the memory of the session's
+    /// advanced caches past what the first of them writes. `None` where nothing does.
     #[cfg(wz_rows_late)]
     pub(crate) fn waits(&self, rows: bool) -> Option<crate::image::TailWaits> {
         #[cfg(wz_face_spans)]
@@ -2799,7 +2806,22 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         };
         #[cfg(not(wz_face_spans))]
         let pools = None;
-        (rows || pools.is_some()).then_some(crate::image::TailWaits { pools })
+        let (at, bytes, kept) = self.places.cache;
+        let (bytes, kept) = (bytes.get(), kept.get());
+        // A page past those is one that can wait.
+        let cache = (kept.saturating_add(wz_heap::late_commit::PAGE) < bytes).then(|| {
+            debug_assert!(
+                at.is_body(),
+                "the caches' memory lies past the rows the open writes"
+            );
+            crate::image::CacheSpan {
+                at: (self.head as usize).saturating_add(at.offset()),
+                bytes,
+                kept,
+            }
+        });
+        (rows || pools.is_some() || cache.is_some())
+            .then_some(crate::image::TailWaits { pools, cache })
     }
 
     /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
@@ -3654,7 +3676,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 if row.per.in_a_table() {
                     self.put_table(part, count, bytes);
                 } else {
+                    #[cfg(not(wz_rows_late))]
                     self.put(part, count, bytes);
+                    #[cfg(wz_rows_late)]
+                    {
+                        let at = self.put(part, count, bytes);
+                        if matches!(row.per, PlacesPer::SessionCache) {
+                            let first = wz_session_core::cache_arena::first_bytes(bytes);
+                            let kept = self.held(row.layout.size().saturating_add(first));
+                            self.laid.places.cache = (at, self.held(bytes), kept);
+                        }
+                    }
                 }
             }
         }
@@ -4662,10 +4694,10 @@ const fn pool_rows(
     ));
     let (remote_decls, shared_decls) = tried!(decl_rows(
         faces,
-        tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
+        rows_of_a_peer(tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
             DECL_LIMITS.face,
             limits.max_remote_decls()
-        )),
+        ))),
         tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
             DECL_LIMITS.session,
             limits.session_max_remote_decls(),
@@ -4739,6 +4771,18 @@ pub(crate) const fn faces_aliases(faces: usize, groups: usize, face: usize) -> u
     {
         let _ = groups;
         face.saturating_mul(faces)
+    }
+}
+
+/// The rows of one kind a session's block lays out by the bound of one peer's declarations, `face`
+/// as the open resolved it: all of them where the block is the host's pages, of which an untouched
+/// row is an address, and no more than a table that lies in its face holds where each byte of the
+/// block is memory from the open on (a static block, a heap's).
+const fn rows_of_a_peer(face: (ArenaLimit, usize)) -> (ArenaLimit, usize) {
+    if cfg!(feature = "host-pages") {
+        face
+    } else {
+        (face.0, fewer(face.1, caps::INLINE_REMOTE_DECLS))
     }
 }
 

@@ -36,7 +36,7 @@ use wz_session_core::byte_cells::{ByteBuf, LentByteCells};
 use wz_session_core::caps;
 use wz_session_core::credential_identity::zid_from_wire;
 use wz_session_core::policy::MulticastLoopback;
-use wz_session_core::scouting_host::hello_table::FirstHello;
+use wz_session_core::scouting_host::held_hello::{admits_locator, FirstHello};
 use wz_session_core::session_zid::SessionZid;
 
 use crate::scout_port::{AskSockets, PortPlace, Scouting, Windows};
@@ -355,9 +355,10 @@ impl Lookup {
         let Some(looking) = state.looking.as_mut() else {
             return LookStep::Idle;
         };
-        let mut table = state.record.table();
-        let (mut takes, bytes) = table.reading();
-        let goes_on = looking.step(at, &mut takes, bytes, now_us);
+        let (takes, bytes) = state.record.reading();
+        // Nothing is read over the Hello of a look whose answer is not read yet.
+        while !takes.holds() && looking.read_one(at, takes, bytes) {}
+        let goes_on = looking.turn(at, now_us);
         if state.record.hello().is_some() {
             return LookStep::Found;
         }
@@ -403,12 +404,22 @@ impl Lookup {
             return 0;
         };
         let mut written = 0usize;
-        let Some(summary) = hello.read_each(caps::SCOUT_HELLO_LOCATORS, &mut |_, text| {
+        let mut lent = 0usize;
+        let Some(summary) = hello.read_each(0, &mut |text| {
+            if lent == caps::SCOUT_HELLO_LOCATORS {
+                return false;
+            }
+            // One longer than a row holds is passed over, never cut short.
+            if !admits_locator(text.len()) {
+                return true;
+            }
+            lent = lent.saturating_add(1);
             let view = wz_session_core::endpoint::read_endpoint(text);
             let read = wz_runtime_coop::locator_text::link_text(text, &view).unwrap_or(text);
             if write(read) {
                 written = written.saturating_add(1);
             }
+            true
         }) else {
             return 0;
         };

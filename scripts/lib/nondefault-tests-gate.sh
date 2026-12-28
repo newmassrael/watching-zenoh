@@ -352,6 +352,10 @@ Layer C1mc's, in its part windows; a search of the model checker this table woul
 Layer C1mc's, in its part windows; a search of the model checker this table would run again"
     "wz-capi-pico|models::the_cancel_a_gets_drop_makes_inside_another_gets_callback_returns|\
 Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_a_callback_makes_after_it_closed_its_session_returns|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_cancel_a_callback_makes_while_its_sessions_close_waits_for_it_returns|\
+Layer C1mc's, in its part windows; a search of the model checker this table would run again"
     "wz-capi-pico|models::the_cancel_made_outside_every_callback_waits_for_the_gets_running_callback|\
 Layer C1mc's, in its part windows; a search of the model checker this table would run again"
     "wz-capi-pico|models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule|\

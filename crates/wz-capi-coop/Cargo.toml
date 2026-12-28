@@ -398,8 +398,7 @@ advanced = ["wz-capi-port/column-sides"]
 # it scouts as one with it does.
 scout = ["scout-datagram", "dep:wz-runtime-posix"]
 # A scout that asks again, as zenoh's does (`scout::survey`): a Scout each window, the windows
-# doubling, each Hello handed over as it arrives, for the caller's whole budget. zenoh-pico's scout
-# asks once and hands its Hellos over after the window, so its ABI leaves this off. It sleeps the
+# doubling, for the caller's whole budget. zenoh-pico's scout asks once, so its ABI leaves this off. It sleeps the
 # calling thread between windows, which takes `std`. Its interfaces are named by address too, as
 # zenoh reads `scouting/multicast/interface`.
 scout-survey = ["scout", "std", "wz-runtime-posix/interface-by-address"]

@@ -2181,10 +2181,10 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         wz_frame_admission
     ))]
     if decided.is_none() && matches!(outcome, DriverLoopOutcome::LinkRefused) {
-        crate::driver_loop::EventSink::sends(
+        refuse_link(
+            read_for.actions,
+            engine,
             &mut crate::face_read::walk::Around(&mut *on_event),
-            true,
-            crate::thin_call::Step::new(&mut || read_for.actions.refuse_link()),
         );
     }
     if let Some(event) = decided {
@@ -3134,6 +3134,36 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     false
 }
 
+/// Refuse a link its node's admission did not take ([`SessionLinkActions::refuse_link`]), what it
+/// writes made under `sink`'s hold of the link's sends, and end its session where this side ends
+/// the link.
+#[cfg(all(
+    feature = "link-admission",
+    target_has_atomic = "ptr",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    wz_frame_admission
+))]
+#[cold]
+#[inline(never)]
+fn refuse_link<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    sink: &mut dyn crate::driver_loop::EventSink,
+) {
+    let mut ends = false;
+    sink.sends(
+        true,
+        crate::thin_call::Step::new(&mut || ends = actions.refuse_link()),
+    );
+    if ends {
+        step_session(
+            engine,
+            crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
+            sink,
+        );
+    }
+}
+
 /// Ask the node again of an acceptor's link that waited for a dial of the node to end
 /// ([`crate::link_admission::LinkAdmission::waits`]), and answer the OpenSyn it holds: with the
 /// OpenAck the machine sends on it, or refused as the read of the OpenSyn refuses one
@@ -3172,10 +3202,7 @@ fn answer_link_that_waited<R: SessionRuntime, T: TimeSource>(
     } else if actions.link_waits() {
         return false;
     } else {
-        sink.sends(
-            true,
-            crate::thin_call::Step::new(&mut || actions.refuse_link()),
-        );
+        refuse_link(actions, engine, sink);
         DriverLoopOutcome::LinkRefused
     };
     sink.event(crate::driver_loop::IterationEvent::Poll(&outcome));
