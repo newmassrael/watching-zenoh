@@ -971,7 +971,7 @@ fn a_client_sent_the_end_of_a_push_is_told_every_subscriber_before_it() {
 /// (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`). The CONTROL is the
 /// subscriber told before it goes, whose end is told. Turned red by a retraction owed on a face
 /// that was told no declaration of it (`SubscriberPeer::tells_every`).
-#[cfg(all(feature = "interest-answer", feature = "push"))]
+#[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_is_told_no_end_of_a_subscriber_that_went_before_its_turn() {
     use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
@@ -994,34 +994,31 @@ fn a_client_is_told_no_end_of_a_subscriber_that_went_before_its_turn() {
             policy,
             limits,
             crate::InitialFinal::EVERY_PEER_LINK,
-            |listener| stood.extend(KEYS.map(|key| (key, subscribe(listener, key)))),
+            |listener| stood.extend(KEYS.map(|key| subscribe(listener, key))),
         );
-        let is_told = |key: &str| told_keys(&client, None).contains(&whole(key));
-        sim.turns_with_time(1, "the client to be told one of the four", || {
-            KEYS.iter().any(|key| is_told(key))
-        });
-        let (told_one, untold): (Vec<_>, Vec<_>) =
-            stood.into_iter().partition(|(key, _)| is_told(key));
-        assert_eq!(
-            (told_one.len(), untold.len()),
-            (1, 3),
-            "CONTROL: a turn each"
-        );
-        let id = told(&client, None)
-            .into_iter()
-            .find(|(_, key)| *key == whole(told_one[0].0))
-            .expect("told")
-            .0;
-        listener.undeclare_entity(told_one[0].1);
-        listener.undeclare_entity(untold[0].1);
+        let turn = || {
+            sim.advance_ms(super::declaration_pace::INTERVAL_MS);
+            sim.turns_to_rest();
+        };
+        // The subscriber every listener here holds took the first turn.
+        turn();
+        let pushed = told(&client, None);
+        assert_eq!(pushed.len(), 2, "CONTROL: a turn each, {pushed:?}");
+        let id = pushed[1].0;
+        assert_eq!(pushed[1].1, whole(KEYS[0]));
+        for row in &stood[..2] {
+            listener.undeclare_entity(*row);
+        }
         let passing = subscribe(&listener, "live/passing");
         listener.undeclare_entity(passing);
-        sim.turns_with_time(1, "the end of the push", || {
-            client.seen(|s| !s.initial_finals.is_empty())
-        });
-        sim.turns_to_rest();
-        assert!(!is_told(untold[0].0) && !is_told("live/passing"));
-        assert!(is_told(untold[1].0) && is_told(untold[2].0));
+        for _ in 0..2 * KEYS.len() {
+            turn();
+        }
+        assert_eq!(client.seen(|s| s.initial_finals.len()), 1, "the push ended");
+        assert_eq!(
+            told_keys(&client, None),
+            ["demo/**", KEYS[0], KEYS[2], KEYS[3]].map(whole),
+        );
         assert_eq!(client.seen(|s| s.undeclared_subscribers.clone()), [id]);
     });
 }
