@@ -3,9 +3,10 @@ A put, a publisher's put and a delete that may not be dropped answer -100
 (`_Z_ERR_TRANSPORT_TX_FAILED`) where a link that stands had not taken them as their wait ended,
 though another link did, and their report says `ZEXT_SEND_PARTIAL`; before, they answered 0 and
 reported sent. The peers of the links that took the message have it, and so have the session's own
-subscribers: not to send it to them again is the caller's part. The link that did not take it counts
-it in `messages_lost_this_life`, whether one link or several were asked. A message that may be
-dropped, one a link lost under it did not take, and the length of the wait are as before.
+subscribers: not to send it to them again is the caller's part. A link with no room for a message
+counts it once in `messages_lost_this_life`, whatever the call that sent it answered; before, one
+whose sender was told was left out. What a message that may be dropped answers, what one answers
+whose other link was lost under it, and the length of the wait are as before.
 '''
 change = "meaning"
 reason = '''the owner's principle, of 2026-12-24, is that a defect of zenoh-pico is not to be followed; that a success answered of a message that may not be dropped and that a chosen peer never reads is such a defect is the judgment of the owner's delegate, not of the owner: neither end is told of the loss.'''

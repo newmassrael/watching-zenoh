@@ -220,8 +220,9 @@ across a reconnect, read for unicast links only: a group's member reads
 **The mechanism.** One member appended to `zext_link_facts_t` and six to
 `zext_session_links_t`:
 
-- `messages_lost_this_life` (both): the network messages the session accepted for the link and
-  did not put on the wire during the link's current life, for any cause on its own side: a frame
+- `messages_lost_this_life` (both): the network messages the session was to send on the link and
+  did not put on the wire during the link's current life, for any cause on its own side and
+  whatever the call that sent them answered: a frame
   the link did not write counts every message it held, a batch the send place gave up counts every
   message in it, a message dropped for want of room before it entered a frame counts one, and a
   message sent in fragments counts once, at the first of its fragments lost. The summary sums it

@@ -575,7 +575,9 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
                 let long = payload(LONG);
                 let answer = world.put(&long, congestion);
                 let now_us = world.sim.clock().now_us();
-                let told = alone && held_drop == HeldDrop::WaitThenTell;
+                // One that may not be dropped is owed to the late peer whatever the other took.
+                let told = congestion == CongestionControl::Block
+                    || (alone && held_drop == HeldDrop::WaitThenTell);
                 assert_eq!(answer.is_err(), told, "{case}: {answer:?}");
                 assert!(
                     world.batches().contains(&Batch::End),
@@ -590,7 +592,7 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
                     "{case}: {past_us} us past the end"
                 );
                 #[cfg(feature = "link-facts")]
-                assert_eq!(world.lost(), Some(u64::from(!told)), "{case}");
+                assert_eq!(world.lost(), Some(1), "{case}");
                 world.sim.give_room(LATE_AT);
                 world.sim.rest(&world.engine);
                 world.judged();

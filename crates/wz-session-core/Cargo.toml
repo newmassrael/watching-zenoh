@@ -2052,9 +2052,9 @@ link-dtls = []
 # dropped, whatever the cause, and each frame a lend-only send gave up after it was encoded for the
 # link. A send the session refused before it handed a frame over is its sender's error and the
 # transport's refusal count, not a loss of the link's. Beside it, the network messages the session
-# accepted for the link that did not reach the wire in the link's current life
+# was to send on the link that did not reach the wire in the link's current life
 # (`transport_tx::LinkTx::messages_lost_this_life`): those of a batch its send place gave up, a
-# chain of fragments once, and one answered as sent that found no room. Two words per link, which
+# chain of fragments once, and one that found no room, its sender told or not. Two words per link, which
 # zenoh-pico's link keeps no room for: off by default, named by the engines that tell a program a
 # link's facts (the pico ABI's `link-facts`).
 link-loss-count = []

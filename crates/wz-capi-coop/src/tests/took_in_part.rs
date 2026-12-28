@@ -303,7 +303,8 @@ fn a_write_whose_full_link_has_room_again_in_its_wait_is_sent() {
 
 /// A write that may be dropped, made while the first client's link takes nothing more, is answered
 /// as sent each time, the second client hearing every one: what zenoh-pico answers a write any of
-/// its peers took. Turned red by a drop told as a miss (`SendWait::failed_on`).
+/// its peers took. The full link counts each it dropped, once. Turned red by a drop told as a miss
+/// (`SendWait::failed_on`), or by one no link counts.
 #[test]
 fn a_write_that_may_be_dropped_is_sent_where_any_link_took_it() {
     each_seed(|seed| {
@@ -320,6 +321,12 @@ fn a_write_that_may_be_dropped_is_sent_where_any_link_took_it() {
         assert!(
             world.heard[0].lock().unwrap().len() < WRITES_AT_MOST,
             "CONTROL: the full link dropped some"
+        );
+        #[cfg(feature = "link-facts")]
+        assert_eq!(
+            world.lost(),
+            (WRITES_AT_MOST - world.heard[0].lock().unwrap().len()) as u64,
+            "seed {seed:#x}: each dropped is lost once on the full link"
         );
     });
 }

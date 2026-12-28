@@ -593,7 +593,7 @@ fn told_dropped(client: &HandedSession, priority: wz_session_core::qos::Priority
 
 /// Each row of a face two links carry says what its own link lost: the puts the second link had no
 /// room for are its row's alone, and those the first had none for are the first's. The queue is
-/// zenoh's, which answers such a put as sent and so accepted it. The CONTROL is both rows before a
+/// zenoh's, which answers such a put as sent. The CONTROL is both rows before a
 /// link was full, which lost nothing. The session counts both links and the sum
 /// of their losses (`SessionApi::session_link_counts`). Turned red by a row that reads the face's
 /// own link whichever link it is of (`EngineState::face_link_facts_at`), where the second's loss is
@@ -671,13 +671,14 @@ fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
     });
 }
 
-/// A put whose caller is told it was dropped is lost by no row of its face: the session accepted
-/// nothing of it (`LinkFacts::messages_lost_this_life`), whichever link had no room and whether its
-/// queue asked for some first. The CONTROL is that puts were told dropped at each link. Turned red
-/// by a told drop counted as a loss.
+/// A put whose caller is told it was dropped is lost once by the row of the link that had no room
+/// for it, and by no other row of its face: the caller of a put to several links has no other word
+/// of which missed it. Whether its queue asked for some room first changes nothing. The CONTROL is
+/// that puts were told dropped at each link. Turned red by a told drop left out of the count, or by
+/// one counted twice.
 #[cfg(all(feature = "session-extqos", feature = "link-facts"))]
 #[test]
-fn a_put_told_dropped_is_lost_by_no_row_of_a_joined_face() {
+fn a_put_told_dropped_is_lost_once_by_its_own_row_of_a_joined_face() {
     use wz_session_core::qos::Priority;
     use wz_session_core::session_init_params::HeldDrop;
 
@@ -688,16 +689,19 @@ fn a_put_told_dropped_is_lost_by_no_row_of_a_joined_face() {
             let heard = hear(&listener, "lab/**");
             put_until_heard(&sim, &client, "lab/first", &heard, b"heard");
             sim.turns_to_rest();
-            for (port, priority) in [(ports[1], Priority::Background), (ports[0], Priority::Data)] {
-                sim.withhold_room(port);
+            let mut lost = [Some(0), Some(0)];
+            for (row, priority) in [(1, Priority::Background), (0, Priority::Data)] {
+                sim.withhold_room(ports[row]);
+                let dropped = told_dropped(&client, priority);
                 assert!(
-                    told_dropped(&client, priority) > 0,
+                    dropped > 0,
                     "CONTROL: {held_drop:?}, seed {seed:#x}: puts at {priority:?} are told dropped"
                 );
+                lost[row] = u64::try_from(dropped).ok();
                 assert_eq!(
                     lost_by_row(&client),
-                    [Some(0), Some(0)],
-                    "{held_drop:?}, seed {seed:#x}: no row counts a put its caller was told of"
+                    lost,
+                    "{held_drop:?}, seed {seed:#x}: the row of the link with no room, once each"
                 );
             }
             // The close then writes what the links owe, and waits for no peer's room.
