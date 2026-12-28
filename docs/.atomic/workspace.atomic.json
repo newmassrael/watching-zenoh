@@ -11818,6 +11818,36 @@
         "the 16 kept tests go with the modules whose unsafe code they walk, when the tokio engine is deleted",
         "1,056 tests of wz-runtime-tokio remain to be read"
       ]
+    },
+    "Round 8342": {
+      "decision_summary": "A session that states attributes of its read task is read by its own threads, each made with them, and gives no face to the process's shared owners, which have none. Two sessions may state each otherwise, and a stop, a set and a start take the new ones. A session that states none is read as before.",
+      "changes_bullets": [
+        "The start of the read task chooses once per run: the session's own team when attributes are stated, the shared owners when none are. A face is not given to the owners by a session with a team of its own, and a driven team of such a session makes no owner. The header says who gets the attributes, what a second session may state and what a start after a stop takes."
+      ],
+      "verification_bullets": [
+        "Tests read the name, the nice value, the processors and the stack back from the threads that run the callbacks: two sessions that state each otherwise beside one that states nothing, a stop, a set and a start, a path's task beside the read task, a driven team, and a start the host refuses. The first three were red without the change. Clippy of the engine in three forms and of the C ABI in one."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8343": {
+      "decision_summary": "zp_stop_read_task says that no callback runs once it has returned. It said so to the first caller only: while that call waited for the read task, a second thread's found no task and was answered at once, the task still in the program's callback, and a callback that asked was told its own task had stopped, where zenoh-pico refuses its executor's thread. One stop of a session's read task is made at a time now: a stop under way is a bit of the word that counts the session's runs, so no storage is added, and the next stop waits for its end before it reads what is left to stop. A callback, whichever thread runs it, is refused in both. z_close stops the read task by the same body, so a close beside a stop waits as a second stop does. In a build that keeps the deadlines of the read task's stop, each stop held the lock of the stated deadlines for as long as it waited, so a second stop could not give up at its own, and a callback's stop and the stop that waited for it waited for each other; the lock is let go of before the stop begins.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: the bit STOPS of the run's word in the place of the state Making, the wait of a second stop, the refusal of every thread the task may wait for in one place, and the stated deadline read before the stop. crates/wz-capi-port/src/drive.rs and crates/wz-capi-pico/src/session.rs: what the stop answers a second thread and a callback. crates/wz-capi-pico/tests/model_sessions.rs: two stops, two closes, a callback's stop beside two, and a stop past its own deadline beside another. scripts/run-ci.sh: the first three join the leg matching-listener-release of Layer C1mc, and a leg stop-deadline runs the stops in the form with deadlines; scripts/lib/nondefault-tests-gate.sh names them."
+      ],
+      "verification_bullets": [
+        "Before the fix two_stops_of_the_read_task_both_wait_for_its_running_callback and a_callback_is_refused_the_stop_two_other_threads_wait_on read a second Z_OK with the callback still running; two_closes_both_wait_for_the_read_tasks_running_callback passed before it as after. In the form with deadlines the callback's test did not end while the stop held the lock of the stated timing. On the tip the model tests pass, 6 without the deadlines and 3 with them, as do 22 tests of the engine's stops, starts and closes with the deadlines and 18 under the engine's model; clippy is clean for wz-capi-coop in its default form and with the deadlines and the read team, and for wz-capi-pico in the form of the model's features with the deadlines."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "zp_start_read_task made while another thread's stop is under way begins a new read task beside the callback the old one is still in, in a build without the deadlines; one with them refuses it. Read in the code, not run."
+      ]
     }
   },
   "inventory_entries": {
