@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-DECL-2", words = ["and its undeclaration 0x01"] },
+    { of = "B-DECL-3", words = ["Its undeclaration carries the expression id alone."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression c/d under the expression id 7, undeclares it, declares a under the same id, and sends a Push whose key scope is 7, M set, and whose suffix is /b."
+then = "The UT indicates one sample on a/b."

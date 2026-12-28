@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-2 (purposes/transport.toml): a message with a Fragment missing is dropped, and the session goes on.
+  TP-FRAG-2 (purposes/transport): a message with a Fragment missing is dropped, and the session goes on.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

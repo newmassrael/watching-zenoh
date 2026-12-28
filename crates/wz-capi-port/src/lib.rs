@@ -1183,7 +1183,10 @@ pub enum FanoutError {
     /// would have been sent on, or the link had no room for it within its wait, and the session's
     /// queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
     /// zenoh-pico's put fails. That face's peer is handed nothing of it. Under zenoh's profile a
-    /// congestion drop is the publish's success, and this is never answered.
+    /// congestion drop is the publish's success, and this is never answered of one. Answered too
+    /// of a publish, whether or not it may be dropped, whose datagram the stack of a link that
+    /// still stands refused, where the session answers a write its link failed
+    /// (`send-without-link = refuse`).
     HeldConduit,
     /// The publish may not be dropped, a face's link took nothing of it within its deadline
     /// (`wait_before_close`, or the `tx-no-progress-deadline` window), and the session's

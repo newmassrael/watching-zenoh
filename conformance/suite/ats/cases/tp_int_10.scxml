@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-10 (purposes/network.toml): an Interest with the extensions the base defines
+  TP-INT-10 (purposes/network): an Interest with the extensions the base defines
   for one is read, its node id included.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

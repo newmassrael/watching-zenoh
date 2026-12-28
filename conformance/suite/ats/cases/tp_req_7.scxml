@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-7 (purposes/network.toml): a Request of a client whose key names a key expression the
+  TP-REQ-7 (purposes/network): a Request of a client whose key names a key expression the
   implementation declared itself reaches the queryable on it, in a node that listens.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

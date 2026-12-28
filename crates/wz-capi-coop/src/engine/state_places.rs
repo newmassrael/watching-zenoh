@@ -198,8 +198,8 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
     ///
     /// # Safety
     /// `at` points at the places of a region that nothing else reaches the watches' field of,
-    /// called once for it; the region neither moves nor is given back while the watches placed
-    /// there live.
+    /// zero in every byte as the image was taken, called once for it; the region neither moves nor
+    /// is given back while the watches placed there live.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"

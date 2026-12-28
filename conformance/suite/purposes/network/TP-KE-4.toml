@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-KE-2", words = ['A key expression on the wire ... then "**").'] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "A session is established."
+when = "The UT declares subscribers on a/**/*, b/**/**, e/$* and f/x$*$*, and then one on c/d."
+then = "No key expression the LT reads up to the declaration of the subscriber on c/d is one of the four as the UT gave it: the implementation writes the canon form, or refuses the UT and writes none."

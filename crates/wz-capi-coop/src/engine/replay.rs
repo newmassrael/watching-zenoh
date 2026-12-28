@@ -528,22 +528,25 @@ pub(super) struct Replay {
     /// link came up, so none is asked.
     #[cfg(feature = "liveliness")]
     asks_from: EntityId,
-    /// What the peer is told ahead of the replay's turns (`Replays::tell_ahead`), while the link
-    /// has not taken it.
-    #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+    /// What the peer is told ahead of the replay's turns (`Replays::tell_ahead`,
+    /// `Replays::owe_at_once`), while the link has not taken it.
+    #[cfg(wz_tells_ahead)]
     ahead: Ahead,
 }
 
-/// What a replay under way tells its peer ahead of its turns (`Replays::tell_ahead`).
-#[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+/// What a replay under way tells its peer ahead of its turns (`Replays::tell_ahead`,
+/// `Replays::owe_at_once`).
+#[cfg(wz_tells_ahead)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ahead {
     /// Nothing: each declaration in its turn.
     Nothing,
     /// The declaration of this row.
+    #[cfg(feature = "replay-cache")]
     Row(DeclaredRow),
-    /// Everything the peer is owed, with no turn waited for: a second declaration was asked ahead
-    /// while the link had no room for the first, and one place holds one row.
+    /// Everything the peer is owed, with no turn waited for: its Interest is to be answered, or a
+    /// second declaration was asked ahead while the link had no room for the first, and one place
+    /// holds one row.
     Everything,
 }
 
@@ -599,7 +602,7 @@ impl Default for Replay {
             next: 0,
             #[cfg(feature = "liveliness")]
             asks_from: 1,
-            #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+            #[cfg(wz_tells_ahead)]
             ahead: Ahead::Nothing,
         }
     }
@@ -639,7 +642,7 @@ impl Replay {
     /// face such a replay is under way on is owed nothing until then.
     #[cfg(not(wz_told_at_once))]
     fn waits_its_turn(&self) -> bool {
-        #[cfg(feature = "replay-cache")]
+        #[cfg(wz_tells_ahead)]
         if self.ahead != Ahead::Nothing {
             return false;
         }
@@ -722,7 +725,7 @@ impl Replay {
         if !ReplayPacing::REACHABLE || !self.under_way {
             return Some(usize::MAX);
         }
-        #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+        #[cfg(wz_tells_ahead)]
         if self.ahead == Ahead::Everything {
             return Some(usize::MAX);
         }
@@ -766,7 +769,7 @@ impl Replay {
     fn refused(&mut self, told: bool, now_ms: u64, pacing: Option<ReplayPacing>) -> TurnEnd {
         self.progressed(told, now_ms);
         // What the link refuses is the pace's to try again, and holds back nothing behind it.
-        #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+        #[cfg(wz_tells_ahead)]
         {
             self.ahead = Ahead::Nothing;
         }
@@ -802,7 +805,7 @@ impl Replay {
     fn finish(&mut self) {
         self.under_way = false;
         self.next_turn_ms = None;
-        #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
+        #[cfg(wz_tells_ahead)]
         {
             self.ahead = Ahead::Nothing;
         }
@@ -1034,6 +1037,25 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// [`Self::reannounce`] of any declaration that stands, a key expression's among them, the
     /// caller having found it standing: how many links took it.
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize;
+
+    /// Have the face at `at` told all it is owed of the declarations with no turn of its replay
+    /// waited for: whether it is owed any. What an Interest of its peer asks before its answer, which
+    /// names each declaration that stands: one named there that the tables hold as untold would be
+    /// retracted to nobody as it goes. Nor does the answer count as its telling. zenoh-pico hands a
+    /// declaration that carries an Interest's id to that Interest alone
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `if (interest_id.has_value && interest_id.value != 0 && interest_id.value != _Z_RC_IN_VAL(intr)->_id) {`),
+    /// so its write filters older than the link learn it from the replay, and zenoh keeps no token
+    /// that answers an Interest in what stands alone
+    /// (`zenoh/src/net/routing/dispatcher/token.rs` @ `if interest.mode.is_future() {`).
+    #[cfg(feature = "interest-answer")]
+    fn owe_at_once(&mut self, at: usize) -> bool;
+
+    /// Whether the peer of the face at `at` is still to be told what [`Self::owe_at_once`] asked:
+    /// its link had no room, or another send held it. No longer once the link refused one of a
+    /// paced replay, which the pace tries again in its time.
+    #[cfg(feature = "interest-answer")]
+    fn owes_at_once(&self, at: usize) -> bool;
 
     /// Tell the peer of every link that is up the declaration of the entity `row` names ahead of
     /// what else the link's replay tells, so a message sent after this finds it told: a face the
@@ -1887,6 +1909,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    #[cfg(feature = "interest-answer")]
+    fn owe_at_once(&mut self, at: usize) -> bool {
+        if !self.owes_changes(at) {
+            return false;
+        }
+        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+            face.replay.ahead = Ahead::Everything;
+        }
+        true
+    }
+
+    #[cfg(feature = "interest-answer")]
+    fn owes_at_once(&self, at: usize) -> bool {
+        self.owes_changes(at)
+            && self
+                .faces
+                .face(at)
+                .is_some_and(|place| place.replay.ahead == Ahead::Everything)
+    }
+
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize {
         let on = super::tables(&self.app).told_on(declared);
         #[cfg(wz_told_at_once)]
@@ -2598,7 +2640,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.faces.placed().all(|(at, place)| {
             tables.is_told(row, at)
                 || !tables.tells(row, super::FaceRec::told_face(place))
-                || !super::FaceWires::reaches_face(self, reach, place)
+                || !super::FaceWires::reaches_face(self, reach, at, place)
                 || super::FaceRec::up_wire(place).is_none()
         })
     }

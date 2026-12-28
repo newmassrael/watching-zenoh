@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-9 (purposes/network.toml): a node holds 17 Interests of its peer
+  TP-INT-9 (purposes/network): a node holds 17 Interests of its peer
   at once.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

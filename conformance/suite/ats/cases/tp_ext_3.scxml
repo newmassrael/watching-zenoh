@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-3 (purposes/transport.toml): the implementation reads past extensions it does not know on an
+  TP-EXT-3 (purposes/transport): the implementation reads past extensions it does not know on an
   OpenAck, a Frame, a Push and a Put.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

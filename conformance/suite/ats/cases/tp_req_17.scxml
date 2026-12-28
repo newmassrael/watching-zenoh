@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-17 (purposes/network.toml): a Request is given whatever extensions
+  TP-REQ-17 (purposes/network): a Request is given whatever extensions
   the base defines it has.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

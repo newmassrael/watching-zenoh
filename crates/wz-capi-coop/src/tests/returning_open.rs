@@ -650,3 +650,116 @@ fn a_get_before_the_links_are_up_asks_nobody() {
         }
     });
 }
+
+/// A session that listens on a port of its host and dials `dial`, its links not begun: a peer whose
+/// program drives it, which refuses a write for want of a link.
+#[cfg(all(feature = "push", feature = "listen"))]
+fn listening_not_begun(sim: &Sim, dial: Vec<String>) -> EngineHold<super::sim::IpEngine> {
+    use super::sim::SESSION_HOST;
+    use wz_session_core::policy::SendWithoutLink;
+
+    let config = super::client_config()
+        .with(|config| CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            zid: super::config_zid(0xa1),
+            ..config
+        })
+        .listen(vec![format!("tcp/{SESSION_HOST}:0")])
+        .dial(dial);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_send_without_link(SendWithoutLink::Refuse)
+        .expect("the test build's domain holds every value");
+    let engine = sim.assembled_ip_under(config, policy);
+    engine.hold_links_to_first_step();
+    engine.driven_by_program();
+    engine
+}
+
+/// A put or a delete to the links of `engine` alone, and how many the session counted refused for
+/// want of a link.
+#[cfg(all(feature = "push", feature = "listen"))]
+fn written(
+    engine: &super::sim::IpEngine,
+    opts: wz_session_core::publish_options::PublishOptions<'_>,
+) -> (Result<usize, wz_capi_port::FanoutError>, u32) {
+    let answered = engine.publish_on_wire_all(
+        "demo/a",
+        &WireKey::literal(),
+        b"v",
+        &opts.with_locality(Locality::Remote),
+    );
+    (answered, engine.take_writes_not_sent())
+}
+
+/// A session that dials nothing answers its writes before its port listens as after, when no peer
+/// is there either: a put and a delete are taken and reach nobody, a batch window opens and closes,
+/// a write filter holds back what no peer asked for, and a subscriber is declared. The CONTROL is a
+/// session that dials too, which refuses a write while its dial is not begun, and that none of it
+/// begins the links. Turned red by a session whose port does not listen yet taken for one with no
+/// link (`LinksSoFar::PortsAlone` not written at the assembly, or not read by `transport_under`).
+#[cfg(all(feature = "push", feature = "listen"))]
+#[test]
+fn a_session_that_only_listens_writes_before_its_port_listens_as_after() {
+    use wz_capi_port::{BatchStep, FanoutError, FilterPlane};
+    use wz_session_core::publish_options::PublishOptions;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = listening_not_begun(&sim, Vec::new());
+        subscribe(&engine, "demo/heard");
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/a",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a row is free")
+            .id;
+        let answers = |at: &str| {
+            for (write, opts) in [
+                ("put", PublishOptions::put()),
+                ("delete", PublishOptions::del()),
+            ] {
+                assert_eq!(
+                    written(&engine, opts),
+                    (Ok(0), 0),
+                    "seed {seed:#x}: a {write} {at}"
+                );
+            }
+            for step in [BatchStep::Start, BatchStep::Stop] {
+                assert_eq!(
+                    engine.batch_door(step),
+                    Some(true),
+                    "seed {seed:#x}: {step:?} {at}"
+                );
+            }
+            assert!(
+                engine.write_filter_holds_back(filter),
+                "seed {seed:#x}: no peer asked for it {at}"
+            );
+        };
+        answers("before the first step");
+        assert!(
+            super::listened(&engine).is_empty(),
+            "CONTROL: seed {seed:#x}: no write begins the links"
+        );
+        SessionDrive::step_once(&*engine, 0).expect("the first step");
+        assert_eq!(super::listened(&engine).len(), 1, "seed {seed:#x}");
+        answers("once the port listens");
+        SessionDrive::close(&*engine);
+    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = listening_not_begun(&sim, vec!["tcp/10.0.0.9:7447".to_owned()]);
+        assert_eq!(
+            written(&engine, PublishOptions::put()),
+            (Err(FanoutError::LinkLost), 1),
+            "CONTROL: seed {seed:#x}: a link it dials is ahead"
+        );
+        SessionDrive::close(&*engine);
+    });
+}

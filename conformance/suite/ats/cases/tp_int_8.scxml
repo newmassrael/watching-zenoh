@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-8 (purposes/network.toml): an Interest is restricted to a key
+  TP-INT-8 (purposes/network): an Interest is restricted to a key
   expression after an id its sender declared.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

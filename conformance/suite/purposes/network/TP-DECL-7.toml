@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-DECL-8", words = ["A node undeclares ... undeclared since."] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SUBSCRIBER-UNDECLARE", "QUERYABLE-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a subscriber on a/b and a queryable on c/d, and the LT has established a session with it and asked nothing."
+when = "The UT undeclares the subscriber; the LT sends a Request on e/f with request id 5."
+then = "Each subscriber or queryable undeclaration the LT reads before the ResponseFinal of request id 5 is of an id that a declaration of the same kind on the link gave before it and that no undeclaration has ended since."
