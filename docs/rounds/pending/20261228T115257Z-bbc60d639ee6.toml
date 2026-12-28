@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of the coop engine kept the place of its late peer's face in every build, and read it only where the links' facts are built: the builds of its tests without them stopped at the unread field. The field is there now where it is read. With it, the header says how a program sends a write that may not be dropped again to the peers it missed, which it left to the caller before: the report names their nodes, and a write with those nodes as its targets goes to them alone, under a policy that is off by default. The words of the ABI's revision 176 are corrected to say so too.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/final_first.rs: the late face's place is a field of the builds with link-facts alone
+- crates/wz-capi-port/include/zext/publication.h: ZEXT_SEND_PARTIAL names the way to the nodes that missed the write
+- docs/abi/pending/correct-rev-176-send-again.toml: the same words for a reader of revision 176; no signature, value or layout changes
+'''
+verification = '''
+- clippy of wz-capi-coop in the form interest-answer,listen,push,query,queryable,std,threads, which stopped at the field, and in the default form; final_first over two links with link-facts passed
+- the landing preflight of the tip answered 0
+'''
+carry = '''
+- None.
+'''
