@@ -5373,6 +5373,55 @@ mod alive {
         });
     }
 
+    /// The startup history of a subscriber on a group no member of which came yet is asked for as
+    /// the first is met, however late, and once. The CONTROL is the time it stands alone. Turned
+    /// red by a member's coming that tells no column (`EngineHalf::node_came`), or by a group of
+    /// this session alone read as a node to ask (`Session::awaits_node`).
+    #[cfg(all(feature = "advanced", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_history_asked_of_no_member_is_asked_of_the_first_that_comes() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use wz_ext_pubsub::advanced_subscriber::{
+            AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig,
+        };
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the subscriber's node joins");
+            let options = AdvancedSubscriberOptions::default().with_history(HistoryConfig::new());
+            let _subscriber = EngineSubscriber::declare(&second, "demo/data", options, |_| {})
+                .expect("the subscriber declares on the cooperative engine");
+            turns.for_ms(5_000);
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the publisher's node joins");
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            first
+                .declare_entity_on_wire(
+                    "demo/data/@adv/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        wz_session_core::locality::Locality::Remote,
+                        false,
+                        false,
+                        crate::tests::answering(&first, move |_query, _out| {
+                            count.fetch_add(1, SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            turns.until("the history to be asked for", || asked.load(SeqCst) == 1);
+            turns.for_ms(1_000);
+            assert_eq!(asked.load(SeqCst), 1, "asked once");
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
+    }
+
     /// A liveliness subscriber's ask of the group's tokens ends on the group with the subscriber:
     /// one datagram of the member's leaves at its declaration, its Interest, and one at its
     /// undeclaration, the Interest's Final, told by the walk that retracts it from the faces once

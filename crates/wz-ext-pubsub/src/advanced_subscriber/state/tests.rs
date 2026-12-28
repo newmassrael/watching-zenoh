@@ -799,6 +799,52 @@ fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh
     );
 }
 
+/// A step that stops at a source's first live sample decides nothing of it but its source's job,
+/// asked for once: admitted again it goes on as any first sample does, or is held where a get of
+/// the source was asked meanwhile. A sample after it stops no more, and neither does one while a
+/// history is out. Turned red by a stop that starts no job, or by one that stands after the first.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_step_that_stops_at_a_first_sample_leaves_it_whole() {
+    let first = sequenced(4, 0xA4);
+    for asked in [false, true] {
+        let jobs = Arc::new(Mutex::new(Vec::<JobOut>::new()));
+        let seen = Arc::clone(&jobs);
+        let mut state = silent(true).with_source_jobs(Box::new(move |job| {
+            seen.lock().unwrap().push(job);
+            true
+        }));
+        state.stop_at_first();
+        let record = first.record();
+        let run = state.admit(Delivery(&record), true, NOW);
+        assert!(run.stopped_at_first());
+        assert!(state.lent_goes(&run).is_none());
+        assert_eq!(jobs.lock().unwrap().len(), 1);
+        if asked {
+            let source = SourceKey::Sequenced(src(&[0x02], 7));
+            assert!(state.late_source(&source, NOW).is_some());
+        }
+        let run = state.admit_first(Delivery(&record), NOW);
+        assert!(!run.stopped_at_first());
+        assert_eq!(state.lent_goes(&run).is_some(), !asked);
+        assert_eq!(jobs.lock().unwrap().len(), 1, "one job");
+        let next = sequenced(5, 0xA5);
+        let next = next.record();
+        assert!(!state.admit(Delivery(&next), true, NOW).stopped_at_first());
+    }
+    let mut state = machine(
+        Box::new(|_| {}),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    );
+    state.stop_at_first();
+    let record = first.record();
+    let run = state.admit(Delivery(&record), true, NOW);
+    assert!(!run.stopped_at_first(), "held for the history");
+}
+
 /// A machine walked with no engine's column hands each job's start and stop to its host's
 /// callback, the one outlet a walk stages them through: under zenoh's contract a source a live
 /// sample first meets has its job asked for while the history get is out, and again at the

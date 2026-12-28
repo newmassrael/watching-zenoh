@@ -11,7 +11,7 @@
 
 #![cfg(all(
     feature = "link-tcp",
-    feature = "config-document",
+    feature = "config-limits",
     feature = "config-policy"
 ))]
 #![cfg(all(
@@ -57,15 +57,22 @@ unsafe fn config(burst: Option<usize>) -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     if let Some(burst) = burst {
-        let document = CString::new(format!(
-            r#"{{"zext": {{"policies": {{"declaration-sync-pacing": "on"}}, "limits": {{"DECLARATION_SYNC_BURST_MESSAGES": {burst}, "DECLARATION_SYNC_INTERVAL_MS": 10}}}}}}"#
+        let paced = wz_capi_pico::config_policy::zext_config_set_policy(
+            z_config_loan_mut(&mut cfg),
+            c"declaration-sync-pacing".as_ptr(),
+            c"on".as_ptr(),
+        );
+        assert_eq!(paced, Z_OK);
+        let limits = CString::new(format!(
+            "DECLARATION_SYNC_BURST_MESSAGES={burst},DECLARATION_SYNC_INTERVAL_MS=10"
         ))
         .unwrap();
-        let stated = wz_capi_pico::config_policy::zext_config_apply_document(
+        let limited = zp_config_insert(
             z_config_loan_mut(&mut cfg),
-            document.as_ptr(),
+            wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+            limits.as_ptr(),
         );
-        assert_eq!(stated, Z_OK);
+        assert_eq!(limited, Z_OK);
     }
     cfg
 }
@@ -235,12 +242,10 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
         }
         (held, publisher)
     };
+    let tail = case.puts == 0 && case.extra != 0;
     let joins = |hears: &z_owned_session_t| {
         let held = others(hears, "h", case.extra);
-        (
-            held,
-            subscriber(hears, &key, case.detects, case.puts == 0, &told),
-        )
+        (held, subscriber(hears, &key, case.detects, tail, &told))
     };
     let put_on = |publisher: &_, turns: u32| {
         for _ in 0..turns {
