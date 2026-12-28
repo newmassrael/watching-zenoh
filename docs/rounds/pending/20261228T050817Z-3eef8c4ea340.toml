@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Leg C1bnl:wz-capi-coop.549a9511d004 was red at crates/wz-capi-coop/src/tests/group.rs:55: the test of a Final owed behind a held group place waited five seconds of the host's clock for two read threads to run, and a loaded machine did not run them in time. That test is now stepped by the turns of the simulated world, under each seed; the other thread only holds the place. The helper that gave such waits five or ten seconds is gone from five test files. Their waits end with the event they name and have no bound, so a slow machine makes them long and never red. Four verdicts of the same files that read elapsed time now ask what was done instead: a JOIN is on the wire when the call returns, an open moved no clock, a put ended, a read ended.
+'''
+changes = '''
+- wz-capi-coop's tests of the group, the host's group, one thread, the transmit pool and the send lock judge no wait by a deadline
+- the test of the Final owed behind the group's place runs in the simulated world
+'''
+verification = '''
+- the 124 tests of the five files pass with the features app-transport, group, query, queryable, push, listen and multicast-beside-unicast
+- after its last change the test of the held Final passes there alone, run by name
+- clippy with -D warnings passes in the default form, with every feature, and with app-transport, group and transport-compression
+- the leg C1bnl:wz-capi-coop.549a9511d004 itself was not run
+'''
+carry = '''
+- routed_ping.rs, udp_loss.rs, group_congested.rs and tests.rs of the same crate still give a wait a bound of the host's clock
+'''
