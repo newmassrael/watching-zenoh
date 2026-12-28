@@ -3032,6 +3032,29 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         }
     }
 
+    /// How long `put`, droppable where `droppable`, waits where the room it needs is an all-or-none
+    /// put's (`SessionLinkActions::room_is_anothers`), some of the link's room being `promised`:
+    /// the wait of its class, as its send waits for the link's room. `None` where it need not wait.
+    #[cfg(all(wz_atomic_tx, wz_face_places, wz_behind_waiters))]
+    pub(super) fn behind_whole_put_us(
+        &self,
+        put: &GroupPut<'_>,
+        droppable: bool,
+        promised: bool,
+    ) -> Option<u64> {
+        let queue = &self.actions.params.tx_queue;
+        let wait_us = if droppable {
+            queue.wait_before_drop_us
+        } else {
+            queue.wait_before_close_us
+        };
+        (self.is_live()
+            && self
+                .actions
+                .room_is_anothers(put.reliable, put.priority, promised))
+        .then_some(wait_us)
+    }
+
     /// What the group, whose row lies at place `at`, answers a pass of the put of `leg` sent to
     /// every face and group it reaches or to none, as each link answers it
     /// (`LinkLeg::promise_on`): the egress rules of a governed group are asked of the put as
