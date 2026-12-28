@@ -645,6 +645,22 @@ more than one cause one is told: the deadline's where it ended the get, else the
 A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rules: no defect of the reference is copied (2026-12-24), and an existing public contract is put right (2026-12-26). The delegate's judgement: get-tells-cut-short tells a get that a peer's answer is not whole, and a peer a full link kept from being asked is the same silence.
 '''
 
+[[revision]]
+revision = 45
+major = 1
+records = ["capi-c-get-calls-in-turn"]
+summary = '''
+A get, a querier's too, whose reply closure one thread runs while another thread takes a further reply
+of it: that reply waits whole, in the order the replies came, and the thread the running call is of hands
+it once the call returned, so the closure is called for one reply of a get at a time and its end follows
+the last. Before, a session whose policy lets its links be read at once called the closure for both at
+once. A reply the session has no room to keep that long is let go of, and the closure is called once more,
+before the drop, with an error reply: `Reply lost`, of the form of `Timeout`, `Link lost` and
+`Link full`. Of more than one cause one is told: the deadline's where it ended the get, else the first.
+The session policy `get-tells-cut-short` stated `off` tells none.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: the calls of one get come one at a time, and a reply let go of for want of room is told as every other cut answer is.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

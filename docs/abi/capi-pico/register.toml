@@ -3253,6 +3253,22 @@ whose other link was lost under it, and the length of the wait are as before.
 A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-24, is that a defect of zenoh-pico is not to be followed; that a success answered of a message that may not be dropped and that a chosen peer never reads is such a defect is the judgment of the owner's delegate, not of the owner: neither end is told of the loss.
 '''
 
+[[revision]]
+revision = 177
+major = 1
+records = ["get-calls-in-turn"]
+summary = '''
+A get, a querier's and a liveliness get too, whose reply closure one thread runs while another thread takes a further reply
+of it: that reply waits whole, in the order the replies came, and the thread the running call is of hands
+it once the call returned, so the closure is called for one reply of a get at a time and its end follows
+the last. Before, a session whose policy lets its links be read at once called the closure for both at
+once. A reply the session has no room to keep that long is let go of, and the closure is called once more,
+before the drop, with an error reply: `Reply lost`, of the form of `Timeout`, `Link lost` and
+`Link full`. Of more than one cause one is told: the deadline's where it ended the get, else the first.
+The session policy `get-tells-cut-short` stated `off` tells none.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: the calls of one get come one at a time, and a reply let go of for want of room is told as every other cut answer is.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
