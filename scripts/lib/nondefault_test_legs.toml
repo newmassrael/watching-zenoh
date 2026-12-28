@@ -6959,14 +6959,17 @@
 
 # A session in several groups over the program's transport, driven by the program on its own time
 # in the simulated world of `it` (`files::session_groups::`): the groups' doors, the program's
-# transport, the time base and the drive doors together, which no leg above builds in one form.
-"wz-capi-pico:files::session_groups:::bdcc1bd0" = "wz-capi-pico|hook|files::session_groups::|"
-"wz-capi-pico:files::session_groups:::bdcc1bd0 app-transport" = ""
-"wz-capi-pico:files::session_groups:::bdcc1bd0 config-drive" = ""
-"wz-capi-pico:files::session_groups:::bdcc1bd0 object-pool" = ""
-"wz-capi-pico:files::session_groups:::bdcc1bd0 session-groups" = ""
-"wz-capi-pico:files::session_groups:::bdcc1bd0 session-step" = ""
-"wz-capi-pico:files::session_groups:::bdcc1bd0 time-base" = ""
+# transport, the time base and the drive doors together, which no leg above builds in one form. The
+# links beside the groups are asked for a row of the session's admission, whose count the limits set.
+"wz-capi-pico:files::session_groups:::a7e1e735" = "wz-capi-pico|hook|files::session_groups::|"
+"wz-capi-pico:files::session_groups:::a7e1e735 app-transport" = ""
+"wz-capi-pico:files::session_groups:::a7e1e735 config-drive" = ""
+"wz-capi-pico:files::session_groups:::a7e1e735 config-limits" = ""
+"wz-capi-pico:files::session_groups:::a7e1e735 link-admission" = ""
+"wz-capi-pico:files::session_groups:::a7e1e735 object-pool" = ""
+"wz-capi-pico:files::session_groups:::a7e1e735 session-groups" = ""
+"wz-capi-pico:files::session_groups:::a7e1e735 session-step" = ""
+"wz-capi-pico:files::session_groups:::a7e1e735 time-base" = ""
 
 # A step of a session beside another thread's read of it (`files::session_step_beside_a_read::`), in
 # the orders the model checker's search reaches: the build of `files::local_delivery::threads::`.
