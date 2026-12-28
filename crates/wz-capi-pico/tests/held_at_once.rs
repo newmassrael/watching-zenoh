@@ -38,14 +38,15 @@ use std::sync::Mutex;
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_len, z_bytes_move, z_closure_query, z_closure_query_move,
     z_closure_reply, z_closure_reply_move, z_closure_sample, z_closure_sample_move,
-    z_config_default, z_declare_queryable, z_declare_subscriber, z_get, z_loaned_query_t,
-    z_loaned_reply_t, z_loaned_sample_t, z_owned_bytes_t, z_owned_config_t, z_owned_query_t,
-    z_owned_queryable_t, z_owned_reply_t, z_owned_sample_t, z_owned_subscriber_t, z_put,
-    z_query_drop, z_query_loan, z_query_move, z_query_reply, z_query_take_from_loaned,
-    z_queryable_move, z_reply_drop, z_reply_is_ok, z_reply_loan, z_reply_move, z_reply_ok,
-    z_reply_take_from_loaned, z_sample_drop, z_sample_loan, z_sample_move, z_sample_payload,
-    z_sample_take_from_loaned, z_session_loan, z_subscriber_move, z_undeclare_queryable,
-    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
+    z_config_default, z_declare_queryable, z_declare_subscriber, z_get, z_get_options_default,
+    z_get_options_t, z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t, z_owned_bytes_t,
+    z_owned_config_t, z_owned_query_t, z_owned_queryable_t, z_owned_reply_t, z_owned_sample_t,
+    z_owned_subscriber_t, z_put, z_query_drop, z_query_loan, z_query_move, z_query_reply,
+    z_query_take_from_loaned, z_queryable_move, z_reply_drop, z_reply_is_ok, z_reply_loan,
+    z_reply_move, z_reply_ok, z_reply_take_from_loaned, z_sample_drop, z_sample_loan,
+    z_sample_move, z_sample_payload, z_sample_take_from_loaned, z_session_loan, z_subscriber_move,
+    z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, Z_OK,
 };
 use wz_session_core::caps;
 
@@ -56,8 +57,10 @@ use world::World;
 /// their arena.
 const HELD: usize = 1_000;
 
-/// The bytes each carries, under the largest message a session of the default build rejoins.
+/// The bytes each sample carries, under the largest message a session of the default build rejoins,
+/// and each reply, under the largest one its session answers with (`MAX_REPLY_PAYLOAD_BYTES`).
 const BYTES: usize = 3_000;
+const REPLY_BYTES: usize = 1_000;
 
 /// World time past a declaration by which the other session holds it: a few turns.
 const DECLARED_MS: u64 = 100;
@@ -106,14 +109,15 @@ unsafe extern "C" fn get_ended(kept: *mut c_void) {
     unsafe { (*kept.cast::<Kept>()).ended.store(true, Ordering::SeqCst) };
 }
 
-/// A payload of [`BYTES`] bytes.
-unsafe fn payload() -> z_owned_bytes_t {
+/// A payload of `len` bytes, at most [`BYTES`].
+unsafe fn payload(len: usize) -> z_owned_bytes_t {
     let source = [0x5a_u8; BYTES];
+    assert!(len <= BYTES);
     // SAFETY: the output is a live local and the source holds its bytes.
     unsafe {
         let mut bytes: z_owned_bytes_t = std::mem::zeroed();
         assert_eq!(
-            z_bytes_copy_from_buf(&mut bytes, source.as_ptr(), BYTES),
+            z_bytes_copy_from_buf(&mut bytes, source.as_ptr(), len),
             Z_OK
         );
         bytes
@@ -130,7 +134,7 @@ fn a_program_holds_a_thousand_samples_and_a_thousand_replies_at_once() {
         (
             "HELD_PAYLOAD_BYTES",
             caps::HELD_PAYLOAD_BYTES,
-            2 * HELD * (BYTES + 512),
+            HELD * (BYTES + REPLY_BYTES + 1_024),
         ),
     ] {
         assert!(count >= least, "the build states {id} at {count}");
@@ -189,7 +193,7 @@ fn a_program_holds_a_thousand_samples_and_a_thousand_replies_at_once() {
         world.for_ms(DECLARED_MS);
 
         for sent in 1..=HELD {
-            let mut bytes = payload();
+            let mut bytes = payload(BYTES);
             assert_eq!(
                 z_put(
                     z_session_loan(&*far),
@@ -209,13 +213,16 @@ fn a_program_holds_a_thousand_samples_and_a_thousand_replies_at_once() {
             z_closure_reply(&mut on_reply, Some(keep_reply), Some(get_ended), context),
             Z_OK
         );
+        let mut options: z_get_options_t = std::mem::zeroed();
+        z_get_options_default(&mut options);
+        options.timeout_ms = 600_000;
         assert_eq!(
             z_get(
                 z_session_loan(&*near),
                 key,
                 std::ptr::null(),
                 z_closure_reply_move(&mut on_reply),
-                std::ptr::null_mut(),
+                &mut options,
             ),
             Z_OK
         );
@@ -223,8 +230,8 @@ fn a_program_holds_a_thousand_samples_and_a_thousand_replies_at_once() {
             kept.query.lock().unwrap().is_some()
         });
         let mut query = kept.query.lock().unwrap().take().expect("the query kept");
-        for _ in 0..HELD {
-            let mut bytes = payload();
+        for sent in 1..=HELD {
+            let mut bytes = payload(REPLY_BYTES);
             assert_eq!(
                 z_query_reply(
                     z_query_loan(&query),
@@ -234,7 +241,9 @@ fn a_program_holds_a_thousand_samples_and_a_thousand_replies_at_once() {
                 ),
                 Z_OK
             );
-            world.turn();
+            world.until("the reply to arrive", || {
+                kept.replies.lock().unwrap().len() == sent
+            });
         }
         z_query_drop(z_query_move(&mut query));
         world.until("the get to end", || kept.ended.load(Ordering::SeqCst));
@@ -248,7 +257,10 @@ fn a_program_holds_a_thousand_samples_and_a_thousand_replies_at_once() {
         for reply in &replies {
             let reply = z_reply_loan(reply);
             assert!(z_reply_is_ok(reply));
-            assert_eq!(z_bytes_len(z_sample_payload(z_reply_ok(reply))), BYTES);
+            assert_eq!(
+                z_bytes_len(z_sample_payload(z_reply_ok(reply))),
+                REPLY_BYTES
+            );
         }
         for sample in &mut samples {
             z_sample_drop(z_sample_move(sample));
