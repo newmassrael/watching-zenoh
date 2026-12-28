@@ -2518,7 +2518,8 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
             .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
             .unwrap()
             .handle;
-        let plan = KeyPlan::default();
+        // Beside the reader's body, whose record has room for its pointer in every build.
+        let plan = Arc::new(KeyPlan::default());
         let shared = Arc::new(Mutex::new(Shared {
             tables,
             gone: false,
