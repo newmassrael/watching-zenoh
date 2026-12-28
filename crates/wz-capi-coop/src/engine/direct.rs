@@ -735,30 +735,6 @@ const fn keeps_pushes_known(kind: RecordKind) -> bool {
 /// The records of a link, answered by its session's actions.
 pub(super) type LinkRecords<C, D, Abi> = FaceRecords<LinkHandle<C, D>, Abi>;
 
-// Written for the handle's own type rather than `LinkRecords<C, D>`, as `RecordActions`'s impl for a
-// link's actions is: the alias's handle is a projection, out of which an impl's header cannot
-// read `C`.
-impl<C: ClockSource + 'static, D: ?Sized + DynSink, Abi: EngineCallbacks>
-    FaceRecords<CoopActions<LinkActions<C, D>>, Abi>
-{
-    /// What the link whose records these are says of its peer once its handshake completed
-    /// (`UpFacts`), read off the records' own handle on the link's actions, its queries answered
-    /// under `generation`, and what it says of itself written in `apart`.
-    #[inline(always)]
-    fn up_facts(
-        &self,
-        #[cfg(feature = "queryable")] generation: u64,
-        apart: SaidApart<'_>,
-    ) -> UpFacts {
-        UpFacts::of_actions(
-            &*self.actions,
-            #[cfg(feature = "queryable")]
-            generation,
-            apart,
-        )
-    }
-}
-
 impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
     /// The records as a step of the face's read lends them to its sink, answered through what
     /// `answer` reads the face's actions as: the read's one answer type, whatever the face's kind,
@@ -2935,6 +2911,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         step.call();
         true
+    }
+
+    /// The face is listed under a hold of the session's lock of its own, let go of before the
+    /// OpenAck is written: a write waits for room with nothing of the session held.
+    #[cfg(feature = "listen")]
+    fn opens(&mut self) {
+        #[cfg(not(feature = "group"))]
+        let actions = self.records.answer;
+        #[cfg(feature = "group")]
+        let FaceSink::Link(actions) = self.records.answer
+        else {
+            return;
+        };
+        let at = self.records.face.at();
+        #[cfg(feature = "queryable")]
+        let generation = self.records.generation;
+        #[cfg(all(feature = "threads", not(wz_one_lock)))]
+        self.let_go();
+        #[cfg(wz_one_lock)]
+        self.take_again();
+        #[cfg(wz_one_lock)]
+        let held = self.held.as_mut();
+        #[cfg(not(wz_one_lock))]
+        let mut held = self.engine.live();
+        #[cfg(not(wz_one_lock))]
+        let held = held.as_mut();
+        if let Some(held) = held {
+            held.0.say_ahead(
+                at,
+                actions,
+                #[cfg(feature = "queryable")]
+                generation,
+            );
+        }
     }
 
     /// A group's step lets the session's lock go for each record it hands out and for each wait in
@@ -9532,6 +9542,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .transport
             .end_handshake(&mut state.faces, at, loss);
+        // Listed before its OpenAck was written: the write failed, or the look refused the link.
+        #[cfg(feature = "listen")]
+        state.unsay(at);
         self.face.drop_recorded_link(
             state,
             self.slot,
@@ -9565,6 +9578,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its own either way.
         #[cfg(wz_face_joins)]
         if self.join_held_face(state, at) {
+            #[cfg(feature = "listen")]
+            state.unsay(at);
             return;
         }
         if let Some(records) = records_of(self.slot) {
@@ -9597,13 +9612,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The facts keep the generation the link's placing wrote in the row.
             #[cfg(feature = "queryable")]
             let generation = self.face.generation();
-            state.bring_up_with(at, now_us, |apart| {
-                records.up_facts(
-                    #[cfg(feature = "queryable")]
-                    generation,
-                    apart,
-                )
-            });
+            state.say_facts(
+                at,
+                &records.actions,
+                #[cfg(feature = "queryable")]
+                generation,
+            );
+            state.bring_up_with(at, now_us);
             // Named by now, under the lock a take keeps a put for the link under.
             #[cfg(wz_kept_reports)]
             if let Some(place) = state.faces.face(at) {

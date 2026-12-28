@@ -4,9 +4,9 @@
 //! What a face's link said of its peer, held while the link is up, and whether the session the
 //! facts were read off still stands; with the count of the faces whose facts stand.
 //!
-//! A face's facts move three ways alone: its link comes up (`HeldFacts::bring_up`), a step of the
-//! link sees its session end (`HeldFacts::end`), and the link is lost (`HeldFacts::lose`). Each
-//! takes the session's count of the faces whose facts stand (`FacesStanding`), and nothing
+//! A face's facts move four ways alone: its link says them (`HeldFacts::say`), the link comes up and
+//! they stand (`HeldFacts::stand`), a step of the link sees its session end (`HeldFacts::end`), and
+//! the link is lost (`HeldFacts::lose`). Each takes the session's count of the faces whose facts stand (`FacesStanding`), and nothing
 //! outside this module writes the facts or the mark of their end, so no move leaves the count
 //! behind and a read of how many faces stand walks no face.
 
@@ -82,8 +82,9 @@ impl FacesStanding {
 /// loss is told by them, and read as standing while the link's session does.
 pub(super) struct HeldFacts {
     facts: ZeroOption<UpFacts>,
-    /// Whether a step of the link was seen to end its session: the face no longer stands.
-    ended: bool,
+    /// Whether the facts held stand for nothing: the link has not come up since it said them, or a
+    /// step of it was seen to end its session.
+    down: bool,
 }
 
 impl Default for HeldFacts {
@@ -93,13 +94,13 @@ impl Default for HeldFacts {
     fn default() -> Self {
         Self {
             facts: ZeroOption::NONE,
-            ended: false,
+            down: false,
         }
     }
 }
 
 // No facts, of a session that did not end.
-wz_session_core::zero_empty!(HeldFacts { facts, ended });
+wz_session_core::zero_empty!(HeldFacts { facts, down });
 
 impl HeldFacts {
     /// The facts, while the link is up, whether or not its session stands.
@@ -125,27 +126,44 @@ impl HeldFacts {
 
     /// The facts, while the session they were read off stands.
     pub(super) fn standing(&self) -> Option<&UpFacts> {
-        self.facts.as_ref().filter(|_| !self.ended)
+        self.facts.as_ref().filter(|_| !self.down)
     }
 
-    /// Keep what `facts` reads, what the face's link said of its peer as it came up, standing, and
-    /// lend it. An earlier link's facts go before it is read, so nothing of them is left under it
-    /// and the reading is made where it is kept.
+    /// Keep what `facts` reads, what the face's link says of its peer, held and not standing until
+    /// the link comes up (`Self::stand`). An earlier link's facts, and what this one said before,
+    /// go before it is read, so nothing of them is left under it and the reading is made where it
+    /// is kept.
     #[inline(always)]
+    pub(super) fn say(&mut self, standing: &mut FacesStanding, facts: impl FnOnce() -> UpFacts) {
+        self.lose(standing);
+        self.facts.insert(facts());
+        self.down = true;
+    }
+
+    /// The link that said the facts held came up: they stand from now on, and are lent. `None` for
+    /// a face whose link said none.
+    #[inline(always)]
+    pub(super) fn stand(&mut self, standing: &mut FacesStanding) -> Option<&UpFacts> {
+        let stood = self.standing().is_some();
+        let facts = self.facts.as_ref()?;
+        if !stood {
+            standing.moved(false, true);
+            #[cfg(feature = "shared-key-ids")]
+            standing.came(facts);
+        }
+        self.down = false;
+        Some(facts)
+    }
+
+    /// [`Self::say`] and [`Self::stand`] in one: what the tests of the moves bring a face up by.
+    #[cfg(test)]
     pub(super) fn bring_up(
         &mut self,
         standing: &mut FacesStanding,
         facts: impl FnOnce() -> UpFacts,
     ) -> &UpFacts {
-        #[cfg(feature = "shared-key-ids")]
-        standing.went(self.standing());
-        standing.moved(self.standing().is_some(), true);
-        self.facts.clear();
-        self.ended = false;
-        let facts = self.facts.insert(facts());
-        #[cfg(feature = "shared-key-ids")]
-        standing.came(facts);
-        facts
+        self.say(standing, facts);
+        self.stand(standing).expect("the facts said a moment ago")
     }
 
     /// Mark the facts held as read off a session that ended: the face no longer stands, and its
@@ -154,7 +172,7 @@ impl HeldFacts {
         #[cfg(feature = "shared-key-ids")]
         standing.went(self.standing());
         let was = self.standing().is_some();
-        self.ended = self.facts.is_some();
+        self.down = self.facts.is_some();
         standing.moved(was, false);
     }
 
@@ -164,7 +182,7 @@ impl HeldFacts {
         standing.went(self.standing());
         let was = self.standing().is_some();
         self.facts.clear();
-        self.ended = false;
+        self.down = false;
         standing.moved(was, false);
     }
 }

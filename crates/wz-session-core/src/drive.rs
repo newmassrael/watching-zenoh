@@ -3968,6 +3968,15 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) {
+    #[cfg(feature = "session-unicast-accept")]
+    if matches!(
+        event,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::OpenSynReceived
+    ) && engine.get_current_state()
+        == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck
+    {
+        sink.opens();
+    }
     sink.sends(
         true,
         crate::thin_call::Step::new(&mut || {

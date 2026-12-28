@@ -1783,6 +1783,14 @@ pub trait EventSink {
         true
     }
 
+    /// The step made next answers the peer's OpenSyn with the OpenAck its open returns by: a host
+    /// that lists the nodes it is linked to lists this one from here on, so no program at the peer
+    /// that asks it after that open finds itself missing. Called with nothing held that the step's
+    /// sends are made under ([`Self::sends`]), and again by no other step of the link. A sink around
+    /// another tells that one. Defaults to nothing, for a host that lists none.
+    #[cfg(feature = "session-unicast-accept")]
+    fn opens(&mut self) {}
+
     /// Whether the host has room for what it keeps beside one more row of a group's member table,
     /// asked as the table grows a row past the most it grew to, before the row is made: a host
     /// that answers `false` has the JOIN refused as one the table has no row for. Defaults to

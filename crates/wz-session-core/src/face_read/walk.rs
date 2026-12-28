@@ -443,6 +443,11 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.sends(waits, step)
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn opens(&mut self) {
+        self.0.opens();
+    }
+
     fn room_for_member(&self) -> bool {
         self.0.room_for_member()
     }
