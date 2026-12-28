@@ -499,32 +499,23 @@ mod tests {
     }
 
     /// A group endpoint is read off its bytes as zenoh-pico's parser reads it: the config span is
-    /// all after the first `#`, the interface is read in any pair before the first key the link
-    /// does not know (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`), a
-    /// character of several bytes in a value moves nothing, and an `iface=` that is not a pair
-    /// of the config span names no group. `ttl` is a key the link knows only with
-    /// `multicast-locator-keys`. Turned red by a config span cut at a later `#`, by a pair read
-    /// off the locator, or by a pair read past a key the link does not know.
+    /// all after the first `#`, the interface is read in any pair of it, a character of several
+    /// bytes in a key or a value moves nothing, and an `iface=` that is not a pair of the config span
+    /// names no group. Turned red by a config span cut at a later `#`, by a pair read off the
+    /// locator, or by a reading that ends at a key the link does not know.
     #[test]
     fn a_group_endpoint_is_read_off_its_bytes() {
         use crate::session::is_group_endpoint;
-        let reads_ttl = cfg!(feature = "multicast-locator-keys");
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo"));
         assert!(is_group_endpoint("udp/224.0.0.224:7447#tout=4;iface=lo"));
-        assert_eq!(
-            is_group_endpoint("udp/224.0.0.224:7447#ttl=4;iface=lo"),
-            reads_ttl
-        );
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=4;iface=lo"));
         assert!(is_group_endpoint(
             "udp/224.0.0.224:7447#tout=\u{e9};iface=lo"
         ));
-        assert!(!is_group_endpoint(
+        assert!(is_group_endpoint(
             "udp/224.0.0.224:7447#n\u{e9}=\u{e9};iface=lo"
         ));
-        assert_eq!(
-            is_group_endpoint("udp/224.0.0.224:7447#ttl=4#x;iface=lo"),
-            reads_ttl
-        );
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=4#x;iface=lo"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#ifacex=lo"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#"));
         assert!(!is_group_endpoint("udp/iface=lo"));

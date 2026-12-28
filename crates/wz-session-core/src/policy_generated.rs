@@ -2914,12 +2914,12 @@ impl Default for LinkActivation {
 
 /// `endpoint-pair-rule`: How the pairs of an endpoint's `#config` span are read, by the
 /// dial's reader of the text, the open's judgement of it and a group's or a scout's
-/// endpoint alike. `pico` is zenoh-pico's: a key written twice keeps its last value, a key
-/// the link does not read ends the reading and nothing after it is read, each key is the
-/// text up to the next `=` over the rest of the span, so a pair with no `=` joins the next
-/// pair's key, and a rest with no `=` at all refuses the endpoint. `zenoh` is zenoh's: a
-/// key written twice keeps its first value, the span is cut at each `;` and a key the link
-/// does not read is passed over.
+/// endpoint alike. `pico` is zenoh-pico's: a key written twice keeps its last value, and a
+/// word with no `=` refuses the endpoint. `zenoh` is zenoh's: a key written twice keeps its
+/// first value, and a word with no `=` is a key with no value. By either, a key the link
+/// does not read refuses the open of an endpoint whose link is encrypted, where it may be a
+/// check of the peer misspelt, and on any other link is passed over and named in the log,
+/// the keys after it read.
 /// Upstream: Takes the first value of a key an endpoint's config states twice and passes
 /// over every key its link does not read (`commons/zenoh-protocol/src/core/parameters.rs` @
 /// `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)`).

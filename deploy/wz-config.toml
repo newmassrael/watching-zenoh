@@ -13315,17 +13315,18 @@ since = 2
 help = '''
 How the pairs of an endpoint's `#config` span are read, by the dial's reader of
 the text, the open's judgement of it and a group's or a scout's endpoint alike.
-`pico` is zenoh-pico's: a key written twice keeps its last value, a key the
-link does not read ends the reading and nothing after it is read, each key is
-the text up to the next `=` over the rest of the span, so a pair with no `=`
-joins the next pair's key, and a rest with no `=` at all refuses the endpoint.
-`zenoh` is zenoh's: a key written twice keeps its first value, the span is cut
-at each `;` and a key the link does not read is passed over.
+`pico` is zenoh-pico's: a key written twice keeps its last value, and a word
+with no `=` refuses the endpoint. `zenoh` is zenoh's: a key written twice
+keeps its first value, and a word with no `=` is a key with no value. By
+either, a key the link does not read refuses the open of an endpoint whose link
+is encrypted, where it may be a check of the peer misspelt, and on any other
+link is passed over and named in the log, the keys after it read.
 '''
 
 [policy.original_default]
-# zenoh-pico finds each key by `memchr` of `=` over the rest of the span, `break`s at a key
-# outside the link's table and inserts each value over the one before
+# zenoh-pico refuses a rest of the span with no `=` and inserts each value over the one before; it
+# also ends the reading at a key outside the link's table, unsaid, a defect no value of this policy
+# follows, as a check of the peer after such a key would be lost
 # (`vendor/zenoh-pico/src/protocol/config.c` @ `const char *p_key_end = memchr(p_key_start, INT_STR_MAP_KEYVALUE_SEPARATOR, curr_len);`,
 # @ `if (found == false) {` and @ `_z_str_intmap_insert(strint, key, p_value);`).
 zenoh-pico = "pico"

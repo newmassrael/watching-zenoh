@@ -382,9 +382,8 @@ impl Lookup {
         self.place.let_go();
     }
 
-    /// Hand each locator of the node the last look found to `write`, as far as the driver's one
-    /// reading of it reads (`wz_runtime_coop::locator_text::endpoint_extent`), as a stated
-    /// endpoint's row is written, in the order its Hello names them, as many as a
+    /// Hand each locator of the node the last look found to `write`, as a stated endpoint's
+    /// row is written (`wz_runtime_coop::locator_text::link_text`), in the order its Hello names them, as many as a
     /// Hello's row holds: the number `write` took. The node is kept for each link dialled to it
     /// ([`Self::found`]), and the look is over, its place given back: the link the walk dials next
     /// may take the very bytes the answer lay in.
@@ -406,7 +405,7 @@ impl Lookup {
         let mut written = 0usize;
         let Some(summary) = hello.read_each(caps::SCOUT_HELLO_LOCATORS, &mut |_, text| {
             let view = wz_session_core::endpoint::read_endpoint(text);
-            let read = wz_runtime_coop::locator_text::endpoint_extent(text, &view).unwrap_or(text);
+            let read = wz_runtime_coop::locator_text::link_text(text, &view).unwrap_or(text);
             if write(read) {
                 written = written.saturating_add(1);
             }

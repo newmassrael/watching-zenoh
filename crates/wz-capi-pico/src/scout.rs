@@ -828,6 +828,7 @@ pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
 /// returns no Hello (`vendor/zenoh-pico/src/session/scout.c` @
 /// `if (_z_scout_init(&scout, locator) != _Z_RES_OK) {`).
 fn scouting_locator(locator: &str) -> Option<UdpEndpoint<'_>> {
+    wz_session_core::group_locator::tell_unread_keys(locator);
     read_udp_endpoint(locator, PairRule::OF_THE_BUILD)
         .map_err(|refused| {
             // Its cause in a word, so the log takes no `Debug` form of it.

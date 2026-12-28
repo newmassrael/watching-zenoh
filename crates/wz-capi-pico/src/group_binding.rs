@@ -177,8 +177,8 @@ fn binding_of(locator: &str) -> Result<zext_group_binding_t, ZResult> {
 /// struct, nothing written; `Z_EINVAL` for a locator that is not UTF-8 or names no group the
 /// session joins; `ZEXT_ERR_UNSUPPORTED` for a key the build does not read (`bind=` without
 /// `multicast-locator-keys`) where it reads by zenoh's rule, and a group of another kind than UDP.
-/// By zenoh-pico's rule the reading stops at such a key, as zenoh-pico's does, and what precedes
-/// it is written, with no sending address. Nothing is written on a refusal.
+/// By zenoh-pico's rule such a key is one its link does not know, passed over: the rest is written,
+/// with no sending address. Nothing is written on a refusal.
 ///
 /// # Safety
 /// `locator` is null or a NUL-terminated string; `out` is null or holds `struct_size` writable
@@ -289,14 +289,12 @@ mod tests {
 
     /// `bind=` as the session reads it, by the build's facts: the sending side's address in a
     /// build that reads the key (`multicast-locator-keys`); without it, refused as a key the build
-    /// does not carry where the build reads by zenoh's rule, which reads past a key it does not
-    /// know, as `z_open` refuses the locator; and, by zenoh-pico's rule, which stops at such a key
-    /// as zenoh-pico's reader does, the locator read up to it, with no sending address, as `z_open`
-    /// joins it. Turned red by a door that drops the key where the build reads it, or answers
+    /// does not carry where the build reads by zenoh's rule, as `z_open` refuses the locator; and,
+    /// by zenoh-pico's rule, passed over as a key its link does not know, with no sending address, as
+    /// `z_open` joins it. Turned red by a door that drops the key where the build reads it, or answers
     /// otherwise than the session joins by.
     #[test]
     fn bind_is_the_sending_address_where_the_build_reads_it() {
-        use wz_session_core::locator_grammar::UnknownKey;
         let locator = c"udp/239.7.7.7:7447#iface=lan7;bind=192.0.2.9:40000";
         let (code, binding) = read(locator);
         if cfg!(feature = "multicast-locator-keys") {
@@ -308,7 +306,7 @@ mod tests {
                 ),
                 "a build with the key reads it"
             );
-        } else if matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::PassOver) {
+        } else if !PairRule::OF_THE_BUILD.is_pico() {
             assert_eq!(
                 code, ZEXT_ERR_UNSUPPORTED,
                 "zenoh's rule refuses the key by name"
@@ -317,7 +315,7 @@ mod tests {
             assert_eq!(
                 (code, binding.send),
                 (Z_OK, zext_link_address_t::NONE),
-                "zenoh-pico's rule stops at the key"
+                "zenoh-pico's rule passes over the key"
             );
             assert_eq!(
                 interface(&binding),

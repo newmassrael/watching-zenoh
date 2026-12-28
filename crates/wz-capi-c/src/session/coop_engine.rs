@@ -894,7 +894,8 @@ impl NotOpened {
                 PlanNotOpened::Arena(_)
                 | PlanNotOpened::NotInBuild(_)
                 | PlanNotOpened::NotOnNode(_)
-                | PlanNotOpened::EndpointKey(_),
+                | PlanNotOpened::EndpointKey(_)
+                | PlanNotOpened::EndpointKeyUnread,
             ) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
@@ -2595,6 +2596,10 @@ mod tests {
         );
         assert_eq!(
             NotOpened::Planned(PlanNotOpened::EndpointKey("iface")).code(),
+            Z_EINVAL
+        );
+        assert_eq!(
+            NotOpened::Planned(PlanNotOpened::EndpointKeyUnread).code(),
             Z_EINVAL
         );
     }
