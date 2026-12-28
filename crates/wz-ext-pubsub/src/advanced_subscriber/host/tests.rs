@@ -3880,9 +3880,9 @@ fn the_first_sample_of_a_source_asks_its_cache_while_a_peer_declares() {
     live(&sample(5, 15).record());
     let asked = keys_asked(&script);
     assert_eq!(asked.len(), 2, "{asked:?}");
-    assert!(
-        asked[1].starts_with(&format!("demo/data/@adv/pub/{}/7/", publisher_hex())),
-        "{asked:?}"
+    assert_eq!(
+        asked[1],
+        format!("demo/data/@adv/*/{}/7/**", publisher_hex())
     );
     live(&sample(6, 16).record());
     assert!(delivered.lock().unwrap().is_empty(), "held for its history");
