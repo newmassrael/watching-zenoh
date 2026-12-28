@@ -13504,6 +13504,64 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8420": {
+      "decision_summary": "A callback cancels a get after its session was closed and does not wait on itself\n\nA close took its session out of the process's table of engines before the calls of the session had ended, so a cancel made in such a call was not known to be inside one and waited for it: for good where the callback had closed the session itself, or where a close on another thread waited for that callback. The session now stays in the table, reached by no handle, until its calls have ended.",
+      "changes_bullets": [
+        "ReachEngine::leave ends every reach of a closing engine and keeps it in its row; ReachEngine::vacate takes it out at the end of a close that waited for the session's calls, or as its last holder lets go",
+        "Only builds with queries and threads do so; the others take the engine out at the close as before",
+        "Two model-checked tests of both gets: the callback closes its session, and another thread's close waits for the callback",
+        "The model's keeping queryable is undeclared before its kept queries are let go of, so a run leaves none in the process's pool of 18"
+      ],
+      "verification_bullets": [
+        "On 15450c5338: cargo test -p wz-capi-pico --test model_sessions models::the_ and two_closes, under the model checker: 12 passed",
+        "cargo test -p wz-capi-coop --lib by name with threads: 208 passed, on the same engine code before the test's mend; -p wz-capi-c --lib by name: 18 passed; -p wz-capi-pico --lib by name: 57 passed with threads and 2 with one",
+        "cargo clippy --all-targets in the default form of wz-capi-coop and wz-capi-pico, and of model_sessions in the model's form, exit 0",
+        "18 static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A session closed inside its own callback holds its row of the table until its last holder lets go of it, so a table of fixed rows that is full takes one more open only after the closed session is dropped"
+      ]
+    },
+    "Round 8421": {
+      "decision_summary": "An all-or-none put that a full group cut once its wait was spent answered that its link was lost, where the group stands and the answer is that the wait ran out. The fold of several links' answers read the links before the groups. A group whose wait is spent leaves the send with no link to go on with, which the wait marks as its links lost, and that mark was read before the group's own answer.\n\nThe groups' failure is now folded with the links', before the mark is read, as a plain put reads them.",
+      "changes_bullets": [
+        "wz-capi-coop: atomic_on_faces and atomic_on_links fold the groups' failure with the links' and answer once; deleted their second reading of the wait for the groups",
+        "a test holds what a plain put on a full group answers, droppable and blocking, of one frame and of several, on a group alone and in a session that also listens, no peer linked"
+      ],
+      "verification_bullets": [
+        "all features: an all-or-none put a group cut answers Expired, red on main before the change and green after it; 41 of 42 of the group, congestion and set tests pass",
+        "the one red, a schedule search of a plain put beside an all-or-none one, fails the same on main and on 37a60a0a3f2, before the fold changed",
+        "the group features of the shipped profile without the all-or-none put, 18 with a read task and 9 without, and 11 and 9 of the same on main unchanged: a plain put answers its drop",
+        "the session under one lock, all-or-none put on: 16 pass",
+        "clippy of wz-capi-coop in its default form, 18 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8422": {
+      "decision_summary": "- a_port_and_a_group_refused_are_tried_again_at_their_own_waits finds a group's open by the text the config writes: a group's endpoint is kept whole past a key no link reads, and so is what a program's transport is handed for it; a port's open is handed its locator alone, as before",
+      "changes_bullets": [
+        "The test looked for the group's open under the text cut at the unknown key, which is how it was handed before an endpoint's config was read past such a key. No code of the library is changed."
+      ],
+      "verification_bullets": [
+        "the test and 34 others of the ports, bounds and path leases a program or a statement names, wz-capi-coop with all features, 35 passed; the same test failed on main before the change",
+        "cargo clippy -D warnings of wz-capi-coop in one form",
+        "not run: the rest of wz-capi-coop with all features"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
