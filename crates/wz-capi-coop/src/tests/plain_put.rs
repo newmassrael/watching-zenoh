@@ -2841,7 +2841,7 @@ fn answers_under_the_subscriber_id_zero_open_each_filter_they_answer() {
 /// sends it nowhere. The CONTROL is the filter before the declaration, which matches nobody.
 /// Compiled where the stand-in's session core answers no Interest itself, and the stand-in ends none
 /// (`Command::MuteInterests`), so it is such a peer. Turned red by a filter that reads every peer's
-/// rows by equality under `equals` (`KeyRule::for_peer`).
+/// rows by equality under `equals` (`Peers::declares_asked`).
 #[cfg(all(feature = "declare", not(wz_interest_answer)))]
 #[test]
 fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_under_equals() {
@@ -2879,49 +2879,57 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
     });
 }
 
-/// The first declaration by which a peer answers an Interest has every filter read again, whatever key
-/// it names: one that asked for an aggregated answer, which the peer's wider key opened as a pushed
-/// one, is shut under `equals`. The CONTROL is that filter open before it, and the filter beside it
-/// on the wider key, which stays open. Compiled as the test above is, so the stand-in answered none
-/// before, and ends no answer (`Command::MuteInterests`), which would say it answers them. Turned red
-/// by a peer learnt to answer Interests that leaves the filters the key does not
-/// meet their answers (`Watches::unread` where `RemoteDeclPeer::interest_named`).
+/// A peer's answer to one filter's Interest changes nothing of another's: a filter that asked for an
+/// aggregated answer, which a wider key the peer pushed opened, stays open while the peer answers the
+/// filter beside it and ends that answer, before or after its own Interest was answered, and its puts
+/// are sent. The end of its own answer, which told of nobody on its key, shuts it under `equals`. The
+/// CONTROL is the filter beside it, open by the answer on its own key past the end of that answer.
+/// Compiled as the test above is, so the stand-in ends the answers it is told to. Turned red by
+/// a rule read off the peer and not off the filter's own answer (`Peers::declares_asked`), or by an
+/// end that leaves its filter the answer it had (`SessionTables::filter_answered`).
 #[cfg(all(feature = "declare", not(wz_interest_answer)))]
 #[test]
-fn a_peers_first_answer_has_an_aggregated_filter_read_again() {
+fn the_end_of_one_filters_answer_leaves_the_others_open() {
     each_seed(|seed| {
         use wz_session_core::policy::AggregateFilterMatch;
 
-        let sim = Sim::new(seed);
-        let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
-        router.send(Command::MuteInterests);
-        sim.rest(&engine);
-        let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
-        let beside = filter_asking(&engine, "demo/agg/b", None);
-        let answered = filter_asking(&engine, "demo/answered", None);
-        let asked = || {
-            router.seen(|s| {
+        const OWN: &str = "demo/agg/a";
+        const BESIDE: &str = "demo/agg/b";
+        for initial_end in [false, true] {
+            let sim = Sim::new(seed);
+            let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+            router.send(Command::MuteInterests);
+            sim.rest(&engine);
+            let filters = [OWN, BESIDE].map(|key| filter_asking(&engine, key, Some(true)));
+            sim.rest(&engine);
+            let asked: Vec<u64> = router.seen(|s| {
                 s.interest_ids
                     .iter()
                     .copied()
-                    .find(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
-            })
-        };
-        sim.reads_until(&engine, "the router to see the filter's Interest", || {
-            asked().is_some()
-        });
-        router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
-        sim.reads_until(&engine, "the pushed subscriber to open both", || {
-            !engine.write_filter_active(beside)
-        });
-        assert!(!engine.write_filter_active(aggregated), "CONTROL");
-        let interest = asked().expect("the filter's Interest arrived");
-        router.send(Command::AnswerSubscriber(interest, 8, "demo/answered"));
-        sim.reads_until(&engine, "the answer to open its own filter", || {
-            !engine.write_filter_active(answered)
-        });
-        assert!(engine.write_filter_active(aggregated));
-        assert!(!engine.write_filter_active(beside), "CONTROL");
+                    .filter(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
+                    .collect()
+            });
+            let [own, beside] = asked[..] else {
+                panic!("each filter asks its own: {asked:?}");
+            };
+            let shut = || filters.map(|filter| engine.write_filter_active(filter));
+            let held = || filters.map(|filter| engine.holds_back(filter));
+            router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+            if initial_end {
+                router.send(Command::FinishInitial);
+            }
+            sim.rest(&engine);
+            assert_eq!((shut(), held()), ([false; 2], [false; 2]), "pushed to it");
+            router.send(Command::AnswerSubscriber(beside, 8, BESIDE));
+            sim.rest(&engine);
+            assert_eq!((shut(), held()), ([false; 2], [false; 2]), "one answered");
+            router.send(Command::EndAnswer(beside));
+            sim.rest(&engine);
+            assert_eq!((shut(), held()), ([false; 2], [false; 2]), "and ended");
+            router.send(Command::EndAnswer(own));
+            sim.rest(&engine);
+            assert_eq!((shut(), held()), ([true, false], [true, false]), "its own");
+        }
     });
 }
 

@@ -1090,6 +1090,10 @@ struct Seen {
     /// and its id, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
     queryables_told: Vec<(Option<u64>, u64)>,
+    /// Each queryable's declaration (`true`) and retraction (`false`) the router was told, by id, in
+    /// the one order they arrived in (`tests::link_interest` reads it).
+    #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
+    queryable_changes: Vec<(bool, u64)>,
     /// Each token declaration the router was told: the Interest it answers (`None` for none) and
     /// its id, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(
@@ -1897,6 +1901,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 #[cfg(all(feature = "listen", feature = "interest-answer"))]
                                 seen.queryables_told
                                     .push((declare.interest_id.as_option().copied(), queryable.id));
+                                #[cfg(all(feature = "listen", feature = "interest-answer"))]
+                                seen.queryable_changes.push((true, queryable.id));
                             }
                             #[cfg(any(
                                 all(
@@ -1916,6 +1922,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 gone,
                             ) => {
                                 seen.undeclared_queryables.push(gone.id);
+                                #[cfg(all(feature = "listen", feature = "interest-answer"))]
+                                seen.queryable_changes.push((false, gone.id));
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
@@ -8930,6 +8938,17 @@ mod let_go;
 // What a write filter lets through before its peers have told all they hold.
 #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
 mod untold;
+// What a publisher of a client that asks its peer one Interest at a time puts before each answer.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "listen",
+    feature = "interest-answer",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod first_values;
 // A put's key named by the id of the build's key table, where the link agreed the table.
 #[cfg(all(feature = "push", feature = "static-key-ids"))]
 mod key_table;

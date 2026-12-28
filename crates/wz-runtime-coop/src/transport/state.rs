@@ -826,13 +826,9 @@ impl<T: TransportFaces> TransportState<T> {
     /// references that count nothing, neither
     /// half is a value of a frame on the way to its place, and nothing on the link is counted: its
     /// owner is the hold, whose drop retires the gate before the link goes.
-    /// With `link-admission` the link has its place in the session's admission before its
-    /// handshake runs, which asks it once the remote's zid is known. Under the session's policy of
-    /// that name a second link to a node the session holds is refused there, with nothing declared
-    /// over it by either end, and not closed after it came up. With the policy off only the dial
-    /// role's link (`dial_role`, of the pair `(role, dial_role)`) is refused, and only by an
-    /// established link to its node; each other link that ends its handshake is a face of its own,
-    /// as without the feature, where no link is asked about.
+    /// The link holds no row of the session's admission yet: one with a handshake is given its
+    /// own by its maker ([`Self::place_wire`]), and a group's, which has none to be asked in,
+    /// holds none, since the rows are as many as the session's links to its peers.
     // Always inlined where a link's making is its one caller, which held these values in its own
     // frame; one body where a group's join is the other.
     #[cfg_attr(not(feature = "group"), inline(always))]
@@ -842,7 +838,6 @@ impl<T: TransportFaces> TransportState<T> {
         sink: PlacedOf<T>,
         (params, made_in): (ValueWritten<'_, LentInitParams>, MadeIn),
         clock: LinkTime<T>,
-        (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
     ) -> (HeldOf<T>, LinkHandle<T>) {
         let RowLend {
@@ -873,17 +868,7 @@ impl<T: TransportFaces> TransportState<T> {
                 (*at).cell.actions
             )))
         };
-        let held = RowLink { place, body: sink };
-        // Every link has its row, the policy off included: the dial role's is refused by the
-        // links the admission holds rows of, whichever way they went.
-        #[cfg(feature = "link-admission")]
-        {
-            let dialled = matches!(role, SessionRole::Initiator);
-            actions.install_placed_link_admission(self.admission, dialled, dial_role && dialled);
-        }
-        #[cfg(not(feature = "link-admission"))]
-        let _ = (role, dial_role);
-        (held, actions)
+        (RowLink { place, body: sink }, actions)
     }
 
     /// The offer of the link dialled to or taken on `endpoint` as `role`: the session's, with the
@@ -1307,13 +1292,22 @@ impl<T: TransportFaces> TransportState<T> {
         }
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
         // whose retire reads the gate, and both before what was written in the row goes.
-        let (held, actions) = self.place_actions(
-            sink,
-            (params, made_in),
-            clock.clone(),
-            (role, dial_role),
-            row,
-        );
+        let (held, actions) = self.place_actions(sink, (params, made_in), clock.clone(), row);
+        // The link has its row of the session's admission before its handshake runs, which asks it
+        // once the remote's zid is known. Under the session's policy of that name a second link to
+        // a node the session holds is refused there, with nothing declared over it by either end,
+        // and not closed after it came up. With the policy off only the dial role's link is
+        // refused, and only by an established link to its node; each other link that ends its
+        // handshake is a face of its own, as without the feature, where no link is asked about.
+        // Every link has its row, the policy off included: the dial role's is refused by the links
+        // the admission holds rows of, whichever way they went.
+        #[cfg(feature = "link-admission")]
+        {
+            let dialled = matches!(role, SessionRole::Initiator);
+            actions.install_placed_link_admission(self.admission, dialled, dial_role && dialled);
+        }
+        #[cfg(not(feature = "link-admission"))]
+        let _ = dial_role;
         #[cfg(feature = "link-settings")]
         if let Some(stated) = &stated {
             state_on::<T>(

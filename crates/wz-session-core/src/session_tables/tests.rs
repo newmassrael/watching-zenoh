@@ -410,7 +410,7 @@ impl RowCallbacks for Calls {
     type Published<Row> = Unpublished;
 }
 
-type Tables = SessionTables<Calls, Built>;
+type Tables = std::boxed::Box<SessionTables<Calls, Built>>;
 
 /// What the tests read the tables by apart from what the session asks of them.
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -538,9 +538,9 @@ impl PeerDeclarations for Peers {
         }
     }
 
-    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
-        match (aggregate, self.aggregated.get()) {
-            (true, Some(answer)) => {
+    fn declares_asked(&self, plane: Plane, key: &str, aggregated: Option<FaceMarks>) -> bool {
+        match (aggregated, self.aggregated.get()) {
+            (Some(_), Some(answer)) => {
                 self.asked.set(self.asked.get() + 1);
                 answer
             }
@@ -1825,7 +1825,7 @@ fn a_sample_reaches_the_subscribers_its_key_and_origin_admit() {
 fn delivered_planned(tables: &mut Tables, key: &str, plan: Option<&KeyPlan>) -> Vec<u32> {
     use crate::pubsub::{LocalSubscribers, PeerDelivery};
     let mut seen = Vec::new();
-    let read = plan.and_then(|plan| LocalSubscribers::read_plan(&*tables, key, plan));
+    let read = plan.and_then(|plan| LocalSubscribers::read_plan(&**tables, key, plan));
     let fired = match read {
         Some(read) => tables
             .deliver_from_peer_planned(key, None, PEER_LINK, read, |_, row| seen.push(*row.row())),
@@ -2339,7 +2339,7 @@ fn a_build_without_key_plans_reads_none_and_walks_the_rows() {
     subscribe(&mut tables, "c", Locality::Any, 3);
     let plan = KeyPlan::default();
     assert!(
-        LocalSubscribers::read_plan(&tables, "a/b", &plan).is_none(),
+        LocalSubscribers::read_plan(&*tables, "a/b", &plan).is_none(),
         "no plan is read"
     );
     tables.plan_moves_at(u32::MAX);
@@ -2692,10 +2692,10 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
 #[test]
 fn replacing_the_key_gate_moves_the_subscriber_epoch() {
     let mut tables = of_build::<Calls>();
-    let epoch = crate::pubsub::LocalSubscribers::epoch(&tables);
+    let epoch = crate::pubsub::LocalSubscribers::epoch(&*tables);
     let declared = tables.declared_epoch();
     tables.set_key_gate(KeyGate::of_build());
-    assert_ne!(crate::pubsub::LocalSubscribers::epoch(&tables), epoch);
+    assert_ne!(crate::pubsub::LocalSubscribers::epoch(&*tables), epoch);
     assert_ne!(tables.declared_epoch(), declared);
 }
 
@@ -2710,7 +2710,7 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
         subscribers: 1,
         ..rows()
     });
-    let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(tables);
+    let epoch = |tables: &Tables| crate::pubsub::LocalSubscribers::epoch(&**tables);
     let start = epoch(&tables);
     let first = subscribe(&mut tables, "a", Locality::Any, 1);
     assert_eq!(epoch(&tables), start.wrapping_add(1), "declared");
@@ -3512,7 +3512,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     assert!(tables.undeclare_filter_alone(filter).is_some());
     moved(&tables, "a write filter undeclared", 1);
     filters.moved();
-    let samples = crate::pubsub::LocalSubscribers::epoch(&tables);
+    let samples = crate::pubsub::LocalSubscribers::epoch(&*tables);
     let token = tables.declare_token("m", KeyForm::default()).unwrap();
     let live = tables
         .declare_liveliness_subscriber("m", false, KeyForm::default(), 4)
@@ -3531,7 +3531,7 @@ fn every_row_a_verdict_reads_moves_the_declared_epoch_once() {
     }
     moved(&tables, "both undeclared", 0);
     assert_eq!(
-        crate::pubsub::LocalSubscribers::epoch(&tables),
+        crate::pubsub::LocalSubscribers::epoch(&*tables),
         samples,
         "no row a sample reaches came or went"
     );
@@ -6168,8 +6168,10 @@ const ASKED_AT: usize = 0;
 /// `tables` under a gate that takes every key: what the admission tests read a Response through, so
 /// a build whose key set is closed admits their keys all the same.
 #[cfg(feature = "storage-profile")]
-fn keys_open<F: RowCallbacks, P: Storage>(mut tables: SessionTables<F, P>) -> SessionTables<F, P> {
-    tables.set_key_gate(KeyGate::open());
+fn keys_open<F: RowCallbacks, P: Storage, T: core::borrow::BorrowMut<SessionTables<F, P>>>(
+    mut tables: T,
+) -> T {
+    tables.borrow_mut().set_key_gate(KeyGate::open());
     tables
 }
 
@@ -9010,7 +9012,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
     );
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut Handed::default(),
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
@@ -9024,7 +9026,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
     );
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut Handed::default(),
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id + 1))),
         Reliability::Reliable,
@@ -9053,7 +9055,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
     peer.set_own_mapping_space(installed);
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut Handed::default(),
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
@@ -9173,7 +9175,7 @@ fn a_declare_is_lent_our_rows_for_an_id_of_ours_and_the_dictionary_for_any() {
                 crate::qos::Priority::DEFAULT,
             );
             let lent = record.lent_declare().expect("a Declare");
-            let spaces = peer.mapping_spaces_of(&keys, lent, &tables);
+            let spaces = peer.mapping_spaces_of(&keys, lent, &*tables);
             assert_eq!(spaces.has_own(), !theirs, "our rows");
             let mut out = KeyexprBuf::new();
             let none = None::<&OwnSpace<'_, crate::bounded::Heap>>;
@@ -9276,7 +9278,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
     let mut cx = Handed::default();
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut cx,
         &peer_declares(ours.id, "theirs/x"),
         Reliability::Reliable,
@@ -9285,7 +9287,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
     );
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut cx,
         &crate::network_message::NetworkMessage::Push(alloc::boxed::Box::new(push_naming(
             ours.id, true,
@@ -9304,7 +9306,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
     );
     peer.dispatch(
         &keys,
-        &mut tables,
+        &mut *tables,
         &mut cx,
         &crate::network_message::NetworkMessage::Push(alloc::boxed::Box::new(push_naming(
             ours.id, false,
@@ -9814,7 +9816,7 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     let mut peer: SubscriberPeer = SubscriberPeer::default();
     // A CURRENT interest on a/b: one subscription answers it, then the Final.
     assert_eq!(
-        peer.answer_subscriber_interest(&keys, &mut tables, ask(7, "a/b", true, false), &written),
+        peer.answer_subscriber_interest(&keys, &mut *tables, ask(7, "a/b", true, false), &written),
         1
     );
     assert_eq!(
@@ -9829,14 +9831,14 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     assert_eq!(after, Some(sub.id + 3));
     // A FUTURE interest is told of a subscription registered after it, and asks no dump.
     assert_eq!(
-        peer.answer_subscriber_interest(&keys, &mut tables, ask(8, "d/e", false, true), &written),
+        peer.answer_subscriber_interest(&keys, &mut *tables, ask(8, "d/e", false, true), &written),
         0
     );
     assert!(written.take().is_empty());
     let later = tables
         .declare_subscriber("d/e", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
-    peer.reconcile(&keys, &tables, &written);
+    peer.reconcile(&keys, &*tables, &written);
     assert_eq!(
         written.take(),
         [std::format!("decl {} d/e 8", u64::from(later.id))]
@@ -9914,7 +9916,10 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
                     interest.aggregate,
                     interest.kept,
                 ));
-                interest.aggregate && interest.kept.is_some()
+                crate::pubsub::KeptTold {
+                    subscribers: interest.aggregate && interest.kept.is_some(),
+                    queryables: None,
+                }
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
@@ -9950,7 +9955,7 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
         assert_eq!(peer.interest_count(&keys,), 1, "the FUTURE half is kept");
         let mut told = Vec::new();
         assert!(
-            !peer.ask_declared(&keys, "a/c", &mut |id, key| {
+            !subscriber_moved(&mut peer, &tables, ("a/c", true), &mut |id, key, _| {
                 told.push((id, std::string::String::from(key)));
                 true
             }),
@@ -10014,13 +10019,13 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
         let mut answered = 0usize;
         peer.take_link_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             &view,
             0,
             true,
             crate::pubsub::OnLinkInterest::new(&mut |_, _| {
                 answered += 1;
-                false
+                crate::pubsub::KeptTold::default()
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
@@ -10095,7 +10100,7 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
         } = &mut peer;
         subscribers.take_link_interest(
             keys,
-            &mut tables,
+            &mut *tables,
             &view,
             0,
             true,
@@ -10141,6 +10146,37 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
     }
 }
 
+/// A subscriber on `key` came, or went, of the ones in `tables`: `tell` is handed the id and the key
+/// of each aggregated declaration `peer` is told of for it and whether it stands, and says whether
+/// it was told; whether the peer is told the subscriber itself.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+fn subscriber_moved(
+    peer: &mut crate::pubsub::SubscriberPeer,
+    tables: &SessionTables<Sinks, Built>,
+    (key, stands): (&str, bool),
+    tell: &mut dyn FnMut(u32, &str, bool) -> bool,
+) -> bool {
+    let keys = crate::bounded::InlineKeys;
+    let moved = crate::pubsub::Moved {
+        kind: crate::declare_form::DeclaredKind::Subscriber,
+        key,
+        stands: stands.then_some(false),
+    };
+    peer.settle_aggregates(
+        &keys,
+        tables,
+        Some(moved),
+        &|_, _| None,
+        &mut |_, id, at, now| tell(id, at, now.is_some()),
+    );
+    peer.tells_itself(&keys, key)
+}
+
 /// The FUTURE Interests a peer's side keeps ask for a subscriber as zenoh's peer tells a
 /// south-bound face: a plain one by the subscriber's own declaration and retraction, an aggregated
 /// one by its declaration under its own key once, at the first subscriber that meets it, and its
@@ -10173,7 +10209,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
             .expect("it decodes");
         peer.take_link_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             &view,
             0,
             true,
@@ -10194,8 +10230,10 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     assert!(!peer.tells_itself(&keys, "b/x"), "CONTROL: asked by none");
     assert!(peer.tells_itself(&keys, "a/b/c"), "the plain one asks");
     let mut told = Vec::new();
+    let none = of_build::<Sinks>();
     let mut declare = |peer: &mut SubscriberPeer, key: &str, room: bool| {
-        let plain = peer.ask_declared(&keys, key, &mut |id, at| {
+        let plain = subscriber_moved(peer, &none, (key, true), &mut |id, at, stands| {
+            assert!(stands);
             told.push((id, std::string::String::from(at)));
             room
         });
@@ -10234,7 +10272,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     let mut gone = Vec::new();
     assert!(tables.undeclare_subscriber(b.handle).is_some());
     assert!(
-        peer.ask_retracted(&keys, &tables, "a/b", &mut |id| {
+        subscriber_moved(&mut peer, &tables, ("a/b", false), &mut |id, _, _| {
             gone.push(id);
             true
         }),
@@ -10242,21 +10280,103 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     );
     assert!(gone.is_empty(), "a/c still meets the aggregated one");
     assert!(tables.undeclare_subscriber(c.handle).is_some());
-    assert!(peer.ask_retracted(&keys, &tables, "a/c", &mut |id| {
-        gone.push(id);
-        true
-    }));
+    let mut end = |peer: &mut SubscriberPeer, room: bool| {
+        subscriber_moved(peer, &tables, ("a/c", false), &mut |id, _, stands| {
+            assert!(!stands);
+            if room {
+                gone.push(id);
+            }
+            room
+        })
+    };
+    assert!(end(&mut peer, false), "an end with no room is owed still");
+    assert!(end(&mut peer, true));
+    assert!(end(&mut peer, true), "and once told is told no more");
     assert_eq!(gone, [aggregate_id], "retracted after the last that met it");
     assert_eq!(aggregates(&peer), Vec::new(), "and held no more");
 }
 
+/// The declaration that answers a peer's Interest in the queryables on a key is told again only where
+/// one that came or went changes what it says, and the session's queryables are read only where it
+/// may: not for one that stands as was told, nor for the end of one while nothing is told. The CONTROL is the read for each other. Turned red by a read for each queryable
+/// that meets the key (`Moved::may_change`), which a client's queriers times its own would cost.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-queryable",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Sinks>();
+    let mut peer: crate::pubsub::SubscriberPeer = Default::default();
+    let kinds = crate::interest_build::InterestKinds::QUERYABLES;
+    let wire = lent_interest(7, kinds, (false, true, true), "a/*");
+    let view =
+        wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+    peer.take_link_interest(
+        &keys,
+        &mut *tables,
+        &view,
+        0,
+        true,
+        crate::pubsub::OnLinkInterest::new(&mut |_, _| {
+            unreachable!("a FUTURE Interest alone is not answered")
+        }),
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+    );
+    // What came (complete or not) or went, what stands then, whether the queryables are read, and
+    // the word told, if one is.
+    let (came, complete, went) = (Some(false), Some(true), None);
+    for (step, (stands, now, reads, word)) in [
+        (went, None, false, None),
+        (came, came, true, Some(came)),
+        (came, came, false, None),
+        (complete, complete, true, Some(complete)),
+        (came, complete, true, None),
+        (complete, complete, false, None),
+        (went, complete, true, None),
+        (came, came, true, Some(came)),
+        (went, None, true, Some(None)),
+        (went, None, false, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let read = core::cell::Cell::new(false);
+        let mut told = None;
+        let settled = peer.settle_aggregates(
+            &keys,
+            &*tables,
+            Some(crate::pubsub::Moved {
+                kind: crate::declare_form::DeclaredKind::Queryable,
+                key: "a/b",
+                stands,
+            }),
+            &|_, _| {
+                read.set(true);
+                now
+            },
+            &mut |_, _, _, word| {
+                told = Some(word);
+                true
+            },
+        );
+        assert!(settled, "step {step}");
+        assert_eq!((read.get(), told), (reads, word), "step {step}");
+    }
+}
+
 /// A peer whose FUTURE Interest found no row is told every subscriber that comes or goes from then
-/// on, and that Interest is answered by subscriber, as nothing holds the id an aggregated
-/// declaration is retracted by; until its link is lost, whose next peer is told what it asks for.
-/// The CONTROLs are the Interests a row holds, and a CURRENT one alone past them, which nothing is
-/// to follow. Turned red by a side that counts the Interest it kept nothing of and tells no more of
-/// it, by an answer aggregated under no row, and by one that tells the next peer of its place every
-/// subscriber.
+/// on, and that Interest is answered aggregated all the same, by an id of its own, each such one by
+/// another: its asker reads the answer by its own key alone. So until its link is lost, whose next
+/// peer is told what it asks for. The CONTROLs are the Interests a row holds, and a CURRENT one alone
+/// past them, which nothing is to follow. Turned red by a side that counts the Interest it kept
+/// nothing of and tells no more of it, by an answer by subscriber or under an id told before, and by
+/// one that tells the next peer of its place every subscriber.
 #[cfg(all(
     feature = "alloc",
     feature = "declare-subscriber",
@@ -10271,7 +10391,8 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     use sce_forge_runtime::codec::SceCursor;
     let mut tables = of_build::<Sinks>();
     let mut peer: SubscriberPeer = SubscriberPeer::default();
-    // Whether the Interest was answered aggregated, and whether a row held it.
+    // Whether the Interest was answered aggregated, and whether by an id no answer before it had.
+    let mut ids = Vec::new();
     let mut ask = |peer: &mut SubscriberPeer, id: u64, future: bool| {
         let wire = lent_interest(
             id,
@@ -10284,13 +10405,17 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
         let mut answered = None;
         peer.take_link_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             &view,
             0,
             true,
             crate::pubsub::OnLinkInterest::new(&mut |_, read| {
-                answered = Some((read.aggregate, read.kept.is_some()));
-                false
+                answered = Some((
+                    read.aggregate,
+                    read.kept.is_some_and(|own| !ids.contains(&own)),
+                ));
+                ids.extend(read.kept);
+                crate::pubsub::KeptTold::default()
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
@@ -10298,7 +10423,8 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     };
     let told = |peer: &mut SubscriberPeer| {
         let itself = peer.tells_itself(&keys, "b/x");
-        let declared = peer.ask_declared(&keys, "b/x", &mut |_, _| true);
+        let none = of_build::<Sinks>();
+        let declared = subscriber_moved(peer, &none, ("b/x", true), &mut |_, _, _| true);
         assert_eq!(
             itself, declared,
             "what it is told is what it is held to hold"
@@ -10319,11 +10445,9 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     }
     assert_eq!(ask(&mut peer, bound, false), (true, false), "CONTROL");
     assert!(!told(&mut peer), "CONTROL: asked by none, every one kept");
-    assert_eq!(
-        ask(&mut peer, bound + 1, true),
-        (false, false),
-        "answered by subscriber"
-    );
+    for past in 1..=2 {
+        assert_eq!(ask(&mut peer, bound + past, true), (true, true), "{past}");
+    }
     assert!(told(&mut peer), "told every subscriber");
     peer.forget_interests(&keys);
     assert!(!told(&mut peer), "the next peer of the place asked nothing");
@@ -10362,7 +10486,7 @@ fn a_declaration_is_held_against_the_interests_it_may_tell_alone() {
     for id in 0..PUBLISHERS {
         peer.answer_subscriber_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             SubInterestAsk {
                 interest_id: id as u64,
                 pattern: Some(&std::format!("fleet/{id}")),
@@ -10377,7 +10501,7 @@ fn a_declaration_is_held_against_the_interests_it_may_tell_alone() {
     for at in 0..SUBSCRIBERS {
         MATCHED.set(0);
         let mut told = 0;
-        peer.ask_declared(&keys, "fleet/**", &mut |_, _| {
+        subscriber_moved(&mut peer, &tables, ("fleet/**", true), &mut |_, _, _| {
             told += 1;
             true
         });
@@ -10400,7 +10524,7 @@ fn a_declaration_is_held_against_the_interests_it_may_tell_alone() {
         assert!(tables.undeclare_subscriber(handle).is_some());
         MATCHED.set(0);
         let mut told = 0;
-        peer.ask_retracted(&keys, &tables, "fleet/**", &mut |_| {
+        subscriber_moved(&mut peer, &tables, ("fleet/**", false), &mut |_, _, _| {
             told += 1;
             true
         });
@@ -10437,7 +10561,7 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
         let before = tables.next_entity_id();
         let told = peer.answer_subscriber_interest(
             &keys,
-            &mut tables,
+            &mut *tables,
             SubInterestAsk {
                 interest_id: 7,
                 pattern: Some("a/*"),
@@ -10463,7 +10587,7 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
         let later = tables
             .declare_subscriber("a/d", Locality::Any, KeyForm::default(), Counted::default())
             .unwrap();
-        peer.reconcile(&keys, &tables, &written);
+        peer.reconcile(&keys, &*tables, &written);
         let pushed = written.take();
         if keeps {
             assert_eq!(
@@ -16797,8 +16921,8 @@ impl PeerDeclarations for Holding {
         self.any(|held| plane == Plane::Subscribers && keyexpr_intersects(held, key))
     }
 
-    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
-        if aggregate {
+    fn declares_asked(&self, plane: Plane, key: &str, aggregated: Option<FaceMarks>) -> bool {
+        if aggregated.is_some() {
             return self.any(|held| plane == Plane::Subscribers && held == key);
         }
         self.declares(plane, key)
@@ -16856,7 +16980,7 @@ fn a_filter_keeps_what_the_peers_answer_through_every_order_of_their_moves() {
             reads += 1;
             assert_eq!(
                 open,
-                Some(peers.declares_asked(plane, key, aggregate)),
+                Some(peers.declares_asked(plane, key, aggregate.then_some(FaceMarks::NONE))),
                 "{key} after {:?}, order {order}",
                 peers.held.borrow()
             );
@@ -16938,6 +17062,48 @@ fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one()
         Some(true),
         "and opens when that answer does"
     );
+}
+
+/// The end of a peer's answer to the Interest of a filter that asked an aggregated answer has that
+/// filter ask the peers again, as their rows are read by another rule for it, and leaves what every
+/// other filter was answered, though the end moves the count no declaration moved. The CONTROL is the
+/// end of a filter that asked for answers one by one, which asks nothing again. Turned red by an
+/// answer kept past the end that changed its rule, or one lost to another filter's
+/// (`SessionTables::filter_answered`).
+#[test]
+fn the_end_of_an_aggregated_answer_has_its_filter_alone_read_again() {
+    let mut tables = of_build::<Calls>();
+    let mut filter = |key, aggregate| {
+        tables
+            .declare_write_filter_as(Plane::Subscribers, key, false, Some(aggregate), None)
+            .unwrap()
+            .handle
+    };
+    let filters = [
+        filter("demo/agg/a", true),
+        filter("demo/agg/b", true),
+        filter("demo/agg/c", false),
+    ];
+    let peers = Peers::default();
+    peers.declares.set(true);
+    peers.aggregated.set(Some(true));
+    let open = || filters.map(|filter| tables.write_filter_open(filter, &peers));
+    assert_eq!(open(), [Some(true); 3]);
+    // What an aggregated filter is answered from here on, which one that is not read again keeps from.
+    peers.aggregated.set(Some(false));
+    let end = |filter| {
+        let interest = tables
+            .filter_interest(tables.write_filters().get(filter).unwrap())
+            .expect("it asks")
+            .id;
+        let next = peers.written.get() + 1;
+        assert!(tables.filter_answered(interest, 0, core::num::NonZeroU64::new(next)));
+        peers.written.set(next);
+    };
+    end(filters[2]);
+    assert_eq!(open(), [Some(true); 3], "CONTROL");
+    end(filters[0]);
+    assert_eq!(open(), [Some(false), Some(true), Some(true)]);
 }
 
 /// A write filter's key is met where a peer's declaration opens the filter, asked once, and where
@@ -17183,7 +17349,7 @@ fn upstream_policy() -> crate::policy::SessionPolicy {
 fn ruled(
     announce: crate::policy::DeclaredKeyAnnounce,
     retire: crate::policy::DeclaredKeyRetire,
-) -> SessionTables<Calls, Built> {
+) -> Tables {
     let mut tables = of_build::<Calls>();
     tables.rule(&keys_policy(
         announce,

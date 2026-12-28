@@ -1,30 +1,34 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-//! A message sent in pieces to two peers of the simulated world (`crate::sim_world`), one of which
-//! reads nothing: through each door that cuts one, the peer that reads has every piece, and the
-//! program is told once, at the end, that a peer missed some (`crate::piece_put`).
+//! A message sent in pieces to two peers of the simulated world, one of which reads nothing: through
+//! each door that cuts one, the peer that reads has every piece, and the program is told once, at
+//! the end, that a peer missed some (`crate::piece_put`). The world is reached as the doors reach
+//! the core: through its C surface (`zext_internal_sim_world_*`).
 
 use core::ffi::{c_void, CStr};
 use std::sync::{Arc, Mutex};
 
+use crate::bytes::{
+    z_bytes_to_slice, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move,
+};
 use crate::config_policy::zext_config_set_policy;
+use crate::e2e::bytes_arg;
 use crate::e2e_sender::{zext_e2e_sender_move, zext_e2e_sender_new, zext_owned_e2e_sender_t};
+use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use crate::link_facts::{zext_session_get_links, zext_session_links_t};
-use crate::pubsub::{z_publisher_options_default, z_publisher_options_t};
-use crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+use crate::pubsub::{z_publisher_options_default, z_publisher_options_t, z_sample_payload};
 use crate::replay_publisher::{
     zext_owned_replay_publisher_t, zext_replay_publisher_drop, zext_replay_publisher_loan,
     zext_replay_publisher_move, zext_replay_publisher_new, zext_replay_publisher_put,
     zext_replay_publisher_serve, zext_replay_publisher_storage_size, zext_replay_serve_options_t,
     zext_replay_shape_t, ZEXT_REPLAY_SEND_EVENT,
 };
-use crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+use crate::result::{ZResult, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
 use crate::segment_sender::{
     zext_owned_segment_sender_t, zext_segment_result_t, zext_segment_sender_drop,
     zext_segment_sender_loan, zext_segment_sender_move, zext_segment_sender_new,
     zext_segment_sender_put, zext_segment_sender_split, ZEXT_SEGMENT_ROLLOVER_REFUSE,
 };
-use crate::sim_world::{Node, World};
 use crate::transfer_sender::{
     zext_owned_transfer_sender_t, zext_transfer_result_t, zext_transfer_sender_drop,
     zext_transfer_sender_loan, zext_transfer_sender_move, zext_transfer_sender_new,
@@ -32,13 +36,16 @@ use crate::transfer_sender::{
 };
 use crate::{
     z_closure_sample, z_closure_sample_move, z_declare_publisher, z_declare_subscriber,
-    z_loaned_keyexpr_t, z_loaned_publisher_t, z_loaned_sample_t, z_owned_closure_sample_t,
-    z_owned_publisher_t, z_owned_subscriber_t, z_publisher_drop, z_publisher_loan,
-    z_publisher_move, z_session_loan, z_subscriber_drop, z_subscriber_move, ZResult, Z_OK,
+    z_loaned_config_t, z_loaned_publisher_t, z_loaned_sample_t, z_owned_closure_sample_t,
+    z_owned_publisher_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t,
+    z_publisher_drop, z_publisher_loan, z_publisher_move, z_session_loan, z_subscriber_drop,
+    z_subscriber_move, z_view_keyexpr_t,
 };
 
 /// The key the message is put on.
-const KEY: &str = "demo/pieces";
+const KEY: &CStr = c"demo/pieces";
+/// The header's `Z_CONGESTION_CONTROL_BLOCK`.
+const CONGESTION_CONTROL_BLOCK: crate::qos::z_congestion_control_t = 1;
 /// The bytes of the message in each piece.
 const CHUNK: usize = 300;
 /// How many pieces a message is cut into, and how many of them the stream of the peer that reads
@@ -76,8 +83,12 @@ type Heard = Mutex<Vec<Vec<u8>>>;
 
 /// The payloads handed over, in order, whole.
 unsafe extern "C" fn hear(sample: *const z_loaned_sample_t, context: *mut c_void) {
-    let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample));
-    let payload = payload.expect("a payload").as_slice().to_vec();
+    let mut whole: z_owned_slice_t = core::mem::zeroed();
+    let copied = z_bytes_to_slice(z_sample_payload(sample), &mut whole);
+    assert_eq!(copied, Z_OK);
+    let slice = z_slice_loan(&whole);
+    let payload = bytes_arg(z_slice_data(slice), z_slice_len(slice)).to_vec();
+    z_slice_drop(z_slice_move(&mut whole));
     (*context.cast_const().cast::<Heard>())
         .lock()
         .expect("the list")
@@ -89,8 +100,49 @@ unsafe extern "C" fn collect(piece: *const u8, len: usize, context: *mut c_void)
     Z_OK
 }
 
-fn key() -> z_loaned_keyexpr_t {
-    z_loaned_keyexpr_t::borrowed(KEY.as_ptr(), KEY.len())
+fn key() -> z_view_keyexpr_t {
+    // SAFETY: all-zero bytes are a view of nothing, and the key is a C string that stands for ever.
+    unsafe {
+        let mut view: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut view, KEY.as_ptr()), Z_OK);
+        view
+    }
+}
+
+// The simulated world's C surface, declared as a C program that links the test build declares
+// it: a world is a pointer only.
+extern "C-unwind" {
+    fn zext_internal_sim_world_moving(step_ms: u64) -> *mut c_void;
+    fn zext_internal_sim_world_drop(world: *mut c_void);
+    fn zext_internal_sim_world_configure_next_open(
+        world: *const c_void,
+        configure: unsafe extern "C-unwind" fn(*mut c_void, *mut z_loaned_config_t),
+        context: *mut c_void,
+    );
+    fn zext_internal_sim_world_listening(world: *const c_void) -> *mut z_owned_session_t;
+    fn zext_internal_sim_world_dialling(world: *const c_void) -> *mut z_owned_session_t;
+    fn zext_internal_sim_world_stop_reading(
+        world: *const c_void,
+        session: *mut z_owned_session_t,
+        takes: usize,
+    );
+    fn zext_internal_sim_world_read_again(world: *const c_void);
+    fn zext_internal_sim_world_turns_to_rest(world: *const c_void);
+    fn zext_internal_sim_world_end(
+        world: *const c_void,
+        sessions: *const *mut z_owned_session_t,
+        count: usize,
+    );
+}
+
+/// State a node of the world cuts its replayed answers into segments.
+unsafe extern "C-unwind" fn segmented(_: *mut c_void, config: *mut z_loaned_config_t) {
+    let told = zext_config_set_policy(
+        config,
+        c"replay-reply-shape".as_ptr(),
+        c"segmented".as_ptr(),
+    );
+    assert_eq!(told, Z_OK, "a test build's domain holds segmented");
 }
 
 unsafe fn segment_sender() -> zext_owned_segment_sender_t {
@@ -184,11 +236,11 @@ impl Door {
         pieces
     }
 
-    /// Put `message` through the door on `publisher`, of `node`'s session: what it answered, and how
-    /// many pieces it says went out, where it says so.
+    /// Put `message` through the door on `publisher`, of `session`: what it answered, and how many
+    /// pieces it says went out, where it says so.
     unsafe fn put(
         self,
-        node: &Node,
+        session: *const z_owned_session_t,
         publisher: *const z_loaned_publisher_t,
         message: &[u8],
     ) -> (ZResult, Option<usize>) {
@@ -197,7 +249,7 @@ impl Door {
         match self {
             Self::Segments => {
                 let mut sender = segment_sender();
-                let mut result = zext_segment_result_t::default();
+                let mut result: zext_segment_result_t = Default::default();
                 let code = zext_segment_sender_put(
                     zext_segment_sender_loan(&sender),
                     publisher,
@@ -234,7 +286,7 @@ impl Door {
                 let mut cache: zext_owned_replay_publisher_t = core::mem::zeroed();
                 let made = zext_replay_publisher_new(
                     &mut cache,
-                    z_session_loan(&**node),
+                    z_session_loan(session),
                     publisher,
                     storage.as_mut_ptr(),
                     storage.len(),
@@ -252,7 +304,7 @@ impl Door {
                 let loan = zext_replay_publisher_loan(&cache);
                 let serves = zext_replay_publisher_serve(
                     loan,
-                    &key(),
+                    z_view_keyexpr_loan(&key()),
                     c"/ask".as_ptr(),
                     &options,
                     no_reason,
@@ -268,11 +320,11 @@ impl Door {
     }
 }
 
-/// The messages `node`'s links lost in their current lives, together.
-unsafe fn lost(node: &Node) -> u64 {
-    let mut links = zext_session_links_t::default();
+/// The messages the links of `session` lost in their current lives, together.
+unsafe fn lost(session: *const z_owned_session_t) -> u64 {
+    let mut links: zext_session_links_t = Default::default();
     assert_eq!(
-        zext_session_get_links(z_session_loan(&**node), &mut links),
+        zext_session_get_links(z_session_loan(session), &mut links),
         Z_OK
     );
     links.counts.messages_lost_this_life
@@ -286,20 +338,13 @@ unsafe fn put_past_a_peer_that_reads_nothing(
     takes: usize,
     message: &[u8],
 ) -> (ZResult, Option<usize>, [Vec<Vec<u8>>; 2], u64) {
-    let world = World::moving(4);
-    world.configure_next_open(|config| {
-        // SAFETY: the config the open is about to consume, loaned, and C strings.
-        let told = unsafe {
-            zext_config_set_policy(
-                config,
-                c"replay-reply-shape".as_ptr(),
-                c"segmented".as_ptr(),
-            )
-        };
-        assert_eq!(told, Z_OK, "a test build's domain holds segmented");
-    });
-    let sending = world.listening();
-    let peers = [world.dialling(), world.dialling()];
+    let world = zext_internal_sim_world_moving(4);
+    zext_internal_sim_world_configure_next_open(world, segmented, core::ptr::null_mut());
+    let sending = zext_internal_sim_world_listening(world);
+    let peers = [
+        zext_internal_sim_world_dialling(world),
+        zext_internal_sim_world_dialling(world),
+    ];
     let heard: [Arc<Heard>; 2] = Default::default();
     let mut subscribers = [0, 1].map(|at| {
         let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
@@ -312,9 +357,9 @@ unsafe fn put_past_a_peer_that_reads_nothing(
         assert_eq!(made, Z_OK);
         let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
         let declared = z_declare_subscriber(
-            z_session_loan(&*peers[at]),
+            z_session_loan(peers[at]),
             &mut subscriber,
-            &key(),
+            z_view_keyexpr_loan(&key()),
             z_closure_sample_move(&mut closure),
             core::ptr::null(),
         );
@@ -324,25 +369,31 @@ unsafe fn put_past_a_peer_that_reads_nothing(
     // A piece that may be dropped is told as sent to none of its callers.
     let mut options: z_publisher_options_t = core::mem::zeroed();
     z_publisher_options_default(&mut options);
-    options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+    options.congestion_control = CONGESTION_CONTROL_BLOCK;
     let mut publisher: z_owned_publisher_t = core::mem::zeroed();
-    let declared = z_declare_publisher(z_session_loan(&*sending), &mut publisher, &key(), &options);
+    let declared = z_declare_publisher(
+        z_session_loan(sending),
+        &mut publisher,
+        z_view_keyexpr_loan(&key()),
+        &options,
+    );
     assert_eq!(declared, Z_OK);
-    world.turns_to_rest();
+    zext_internal_sim_world_turns_to_rest(world);
 
-    world.stop_reading(&peers[0], takes);
-    let (code, sent) = door.put(&sending, z_publisher_loan(&publisher), message);
-    world.read_again();
-    world.turns_to_rest();
-    let lost = lost(&sending);
+    zext_internal_sim_world_stop_reading(world, peers[0], takes);
+    let (code, sent) = door.put(sending, z_publisher_loan(&publisher), message);
+    zext_internal_sim_world_read_again(world);
+    zext_internal_sim_world_turns_to_rest(world);
+    let lost = lost(sending);
     let heard = heard.map(|heard| heard.lock().expect("the list").clone());
 
     z_publisher_drop(z_publisher_move(&mut publisher));
     for subscriber in &mut subscribers {
         z_subscriber_drop(z_subscriber_move(subscriber));
     }
-    let [one, other] = peers;
-    world.end([one, other, sending]);
+    let sessions = [peers[0], peers[1], sending];
+    zext_internal_sim_world_end(world, sessions.as_ptr(), sessions.len());
+    zext_internal_sim_world_drop(world);
     (code, sent, heard, lost)
 }
 
