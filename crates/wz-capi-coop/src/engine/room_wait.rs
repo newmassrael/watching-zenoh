@@ -349,7 +349,13 @@ impl SendWait {
     /// caller is answered that it was sent, where one did on a pass before.
     #[cfg(all(
         wz_send_waits,
-        any(feature = "push", all(wz_send_legs, wz_send_lock, not(wz_in_place)))
+        any(
+            all(
+                feature = "push",
+                any(wz_face_places, not(any(wz_send_lock, wz_dial_alone, wz_in_place)))
+            ),
+            all(wz_send_legs, wz_send_lock, not(wz_in_place))
+        )
     ))]
     pub(super) fn sends_spent(&self) -> wz_session_core::face_send::FaceSend {
         #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
