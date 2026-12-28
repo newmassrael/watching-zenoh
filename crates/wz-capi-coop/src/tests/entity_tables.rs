@@ -1899,11 +1899,13 @@ fn a_clients_declaration_after_a_refused_replay_waits_for_the_next_link() {
 
 /// A declaration a stream that ended refuses fails whole in a client's session and stands in a
 /// peer's, as one a datagram link refuses does
-/// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]), and leaves
-/// the stream to its receive: no face leaves the view for it. The CONTROL is the declaration made
-/// before the end. Turned red by a refusal of an ended stream the operation is not told of, in a
-/// form that writes it under the session's lock (`Replays::tell_owed`), and by one answered as a
-/// link's that writes is, which excludes the face (`replay::ended_stream`).
+/// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]). The stream is
+/// left to its receive to end, so the face stays up; it is out of the view, so the next declaration
+/// is not written there and stands in both, for the next link to be told. The CONTROL is the
+/// declaration made before the end. Turned red by a refusal of an ended stream the operation is not
+/// told of, in a form that writes it under the session's lock (`Replays::tell_owed`), by a face
+/// left in the view, whose closed gate refuses the next (`Replay::end_sends`), and by a link ended
+/// before its receive (`replay::ended_stream`).
 #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
 #[test]
 fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a_peers() {
@@ -1923,10 +1925,8 @@ fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a
                 "{whatami:?}: CONTROL: the declaration before the end is made"
             );
             sim.end_stream_at(STAND_IN_AT);
-            // The write that finds the stream ended.
-            let _ = declare_subscriber(&engine, "demo/r/b", &dropped);
             let before = dropped.load(Ordering::SeqCst);
-            let refused = declare_subscriber(&engine, "demo/r/c", &dropped);
+            let refused = declare_subscriber(&engine, "demo/r/b", &dropped);
             if whatami == WhatAmI::Client {
                 assert_eq!(
                     refused,
@@ -1942,10 +1942,12 @@ fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a
                 "{whatami:?}: a callback is let go of where its declaration failed"
             );
             assert_eq!(
-                engine.excluded_faces(),
-                0,
-                "{whatami:?}: the ended stream's face is left to its receive"
+                (engine.excluded_faces(), engine.faces_up()),
+                (1, 1),
+                "{whatami:?}: out of the view, and left to its receive"
             );
+            let next = declare_subscriber(&engine, "demo/r/c", &dropped);
+            assert!(next.is_ok(), "{whatami:?}: no link refuses it: {next:?}");
         }
     });
 }

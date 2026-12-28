@@ -514,7 +514,8 @@ pub(super) struct Replay {
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
     held_back: bool,
     /// Whether the destination refused a change and left the view: no later change reaches it, and
-    /// its link is ended, so its return is a join whose transfer repairs what it missed. Set only
+    /// its link is ended, or left to its receive to end where its stream's sends ended, so its
+    /// return is a join whose transfer repairs what it missed. Set only
     /// where a refusal excludes (`declaration-refusal-excludes`); gone with the link.
     #[cfg(feature = "declaration-refusal-excludes")]
     excluded: core::cell::Cell<bool>,
@@ -817,6 +818,15 @@ impl Replay {
         *self = Self::default();
     }
 
+    /// The link's sends ended under a change ([`ended_stream`]): nothing more is told over it, and
+    /// where a refusal excludes (`declaration-refusal-excludes`) it is out of the view until its
+    /// receive ends it.
+    fn end_sends(&mut self) {
+        self.discard();
+        #[cfg(feature = "declaration-refusal-excludes")]
+        self.excluded.set(true);
+    }
+
     /// Whether the peer has been told everything the session owes it as its link came up.
     pub(super) fn finished(&self) -> bool {
         !self.under_way
@@ -876,7 +886,8 @@ impl Replay {
 pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// The link of the face at `at` refused the operation's own message as it was sent, under the
     /// session's lock (`Legs::own`) or at a plan's write (`Session::leg_refused`): the face leaves
-    /// the view and its link is ended ([`exclude_refusing`]), where a refusal excludes
+    /// the view and its link is ended ([`exclude_refusing`]), a stream whose sends ended left to its
+    /// receive to end ([`ended_stream`]), where a refusal excludes
     /// (`declaration-refusal-excludes`). How the session takes its locks does not decide what a
     /// later operation finds: the excluded face is told nothing more and its next link everything.
     /// Without the feature a refusal is the refusing face's miss alone, and nothing leaves.
@@ -1316,7 +1327,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "declaration-refusal-excludes")]
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             if let Some(wire) = face.link.wire() {
-                exclude_refusing(&face.replay, &wire);
+                if ended_stream(&wire.actions) {
+                    face.replay.excluded.set(true);
+                } else {
+                    exclude_refusing(&face.replay, &wire);
+                }
             }
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
@@ -1774,7 +1789,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let refused = ended != Wrote::NoRoom;
         // A stream whose sends ended is told nothing more, and its receive ends it.
         if sends_ended {
-            face.replay.discard();
+            face.replay.end_sends();
             return made.whole.is_some();
         }
         #[cfg(feature = "declaration-refusal-excludes")]
@@ -2466,7 +2481,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if sends_ended {
             out.whole_refused |= owed_whole
                 && (lost || whole.is_some_and(|whole| tables.untaken(at, told_face, whole)));
-            face.replay.discard();
+            face.replay.end_sends();
             tables.owes_nothing(at);
             return out;
         }

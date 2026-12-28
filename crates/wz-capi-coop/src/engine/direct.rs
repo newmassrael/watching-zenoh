@@ -19573,8 +19573,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A stream whose sends ended under the write is not ended here: its receive ends it
             // once it has read what its peer sent before its end, which an end asked of it now
-            // would lose.
-            if refused && !super::replay::ended_stream(&wire.actions) {
+            // would lose. A change of the declarations takes its face out of the view either way,
+            // so the next one is not written there.
+            if refused && (own.is_none() || !super::replay::ended_stream(&wire.actions)) {
                 self.leg_refused(face, at);
             }
         } else {
@@ -19704,7 +19705,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The link of `face`, the face at place `at`, refused the operation's own message at its leg,
+    /// The link of `face`, the face at place `at`, refused a message of the operation's at its leg,
     /// under the face's send place, which the caller holds. Where a refusal excludes
     /// (`declaration-refusal-excludes`) the face leaves the view and its link ends, as one that
     /// refused under the lock does (`Replays::exclude_refused_now`), under the session's lock, taken

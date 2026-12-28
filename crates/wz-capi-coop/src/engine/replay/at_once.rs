@@ -313,6 +313,13 @@ pub(super) fn tell<
                     }
                 }
             }
+            // Its receive ends the link, which hears nothing more until then.
+            #[cfg(feature = "declaration-refusal-excludes")]
+            if matches!(sent, Sent::SendsEnded) {
+                if let Some(place) = core.faces.face(at) {
+                    place.replay.excluded.set(true);
+                }
+            }
             refused |= !matches!(sent, Sent::Took | Sent::Untold);
         }
     }
@@ -420,7 +427,7 @@ pub(super) fn transfer<
         }
         Walked::Spent => replay.goes_on(told, now_ms, pacing),
         // Its receive ends the link.
-        Walked::SendsEnded => replay.discard(),
+        Walked::SendsEnded => replay.end_sends(),
         Walked::Refused => {
             let end = replay.refused(told, now_ms, pacing);
             #[cfg(feature = "declaration-refusal-excludes")]

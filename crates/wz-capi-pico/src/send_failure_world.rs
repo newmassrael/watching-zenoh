@@ -1044,9 +1044,10 @@ fn declared_on(linked: Linked, declaration: Declaration, accept: bool, text: &st
         if let Linked::Refused(failure) = linked {
             world.refuse_dials();
             world.fail_next_write(&client, failure);
+            let undeclared = z_undeclare_subscriber(z_subscriber_move(&mut gone));
+            let failed = [Z_ERR_TRANSPORT_TX_FAILED, Z_OK][usize::from(accept)];
             assert_eq!(
-                z_undeclare_subscriber(z_subscriber_move(&mut gone)),
-                Z_ERR_TRANSPORT_TX_FAILED,
+                undeclared, failed,
                 "CONTROL: the link fails the undeclaration by {failure:?}"
             );
         }
