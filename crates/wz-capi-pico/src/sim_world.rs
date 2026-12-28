@@ -203,6 +203,9 @@ struct State {
     /// The transports whose next send the program answers by script, with what it answers and
     /// what it says it took (`World::answer_next_send`).
     scripted: Vec<(usize, zext_link_result_t, Taken)>,
+    /// What the program calls once from inside the next send of a transport, and which one
+    /// (`World::call_inside_next_send`).
+    inside: Option<(usize, Box<dyn FnOnce() + Send>)>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
@@ -699,6 +702,12 @@ impl World {
         self.state().send_cap = Some(most);
     }
 
+    /// Have the program take every send whole again and block after none, from the next pass on
+    /// for an end one blocked ([`Self::cap_sends`]).
+    pub(crate) fn take_sends_whole(&self) {
+        self.state().send_cap = None;
+    }
+
     /// A client session dialling the listening session; its face stands on the listener once the
     /// open returns.
     pub(crate) fn dialling(self: &Arc<Self>) -> Node {
@@ -799,6 +808,12 @@ impl World {
     /// [`Self::advance_ms`] moves.
     pub(crate) fn now_ms(&self) -> u64 {
         self.time.now_ms()
+    }
+
+    /// Make `call` once, from inside the next send of `node`'s session, as a program that calls the
+    /// library from inside its own transport's send does.
+    pub(crate) fn call_inside_next_send(&self, node: &Node, call: impl FnOnce() + Send + 'static) {
+        self.state().inside = Some((node.transport(), Box::new(call)));
     }
 
     /// The program answers the next send of `node`'s transport `answer`, saying it took
@@ -1142,6 +1157,21 @@ impl World {
     /// otherwise as much as the cap leaves is carried (`Self::carry`). `None` for an end with no
     /// stream.
     fn send(&self, from: End, bytes: &[u8]) -> Option<(zext_link_result_t, usize)> {
+        let inside = {
+            let mut state = self.state();
+            let made_here = state
+                .inside
+                .as_ref()
+                .is_some_and(|&(transport, _)| transport == from.transport);
+            if made_here {
+                state.inside.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, call)) = inside {
+            call();
+        }
         let most = {
             let mut state = self.state();
             if state.blocked.contains(&from) || state.failing.contains(&from) {
@@ -1341,11 +1371,15 @@ impl World {
     /// Whether the world rests: no transport but those of the opens under way owes anything, and
     /// no session the turns step holds input its next step takes at once or owes its link's stack
     /// a write (`Session::owes_write`): the program not taking bytes now is no rest of the
-    /// world, as the next pass tells it writable. What an opening
+    /// world, as the next pass tells it writable, also to a link that keeps nothing to write and
+    /// drops what it finds no room for. What an opening
     /// session's transport holds is its open's to read, which no turn reaches.
     fn rests(&self) -> bool {
         let (count, opening, stepped) = {
             let state = self.state();
+            if !state.blocked.is_empty() {
+                return false;
+            }
             (
                 state.transports.len(),
                 state.opening.clone(),

@@ -214,16 +214,22 @@ pub(crate) fn tls_material_ending(
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
-/// held as its form holds them. Used by the group's tests and the listener's over the program's
-/// transport, so built only with one of them.
+/// held as its form holds them. Used by the group's tests, the listener's and the publishing client's
+/// over the program's transport, so built only with one of them.
 /// They draw from a source of `E`: the host's, or the seed's of a simulation.
-#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "group", feature = "listen", feature = "push")
+))]
 pub(crate) type AppLinks<E = host::Entropy> =
     crate::app_link::AppLinks<crate::LinkCount, crate::app_link::AppSockets, E>;
 
 /// The links over `transport`, counted as the engine's sessions count a link's parts and held as
 /// its form holds them, drawing from a source of `E`.
-#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "group", feature = "listen", feature = "push")
+))]
 pub(crate) fn app_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
     transport: wz_session_core::app_transport::SessionTransport,
 ) -> AppLinks<E> {
@@ -574,7 +580,7 @@ enum Command {
     /// Send the final of the initial declarations, as a peer does once it has declared what it
     /// held when the link came up.
     #[cfg(any(
-        all(feature = "push", feature = "listen"),
+        all(feature = "push", feature = "listen", feature = "declare"),
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         feature = "declaration-sync-lose-link"
@@ -1712,7 +1718,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 #[cfg(feature = "push")]
                 if matches!(event, IterationEvent::Poll(_))
                     && closing.handshake_loss()
-                        == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer
+                        == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer)
                 {
                     counted.lock().unwrap().read_a_close = true;
                 }
@@ -2638,7 +2644,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 return false;
             }
             #[cfg(any(
-                all(feature = "push", feature = "listen"),
+                all(feature = "push", feature = "listen", feature = "declare"),
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
                 feature = "declaration-sync-lose-link"
@@ -6626,15 +6632,17 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
         "the ABI's places are rows of the arena"
     );
 
-    let (counts, lent) =
+    let counts_and_lent =
         placed.with_places((), |places, ()| (places.counts, places.lent.capacity()));
+    let (counts, lent) = counts_and_lent.expect("no call of the links' is out");
     assert_eq!(counts, [1, publishers]);
     assert_eq!(lent, publishers);
 
-    let (own, at) = placed.with_places((), |places, ()| {
+    let at = placed.with_places((), |places, ()| {
         let place = places.lent.claim().expect("a publisher's place");
         (places.session, place.raw().0.cast_const())
     });
+    let (own, at) = at.expect("no call of the links' is out");
     assert_eq!(own.len(), 40);
     assert!(placed.arena_holds(own.cast::<u8>().as_ptr().cast_const()));
     assert!(placed.arena_holds(at), "the place lies in the arena");
@@ -6654,7 +6662,11 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
 fn the_abis_places_reached_under_their_sessions_lock_fail_instead_of_waiting() {
     let router = Router::start(CatchAll::None);
     let engine = open_over::<PlacedCallbacks>(&router);
-    engine.under_the_lock(|| engine.with_places((), |places, ()| places.counts));
+    engine.under_the_lock(|| {
+        engine
+            .with_places((), |places, ()| places.counts)
+            .expect("no call of the links' is out")
+    });
 }
 
 /// What the drops of [`OrderedPlaces`] and of the watcher of the faces in
@@ -7987,6 +7999,9 @@ mod admission_heap;
     feature = "liveliness"
 ))]
 mod advanced;
+// The doors of a client over the program's transport, called from inside its own send.
+#[cfg(all(feature = "app-transport", feature = "push", feature = "declare"))]
+mod app_dial;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
 // What a step's report says of the input the program handed in and no step read yet.
@@ -8188,7 +8203,7 @@ mod link_accessors_host;
 #[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
 mod link_facts_host;
 // The second face is dialled beside the dial role's (`attach_face`).
-#[cfg(all(feature = "push", feature = "listen"))]
+#[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
@@ -8389,7 +8404,11 @@ mod joins_host;
 #[cfg(feature = "key-set-closed")]
 mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
-#[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
+#[cfg(all(
+    any(feature = "push", feature = "interest-answer"),
+    feature = "listen",
+    feature = "declare"
+))]
 mod link_interest;
 // A session asks no node it stands north of: its Interests and snapshots go to the others alone.
 #[cfg(feature = "listen")]
@@ -8617,6 +8636,10 @@ mod calls_beside_a_loss;
 // The sends of a read task's session whose faces share the session's send lock.
 #[cfg(wz_send_lock)]
 mod send_lock;
+// The sends that wait for room as their link's peer leaves: in every form but the one whose send
+// waits on its link while another thread reads it, whose peer's end that thread tells the wait.
+#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+mod lost_in_a_wait;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
@@ -8704,7 +8727,12 @@ mod plain_put;
 #[cfg(feature = "push")]
 mod key_at_first_match;
 // The same told to the links whose peer declared it alone (`write-filter-scope = link`).
-#[cfg(all(feature = "push", feature = "listen", not(wz_told_at_once)))]
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "declare",
+    not(wz_told_at_once)
+))]
 mod key_told_by_link;
 mod program_clock;
 // The Pushes of one publisher a link's read hands as a run.

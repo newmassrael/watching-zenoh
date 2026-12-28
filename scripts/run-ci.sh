@@ -4181,6 +4181,9 @@ layer_c0_test_discipline() {
     _runci_leg unit_memory.selftest -- python3 scripts/formal/unit_memory.py --selftest
     # The reader of the judge's list of units, held to the schema of the list the pinned SCE tree carries.
     _runci_leg formal_units.selftest -- python3 scripts/lib/formal_units.py --selftest
+    # Each configuration of docs/formal gives the constants its module declares: a generated module that comes to
+    # declare one more leaves the configurations beside it short of it, and TLC starts no search.
+    _runci_leg formal_units --after formal_units.selftest -- python3 scripts/lib/formal_units.py --check
     # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
@@ -7042,7 +7045,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg observation-links -- _runci_guarded_test "C1mc observation-links" \
         cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
     _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
-        cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped files::stream_supervision_doors::a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task --exact --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped files::stream_supervision_doors::a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task files::stream_supervision_doors::a_closure_that_asks_while_the_task_is_being_stopped_is_refused files::stream_supervision_doors::a_closure_that_starts_the_task_while_it_is_being_stopped_is_refused files::stream_supervision_doors::two_stops_at_once_both_return_after_the_task_has_ended --exact --test-threads=1
     _runci_leg hub-close -- _runci_guarded_test "C1mc hub-close" \
         cargo test -p wz-capi-coop --features router,model --lib -- tests::router_role::searches::a_hubs_close_ends_in_every_schedule_of_one_preemption --exact --ignored --test-threads=1
     _runci_legs_close
@@ -11096,8 +11099,6 @@ layer_c1am_cargo_test_adminspace() {
         cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,storage-backend,query-get --lib compiled_plugins --quiet
     _runci_leg adminspace-config-hotreload -- _runci_guarded_test "C1AM adminspace config-hotreload" \
         cargo test -p wz-admin --features adminspace-config-hotreload --lib adminspace --quiet
-    _runci_leg storage-manager-service -- _runci_guarded_test "C1AM storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib storage_manager_service --quiet
     # R2786 — the `plugins` section: upstream's merging insert and walking
     # remove, the validator asked before a change lands and the notification
     # plane told after.
@@ -12119,11 +12120,8 @@ layer_c1y_cargo_test_routing_peer() {
 #      Volume-created backend + a strip-configured StorageConfig drive a live
 #      StorageService end to end. Both close never-run gaps the existing combos
 #      missed (the e2e needs strip + declare-subscriber + pubsub-allow-loop, which
-#      no prior storage lane enabled together). R311y62 — the runtime-side
-#      storage MANAGER (storage_manager_service): a
-#      `--features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service`
-#      line (+ clippy) runs the RuntimeStorageManager tests incl the
-#      hosts-N-strip-storages e2e, and a bare
+#      no prior storage lane enabled together). R311y62 — the storage manager's
+#      tests are wz-storage-host's (`manager::` and `plugin::`, Layer C1bnl); a bare
 #      `clippy --features storage-mgr-multi-storage-host` line proves the
 #      cfg(not(strip)) arm + the module compile standalone (the feature now
 #      also pulls the runtime storage-backend driver). The kernel
@@ -12190,8 +12188,6 @@ layer_c1z_cargo_test_storage_driver() {
     # its fifteen, which only `adminspace-config-hotreload` builds.
     _runci_leg storage-plugin-config -- _runci_guarded_test "C1z storage plugin config" \
         cargo test -p wz-storage --features adminspace-config-hotreload --lib storage_plugin_config --quiet
-    _runci_leg storage-manager-service -- _runci_guarded_test "C1z storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service --quiet
     _runci_leg storage-strip-prefix -- _runci_guarded_test "C1z storage_strip_prefix" \
         cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage_strip_prefix --quiet
     _runci_leg storage-wz-storage-storage-mgr-strip-prefix -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-strip-prefix" \
@@ -18769,14 +18765,8 @@ layer_c1bnl_all_nondefault_test_legs() {
 #      test, corrupt-file quarantine, long-key regression, name sanitization),
 #      with a >=1-passed guard so a future module rename cannot silently turn a
 #      name-filtered `cargo test` into a green no-op ([[feedback-a-skip-is-green]]);
-#   2. R311y280 — cargo TEST the COMPOSITION + DURABILITY of the fs backend
-#      through the LIVE driver (RuntimeStorageManager add_storage -> StorageService
-#      capture + queryable -> FilesystemStorage -> disk -> manager restart -> served),
-#      with its MemoryVolume-loses-it discriminator, under the fuller feature combo
-#      (storage-mgr-multi-storage-host + pubsub-allow-loop + declare-subscriber); a
-#      >=1-passed guard again forbids a zero-test false-green;
-#   3. clippy-gate the cfg (`--all-targets`) with the feature on;
-#   4. clippy-gate the LIB under `--no-default-features --features
+#   2. clippy-gate the cfg (`--all-targets`) with the feature on;
+#   3. clippy-gate the LIB under `--no-default-features --features
 #      storage-backend-filesystem` — the module composes standalone over the
 #      minimal seam forward.
 layer_c1bg_cargo_test_storage_backend_filesystem() {
@@ -18799,11 +18789,6 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     _runci_leg filesystem-keypath -- _runci_guarded_test "C1bg filesystem_keypath" \
         cargo test -p wz-storage-filesystem \
         --lib keypath:: --quiet
-    # R311y280 — the live-driver composition + durability proof (+ its discriminator).
-    _runci_leg manager-restart -- _runci_guarded_test "C1bg manager_restart" \
-        cargo test -p wz-runtime-tokio \
-        --features storage-mgr-multi-storage-host,storage-backend-filesystem,pubsub-allow-loop,declare-subscriber \
-        --lib manager_restart --quiet
     _runci_leg clippy-runtime-tokio-alltargets.storage-backend-filesystem -- \
         _c1bg_cargo clippy -p wz-runtime-tokio --all-targets --features storage-backend-filesystem --quiet -- -D warnings
     _runci_leg clippy-storage-filesystem-alltargets -- \

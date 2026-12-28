@@ -2434,6 +2434,22 @@ impl<R: SessionRuntime> LinkState<R> {
         })
     }
 
+    /// Whether the link brings each message its peer sends once: a stream, by the length its
+    /// batches are written behind, or a link whose protocol delivers reliably. A driver that says
+    /// neither may lose a message or bring it again.
+    #[cfg(all(
+        wz_frame_admission,
+        any(
+            feature = "codec-init-body",
+            all(feature = "session-unicast-accept", feature = "codec-open-body")
+        )
+    ))]
+    pub(crate) fn brings_each_once(&self) -> bool {
+        let facts = self.tx.facts();
+        facts.length_prefixed_for(crate::reliability::Reliability::Reliable)
+            || facts.kind().is_some_and(|kind| kind.is_reliable())
+    }
+
     /// R3111 -- whether this link is reliable BY ITS PROTOCOL, which is the fact upstream hands
     /// the shared-memory extension's Open messages (`io/zenoh-transport/src/unicast/establishment/open.rs`
     /// @ `.send_open_syn(link.link.is_reliable().into())`) and not the class a multilink session
@@ -5546,8 +5562,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     // owes.
                     #[cfg(wz_link_keeps)]
                     self.route().offer_kept();
-                    // A link whose peer went quiet past its lease was told so where the lease
-                    // ended (`Self::lease_lost`), and its wait for room is naught.
+                    // A link whose peer left was told so where its end was noted
+                    // (`Self::note_end`), and its wait for room is naught.
                     if let Some(link) = self.link.tx.hold() {
                         link.close(crate::link::CloseWait::Room);
                     }
@@ -11972,34 +11988,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.note_end(cause, crate::transport_refusal::HandshakeLoss::LinkLost);
     }
 
-    /// The link's peer went quiet past its lease: told as why the link ended
-    /// ([`Self::note_end_cause`]), and told the link, whose close then waits for no room
-    /// ([`BoxedLinkDriver::peer_gone`]). The one place the lease's end is decided, so the close
-    /// that follows reads no cause.
-    pub(crate) fn lease_lost(&self) {
-        self.note_end_cause(crate::link::LinkCause::new(
-            crate::link::LinkCauseKind::Timeout,
-            0,
-        ));
-        if let Some(link) = self.link.tx.hold() {
-            link.peer_gone();
-        }
-    }
-
     /// [`Self::note_end_cause`], with how a handshake that end came to ended: the one record of
     /// why the link ended, which the cause and that loss ([`Self::handshake_loss`]) are both read
-    /// from.
+    /// from. A link its peer let go of, or went quiet on past the lease, is told so as the end is
+    /// told ([`BoxedLinkDriver::peer_gone`]): what waits on it for room ends then, not at the close
+    /// that follows, which waits for no room of its own.
     pub(crate) fn note_end(
         &self,
         cause: crate::link::LinkCause,
         how: crate::transport_refusal::HandshakeLoss,
     ) {
-        let _ = self.end_cause.compare_exchange(
+        use crate::link::LinkCauseKind;
+        let first = self.end_cause.compare_exchange(
             0,
             cause.to_bits() | (u64::from(how as u8) << HANDSHAKE_LOSS_SHIFT),
             Ordering::AcqRel,
             Ordering::Acquire,
         );
+        let left = matches!(
+            cause.kind,
+            LinkCauseKind::ClosedByPeer | LinkCauseKind::Timeout
+        );
+        if first.is_ok() && left {
+            if let Some(link) = self.link.tx.hold() {
+                link.peer_gone();
+            }
+        }
     }
 
     /// Why the session's link ended ([`Self::note_end_cause`]); unstated while nothing was told.
@@ -12011,23 +12025,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// How the handshake of the session's link ended, read off the one record of why its link
     /// ended (`Self::note_end`): as the end was told, its link lost where it was told a cause
-    /// alone, and unanswered where nothing was told, as nothing ended it before the deadline it was
-    /// given up at.
-    pub fn handshake_loss(&self) -> crate::transport_refusal::HandshakeLoss {
+    /// alone; `None` where nothing was told.
+    pub fn handshake_loss(&self) -> Option<crate::transport_refusal::HandshakeLoss> {
         use crate::transport_refusal::HandshakeLoss;
         const CLOSED_BY_PEER: u8 = HandshakeLoss::ClosedByPeer as u8;
         const SIZES_REFUSED: u8 = HandshakeLoss::SizesRefused as u8;
         const MESSAGE_REFUSED: u8 = HandshakeLoss::MessageRefused as u8;
+        const PATCH_REFUSED: u8 = HandshakeLoss::PatchRefused as u8;
+        const UNANSWERED: u8 = HandshakeLoss::Unanswered as u8;
         let word = self.end_cause.load(Ordering::Acquire);
         if word == 0 {
-            return HandshakeLoss::Unanswered;
+            return None;
         }
-        match ((word & HANDSHAKE_LOSS_MASK) >> HANDSHAKE_LOSS_SHIFT) as u8 {
-            CLOSED_BY_PEER => HandshakeLoss::ClosedByPeer,
-            SIZES_REFUSED => HandshakeLoss::SizesRefused,
-            MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
-            _ => HandshakeLoss::LinkLost,
-        }
+        Some(
+            match ((word & HANDSHAKE_LOSS_MASK) >> HANDSHAKE_LOSS_SHIFT) as u8 {
+                CLOSED_BY_PEER => HandshakeLoss::ClosedByPeer,
+                UNANSWERED => HandshakeLoss::Unanswered,
+                SIZES_REFUSED => HandshakeLoss::SizesRefused,
+                MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
+                PATCH_REFUSED => HandshakeLoss::PatchRefused,
+                _ => HandshakeLoss::LinkLost,
+            },
+        )
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the
@@ -12234,8 +12253,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// scheduled again; a lend-only build schedules none.
     ///
     /// The message is written by [`Self::push_message`]; what it came to is answered here
-    /// ([`Self::answer_push`]), and a batch it filled is handed to the link from here, with the
-    /// frame that wrote it gone.
+    /// ([`Self::answer_push`]). The two are one body: every message the session sends goes through
+    /// it, and what few messages need, a chain of fragments and the wait behind a kept one, lies in
+    /// bodies of its own (`crate::send_place`) and not on the frame the encoders are laid over.
     #[cfg(wz_data_send)]
     #[inline(never)]
     // The encoder is handed over by reference, as a trait object: a
@@ -12248,7 +12268,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
-        use crate::transport_tx::Pushed;
         let stage = stage.made::<R>();
         let conduit = message.outbound.conduit;
         // What the counters take of the message once it is pushed.
@@ -12476,33 +12495,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             });
         }
-        // Where the session's senders hold it across the write and what follows, the batch is
-        // handed over behind the write: the link's own calls stand on this frame alone.
-        let pushed = if R::SENDS_UNDER_ONE_HOLD {
-            self.push_message_apart(
-                stage,
-                message,
-                #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-                chosen,
-                priority,
-                droppable,
-            )
-        } else {
-            self.push_message(
-                stage,
-                message,
-                #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-                chosen,
-                priority,
-                droppable,
-            )
-        };
-        let pushed = match pushed {
-            Pushed::Filled if R::SENDS_UNDER_ONE_HOLD => {
-                Pushed::Written(Ok(route.send_filled(priority, conduit.rides)))
-            }
-            pushed => pushed,
-        };
+        let pushed = self.push_message(stage, message, &route, priority, droppable);
         self.answer_push(stage, message, &route, priority, droppable, pushed)
     }
 
@@ -12526,41 +12519,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// [`Self::push_message`] in a frame of its own, which is gone before the batch it filled is
-    /// handed to the link.
-    #[cfg(wz_data_send)]
-    #[inline(never)]
-    fn push_message_apart(
-        &self,
-        stage: DispatchStage,
-        message: &crate::transport_tx::OutboundMessage<'_>,
-        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        chosen: crate::transport_tx::ChosenLink<'_, R>,
-        priority: Priority,
-        droppable: bool,
-    ) -> crate::transport_tx::Pushed {
-        self.push_message(
-            stage,
-            message,
-            #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-            chosen,
-            priority,
-            droppable,
-        )
-    }
-
     /// Write `message`, sent at `stage`, on `priority`'s conduit, `droppable` for want of room or
-    /// not: its room, its number and its frame are the transmit state's, under the conduit's lock.
-    /// The batch it filled is its sender's to hand over ([`crate::transport_tx::PushOn::behind`])
-    /// where one hold of the session covers both.
+    /// not, and hand over the batch it fills: its room, its number and its frame are the transmit
+    /// state's, under the conduit's lock.
     #[cfg(wz_data_send)]
     #[inline(always)]
     fn push_message(
         &self,
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
-        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        chosen: crate::transport_tx::ChosenLink<'_, R>,
+        route: &crate::transport_tx::TxRoute<'_, R>,
         priority: Priority,
         droppable: bool,
     ) -> crate::transport_tx::Pushed {
@@ -12673,11 +12641,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(not(feature = "alloc"))]
         let take = crate::transport_tx::ConduitTake::Wait;
-        let route = self.message_route(
-            stage,
-            #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-            chosen,
-        );
         let mut made = None;
         route.push(
             take,
@@ -12688,7 +12651,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 ),
                 rides: conduit.rides,
                 reserved,
-                behind: R::SENDS_UNDER_ONE_HOLD,
                 #[cfg(not(feature = "transport-qos"))]
                 express: message.outbound.qos.is_express(),
                 #[cfg(feature = "link-loss-detail")]
@@ -12930,8 +12892,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // not counted as a message sent and not a congestion drop, the message is the caller's.
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
             Pushed::ChainPutDown => Ok(Dispatched::Chain),
-            // Handed to the link before it is answered.
-            Pushed::Filled => Ok(Dispatched::Sent),
             // Fixed-memory step S4 — a send the link lent no slot for was never
             // pushed: it is not an `n_msgs` message, as a congestion drop is not,
             // and the refusal was counted where it was raised (`TransportTx::refuse`).
@@ -18120,14 +18080,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Whether a write this link failed is answered to its caller as the failed send it is, as the
-    /// session's role and its `send-without-link` policy say
-    /// ([`crate::policy::SendWithoutLink::fails_unsent`]).
+    /// session's `send-without-link` policy says
+    /// ([`crate::policy::SendWithoutLink::refuses_unlinked`]).
     #[cfg(wz_data_send)]
     pub fn fails_unsent(&self) -> bool {
-        self.params
-            .policy
-            .send_without_link()
-            .fails_unsent(self.params.whatami)
+        self.params.policy.send_without_link().refuses_unlinked()
     }
 
     /// Whether this transport's handshake completed: from the machine's `Established` entry until

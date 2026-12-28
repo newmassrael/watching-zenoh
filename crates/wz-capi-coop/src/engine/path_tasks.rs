@@ -796,7 +796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a task of the run `run` turns on: the run is current and the session open.
     fn runs_in(&self, run: usize) -> bool {
-        self.run_now() == run && !self.closed.load(Ordering::Acquire)
+        self.run_now() == run && self.shut().is_none()
     }
 
     /// The body of the lease task `index` in the run `run`: a turn of its path's keep-alives

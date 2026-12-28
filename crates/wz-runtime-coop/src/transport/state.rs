@@ -1190,15 +1190,15 @@ impl<T: TransportFaces> TransportState<T> {
             .map(|(row, at)| PortLocator::of(at, self.endpoints.listen_text(row)))
     }
 
-    /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
-    /// for it, else `loss`, how its session's one record of the end reads
-    /// (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
-    /// in the session's next pass of its tasks; the face holds no link after.
+    /// End the handshake of the face at `at` that is over, and say why, `loss` being how its
+    /// session's one record of the end reads (`LinkSupervisor::end_handshake`). Its
+    /// task is told to stop, and ends in the session's next pass of its tasks; the face holds no
+    /// link after.
     pub fn end_handshake(
         &mut self,
         faces: &mut FaceRowsOf<T>,
         at: usize,
-        loss: wz_session_core::transport_refusal::HandshakeLoss,
+        loss: Option<wz_session_core::transport_refusal::HandshakeLoss>,
     ) -> Refusal {
         Refusal::from(self.links.end_handshake(faces, at, loss))
     }

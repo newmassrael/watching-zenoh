@@ -227,13 +227,14 @@ impl Default for UdpInterfaceBind {
     }
 }
 
-/// `send-without-link`: What a client's write tells its program where its link failed it: a
-/// put, a delete, a publisher's put or a get whose link was gone or failed the write, and
-/// the flush or the stop of a batch window whose link failed what it held, where no other
-/// link or group took it. `refuse`, as zenoh-pico's client does, answers that the transport
-/// did not send it, and hands the session's own subscribers nothing of the put. `accept`,
-/// as zenoh does, answers it sent, and a get so answered reached nobody. A peer writes to
-/// each of its peers and answers by none of their writes under either value.
+/// `send-without-link`: What a write tells its program where its link failed it: a put, a
+/// delete, a publisher's put or a get whose link was gone or failed the write, and the
+/// flush or the stop of a batch window whose link failed what it held, where no other link
+/// or group took it. `refuse`, as zenoh-pico's client does, answers that the transport did
+/// not send it, and hands the session's own subscribers nothing of the put. `accept`, as
+/// zenoh does, answers it sent, and a get so answered reached nobody. A peer answers as a
+/// client does where a link it sent on, or waited on, failed and no other took the message;
+/// one that had no link when the call was made answers it sent under either value.
 /// Upstream: Answers a put or a get its transport did not send as sent: the session hands
 /// the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @
 /// `primitives.send_push_consume(`).
@@ -1274,15 +1275,17 @@ impl Default for ZidDerivation {
 /// message its step awaits carrying what the step does not take. `fail` ends the attempt
 /// and closes the link with INVALID, as upstream does. `ignore` drops the message before
 /// anything is taken from it and the step goes on waiting, under the deadline it already
-/// had: nothing a peer sends extends an establishment. Under `ignore` an Init or Open that
-/// reaches an established session is dropped as well, and is not counted as a sign of the
-/// peer's life for the lease, nor does it change anything the session negotiated.
-/// `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step this node
-/// last answered (an InitSyn after the InitAck went out, an InitAck after the OpenSyn went
-/// out) is sent that answer again, the very bytes first sent, so its cookie is the one
-/// already issued. A build whose domain allows this value holds one answer per
-/// establishment in flight, released when the establishment ends; an answer longer than the
-/// hold is not sent again.
+/// had: nothing a peer sends extends an establishment. The message the step awaits, refused
+/// for what it carries (that OpenSyn, or an InitAck past what the InitSyn offered), ends
+/// the attempt under `ignore` too over a link that brings each message once (a stream),
+/// where its peer sends no other. Under `ignore` an Init or Open that reaches an
+/// established session is dropped as well, and is not counted as a sign of the peer's life
+/// for the lease, nor does it change anything the session negotiated. `ignore-and-replay`
+/// is `ignore`, and in addition a peer that repeats the step this node last answered (an
+/// InitSyn after the InitAck went out, an InitAck after the OpenSyn went out) is sent that
+/// answer again, the very bytes first sent, so its cookie is the one already issued. A
+/// build whose domain allows this value holds one answer per establishment in flight,
+/// released when the establishment ends; an answer longer than the hold is not sent again.
 /// Upstream: Ends a unicast establishment, closing the link with INVALID, on any message
 /// but the one its current step reads next and on an OpenSyn whose cookie its acceptor
 /// refuses, and drops an Init or Open that reaches an established session while counting it

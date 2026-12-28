@@ -1772,7 +1772,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// alone is handed with, one a pending liveliness get claims going to that get alone, then the
     /// declaration to the declaration planes against that face's tables
     /// (`SlotObserverOf::dispatch_declare_record`), and to the face's legs and the snapshots' rows.
-    /// A face the face table no longer holds hears nothing and lends no token. Whether the face's rows refused the declaration.
+    /// A face the face table no longer holds hears nothing and lends no token. Whether the record
+    /// moved what the hold's end reads, a get's leg among it, and whether the face's rows refused
+    /// the declaration.
     #[cfg(feature = "declare")]
     pub(super) fn dispatch_declare_record(
         &mut self,
@@ -1780,7 +1782,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut TokenRoom>,
         #[cfg(all(feature = "group", feature = "liveliness-get"))] zid: &SessionZid,
-    ) -> bool {
+    ) -> wz_session_core::declare::remote::DeclareCame {
         use wz_session_core::declare::remote::DeclareCame;
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&*self.faces, face);
@@ -1844,37 +1846,42 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 zid,
             );
             self.end_snapshot_leg(face, interest_id);
+            // The last leg ends the get, which the hold's end hands out.
+            came = came | DeclareCame::MOVED;
         }
         self.tell_watches_after(
             face,
             #[cfg(feature = "declarations-synced-event")]
             was_final,
         );
-        came.refused()
+        came
     }
 
     /// A key's Declare of face `face` lent where its frame lies (`LentDeclare::of_key`), under one
     /// lookup of the face: bound to or taken out of its peer's aliases
     /// (`SlotObserverOf::dispatch_key_declare`). It is no token, ends no snapshot's leg and no
     /// peer's initial declarations, and no watch is told of one, so nothing of those is read. A
-    /// face the face table no longer holds hears nothing.
+    /// face the face table no longer holds hears nothing. Whether the record moved what the hold's
+    /// end reads, and whether the face's rows refused the key.
     #[cfg(feature = "declare")]
     pub(super) fn dispatch_key_declare(
         &mut self,
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
-    ) {
+    ) -> wz_session_core::declare::remote::DeclareCame {
         #[cfg(all(test, feature = "std"))]
         {
             self.delivery.counts.face_lookups += 1;
         }
         let Some(set) = self.faces.set_mut(face) else {
             core::hint::cold_path();
-            return;
+            return wz_session_core::declare::remote::DeclareCame::NOTHING;
         };
-        if self.app.dispatch_key_declare(&mut set.peer, declare) {
+        let came = self.app.dispatch_key_declare(&mut set.peer, declare);
+        if came.moved() {
             self.matching.wrote();
         }
+        came
     }
 
     /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a
@@ -4217,6 +4224,7 @@ mod tests {
             faces,
             PeerPoolRows {
                 aliases: 16,
+                shared_aliases: 0,
                 remote_decls: 16,
                 shared_decls: 0,
                 interests: 16,
@@ -4310,6 +4318,7 @@ mod tests {
 
     /// Declare a subscriber `sub` on `key` in `set`, a face's set, as its peer's declaration is
     /// dispatched against the application's half `app`.
+    #[cfg(feature = "declare")]
     fn declare_on(
         app: &mut App<wz_capi_port::PortCallbacks>,
         set: &mut FaceRow,
@@ -4335,6 +4344,7 @@ mod tests {
     fn the_dial_faces_set_holds_no_row_of_its_own() {
         let pools = PeerPoolRows {
             aliases: 16,
+            shared_aliases: 0,
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
@@ -4355,6 +4365,7 @@ mod tests {
     fn the_sets_part_holds_a_place_for_each_set_the_plan_counts() {
         let pools = PeerPoolRows {
             aliases: 16,
+            shared_aliases: 0,
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
@@ -4388,6 +4399,7 @@ mod tests {
     /// A face's set takes the keys of what its peer declares in the session's key arena, and gives
     /// them back with the face's record. The CONTROL is the key the subscriber holds before the
     /// faces go. Turned red by a record whose set is not released as it goes (`let_go_set`).
+    #[cfg(feature = "declare")]
     #[test]
     fn a_faces_record_gives_back_the_keys_its_set_held() {
         let mut held = held(1);
@@ -4419,6 +4431,7 @@ mod tests {
     fn faces_that_come_take_nothing_more_of_the_arena() {
         let pools = PeerPoolRows {
             aliases: 16,
+            shared_aliases: 0,
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
@@ -4458,7 +4471,7 @@ mod tests {
     /// faces declare it, so a text another face's peer declared takes no block of its own.
     /// Turned red by a set whose key arena names no pool of the session's, by a face
     /// whose rows stay in the pool after it went, or by a key text kept twice in the arena.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_counts_others)]
     #[test]
     fn every_face_keeps_what_its_peer_declares_and_gives_back_its_rows_as_it_goes() {
         use wz_session_core::key_arena::block_bytes;

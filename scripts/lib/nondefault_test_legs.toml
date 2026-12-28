@@ -1893,6 +1893,23 @@
 "wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 -default" = ""
 "wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 router" = ""
 
+# A client's doors called from inside its own transport's send (`tests::app_dial::`), in the builds
+# with the dial role's one face alone, whose send place each door takes first: with several threads
+# and on one.
+"wz-capi-coop:tests::app_dial:::1a6307ad" = "wz-capi-coop|hook|tests::app_dial::|"
+"wz-capi-coop:tests::app_dial:::1a6307ad -default" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad app-transport" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad declare" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad push" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad std" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad threads" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a" = "wz-capi-coop|hook|tests::app_dial::|"
+"wz-capi-coop:tests::app_dial:::d073b47a -default" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a app-transport" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a declare" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a push" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a std" = ""
+
 # A listener over the program's transport opened at the build's limits (`tests::app_listen::`,
 # compiled with `app-transport` and `listen`), and the program's links of the count the
 # session's lock takes, a stack the engine opens over (`form::tests::`). One build.
@@ -3297,6 +3314,16 @@
 "wz-capi-coop:tests::key_told_by_link:::707ab829 queryable" = ""
 "wz-capi-coop:tests::key_told_by_link:::707ab829 shared-key-ids" = ""
 
+# The rows committed as they are first used where a session's block is the host's pages
+# (`host-pages`), as the C library's is: only there do the rows the peers share wait, past those
+# kept for each peer, and a peer that declares past them reaches pages the open left.
+"wz-capi-coop:tests::late_rows:::64f22dc4" = "wz-capi-coop|hook|tests::late_rows::|"
+"wz-capi-coop:tests::late_rows:::64f22dc4 commit-rows" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 host-pages" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 listen" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 memory-rows" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 push" = ""
+
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
 # a turn with no read sends each silent tick's KeepAlive, a callback that blocks past the lease
@@ -3591,6 +3618,63 @@
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c" = "wz-capi-coop|hook|tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get|"
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c local-queryable" = ""
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c replay-cache" = ""
+
+# The same calls in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), which wait for room with that
+# lock let go of.
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 admission-retry" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 atomic-tx" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 model" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 publish-targets" = ""
+
+# The same calls where the faces share the send lock and a call waits for room with nothing held
+# (`reader-never-waits` without `face-send-places`).
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 -default" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 admission-retry" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 atomic-tx" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 c-library-form" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 declaration-refusal-excludes" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 group-host" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 host-pages" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 host-sys" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 lease-expiry-close" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 link-loss-detail" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 liveliness" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 liveliness-get" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 lookup-walk" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 model" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 publish-targets" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 push" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 query" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 queryable" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 reader-never-waits" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 request-put-del" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 scout" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 std" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::4eb0a282 threads" = ""
+
+# The same calls where each face's send place is its own.
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb admission-retry" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb atomic-tx" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb model" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::7a43c9bb publish-targets" = ""
+
+# The calls that wait for room as their link's peer leaves, in a build whose one thread waits in
+# the write: the wait itself learns that the peer left.
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 -default" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 connectivity" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 push" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 query" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 queryable" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::d6b26028 std" = ""
 
 # The same in a build whose reads are a team's (`read-team`): what a link's read kept of the
 # peer's naming is forgotten once a second link joined the face, though it went again.
@@ -4067,7 +4151,8 @@
 
 # The answers a link has no room for, in the send-lock form whose read waits for no link's room
 # (`reader-never-waits` with no `face-send-places`): a face's place is tried there, and a reply its
-# place lent nothing to is refused to its caller.
+# place lent nothing to is refused to its caller. `replay-cache` adds the program that goes on with
+# such an answer once its link was looked at again.
 "wz-capi-coop:tests::queryable:::15014106" = "wz-capi-coop|hook|tests::queryable::|"
 "wz-capi-coop:tests::queryable:::15014106 -default" = ""
 "wz-capi-coop:tests::queryable:::15014106 key-matching-listener" = ""
@@ -4076,6 +4161,7 @@
 "wz-capi-coop:tests::queryable:::15014106 query" = ""
 "wz-capi-coop:tests::queryable:::15014106 queryable" = ""
 "wz-capi-coop:tests::queryable:::15014106 reader-never-waits" = ""
+"wz-capi-coop:tests::queryable:::15014106 replay-cache" = ""
 "wz-capi-coop:tests::queryable:::15014106 std" = ""
 "wz-capi-coop:tests::queryable:::15014106 threads" = ""
 
@@ -9097,38 +9183,6 @@
 "wz-runtime-tokio:session_lifecycle_open:::e7991daf transport-link-tcp" = ""
 "wz-runtime-tokio:session_lifecycle_open:::e7991daf transport-link-tls" = ""
 "wz-runtime-tokio:session_lifecycle_open:::e7991daf transport-unicast" = ""
-
-# R2743 — the storage MANAGER's lib unit tests, and this row exists for a
-# reason none of the rows above had: the census DID NOT ASK FOR IT.
-#
-# `storage_manager_service` is `#[cfg(feature = "storage-mgr-multi-storage-host")]`
-# and that feature is not in the crate's default set, so pre-push gate 3
-# compiles the module to nothing and gate 7 compiles it without running it --
-# the familiar shape. What is DIFFERENT is that the wide
-# `wz-runtime-tokio` row further down already names that feature, so
-# `--census` reports these tests as `run by a leg` and is content. That row
-# is `lane`, i.e. hosted-only, and the census does not read the scope field
-# at all: it answers "does SOME leg run this", never "does a leg THIS MACHINE
-# runs run this". So a test can be claimed by the census and still be
-# unreachable by every gate a push passes through, which is exactly where the
-# two tests below sat when they were written.
-#
-# They are the ones that pin the Layer E12 repair -- a storage stays HOSTED
-# when its declaration cannot reach the wire, and a storage the CONFIG
-# forbids is still refused -- so leaving them to a hosted lane would leave
-# the repair regressible by any push. MEASURED before adding, on this
-# machine because that is where the hook runs it: 9 tests, 13s cold and
-# under 1s warm.
-#
-# The filter is a MODULE PATH, so a test added to that module is covered by
-# construction (the `zenoh_config::` property, not the name-prefix habit
-# R2714b had to repair). `session-reconnect` is named although it is
-# currently a default feature: the first test is `cfg`-gated on it, and a
-# leg that relies on the default set to reach its own subject loses that
-# subject silently the day the default set moves.
-"wz-runtime-tokio:storage_manager_service:::f352181b" = "wz-runtime-tokio|hook|storage_manager_service::|"
-"wz-runtime-tokio:storage_manager_service:::f352181b session-reconnect" = ""
-"wz-runtime-tokio:storage_manager_service:::f352181b storage-mgr-multi-storage-host" = ""
 
 # The reader's tests that need the tokio runtime (the link schemes a build binds, the typed
 # configuration's mapping onto the document, the key loader) stay beside that runtime.
