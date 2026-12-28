@@ -429,6 +429,7 @@ mod shared_get_allocations {
     use wz_session_core::shared_key_ids::{key_wire, KeyWire};
 
     use super::super::get::{count_end, ignore_reply};
+    use super::super::redial_heap::{counted, FIRST_MESSAGE_BLOCKS};
     use super::*;
 
     /// The legs of the get that counts its allocations by a shared id, ended: a counter of its own,
@@ -436,7 +437,8 @@ mod shared_get_allocations {
     static SHARED_GET_ENDS: AtomicUsize = AtomicUsize::new(0);
 
     /// A get on a link of the shared form names its key by the dictionary's id and the rest of the
-    /// key, the rest read where the key lies, so it is asked with no allocation. The CONTROL is the
+    /// key, the rest read where the key lies, so it is asked with no allocation but the batch a
+    /// pipeline's link takes for its first message ([`FIRST_MESSAGE_BLOCKS`]). The CONTROL is the
     /// form the link names this key in: the dictionary's prefix and the rest, not the literal.
     ///
     /// Turned red by a key on the link that copies the rest (a `String` made of the choice's rest in
@@ -487,10 +489,10 @@ mod shared_get_allocations {
                 )
             };
             let mut issued = Ok(0);
-            let allocations = super::super::redial_heap::counted(|| issued = ask());
+            let allocations = counted(|| issued = ask());
             assert_eq!(issued, Ok(1), "one leg for the one face");
             assert_eq!(
-                allocations, 0,
+                allocations, FIRST_MESSAGE_BLOCKS,
                 "a get by a shared id and the rest is asked with no allocation"
             );
         });
