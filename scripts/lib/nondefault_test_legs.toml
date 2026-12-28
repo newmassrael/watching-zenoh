@@ -4808,6 +4808,16 @@
 "wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f query" = ""
 "wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f queryable" = ""
 
+# Two snapshots whose answers share a frame, read by the owners of a team a driver turns
+# (`driven-reader`).
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220" = "wz-capi-coop|hook|tests::snapshot::a_snapshot_read_by_owners_|"
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 driven-reader" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 listen" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 liveliness-get" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 query" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 queryable" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 read-team" = ""
+
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
 "wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
