@@ -757,6 +757,8 @@ fn issue_unidentified_late_publisher_query<R, T>(
         token_keyexpr,
         base_keyexpr,
         opts,
+        dest,
+        timeout_ms,
         // The GLOBAL finish, not a per-source one: this GET was counted
         // globally because it has no source to be counted against.
         |state: &mut State| {
