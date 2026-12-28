@@ -766,7 +766,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         0
     }
 
-    /// Let go of `node`, kept by [`Self::after_answer_link`], from outside its run. Refused as
+    /// Let go of `node`, kept by [`Self::after_answer_link`], from outside its run: the puts its program
+    /// gave up (`AfterLink::give_up`) are lost on its link. Refused as
     /// [`AfterRefused::Runs`](crate::AfterRefused::Runs) while another thread is in its run, and as
     /// [`AfterRefused::Over`](crate::AfterRefused::Over) where it stands no more, the provided answer.
     #[cfg(feature = "replay-cache")]

@@ -883,7 +883,7 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_fields!(
         view::ext_interface::zext_after_answer_link_t,
         crate::ext_interface::zext_after_answer_link_t;
-        after, publisher, link, reserved_words, reserved, passes_from, reserved_tail
+        after, publisher, link, reserved_words, reserved, passes_from, gives_up
     );
     same_size!(view::query::z_owned_query_t, crate::query::z_owned_query_t);
     same_size!(

@@ -25082,6 +25082,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some((faces, sender)) = self.answered.let_go(node)? {
             self.leave_puts(&faces, sender);
         }
+        // SAFETY: the caller's, whose node it is again and who has it stand for this call.
+        let (place, generation, lost) = unsafe { node.as_ref() }.given_up();
+        if lost != 0 {
+            self.puts_lost(place, generation, lost);
+        }
         Ok(())
     }
 

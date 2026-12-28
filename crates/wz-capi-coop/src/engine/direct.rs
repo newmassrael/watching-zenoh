@@ -19223,8 +19223,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
-    /// `puts` of a node's run were refused for the room of the link of `generation` at `place`, and the
-    /// run let go of the node: no run makes them again, so they are that link's loss.
+    /// `puts` kept for the link of `generation` at `place` were given up as their node was let go of, so
+    /// they are that link's loss.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     #[cold]
     #[inline(never)]

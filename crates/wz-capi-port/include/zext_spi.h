@@ -203,7 +203,10 @@ typedef struct zext_after_answer_link_t {
                                    for zext_publisher_put */
     uint32_t passes_from;       /* the number of the first put that passes the
                                    link over, zero for none: the caller's */
-    uint32_t reserved_tail;     /* zero */
+    uint32_t gives_up;          /* how many of the puts kept for the link are
+                                   made no more, the caller's before it lets go:
+                                   each counts in messages_lost_this_life of the
+                                   link */
 } zext_after_answer_link_t;
 
 /* ================================================ functions */
@@ -356,9 +359,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * group and no subscriber of the session. It waits for no room and is not
  * dropped for want of it, and answers ZEXT_ERR_BUSY where there is none, as does
  * every one of the run after it; run then returns, and comes again once the
- * session looked at the link again, first making the same put again. Those of a
- * run that lets go of the struct are made again by none: each counts in
- * messages_lost_this_life of the link. None of
+ * session looked at the link again, first making the same put again. None of
  * them holds the turn of another up, and none counts to the 32 queries below.
  *
  * It runs: once the answer is over, awaits then having ZEXT_AFTER_ANSWER_ENDED

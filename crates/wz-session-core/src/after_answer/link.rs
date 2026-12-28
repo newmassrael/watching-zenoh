@@ -74,8 +74,9 @@ pub struct AfterLink {
     /// The number of the first put that passes the link over ([`LeftPut`]), zero for none. Its program
     /// alone writes it, before the first run of the node.
     passes_from: AtomicU32,
-    /// Zero, the padding of a struct whose `u64` is laid at eight.
-    _reserved: u32,
+    /// How many of the puts it keeps for the link its program makes no more, said before it lets go of
+    /// the node. Of the node of a run, what its own said as it was let go of in the run.
+    gives_up: AtomicU32,
 }
 
 /// A put its program leaves to the nodes that stand for links of its publisher
@@ -120,8 +121,8 @@ pub struct LinkAsk<'a> {
     /// Whether the link at a place asked for an answer more that did not begin: the end of the one
     /// before is told once it did, so what waits for the last answer of the link finds it.
     pub asks: &'a dyn Fn(u32) -> bool,
-    /// So many puts for the link of a generation at a place were refused for its room in the run that
-    /// let go of their node, so none comes again ([`LinkRun::lost`]).
+    /// So many puts for the link of a generation at a place were given up in the run that let go of their
+    /// node ([`LinkRun::lost`]).
     pub lost: &'a dyn Fn(u32, u64, u32),
 }
 
@@ -146,7 +147,7 @@ impl AfterLink {
             on: AtomicUsize::new(0),
             peer: Cell::new(core::ptr::null()),
             passes_from: AtomicU32::new(0),
-            _reserved: 0,
+            gives_up: AtomicU32::new(0),
         }
     }
 
@@ -161,6 +162,19 @@ impl AfterLink {
     /// those before it, and all where it is zero, going there by themselves. Said before its first run.
     pub fn pass_from(&self, number: u32) {
         self.passes_from.store(number, Ordering::Relaxed);
+    }
+
+    /// Say that `puts` of those kept for its link are made no more, before the node is let go of: each is
+    /// lost on that link.
+    pub fn give_up(&self, puts: u32) {
+        self.gives_up.store(puts, Ordering::Relaxed);
+    }
+
+    /// The place of its link, the generation of its session, and how many puts for it its program gave
+    /// up ([`Self::give_up`]), of a node let go of from outside its run.
+    pub fn given_up(&self) -> (u32, u64, u32) {
+        let puts = self.gives_up.load(Ordering::Relaxed);
+        (self.place.get(), self.link.get(), puts)
     }
 
     /// Whether `put` passes its link over: a number at or past the first, the numbers going round.
@@ -239,6 +253,7 @@ impl AfterLink {
         // SAFETY: the word named this thread, so this is inside the run it was written for, whose
         // node stands until the run is over; a last run writes none.
         if let Some(run) = unsafe { run.as_ref() } {
+            run.give_up(self.gives_up.load(Ordering::Relaxed));
             run.on.store(1, Ordering::Release);
         }
         true
@@ -251,8 +266,6 @@ pub struct LinkRun {
     node: AfterLink,
     /// A put of the run found the link with no room, so none is made behind it.
     lacked: Cell<bool>,
-    /// The puts of the run its caller was told to make again.
-    refused: Cell<u32>,
     /// The put under way found no one there to take it.
     missed: Cell<bool>,
     /// The link may keep a chain of a put the run has not made again.
@@ -299,19 +312,10 @@ impl LinkRun {
         self.lacked.set(true);
     }
 
-    /// A put of the run is answered as one to make again: the one that found no room, or one behind it.
-    pub fn refuses(&self) {
-        self.refused.set(self.refused.get().saturating_add(1));
-    }
-
-    /// The puts of the run that no run makes again, since it let go of its node: lost on its link. None
-    /// of a run that comes again, nor of one whose link went first.
+    /// The puts its program gave up as it let go of its node in the run: lost on its link. None of a run
+    /// that comes again, nor of one whose link went first.
     pub fn lost(&self) -> u32 {
-        if self.node.is_released() && !self.is_last() {
-            self.refused.get()
-        } else {
-            0
-        }
+        self.node.gives_up.load(Ordering::Relaxed)
     }
 
     /// The put under way was refused by nothing, and nothing took it.
@@ -548,10 +552,9 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 on: AtomicUsize::new(0),
                 peer: Cell::new(core::ptr::from_ref(node)),
                 passes_from: AtomicU32::new(node.passes_from.load(Ordering::Relaxed)),
-                _reserved: 0,
+                gives_up: AtomicU32::new(0),
             },
             lacked: Cell::new(false),
-            refused: Cell::new(0),
             missed: Cell::new(false),
             resumes: Cell::new(node.is(RESUMES)),
         };
@@ -936,13 +939,13 @@ mod tests {
         assert_eq!(waits.let_go(NonNull::from(&nodes[1])), Ok(None));
     }
 
-    /// The puts a run is refused are lost where it let go of its node, and none where it comes again or
-    /// its link went before it. Turned red by a put that comes again told as lost, or by a loss told of a
-    /// run that was refused none.
+    /// The puts a program gives up are lost where it lets go of its node, in a run or outside one, and
+    /// none where the run comes again or its link went before it. Turned red by a put that comes again
+    /// told as lost, or by one given up that is not.
     #[test]
-    fn the_puts_refused_in_the_run_that_lets_go_are_lost() {
+    fn the_puts_given_up_with_a_node_are_lost() {
         let ran = Cell::new(0);
-        for (gone, lets_go, refused, lost) in [
+        for (gone, lets_go, gives_up, lost) in [
             (false, true, 3, 3),
             (false, true, 0, 0),
             (false, false, 3, 0),
@@ -953,17 +956,19 @@ mod tests {
             assert_eq!(keep(&mut waits, &node, of(3, 7)), Ok(()));
             let gone: &[u32] = if gone { &[3] } else { &[] };
             assert!(run_one(&mut waits, &[7], gone, |_, run| {
-                for _ in 0..refused {
-                    run.lacks();
-                    run.refuses();
-                }
+                run.lacks();
                 if lets_go {
+                    node.give_up(gives_up);
                     assert!(node.let_go_here(HERE) || !gone.is_empty());
                 }
-                assert_eq!(run.lost(), lost, "{gone:?} {lets_go} {refused}");
+                assert_eq!(run.lost(), lost, "{gone:?} {lets_go} {gives_up}");
             }));
+            node.give_up(gives_up);
             let left = waits.let_go(NonNull::from(&node));
             assert_eq!(left.is_ok(), !lets_go && gone.is_empty());
+            if left.is_ok() {
+                assert_eq!(node.given_up(), (3, 13, gives_up));
+            }
         }
     }
 

@@ -455,7 +455,6 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                 return PutBegins::Ordinary;
             }
             if run.lacked() {
-                run.refuses();
                 return PutBegins::Behind;
             }
             self.in_put.store(true, Ordering::Relaxed);
@@ -544,7 +543,6 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             return sent;
         };
         if run.lacked() {
-            run.refuses();
             return Err(FanoutError::ComesBack);
         }
         if !self.link_stands(stands) {

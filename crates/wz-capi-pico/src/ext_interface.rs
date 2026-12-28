@@ -489,8 +489,9 @@ pub struct zext_after_answer_link_t {
     /// The number of the first put that passes the link over, zero for none: the caller's alone, written
     /// by an atomic store.
     pub passes_from: u32,
-    /// Zero.
-    pub reserved_tail: u32,
+    /// How many of the puts kept for the link are made no more, which the caller says before it lets go of
+    /// the struct: each counts in `messages_lost_this_life` of the link.
+    pub gives_up: u32,
 }
 
 // The struct a program lends is the engine's node.
@@ -550,8 +551,7 @@ const _: () = {
 /// a put made outside a run would go there: to no other link, no group and no subscriber of the
 /// session. It waits for no room and is not dropped for want of it, and answers `ZEXT_ERR_BUSY` where
 /// there is none, as does every one of the run after it; the run then returns, and runs again once the
-/// session looked at the link again, first making the same put again. Those of a run that lets go of
-/// `after` are made again by none: each counts in `messages_lost_this_life` of the link. No such
+/// session looked at the link again, first making the same put again. No such
 /// `after` holds the turn of another up. The 32 queries waited for are not counted for it.
 ///
 /// It runs: once the answer is over, `awaits` then having `ZEXT_AFTER_ANSWER_ENDED` set from there on,
@@ -1003,7 +1003,7 @@ mod tests {
                     reserved_words: [0; 4],
                     reserved: [report.cast(), core::ptr::null_mut()],
                     passes_from: 0,
-                    reserved_tail: 0,
+                    gives_up: 0,
                 };
                 let code = zext_interface_after_answer(query, addr_of_mut!(put).cast());
                 assert!(!crate::bytes::z_internal_bytes_check(&payload), "spent");

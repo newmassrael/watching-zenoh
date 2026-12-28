@@ -1155,6 +1155,44 @@ mod held {
         }
     }
 
+    /// A cache dropped while a peer reads nothing more waits no longer than the room it allows a link,
+    /// and what the link was owed is that link's loss, one each, though the peer reads again later. The
+    /// CONTROLS are that nothing was lost before the drop and that the other peer has every frame. Turned
+    /// red by a frame given up that no count tells of, or told twice; no session is stepped while it waits,
+    /// so no run comes that would give one up.
+    #[cfg(feature = "link-facts")]
+    #[test]
+    fn what_a_dropped_cache_gives_up_is_its_links_loss() {
+        use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
+        let _program = crate::programs::admit();
+        // SAFETY: as the test above.
+        unsafe {
+            each(|mut stopped| {
+                let lost = |pair: &Pair| {
+                    let mut links = zext_session_links_t::default();
+                    let session = z_session_loan(&*pair.peer.session);
+                    assert_eq!(zext_session_get_links(session, &mut links), Z_OK);
+                    links.counts.messages_lost_this_life
+                };
+                stopped.put(0..3);
+                let pair = &mut stopped.pair;
+                assert_eq!(lost(pair), 0, "CONTROL: they are to come");
+                zext_replay_publisher_drop(zext_replay_publisher_move(&mut pair.peer.cache));
+                assert_eq!(lost(pair), 3, "one for each frame the link was owed");
+                pair.world.for_ms(2_000);
+                pair.stops_reading(false);
+                let asked = &stopped.asked;
+                pair.world
+                    .until("the get to end", || asked.lock().unwrap().done);
+                pair.world.for_ms(100);
+                assert_eq!(lost(pair), 3, "once each");
+                assert_eq!(stopped.live_frames(0), Vec::<usize>::new());
+                assert_eq!(stopped.live_frames(1), [0, 1, 2], "CONTROL");
+                stopped.finish();
+            });
+        }
+    }
+
     /// A cache dropped while a frame every link is owed waits for one of them alone sends it to none
     /// that has it, and the frames behind it to each that has room, once. The CONTROL is that the frame
     /// went to the other link before the drop. Turned red by a drop that puts it on every link again, or

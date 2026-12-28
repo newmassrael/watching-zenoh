@@ -134,8 +134,8 @@ struct Beside {
     ends: RefCell<Vec<(bool, bool)>>,
     /// Let go of the node once nothing waits.
     lets_go: Cell<bool>,
-    /// Whether a run makes every put that waits, those behind one that comes back among them.
-    presses: Cell<bool>,
+    /// Give up what waits, and the node, in the run a put comes back in.
+    gives_up: Cell<bool>,
     node: Cell<*const AfterLink>,
 }
 
@@ -148,7 +148,7 @@ impl Beside {
             told: RefCell::default(),
             ends: RefCell::default(),
             lets_go: Cell::new(false),
-            presses: Cell::new(false),
+            gives_up: Cell::new(false),
             node: Cell::new(core::ptr::null()),
         }
     }
@@ -168,10 +168,7 @@ impl Beside {
             (this, &*this.node.get())
         };
         this.ends.borrow_mut().push(node.told());
-        if this.presses.get() {
-            this.press();
-        }
-        while !this.presses.get() {
+        loop {
             let Some(next) = this.waits.borrow().front().cloned() else {
                 break;
             };
@@ -181,6 +178,10 @@ impl Beside {
             };
             this.told.borrow_mut().push(told);
             if is_back(&told) {
+                if this.gives_up.get() {
+                    node.give_up(this.waits.borrow().len() as u32);
+                    assert!(node.let_go_here(<IpEngine as SessionApi>::run_thread()));
+                }
                 return;
             }
             this.waits.borrow_mut().pop_front();
@@ -188,21 +189,6 @@ impl Beside {
         if this.lets_go.get() {
             assert!(node.let_go_here(<IpEngine as SessionApi>::run_thread()));
         }
-    }
-
-    /// Make every put that waits, and keep those that come back.
-    fn press(&self) {
-        let waits = self.waits.take();
-        let back = waits.into_iter().filter(|next| {
-            let told = match self.session.upgrade() {
-                Some(engine) => self.publisher.put(&engine, next),
-                None => Err(FanoutError::LinkLost),
-            };
-            self.told.borrow_mut().push(told);
-            is_back(&told)
-        });
-        let back = back.collect();
-        self.waits.replace(back);
     }
 
     fn runs(&self) -> usize {
@@ -403,18 +389,37 @@ fn a_refused_node_stands_for_nothing_and_the_close_runs_what_stands() {
     });
 }
 
-/// The puts of a node refused for its link's room are that link's loss where the run they were refused
-/// in let go of the node, one each, whether the link began one of them or not, and no loss while a run
-/// comes that makes them again, nor once it made them. Turned red by a loss told of a put its program
-/// makes again, or by one none makes again that no one is told of.
+/// Where the program of a node whose link has no room gives its puts up.
+#[cfg(feature = "link-facts")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GivesUp {
+    /// Nowhere: a run makes them.
+    Never,
+    /// In the run a put of it comes back in.
+    InItsRun,
+    /// Outside any run, none of which came since.
+    Outside,
+}
+
+/// The puts a program gives up as it lets go of a node are that node's link's loss, one each, in a run or
+/// outside one, whether the link began one of them or not, and there is no loss while a run comes that
+/// makes them again, nor once it made them. Turned red by a loss told of a put its program makes again, or
+/// by one given up that no one is told of.
 #[cfg(feature = "link-facts")]
 #[test]
-fn the_puts_refused_as_a_node_is_let_go_of_are_its_links_loss() {
+fn the_puts_given_up_with_a_node_are_its_links_loss() {
+    use GivesUp::{InItsRun, Never, Outside};
     each_seed(|seed| {
         for door in DOORS {
             for congestion in [CongestionControl::Block, CongestionControl::Drop] {
-                for (begun, lets_go) in [(false, false), (false, true), (true, false), (true, true)]
-                {
+                for (begun, gives_up) in [
+                    (false, Never),
+                    (false, InItsRun),
+                    (false, Outside),
+                    (true, Never),
+                    (true, InItsRun),
+                    (true, Outside),
+                ] {
                     let world = Dialled::new(seed);
                     let (sim, engine) = (&world.sim, &world.engine);
                     let publisher = Publisher::on(engine, door, congestion);
@@ -437,49 +442,53 @@ fn the_puts_refused_as_a_node_is_let_go_of_are_its_links_loss() {
                     }
                     let of = payloads(MANY, LONG);
                     program.waits.borrow_mut().extend(of.iter().cloned());
-                    program.presses.set(true);
                     assert_eq!(engine.link_again(NonNull::from(&node)), Ok(()));
                     sim.withhold_room(STAND_IN_AT);
                     let went = of.len() - program.waits.borrow().len();
                     let left = of.len() - went;
                     assert!(left >= 3, "CONTROL: the link filled at {went}");
                     world.steps();
-                    let case = (door, congestion, begun, lets_go);
+                    let case = (door, congestion, begun, gives_up);
                     assert!(lost() == 0, "{case:?}: {} lost of {left} to come", lost());
                     program.waits.borrow_mut().truncate(3);
-                    program.lets_go.set(lets_go);
+                    program.gives_up.set(gives_up == InItsRun);
                     let runs = program.runs();
-                    let _ = engine.link_again(NonNull::from(&node));
-                    for _ in 0..100 {
-                        if program.runs() > runs {
-                            break;
+                    if gives_up == Outside {
+                        node.give_up(3);
+                        assert_eq!(engine.let_go_of_link(NonNull::from(&node)), Ok(()));
+                        assert_eq!(program.runs(), runs, "CONTROL: no run came");
+                    } else {
+                        let _ = engine.link_again(NonNull::from(&node));
+                        for _ in 0..100 {
+                            if program.runs() > runs {
+                                break;
+                            }
+                            world.steps();
                         }
-                        world.steps();
+                        assert!(program.runs() > runs, "{case:?}: its run came");
                     }
-                    assert!(program.runs() > runs, "{case:?}: its run came");
-                    let refused = program.waits.borrow().len();
-                    if lets_go {
-                        assert_eq!((refused, lost()), (3, 3), "{case:?}");
+                    let stands = gives_up == Never;
+                    let left = program.waits.borrow().len();
+                    assert_eq!((left, lost()), (3, if stands { 0 } else { 3 }), "{case:?}");
+                    if !stands {
                         assert_eq!(
                             engine.link_again(NonNull::from(&node)),
                             Err(AfterRefused::Over)
                         );
-                    } else {
-                        assert_eq!((refused, lost()), (3, 0), "{case:?}");
                     }
                     sim.give_room(STAND_IN_AT);
-                    if !lets_go {
+                    if stands {
                         sim.steps_until(engine, 0, "every put to end", || {
                             program.waits.borrow().is_empty()
                         });
                     }
                     sim.rest(engine);
                     let mut all = of[..went].to_vec();
-                    if !lets_go {
+                    if stands {
                         all.extend_from_slice(&of[went..went + 3]);
                     }
                     assert!(world.heard() == all, "{case:?}");
-                    assert_eq!(lost(), if lets_go { 3 } else { 0 }, "{case:?}: once each");
+                    assert_eq!(lost(), if stands { 0 } else { 3 }, "{case:?}: once each");
                 }
             }
         }

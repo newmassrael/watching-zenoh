@@ -87,7 +87,7 @@ use wz_host_sync::{Instant, ThreadsMutexGuard};
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     each_answer, Answer, AnswerLine, CreateRefused, Dispatch, EveryFrameWent, Lanes, LinedUp, Next,
-    Owed, Phase, RecordRefused, ReplayPublisher, SendKind, Shape, Within, MOST_ANSWERS,
+    OfLink, Owed, Phase, RecordRefused, ReplayPublisher, SendKind, Shape, Within, MOST_ANSWERS,
 };
 
 use crate::abi::{
@@ -405,7 +405,7 @@ impl Lane {
                 reserved_words: [0; 4],
                 reserved: [core::ptr::null_mut(); 2],
                 passes_from: 0,
-                reserved_tail: 0,
+                gives_up: 0,
             }),
             shared: Cell::new(core::ptr::null()),
             waits: Cell::new(None),
@@ -424,6 +424,13 @@ impl Lane {
     fn passes_from(&self) -> &AtomicU32 {
         // SAFETY: as [`Self::awaits`]'s.
         unsafe { AtomicU32::from_ptr(addr_of_mut!((*self.node.get()).passes_from)) }
+    }
+
+    /// How many of the frames its link is owed go there no more, which the session counts as lost on the
+    /// link as the node is let go of.
+    fn gives_up(&self) -> &AtomicU32 {
+        // SAFETY: as [`Self::awaits`]'s.
+        unsafe { AtomicU32::from_ptr(addr_of_mut!((*self.node.get()).gives_up)) }
     }
 
     /// Name the node itself to the session: ask for one more run of it, or let go of it.
@@ -566,7 +573,7 @@ enum Stop {
 /// What the handle's rows hold of the answers beside their queries.
 const IN_THE_ROWS: usize = size_of::<AnswerLine<Kept>>()
     .saturating_sub(MOST_ANSWERS * size_of::<Option<Kept>>())
-    .saturating_add(size_of::<[u64; MOST_ANSWERS]>());
+    .saturating_add(size_of::<[OfLink; MOST_ANSWERS]>());
 
 /// The fewest links a cache keeps apart, however small its frames.
 const LINKS_LEAST: usize = 4;
@@ -726,7 +733,7 @@ unsafe fn put_left(
         reserved_words: [0; 4],
         reserved: [report.cast(), core::ptr::null_mut()],
         passes_from: 0,
-        reserved_tail: 0,
+        gives_up: 0,
     };
     zext_interface_after_answer(core::ptr::null(), addr_of_mut!(put).cast())
 }
@@ -1010,11 +1017,8 @@ impl Shared {
                 };
                 match cache.next_owed(to, room) {
                     Some(next) => next,
-                    // In the run its puts were refused in, so the session counts them.
                     None if self.out_of_time.load(Ordering::Acquire) => {
-                        lane.let_go();
-                        cache.link_gone(answer);
-                        return true;
+                        return Self::let_go_short(cache, lane, answer);
                     }
                     None => {
                         let done = cache.may_let_go(answer);
@@ -1038,16 +1042,30 @@ impl Shared {
             }
             let frame = room.get(..next.len).unwrap_or_default();
             let put = self.put_by(pieces.as_deref_mut(), frame, waited.flatten(), true, 0);
-            if let (Err((ZEXT_ERR_BUSY, cut)), false) =
-                (&put, self.out_of_time.load(Ordering::Acquire))
-            {
-                lane.waits.set(Some(*cut));
-                return false;
+            if let Err((ZEXT_ERR_BUSY, cut)) = &put {
+                if !self.out_of_time.load(Ordering::Acquire) {
+                    lane.waits.set(Some(*cut));
+                    return false;
+                }
+                if let Some(cache) = locked(&self.cache).as_mut() {
+                    return Self::let_go_short(cache, lane, answer);
+                }
+                lane.let_go();
+                return true;
             }
             if let Some(cache) = locked(&self.cache).as_mut() {
                 cache.owed_went(to, &next, put.is_ok());
             }
         }
+    }
+
+    /// Let go of `lane` in its run, giving up what the link of `answer` is owed still in `cache`.
+    fn let_go_short(cache: &mut ReplayPublisher<'_>, lane: &Lane, answer: Answer) -> bool {
+        lane.gives_up()
+            .store(cache.owed_to(answer), Ordering::Relaxed);
+        lane.let_go();
+        cache.link_gone(answer);
+        true
     }
 
     /// Send each link that is passed over what it is owed, the cache being dropped by `thread`, the
@@ -1092,9 +1110,20 @@ impl Shared {
             cache.close();
         }
         let thread = wz_host_sync::current_thread();
+        // Said with the cache locked, so a run of another thread that finds no cache has it too.
         let take = || {
-            let cache = locked(&self.cache).take();
-            cache.map_or(0, |cache| cache.standing())
+            let mut kept = locked(&self.cache);
+            let standing = kept.as_ref().map_or(0, |cache| {
+                for answer in each_answer(cache.standing()) {
+                    if let Some(lane) = self.lanes.get(answer) {
+                        lane.gives_up()
+                            .store(cache.owed_to(answer), Ordering::Relaxed);
+                    }
+                }
+                cache.standing()
+            });
+            *kept = None;
+            standing
         };
         let standing = if self.releasing.load(Ordering::Acquire) == thread {
             take()
@@ -1132,6 +1161,7 @@ impl Shared {
         lane.waits.set(None);
         // Nothing passes the link over before the answer begins.
         lane.passes_from().store(0, Ordering::Relaxed);
+        lane.gives_up().store(0, Ordering::Relaxed);
         lane.awaits().store(
             ZEXT_AFTER_ANSWER_OVER | ZEXT_AFTER_ANSWER_PUTS | ZEXT_AFTER_ANSWER_LINK,
             Ordering::Relaxed,
