@@ -1531,25 +1531,21 @@ impl<'h, P: Storage> HeldView<'h, P> {
         Ok(())
     }
 
-    /// Lend out the replies of `chain` that wait, in the order they came, as
-    /// [`Self::lend_chain`] lends all; the others stay.
+    /// Lend out the first of the replies of `chain` that wait, as [`Self::lend_chain`] lends all;
+    /// the others stay, and each leaves its row as soon as it is handed.
     #[cold]
     #[inline(never)]
     pub(crate) fn lend_waiting(&mut self, chain: &mut HeldChain) -> HeldLentChain<P> {
-        let last = self.last_waiting(chain);
-        let Some(row) = self.row_mut(last) else {
+        let first = chain.first;
+        let Some(row) = self.row_mut(first).filter(|row| row.kept == Kept::Waiting) else {
             return HeldLentChain::none();
         };
-        let rest = core::mem::replace(&mut row.next, NIL);
-        let waiting = HeldChain {
-            first: core::mem::replace(&mut chain.first, rest),
-            last,
-        };
-        if rest == NIL {
+        chain.first = core::mem::replace(&mut row.next, NIL);
+        if chain.first == NIL {
             chain.last = NIL;
         }
         HeldLentChain {
-            chain: waiting,
+            chain: HeldChain { first, last: first },
             rows: self.places(),
         }
     }
@@ -2558,8 +2554,15 @@ mod tests {
         );
         assert_eq!(hold.len(), 5);
         let lent = hold.view().lend_waiting(&mut get);
-        assert_eq!(lent_keys(&lent), ["x", "y", "z"]);
+        assert_eq!(lent_keys(&lent), ["x"], "the first alone");
+        for key in ["y", "z"] {
+            assert!(hold.view().waits(&get));
+            let next = hold.view().lend_waiting(&mut get);
+            assert_eq!(lent_keys(&next), [key]);
+            hold.give_chain_back(next);
+        }
         assert!(!hold.view().waits(&get));
+        assert!(hold.view().lend_waiting(&mut get).is_empty());
         assert_eq!(
             hold.view()
                 .queue(&mut get, &put("w", b"wait", 9), &mut None),
@@ -2600,7 +2603,7 @@ mod tests {
                 .queue(&mut get, &put("k/late", b"w", 1), &mut None),
             Err(HoldRefused::Full)
         );
-        let lent = hold.view().lend_waiting(&mut get);
+        let lent = hold.lend_chain(&mut get);
         let keys = lent_keys(&lent);
         assert_eq!(keys.len(), HELD_ROWS);
         assert_eq!(
@@ -2637,7 +2640,7 @@ mod tests {
             Ok(())
         );
         assert!(placed.is_none(), "kept in");
-        let lent = hold.view().lend_waiting(&mut get);
+        let lent = hold.lend_chain(&mut get);
         let keys = lent_keys(&lent);
         assert_eq!(keys.len(), HELD_ROWS);
         assert_eq!(keys.last().map(|key| key.as_str()), Some("k/late"));

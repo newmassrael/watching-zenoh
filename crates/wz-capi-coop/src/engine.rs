@@ -3636,11 +3636,19 @@ pub struct Session<
     /// session's lock.
     #[cfg(wz_leaves_answers)]
     links_left: AtomicBool,
-    /// Whether a reply may wait for a call of its get, so a link's read asks for the place of each
-    /// answer though no callback is seen to run (`direct::DirectSink::leaves_behind`). Written under
-    /// the session's lock.
+    /// The row of the link the last room was given to (`Self::read_next_left`), so the links left are
+    /// read on in turn.
     #[cfg(wz_leaves_answers)]
-    replies_wait: AtomicBool,
+    left_last: crate::atomic::AtomicUsize,
+    /// Whether the answers of a get may come from more than one place, so a link's read takes what
+    /// each is handed or kept by before it reads it (`direct::DirectSink::leaves_behind`). Written
+    /// under the session's lock, by the get that begins (`Self::note_answerers`), and kept.
+    #[cfg(wz_leaves_answers)]
+    answers_meet: AtomicBool,
+    /// Whether a link's step found that something waits for the call it ended, which is handed once
+    /// the step let go of its link (`Self::link_call_ended`). Meanwhile no answer is read.
+    #[cfg(wz_leaves_answers)]
+    waits_owed: AtomicBool,
     /// Whether a row of the faces' table owes the parts of a link it lost to the send place of
     /// another row's face (`direct::Session::pay_joined`), so the session reads one word to know
     /// whether any does. Written under the session's lock.
@@ -18416,7 +18424,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_leaves_answers)]
             addr_of_mut!((*at).links_left).write(AtomicBool::new(false));
             #[cfg(wz_leaves_answers)]
-            addr_of_mut!((*at).replies_wait).write(AtomicBool::new(false));
+            addr_of_mut!((*at).left_last).write(crate::atomic::AtomicUsize::new(usize::MAX));
+            #[cfg(wz_leaves_answers)]
+            addr_of_mut!((*at).answers_meet).write(AtomicBool::new(false));
+            #[cfg(wz_leaves_answers)]
+            addr_of_mut!((*at).waits_owed).write(AtomicBool::new(false));
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
             #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -18636,7 +18648,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_leaves_answers)]
                     links_left: _,
                 #[cfg(wz_leaves_answers)]
-                    replies_wait: _,
+                    left_last: _,
+                #[cfg(wz_leaves_answers)]
+                    answers_meet: _,
+                #[cfg(wz_leaves_answers)]
+                    waits_owed: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
                 #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -23982,6 +23998,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     legs.owe_links(beside_links.words());
                     legs
                 };
+                #[cfg(wz_leaves_answers)]
+                {
+                    let beside_link = query.is_none();
+                    #[cfg(feature = "local-queryable")]
+                    let beside_link = beside_link || asks_own;
+                    #[cfg(feature = "router")]
+                    let beside_link = beside_link || routes;
+                    self.note_answerers(core, beside_link);
+                }
                 // The row reserved and judged before the callback is handed: a refused get's
                 // callback stays where the issue holds it (`by`), dropped there with no lock held.
                 let slot = match tables_mut(&mut core.app).reserve_get(&ask) {
@@ -24729,7 +24754,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ts_stack: arrived.as_ref().or(reply.ts_stack),
             ..reply
         };
-        let call = self.begun(core.0.hand().admit_local_reply(&reply));
+        let call = core.0.hand().admit_local_reply(&reply);
         drop(core);
         if let Some(call) = call {
             // A callback that steps the session from inside the reply hands out nothing
@@ -25455,7 +25480,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let reply =
                 wz_session_core::declare::liveliness_get::token_reply(interest_id, walk.key());
-            let call = self.begun(core.hand().admit_known_token(get, walk.at(), &reply));
+            let call = core.hand().admit_known_token(get, walk.at(), &reply);
             drop(held);
             if let Some(call) = call {
                 self.call_get(pinned::GetHand::Reply(&reply, call));

@@ -26,8 +26,6 @@ use wz_capi_port::EngineCallbacks;
 
 #[cfg(feature = "liveliness")]
 use super::registry::KnownTokens;
-#[cfg(feature = "query")]
-use super::registry::Unhanded;
 use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
@@ -717,43 +715,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The call of a get's row `admitted` began, to make once the session's lock, held here, is let go
-    /// of; none for a reply not handed on now. One that waits for the call that runs is noted for the
-    /// links' reads (`DirectSink::leaves_behind`): that call may be begun and not made yet.
+    /// [`Self::call_get`] of a reply a link's read brought, the step that read it holding the link.
     #[cfg(feature = "query")]
-    #[inline(always)]
-    pub(super) fn begun(&self, admitted: Result<GetCall<Abi>, Unhanded>) -> Option<GetCall<Abi>> {
+    pub(super) fn call_from_link(&self, reply: &ReplyRef<'_>, call: GetCall<Abi>) {
         #[cfg(wz_leaves_answers)]
-        if matches!(admitted, Err(Unhanded::Waits)) {
-            core::hint::cold_path();
-            self.replies_wait.store(true, Ordering::Release);
+        {
+            #[cfg(test)]
+            self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
+            let left = GetLeft::new(self, Some(call));
+            self.deliveries.within(|| {
+                if let Some(call) = &left.call {
+                    call.hand(reply);
+                }
+            });
+            if let Some(call) = left.made() {
+                self.link_call_ended(call.end());
+            }
         }
-        admitted.ok()
+        #[cfg(not(wz_leaves_answers))]
+        self.call_get(GetHand::Reply(reply, call));
     }
 
     /// Hand what waited for a call of a get that is over ([`Self::get_call_ended`]): the replies that
-    /// came meanwhile, those of one get in one call, till none waits, then the ends left to follow
-    /// them. A walk and no call within a call, so replies that keep coming take no more stack.
+    /// came meanwhile, one in each call and its room given back after each, till none waits, then the
+    /// ends left to follow them. A walk and no call within a call, so replies that keep coming take no
+    /// more stack. An owner of the pool is marked blocked meanwhile, so the links it holds are read by
+    /// another however long the calls stand.
     #[cfg(feature = "query")]
     #[cold]
     #[inline(never)]
     pub(super) fn hand_what_waited(&self) {
-        loop {
-            let waited = self.unreleased().and_then(|mut core| {
-                let waited = tables_mut(&mut core.0.app).take_waiting();
-                #[cfg(wz_leaves_answers)]
-                if waited.is_none() {
-                    self.replies_wait.store(false, Ordering::Release);
-                }
-                waited
-            });
-            // The call is over, and what waited for it leaves its rows: a link left behind either is
-            // read on, and finds the room or is left once more.
-            #[cfg(wz_leaves_answers)]
-            self.read_left_links();
-            let Some(waited) = waited else {
-                break;
-            };
+        #[cfg(all(wz_leaves_answers, wz_owners))]
+        let mut blocked = None;
+        while let Some(waited) = self
+            .unreleased()
+            .and_then(|mut core| tables_mut(&mut core.0.app).take_waiting())
+        {
+            #[cfg(all(wz_leaves_answers, wz_owners))]
+            if blocked.is_none() {
+                blocked = self.pool().hand_on_here();
+            }
             let rid = wz_session_core::session_tables::request_of(waited.handle);
             let left = GetLeft::new(self, Some(GetCall::<Abi>::new(waited.call)));
             self.deliveries.within(|| {
@@ -765,6 +766,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
             // SAFETY: as above, and no row of the chain is read after.
             unsafe { waited.held.give_back() };
+            #[cfg(wz_leaves_answers)]
+            self.read_next_left();
             // What came meanwhile is this walk's next.
             if let Some(end) = left.made().map(GetCall::end) {
                 if !matches!(end, CallEnd::Again) {
@@ -772,6 +775,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
+        // Nothing waits: whatever a link left behind has the call or the room now.
+        #[cfg(wz_leaves_answers)]
+        self.read_left_links();
         self.end_left_gets();
     }
 

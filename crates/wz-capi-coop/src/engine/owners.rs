@@ -1272,13 +1272,14 @@ pub(crate) static PROCESS: OwnerPool = OwnerPool::new();
 
 /// An owner's turn marked blocked by a callback (`OwnerPool::block_here`), the mark let go of
 /// with it.
-#[cfg(any(test, feature = "callback-waits"))]
+#[cfg(any(test, feature = "callback-waits", wz_leaves_answers))]
+#[must_use = "the owner is marked blocked only while the mark is held"]
 pub(crate) struct Blocked {
     pool: &'static OwnerPool,
     member: usize,
 }
 
-#[cfg(any(test, feature = "callback-waits"))]
+#[cfg(any(test, feature = "callback-waits", wz_leaves_answers))]
 impl Drop for Blocked {
     fn drop(&mut self) {
         if let Some(blocked) = self.pool.place(self.member).map(|place| &place.blocked) {
@@ -1657,15 +1658,47 @@ impl OwnerPool {
         }
         mine.blocked.store(true, Ordering::Release);
         drop(state);
-        for member in (0..places.len()).filter(|&member| member != me && self.alive(member)) {
+        CallbackWait::Marked(BlockedOwner {
+            _held: self.marked(me),
+        })
+    }
+
+    /// The mark of the owner `me`, just marked blocked under the pool's lock: every other owner is
+    /// woken to look.
+    #[cfg(any(test, feature = "callback-waits", wz_leaves_answers))]
+    fn marked(&'static self, me: usize) -> Blocked {
+        for member in (0..self.places().len()).filter(|&member| member != me && self.alive(member))
+        {
             self.wake(member);
         }
-        CallbackWait::Marked(BlockedOwner {
-            _held: Blocked {
-                pool: self,
-                member: me,
-            },
-        })
+        Blocked {
+            pool: self,
+            member: me,
+        }
+    }
+
+    /// Mark the calling thread's owner blocked while it makes calls that hold no link's read and no
+    /// receive buffer (`Session::hand_what_waited`), so its faces are taken at once by an owner not in
+    /// a turn (`Self::take_stuck`). `None` where the thread is no owner in a turn, is marked already, or
+    /// is the last owner not marked, which reads what is left.
+    #[cfg(wz_leaves_answers)]
+    pub(crate) fn hand_on_here(&'static self) -> Option<Blocked> {
+        let here = os::current_word();
+        let places = self.places();
+        let (me, mine) = places.iter().enumerate().find(|&(member, place)| {
+            self.alive(member)
+                && place.word.load(Ordering::Acquire) == here
+                && place.turning.load(Ordering::Acquire) != 0
+        })?;
+        let state = self.lock()?;
+        let another = (0..places.len())
+            .any(|member| member != me && self.alive(member) && !self.blocked(member));
+        if self.blocked(me) || !another {
+            return None;
+        }
+        mine.blocked.store(true, Ordering::Release);
+        drop(state);
+        Some(self.marked(me))
     }
 
     /// Have an owner make the calls the seat of `of`'s session left noted in its record

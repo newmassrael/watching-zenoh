@@ -4934,10 +4934,8 @@ pub enum ReplyAdmitted<C> {
     /// Let through to the get's callback: the call begun on its row, made once the tables are
     /// let go, or `None` where the row begins none.
     Passed(Option<C>),
-    /// Held back by the get's consolidation, for its end.
+    /// Held back: by the get's consolidation for its end, or for the end of the call of it that runs.
     Held,
-    /// Held back for the end of the call of the get that runs.
-    Waits,
     /// Not handed on: no standing get of the handle, a key its gate does not take, a reply
     /// older than what its key holds, or one with no room to wait for the call of the get that runs.
     Dropped,
@@ -4946,27 +4944,40 @@ pub enum ReplyAdmitted<C> {
 /// What the tables have for an answer that is not read yet (`SessionTables::place_answer`).
 #[cfg(feature = "storage-profile")]
 #[derive(Debug)]
-#[must_use = "a place taken stays taken until its reply is admitted or it is let go of"]
-pub enum AnswerPlace {
-    /// It needs none: no call of its get runs, or no get stands to take it.
+#[must_use = "what is taken stays taken until its reply is admitted or it is let go of"]
+pub enum AnswerPlace<C> {
+    /// It needs none: no get stands to take it.
     Unneeded,
-    /// The place it is kept in where it has to wait.
-    Taken(crate::reply_hold::HeldPlace),
-    /// It may have to wait for its get's running call, and there is no room for one more.
+    /// What it is handed or kept by, whatever other answers come before it is admitted.
+    Taken(Reserved<C>),
+    /// It has to wait for its get's running call, and there is no room for one more.
     Full,
 }
 
-/// The replies of one get that waited for the end of a call of it, taken to be handed
+/// What an answer not read yet holds of its get (`SessionTables::place_answer`).
+#[cfg(feature = "storage-profile")]
+#[derive(Debug)]
+#[must_use = "what is taken stays taken until its reply is admitted or it is let go of"]
+pub enum Reserved<C> {
+    /// The place it waits in for the end of the call that runs
+    /// (`SessionTables::let_go_place`).
+    Place(crate::reply_hold::HeldPlace),
+    /// The call of the get's row it is handed in, begun, so none begins beside it: its holder ends it
+    /// where it is not made.
+    Call(C),
+}
+
+/// A reply of a get that waited for the end of a call of it, taken to be handed
 /// ([`SessionTables::take_waiting`]).
 #[cfg(feature = "storage-profile")]
-#[must_use = "the replies lent are held by no get, and the call begun is to be ended"]
+#[must_use = "the reply lent is held by no get, and the call begun is to be ended"]
 pub struct WaitingReplies<F: RowCallbacks, P: Storage> {
     /// The get.
     pub handle: PendingGetHandle,
-    /// The replies, in the order they came, to hand and then give back
+    /// The reply that came first, to hand and then give back
     /// ([`HeldLentChain::give_back`](crate::reply_hold::HeldLentChain::give_back)).
     pub held: crate::reply_hold::HeldLentChain<P>,
-    /// The call of the get's row they are handed in, one for all.
+    /// The call of the get's row it is handed in.
     pub call: RowCall<PendingGet<F, P>>,
 }
 
@@ -8807,23 +8818,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.admit_reply_of(handle, answers, at, None, reply, &mut None)
     }
 
-    /// Ask for a place for an answer of the kind `answers` names that comes from the face at place
-    /// `at` to the get `handle` names and is not read yet, of at most `bytes` bytes with its key written
-    /// out. One is taken where the reply
-    /// may have to wait for a call of the get, so that one read is never let go of for want of room
-    /// ([`Self::admit_reply_placed`]). Where there is none, [`AnswerPlace::Full`], the call that runs is
-    /// left to be told as it ends that something waits for it, as with a reply that waits, and what
-    /// hands that ([`Self::take_waiting`]) has the answer's link read again.
+    /// Take what an answer of the kind `answers` names that comes from the face at place `at` to the get
+    /// `handle` names, and is not read yet, is handed or kept by, of at most `bytes` bytes with its key
+    /// written out: the call of the get where none runs and none is waited for, else a place to wait in.
+    /// Asked and taken in one hold, so no other answer comes between, and one read is never let go of
+    /// for want of room ([`Self::admit_reply_placed`]). Where there is no place, [`AnswerPlace::Full`],
+    /// the call that runs is left to be told as it ends that something waits for it, as with a reply
+    /// that waits, and what hands that ([`Self::take_waiting`]) has the answer's link read again.
     #[cfg(feature = "storage-profile")]
-    #[cold]
-    #[inline(never)]
     pub fn place_answer(
         &mut self,
         handle: PendingGetHandle,
         answers: GetKind,
         at: usize,
         bytes: usize,
-    ) -> AnswerPlace {
+    ) -> AnswerPlace<RowCall<PendingGet<F, P>>> {
         use crate::get_legs::LegColumn;
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
         let Some(row) =
@@ -8837,10 +8846,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let mut hold = self.held.lend(held, &self.keys);
         if !row.callback.leave() && !hold.waits(&row.held.get()) {
-            return AnswerPlace::Unneeded;
+            return row.begin().map_or(AnswerPlace::Unneeded, |call| {
+                AnswerPlace::Taken(Reserved::Call(call))
+            });
         }
-        hold.take_place(bytes)
-            .map_or(AnswerPlace::Full, AnswerPlace::Taken)
+        hold.take_place(bytes).map_or(AnswerPlace::Full, |place| {
+            AnswerPlace::Taken(Reserved::Place(place))
+        })
     }
 
     /// Let go of `place`, whose answer was handed to no get.
@@ -8850,8 +8862,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.held.lend(held, &self.keys).let_go_place(place);
     }
 
-    /// [`Self::admit_reply_from`] of a reply `place` was taken for, where one was
-    /// ([`Self::place_answer`]): kept in it where it has to wait, else the place is let go of.
+    /// [`Self::admit_reply_from`] of a reply that holds `taken`, where it does
+    /// ([`Self::place_answer`]): handed in the call or kept in the place it holds. A place not used is
+    /// let go of here; a call not used is left in `taken` for its holder to end.
     #[cfg(feature = "storage-profile")]
     pub fn admit_reply_placed(
         &mut self,
@@ -8860,11 +8873,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
         reply: &crate::reply_sink::ReplyRef<'_>,
-        mut place: Option<crate::reply_hold::HeldPlace>,
+        taken: &mut Option<Reserved<RowCall<PendingGet<F, P>>>>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
-        let admitted = self.admit_reply_of(handle, answers, at, member, reply, &mut place);
-        if let Some(place) = place {
-            self.let_go_place(place);
+        let admitted = self.admit_reply_of(handle, answers, at, member, reply, taken);
+        if let Some(Reserved::Place(_)) = taken {
+            if let Some(Reserved::Place(place)) = taken.take() {
+                self.let_go_place(place);
+            }
         }
         admitted
     }
@@ -8893,7 +8908,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         at: usize,
         member: Option<&[u8]>,
         reply: &crate::reply_sink::ReplyRef<'_>,
-        place: &mut Option<crate::reply_hold::HeldPlace>,
+        taken: &mut Option<Reserved<RowCall<PendingGet<F, P>>>>,
     ) -> ReplyAdmitted<RowCall<PendingGet<F, P>>> {
         use crate::get_legs::LegColumn;
         if answers == GetKind::Query && !reply.admitted_by(&mut self.key_gate) {
@@ -8931,19 +8946,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 // The calls of one get never overlap: a reply let through beside one waits for its
                 // end, behind those that wait already ([`Self::take_waiting`]).
                 if <F::Latch as RowLatch>::OTHER_THREADS {
+                    let mut place = match taken.take() {
+                        Some(Reserved::Call(call)) => return ReplyAdmitted::Passed(Some(call)),
+                        Some(Reserved::Place(place)) => Some(place),
+                        None => None,
+                    };
                     let runs = row.callback.leave();
                     let mut hold = self.held.lend(held, &self.keys);
                     let mut chain = row.held.get();
                     if runs || hold.waits(&chain) {
-                        let kept = hold.queue(&mut chain, reply, place);
+                        let kept = hold.queue(&mut chain, reply, &mut place);
                         row.held.set(chain);
                         return match kept {
-                            Ok(()) => ReplyAdmitted::Waits,
+                            Ok(()) => ReplyAdmitted::Held,
                             Err(_) => {
                                 row.cut(GetFate::Short);
                                 ReplyAdmitted::Dropped
                             }
                         };
+                    }
+                    if let Some(place) = place {
+                        hold.let_go_place(place);
                     }
                 }
                 ReplyAdmitted::Passed(row.begin())
