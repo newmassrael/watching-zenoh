@@ -1683,3 +1683,24 @@ it again to learn that the list is empty: the block's own two links say so.
 The memory of the control needs no value, so an allocator is laid over a region a program lends as
 over pages of the system. Estimated and not measured: an open leaves about five lines of data of the
 lists untouched in the single-thread profile.
+
+### 8.24 The limits a session keeps, in the width of their ranges
+
+An open copies the build's limits (`SessionLimits`) from the image to where the session keeps them,
+one word for each limit whose domain is more than one value, and writes over them what its config
+states. The word was the machine's, eight bytes on a 64-bit host, and no range of the build's menu
+passes four. So (`CL-2`) a snapshot keeps each limit in 32 bits on every target:
+
+| what | on a 64-bit host before | now |
+|---|---:|---:|
+| the table in the image, and the copy a session keeps, of 72 limits | 576 B each | 288 B each |
+| a limit's row (least, most, capacity) | 32 B | 20 B |
+
+Keeping only the limits a config states and reading the rest from the image was weighed and not
+taken: the image's lines are read all the same, and each read of a limit would have to ask which of
+the two holds it.
+
+A bound that is none is every bit of the word set, as it was of the machine's: a read widens the
+word so that this value stays every bit set, with no comparison. The last value of the word is so no
+bound, as it always was on a 32-bit target, and a larger one that a config states is refused.
+Estimated and not measured: about nine lines of data fewer in an open.
