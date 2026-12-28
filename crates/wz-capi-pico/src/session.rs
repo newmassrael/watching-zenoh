@@ -11615,8 +11615,10 @@ mod endpoint_refusal_order_tests {
         );
     }
 
-    /// The listen locator is judged before the connect locators, by the same order. Turned red by
-    /// the connect locators judged first, or a listen text of no scheme left to the engine.
+    /// The listen locator is judged before the connect locators, by the same order, and one that is
+    /// no address refuses the open beside a locator it takes. Turned red by the connect locators
+    /// judged first, a listen text of no scheme left to the engine, or an open that goes on without
+    /// its listener.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -11630,6 +11632,18 @@ mod endpoint_refusal_order_tests {
             (stream.as_str(), UNKNOWN, Z_ERR_SYSTEM_OUT_OF_MEMORY),
             (UNKNOWN, &stream, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             (&unnamed, UNKNOWN, Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("127.0.0.1:7447", TAKEN, Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("tcp/127.0.0.1", TAKEN, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (
+                "tcp/[::zz]:7447",
+                TAKEN,
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+            (
+                "udp/127.0.0.1:70000",
+                TAKEN,
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
         ] {
             assert_eq!(
                 answered(&[(Z_CONFIG_CONNECT_KEY, dial), (Z_CONFIG_LISTEN_KEY, listen)]),

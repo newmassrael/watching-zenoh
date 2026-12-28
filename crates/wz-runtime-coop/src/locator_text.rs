@@ -214,7 +214,8 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 ///
 /// Refused before the resolver: a scheme no link here carries and a `#config` part no link here
 /// reads ([`DialRefused::Unsupported`]), as [`read_dial_target`] refuses them; no port, a port of
-/// 0 or past 65535, no host, and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
+/// 0 or past 65535, no host, a host in brackets that is no IPv6 address, which the resolver would
+/// look up as a name, and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
 /// resolver's buffer would not hold or would read shorter ([`DialRefused::BadAddress`]). A host the
 /// resolver answers no address for is the dial's refusal of a link the other end did not take, as a
 /// name's is.
@@ -1648,7 +1649,7 @@ mod tests {
     /// cannot be handed, is refused before it; a `tls/` name is handed on as any other. Over a
     /// network without a resolver the reader of addresses reads as with it.
     /// Turned red by an address read here over a network that resolves (`DialTarget::At`), by
-    /// brackets handed to the resolver, or by a refused text handed on.
+    /// brackets handed to the resolver, or by a refused text handed on, a name in brackets too.
     #[test]
     fn a_dial_without_its_address_reader_hands_every_host_to_the_resolver() {
         let hands_on = dial_reader(true, false);
@@ -1672,6 +1673,9 @@ mod tests {
             ("tcp/localhost:65536", DialRefused::BadAddress),
             ("tcp/:7447", DialRefused::BadAddress),
             ("tcp/[]:7447", DialRefused::BadAddress),
+            ("tcp/[::zz]:7447", DialRefused::BadAddress),
+            ("udp/[::zz]:7447", DialRefused::BadAddress),
+            ("tcp/[localhost]:7447", DialRefused::BadAddress),
             ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
             ("tcp/127.0.0.1:7447?;", MALFORMED_METADATA),
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
@@ -1680,6 +1684,18 @@ mod tests {
         }
         let past = std::format!("tcp/{}:7447", "a".repeat(HOST_NAME_MAX + 1));
         std::assert_eq!(hands_on(&past), Err(DialRefused::BadAddress));
+        for resolves in [true, false] {
+            std::assert_eq!(
+                read_listen_target("tcp/[::zz]:7447", resolves),
+                Err(DialRefused::BadAddress),
+                "a port to listen on, {resolves}"
+            );
+            std::assert_eq!(
+                read_dial_target("tcp/[::zz]:7447", resolves),
+                Err(DialRefused::BadAddress),
+                "read by the reader of addresses, {resolves}"
+            );
+        }
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
         std::assert_eq!(
             dial_reader(false, false)("tcp/127.0.0.1:7447"),
@@ -1704,7 +1720,7 @@ mod tests {
         for text in [
             "tcp/localhost: 7447",
             "tcp/localhost:+7447",
-            "udp/[localhost]:\t\x0b+7447",
+            "udp/localhost:\t\x0b+7447",
         ] {
             let read = read_dial_host(text).map(|target| match target {
                 DialTarget::Named(name) => (name.host(), name.port()),

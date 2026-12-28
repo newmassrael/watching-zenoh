@@ -92,6 +92,16 @@ pub fn socket_addr_v6_at(inside: &[u8], port: u16) -> Option<SocketAddrV6> {
     Some(SocketAddrV6::new(address, port, 0, scope))
 }
 
+/// Whether `inside`, the text between an address's brackets, is an IPv6 address and a scope of any
+/// text after a `%`: a host reads its scope as it opens the link, when the interface it names may
+/// have come up. What a host in brackets is judged by where a resolver reads it, which looks any
+/// other text up as a host's name.
+pub fn is_scoped_ipv6(inside: &[u8]) -> bool {
+    let mut parts = inside.splitn(2, |&byte| byte == b'%');
+    let address = parts.next().is_some_and(|text| ipv6_of(text).is_some());
+    address && parts.next().is_none_or(|scope| !scope.is_empty())
+}
+
 /// The whole of `text` as a port, as a socket address's reader reads one: decimal digits only,
 /// leading zeros taken, none above 65535.
 ///
