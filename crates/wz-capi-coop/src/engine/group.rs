@@ -3428,6 +3428,25 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         sink.queue().1.get()
     }
 
+    /// Offer the Err of a refused query (`ReplyParts::refusal`), as [`Self::final_taken`] offers its
+    /// Final: whether it is over, the socket's want of room alone leaving it to be offered again
+    /// where the build keeps what it owes, and dropping it, counted, where it keeps none.
+    #[cfg(feature = "queryable")]
+    #[cold]
+    pub(super) fn refusal_taken(&self, parts: &ReplyParts<'_>) -> bool {
+        #[cfg(wz_owes_answers)]
+        {
+            let form = wz_session_core::policy::ErrForm::of(&self.actions.params.policy);
+            let parts = parts.with_err_form(form);
+            StageReplies::of(self).offer(MulticastReply::Parts(&parts)) != ReplyOffer::Refused
+        }
+        #[cfg(not(wz_owes_answers))]
+        {
+            let _ = self.reply(parts);
+            true
+        }
+    }
+
     /// Offer the Final of the query `rid`, of `qos`, at once: whether it is over, taken by the
     /// group or refused by its codec, which an offer again would refuse the same. One the socket
     /// had no room for stays in its query's row where the build keeps it there, as a link's Final

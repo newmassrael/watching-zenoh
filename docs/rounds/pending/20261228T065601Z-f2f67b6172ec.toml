@@ -1,0 +1,41 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A query refused for want of a row is answered with an error, and a host keeps 1,024
+
+A program that keeps its queries and answers them outside the callback had the ninth one lost: the
+session held eight rows (MAX_PENDING_FINALS), a query past them ran no callback and was answered with
+its Final alone, and its asker read that nothing answers its key. Two things were wrong, and both are
+changed. The number was a guess of a small target used on a host: a host's session now keeps up to
+1,024 queries, their rows in the block the session reserves whose pages are touched as they are
+written, so the number costs address space and no memory until it is used; a target with no host keeps
+its 8. And a refusal is no longer silent: where a queryable of the session's would have been asked, the
+asker is sent an Err that says why and then the Final, the refusal is counted where it was and told in
+the log with its request and the limit. A refused query that no queryable would have taken ends with
+its Final alone, as it does with a row free. Without room on the link both wait in the face's place, in
+order, the Err sent once. The other tables of the same limits were read: replies past
+MAX_PENDING_REPLIES are refused to their maker with an error, and a get past MAX_PENDING_QUERIES is
+refused in its call. A router that has no room for a query's branches still ends it with a Final alone,
+counted and logged; that is the next step.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine: a refused query walks the queryables it would have reached, and an Err leaves before its Final (hand_query, tell_refusal, OwesMark::refusal_told, AnswerEnd)
+- crates/wz-capi-coop/src/engine/table_rows.rs: the rows of the queries held lie first among the engine's rows, which no open writes
+- crates/wz-session-core/src/reply_stage.rs: ReplyParts::refusal, and RequestFinals::refused says whether the dispatch goes on
+- crates/wz-session-core/src/dropped.rs: a refused query is a drop the log names
+- deploy/wz-config.toml: MAX_PENDING_FINALS is 1,024 on a host and 8 with no host
+- conformance/suite/ats/expected/TP-REQ-15.toml: the three wz libraries are expected to pass
+- docs/upstream-parity.md, docs/c-abi-no-heap-pools.md, docs/design: what answers a query past the rows
+'''
+verification = '''
+- Twelve queries kept past their callbacks at the build's limits: twelve replies, each with its Final, none refused
+- One row: the query past it hears an Err and its Final over a link and over a group, and the refusal is counted and logged
+- The engine's queryable, group, log and owed-answer tests on the tip: 222 passed, exit 0
+- The engine's wider run before the last merge of a test: 611 passed; the core's 175; the router's 655, exit 0
+- Every feature on: 1046 passed, 3 failed: two fail on main as well or by a commit of main (the held put's table, the group slot search), one passed when run again
+- The one-thread engine: 975 passed, 1 failed, which fails on main alone too (let_go)
+- clippy of the engine in its default form and with queries and groups, and of the core with default and all features, exit 0
+- The 18 static gates and the landing preflight on the tip, exit 0
+'''
+carry = '''
+- A router's query past its branches is ended with its Final alone and is to be answered with an Err as this one is.
+'''

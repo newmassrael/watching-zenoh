@@ -923,9 +923,9 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 /// the session's lock is let go of (`Session::send_answers_owed`). One its query holds no row for
 /// is left in `left`, as the Final of a Request refused for want of a row is, for the face's mark
 /// to keep once that lock is let go of (`DirectSink::keep_refused`): a send under the lock may
-/// wait neither for a link's room nor for a group row's send place. None comes here: the
-/// walk owes the Final only of a query its pin took a row for (`Arrival::answering`), and that
-/// row, still arriving, is taken out by nothing before the Final it owes (`FinalHolds::settle`).
+/// wait neither for a link's room nor for a group row's send place. A Request refused for want of
+/// a row alone comes here (`Arriving::refused`): the row of any other, still arriving, is taken out
+/// by nothing before the Final it owes (`FinalHolds::settle`).
 /// Where every send ends in its call every Final due is left in `left`, its row let go of, and sent
 /// once that lock is let go of (`Session::send_final`).
 /// Whether a Final was left in its row, which the caller marks its face as owed
@@ -969,8 +969,8 @@ pub(super) fn keep_final<Abi: EngineCallbacks>(
 }
 
 /// `keep_final`'s arm for a Final no row holds: left in `left` for the face's send place.
-/// Cold and out of line, and of no kind of callbacks: no query reaches it (`keep_final`), so its
-/// body is one copy for every engine, kept off the path every Final takes.
+/// Cold and out of line, and of no kind of callbacks: a refused Request alone reaches it
+/// (`keep_final`), so its body is one copy for every engine, kept off the path every Final takes.
 #[cfg(wz_owes_answers)]
 #[cold]
 #[inline(never)]
@@ -1311,8 +1311,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// now, so no declaration its peer makes or lets go of meanwhile names it another way
     /// (`parked`). The read stops before the store has no room for the next
     /// (`Self::takes_another`); one it has no room for even so, a key longer than the store is
-    /// sized for, is refused, its Final left on the reader's stack as one refused for want of a row
-    /// is (`RecordsLent::leave_refused`), and the read stops until it is sent. `held` handed back for a
+    /// sized for, is refused, its Err and its Final left on the reader's stack as those of one
+    /// refused for want of a row are (`RecordsLent::leave_refused`), and the read stops until it is sent. `held` handed back for a
     /// Request dispatched now: one the link owes nothing before, one whose key does not
     /// resolve, which its dispatch answers as it comes, and one of a session that keeps none, whose
     /// walk left it where it lay if it was to wait (`Self::leaves_request`).
@@ -1362,6 +1362,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 if let Some((rid, qos)) = wz_session_core::query::request_final(record) {
                     let qos = engine.wire_dialect.final_qos(qos);
                     self.records.leave_refused(rid, qos);
+                    self.records.refuse_with_err();
                 }
                 None
             }
@@ -2665,12 +2666,32 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // are neither written nor let go of while it runs (`queries`).
             Ok(Some(query)) => {
                 let query = unsafe { super::past_the_lock(query, record) };
+                // Asked here and not in the callee, so a build that writes no log makes no call.
+                if wz_session_core::dropped::DroppedLog::WRITES
+                    && self.records.refused.get().is_some()
+                {
+                    cold_path();
+                    super::dropped::tell(
+                        &mut held.0,
+                        face,
+                        #[cfg(wz_group_senders)]
+                        self.sender(),
+                        wz_session_core::dropped::Dropped::Query(query.rid()),
+                    );
+                }
                 self.engine.hand_query(held, &self.records, query);
                 false
             }
             // What it owes was told as it was read (`Arriving`).
             Ok(None) => false,
-            Err(wz_session_core::driver_loop::OwedToProjection) => true,
+            Err(wz_session_core::driver_loop::OwedToProjection) => {
+                // One refused is refused, or finds its row, as its projection arrives.
+                if self.records.refused.take().is_some() {
+                    cold_path();
+                    self.engine.plane.with_holds(|holds| holds.arrives_again());
+                }
+                true
+            }
         }
     }
 
@@ -3804,6 +3825,41 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
         // One past its wait is counted as expired by its sender (`RoomAsk::Spent`).
         Err(_) if took && ask != RoomAsk::Spent => super::owed::Sent::Gone,
         _ => sent_of(took),
+    }
+}
+
+/// Send `on` the Err that answers the refused query `of` before its Final
+/// (`ReplyParts::refusal`), as a reply of it is sent, asking as `ask` says: what became of it. Taken
+/// where the build writes no Err, whose Final goes alone, and where its bytes cannot be written; one
+/// lost with its wait has its Final left unsent, as the Final after a lost reply is. Under the
+/// place's send place the caller holds.
+#[cfg(wz_owes_answers)]
+#[cold]
+#[inline(never)]
+fn tell_refusal<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    on: &OwedOn<'_, L, C>,
+    of: &wz_session_core::query_plane::UnsentFinal,
+    ask: RoomAsk,
+) -> super::owed::Sent {
+    use wz_session_core::query_sink::ReplyError;
+    let Some(parts) = ReplyParts::refusal(of.rid(), of.qos()) else {
+        return super::owed::Sent::Took;
+    };
+    match on {
+        OwedOn::Link(actions) => {
+            let before = actions.set_room_ask(ask);
+            // A refusal before this send was another send's, which its owner read or never will.
+            let _ = actions.take_room_refused();
+            let sent = actions.send_reply_or_err(&parts);
+            let took = !still_owed(actions, ask);
+            actions.set_room_ask(before);
+            match sent {
+                Err(ReplyError::NoRoom) if took => super::owed::Sent::Lost,
+                _ => sent_of(took),
+            }
+        }
+        #[cfg(feature = "group")]
+        OwedOn::Group(group) => sent_of(group.refusal_taken(&parts)),
     }
 }
 
@@ -18142,8 +18198,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Send `on` what place `at` is owed, the one writer of it, under the place's send place, which
     /// the caller holds: the replies held for it in the order they were held, then the Finals of
-    /// the Requests refused there its face keeps (where `refused` asks for them), then each Final left
-    /// in its query's row, so a Final leaves after its query's replies. It ends at the first one
+    /// the Requests refused there its face keeps (where `refused` asks for them), each after the Err
+    /// that says why where it has one (`tell_refusal`), then each Final left in its query's row, so a Final leaves after its query's replies. It ends at the first one
     /// the link has no room for: whether everything left. `ask` is how a reply asks for room and
     /// `final_ask` how a Final does, on the share of the link's room kept for it
     /// (`send_final_reserved`), each sent past its wait counted. `answers` judges each before it
@@ -18211,8 +18267,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 // A query short of a reply its program was told went is ended with no Final, so its
                 // requester waits out its get rather than take the answer for whole.
+                // Why a query was refused leaves before its Final, asking for the room a reply does:
+                // in the share kept for a Final it could hold it with the Final behind it.
+                let told = match (on, kept_by) {
+                    (Some(on), Some(mark)) if of.is_refusal() => {
+                        let told = tell_refusal(on, &of, ask);
+                        if told == owed::Sent::Took {
+                            mark.refusal_told();
+                        }
+                        told
+                    }
+                    _ => owed::Sent::Took,
+                };
                 let sent = match on {
                     Some(_) if short => owed::Sent::Lost,
+                    Some(_) if told != owed::Sent::Took => told,
                     Some(OwedOn::Link(actions)) => {
                         send_final_reserved(actions, of.rid(), of.qos(), asked)
                     }

@@ -7,7 +7,8 @@
 //! a kind the build reads nothing of, or whose id names no kind at all, whose end is unknown, so
 //! what follows it in its frame goes with it; and a reply, or the end of the replies, to a request
 //! no query of the session waits for. A third is read and not kept: a declaration the rows of the
-//! face have no place for. Nothing else tells a program of any, so the library's log
+//! face have no place for. And a query past those a session keeps unanswered is handed to no
+//! queryable, its requester answered with an error. Nothing else tells a program of any, so the library's log
 //! says each, an id that names no kind as an error and the rest as warnings
 //! ([`crate::diag`]), and a peer that repeats itself does not fill it: [`DroppedLog`], kept with
 //! the face the messages came by, says the first message of each kind of drop and each doubling
@@ -50,12 +51,16 @@ pub enum Dropped {
     /// A key the peer declared by an id, which found no room: the peer's rows or those its session's
     /// peers share are full, the keys' arena is, or the key is longer than one a session keeps.
     KeyId,
+    /// A query that found every row of the queries a session keeps unanswered taken, by its
+    /// request.
+    Query(RequestId),
 }
 
 impl Dropped {
     /// Whether the log is told of it as an error rather than a warning: a message whose id names
     /// no kind, which no peer that keeps the protocol sends. A kind this build does not read, an
-    /// answer nobody waits for and a declaration past the rows are a peer's right and a warning.
+    /// answer nobody waits for, a declaration past the rows and a query past those kept are a
+    /// peer's right and a warning.
     pub const fn is_error(&self) -> bool {
         matches!(self, Self::Undecoded(undecoded) if !undecoded.names_a_kind())
     }
@@ -116,6 +121,12 @@ impl core::fmt::Display for Dropped {
                  the bytes of its keys (KEY_ARENA_BYTES) or the longest key: a message that names \
                  the id is dropped",
             ),
+            Self::Query(request) => write!(
+                f,
+                "refused the query of request {request}, past the queries a session keeps \
+                 unanswered (MAX_PENDING_FINALS): no queryable is asked it, and its requester is \
+                 answered with an error"
+            ),
         }
     }
 }
@@ -128,9 +139,9 @@ pub struct DroppedLog {
     #[cfg(feature = "log")]
     kinds: u32,
     /// The messages of a kind not read, the replies and the ends of replies dropped so far, then
-    /// the subscribers, the queryables, the tokens and the keys refused a row.
+    /// the subscribers, the queryables, the tokens, the keys and the queries refused a row.
     #[cfg(feature = "log")]
-    dropped: [u32; 7],
+    dropped: [u32; 8],
 }
 
 impl DroppedLog {
@@ -157,6 +168,7 @@ impl DroppedLog {
                 Dropped::Declaration(DeclKind::Queryable) => (4, false),
                 Dropped::Declaration(DeclKind::Token) => (5, false),
                 Dropped::KeyId => (6, false),
+                Dropped::Query(_) => (7, false),
             };
             let so_far = self.dropped.get_mut(at)?;
             *so_far = so_far.saturating_add(1);
@@ -192,7 +204,9 @@ mod tests {
     fn a_repeat_is_told_at_each_doubling() {
         let mut log = DroppedLog::default();
         let answers = [kind(0x17), Dropped::Reply(999), Dropped::RepliesEnd(999)];
-        let refused = REFUSED.into_iter().chain([Dropped::KeyId]);
+        let refused = REFUSED
+            .into_iter()
+            .chain([Dropped::KeyId, Dropped::Query(999)]);
         for what in answers.into_iter().chain(refused) {
             let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| log.count(&what)).collect();
             assert_eq!(told, [1, 2, 4, 8], "{what}");
@@ -235,6 +249,7 @@ mod tests {
         assert!(!Dropped::RepliesEnd(999).is_error());
         assert!(REFUSED.iter().all(|refused| !refused.is_error()));
         assert!(!Dropped::KeyId.is_error());
+        assert!(!Dropped::Query(999).is_error());
     }
 
     /// Each drop names what was dropped: the id or the kind and the bytes that went with it, or the
@@ -295,5 +310,17 @@ mod tests {
             assert!(text.contains(limit), "{text}");
         }
         assert!(text.ends_with("names the id is dropped"), "{text}");
+    }
+
+    /// A query refused a row names its request, the limit it was past and what its requester hears.
+    #[test]
+    fn a_refused_query_names_its_request_and_the_limit_it_was_past() {
+        let text = alloc::format!("{}", Dropped::Query(999));
+        assert!(
+            text.starts_with("refused the query of request 999"),
+            "{text}"
+        );
+        assert!(text.contains("(MAX_PENDING_FINALS)"), "{text}");
+        assert!(text.ends_with("answered with an error"), "{text}");
     }
 }

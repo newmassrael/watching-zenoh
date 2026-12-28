@@ -940,6 +940,9 @@ impl HistoryWalk {
 #[derive(Clone, Copy)]
 pub(super) struct QueryFrom {
     pub(super) generation: u64,
+    /// Whether the query was refused for want of a row, so the queryables it reaches are not
+    /// handed it.
+    pub(super) refused: bool,
     #[cfg(feature = "link-peer")]
     pub(super) link_peer: Option<SessionZid>,
 }

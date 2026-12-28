@@ -6356,7 +6356,11 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 8
+# As many as the gets a zenoh preset waits for at once (`MAX_PENDING_QUERIES`), so a node that is
+# asked by one that states it keeps them all. A row is 16 bytes: 16 KiB a host's session reserves
+# and writes only as queries are kept. A reply finds its query by a walk of the rows kept, so more
+# would cost every answer of a program that keeps them.
+default = 1024
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6366,11 +6370,16 @@ read = "snapshot"
 # refused.
 wire = "none"
 help = '''
-The queries a session may owe the end of an answer between two sends. A
-query that would need one more is refused, and counted, before its
-queryables run: an answer that could not be ended would leave the asker
-waiting until its own timeout.
+The queries a session answers at once: each a callback runs on, one the
+program keeps to answer later, and one whose end waits for its link's
+room. A query past them is handed to no queryable and counted: where a
+queryable would have been asked, its asker is answered with an error,
+then with the end of the answer.
 '''
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves the row of each query whether it is kept or not, and its program answers in the callback, which holds one."
 
 [limit.pico]
 bound = "none"
