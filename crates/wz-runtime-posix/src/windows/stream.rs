@@ -853,6 +853,38 @@ impl StreamSocket for WindowsTcpSocket {
     // the stream and every byte before it. A system before Windows 10 1703 answers no such request
     // and is read as holding some.
     fn holds_sent(&self) -> bool {
+        self.tcp_info().is_none_or(|info| {
+            !matches!(
+                info.State,
+                ws::TCPSTATE_FIN_WAIT_2 | ws::TCPSTATE_TIME_WAIT | ws::TCPSTATE_CLOSED
+            )
+        })
+    }
+
+    // What the stack sent less what of it is on its way: a peer whose window is shut is sent
+    // nothing more, and what probes that window is never acknowledged.
+    fn acked_by_peer(&self) -> Option<u32> {
+        self.tcp_info()
+            .map(|info| (info.BytesOut as u32).wrapping_sub(info.BytesInFlight))
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        // The socket itself, whose receive completes on the session's port.
+        fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+        }
+
+        // The socket itself: a wait for room asks the stack, as a send that waits does.
+        fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+        }
+    }
+}
+
+impl WindowsTcpSocket {
+    /// What the system reports of the connection; `None` from one before Windows 10 1703, which
+    /// answers no such request.
+    fn tcp_info(&self) -> Option<ws::TCP_INFO_v0> {
         let version: u32 = 0;
         let mut info = ws::TCP_INFO_v0::default();
         let mut returned: u32 = 0;
@@ -871,27 +903,9 @@ impl StreamSocket for WindowsTcpSocket {
                 None,
             )
         };
-        rc != 0
-            || !matches!(
-                info.State,
-                ws::TCPSTATE_FIN_WAIT_2 | ws::TCPSTATE_TIME_WAIT | ws::TCPSTATE_CLOSED
-            )
+        (rc == 0).then_some(info)
     }
 
-    wz_runtime_coop::with_heap_link_seams! {
-        // The socket itself, whose receive completes on the session's port.
-        fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
-        }
-
-        // The socket itself: a wait for room asks the stack, as a send that waits does.
-        fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
-        }
-    }
-}
-
-impl WindowsTcpSocket {
     // The socket does not block (it is made so at its connect and its accept), so the read is
     // asked at once and a stream with nothing queued answers `WSAEWOULDBLOCK`: one call, as the
     // POSIX half's `MSG_DONTWAIT` read is, where a poll first made a read of what is queued two.

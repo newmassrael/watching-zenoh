@@ -727,6 +727,9 @@ struct FullStack {
     read_to_us: u64,
     /// Whether it filled and the peer has not read [`Self::ROOM_AGAIN`] of it since.
     full: bool,
+    /// The bytes it took since it was filled, and those the peer read of it.
+    took: usize,
+    read: u32,
 }
 
 #[cfg(wz_owes_answers)]
@@ -735,6 +738,8 @@ impl FullStack {
     /// full: a host's send and receive buffers together, and the third of them such a host waits for
     /// before it tells a writer of room.
     const HOLDS: usize = 262_144;
+    /// What it still takes once a writer is told of no room, as a host's does: a few short frames.
+    const PAST_ROOM: usize = 256;
     const ROOM_AGAIN: usize = 87_381;
     /// A KeepAlive as a stream carries it, behind its length: what the stack is filled with, so its
     /// peer hears of the session for as long as it reads.
@@ -742,15 +747,13 @@ impl FullStack {
 
     /// Take what it has room for of `bytes`: how many.
     fn take(&mut self, bytes: &[u8], now_us: u64) -> usize {
-        if self.full {
-            return 0;
-        }
         if self.held.is_empty() {
             self.read_to_us = now_us;
         }
         let took = bytes.len().min(Self::HOLDS - self.held.len());
         self.held.extend(&bytes[..took]);
-        self.full = self.held.len() == Self::HOLDS;
+        self.full |= self.held.len() + Self::PAST_ROOM >= Self::HOLDS;
+        self.took += took;
         took
     }
 
@@ -762,6 +765,7 @@ impl FullStack {
         let due = now_us.saturating_sub(self.read_to_us) / us_a_byte;
         let read = usize::try_from(due).map_or(self.held.len(), |due| due.min(self.held.len()));
         self.read_to_us += us_a_byte * read as u64;
+        self.read = self.read.wrapping_add(read as u32);
         let bytes = self.held.drain(..read).collect();
         self.full &= self.held.len() > Self::HOLDS - Self::ROOM_AGAIN;
         bytes
@@ -1202,6 +1206,14 @@ impl NetState {
         {
             return Err(StreamReset);
         }
+        #[cfg(wz_owes_answers)]
+        if let (Some(stack), Some(end)) = (&mut self.full_stack, self.streams.get(&id)) {
+            if stack.at == end.peer {
+                let took = stack.take(bytes, self.clock.now_us());
+                self.moves += u64::from(took > 0);
+                return Ok(took);
+            }
+        }
         if !self.has_room(WaitOn::Socket(id)) {
             return Ok(0);
         }
@@ -1210,13 +1222,6 @@ impl NetState {
             return Ok(bytes.len());
         }
         let peer = self.streams.get(&id).map(|end| end.peer);
-        #[cfg(wz_owes_answers)]
-        if let Some(stack) = &mut self.full_stack {
-            if Some(stack.at) == peer {
-                self.moves += 1;
-                return Ok(stack.take(bytes, self.clock.now_us()));
-            }
-        }
         if let Some(peer) = peer {
             self.one_write.remove(&peer);
         }
@@ -3507,6 +3512,15 @@ impl StreamSocket for SimStream {
         Ok(taken)
     }
 
+    #[cfg(wz_owes_answers)]
+    fn acked_by_peer(&self) -> Option<u32> {
+        let state = self.net.state();
+        let stack = state.full_stack.as_ref();
+        stack
+            .filter(|stack| stack.at == self.peer)
+            .map(|stack| stack.read)
+    }
+
     // A wait of the world is its owner's, which turns the world; the stream's own takes no time,
     // and is counted.
     fn wait_readable(&self, _timeout_ms: c_int) {
@@ -5593,12 +5607,21 @@ impl Sim {
         state.full_stack = Some(FullStack {
             at: peer,
             held: FullStack::KEEP_ALIVE
-                .repeat(FullStack::HOLDS / FullStack::KEEP_ALIVE.len())
+                .repeat((FullStack::HOLDS - FullStack::PAST_ROOM) / FullStack::KEEP_ALIVE.len())
                 .into(),
             us_a_byte,
             read_to_us: state.clock.now_us(),
             full: true,
+            took: 0,
+            read: 0,
         });
+    }
+
+    /// The bytes the stack [`Self::fill_stack_of`] filled took since.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn full_stack_took(&self) -> usize {
+        let state = self.net.state();
+        state.full_stack.as_ref().map_or(0, |stack| stack.took)
     }
 
     /// From now on every stream to `peer` takes no more bytes: a wait for its room spends its

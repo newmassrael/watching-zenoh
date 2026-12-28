@@ -130,10 +130,23 @@ inside a unit counts such a Final with the replies the store had no place for
 ### The expiry
 
 A face records when its read stopped (`DirectFace::owed_since_us`), and its walk is due again
-when the wait ends. Past `wait_before_close` (never past the lease) the session's
+when the wait ends. Past `wait_before_close` the session's
 `tx-expiry-keeps-session` policy settles it as a blocking message's expiry: off, the link is
 closed, as zenoh closes the transport; on, what the face holds is dropped, counted, and the read
-goes on.
+goes on. The lease does not bound this wait, as it bounds a send that waits in its call: nothing is
+held while it runs, so the link's KeepAlive and every other link's work go on.
+
+The wait begins again with each byte the link takes of what it owes. A stack that filled takes none
+until a part of what it holds went, however evenly its peer reads (Linux tells of room once a third
+of the send buffer is free), so a wait that ends asks the stack once more what the peer acknowledged
+(`StreamSocket::acked_by_peer`): where that moved since the wait began, the peer reads, and the wait
+begins again. It is asked as a wait begins and as it ends, never by a send.
+
+| Link | What says that the peer reads |
+|---|---|
+| TCP and TLS on Linux and Android | `tcpi_bytes_acked` of `TCP_INFO` |
+| TCP and TLS on Windows | `BytesOut` less `BytesInFlight` of `SIO_TCP_INFO` |
+| any other (macOS, lwIP, Zephyr, a Unix-domain socket, vsock, WebSocket, QUIC, a program's transport) | the bytes the link takes alone: a peer that leaves it no room for `wait_before_close` is one that reads nothing |
 
 ## 5. The read stops past a batch
 
@@ -253,8 +266,8 @@ session's read now waits for room only once it has read a batch of Requests it c
 two sessions that each send the other a few gets drain each other's streams and both finish. Two
 that each send the other more than a batch of Requests whose answers fill the stream both stop, and
 neither reads the other's answers: the cycle is the one upstream has, and it ends as upstream ends
-it. Each link's wait for room is spent after `wait_before_close` (`owed_wait_us`, never past the
-lease); what it owes is then sent as a send whose wait was spent (`RoomAsk::Spent`), which the
+it. Each link's wait for room is spent after `wait_before_close` (`owed_wait_us`) in which its peer
+read nothing; what it owes is then sent as a send whose wait was spent (`RoomAsk::Spent`), which the
 session's expiry policy settles, closing the link where the policy closes (section 4, "The
 expiry"). No step waits in between: a stopped face is waited on for its room and its due.
 
@@ -395,8 +408,8 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
 
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
-in all of this: a link that stays full for `wait_before_close` (never past the lease,
-`owed_wait_us`) has what it owes sent once more as a send whose wait was spent
+in all of this: a link that stays full for `wait_before_close` (`owed_wait_us`), its peer reading
+nothing, has what it owes sent once more as a send whose wait was spent
 (`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry").
 
 ### The least store

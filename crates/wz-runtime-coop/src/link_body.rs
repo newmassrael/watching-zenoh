@@ -640,6 +640,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     #[cfg(feature = "keeps-rest")]
+    fn acked_by_peer(&self) -> Option<u32> {
+        on_flow!(self, flow => flow.acked_by_peer())
+    }
+
+    #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         on_flow!(self, flow => flow.write_owed_now())
     }

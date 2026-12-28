@@ -874,6 +874,32 @@ fn a_reset_takes_nothing_from_a_peer_whose_stack_had_it_all() {
     assert_eq!(got, sent);
 }
 
+/// What a stream says its peer acknowledged is what reached the peer's stack, not what this end's
+/// took: it falls short of the bytes written while the peer reads none and both stacks are full, and
+/// comes to every one of them once the peer read them. Turned red by a count of what was written or
+/// is held (`StreamSocket::acked_by_peer`), or by a place of the kernel's structure read wrong.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn what_a_peer_acknowledged_is_what_its_stack_took() {
+    let (near, mut far) = pair();
+    let start = near.acked_by_peer().expect("the system counts it");
+    let acked = || {
+        let now = near.acked_by_peer().expect("the system counts it");
+        now.wrapping_sub(start) as usize
+    };
+    let written = filled(&near, || true);
+    let read_none = acked();
+    assert!(
+        read_none < written,
+        "{read_none} of {written} bytes acknowledged, and this end's stack is full"
+    );
+    // It ends: every byte was written.
+    far.read_exact(&mut vec![0u8; written])
+        .expect("what was written");
+    // It comes: the peer's stack has room for the rest.
+    until("every byte acknowledged", || acked() == written);
+}
+
 /// A link closed while its stack still holds bytes its peer has not read, the peer sending
 /// once more before it reads them (a keep-alive, which a subscriber that has fallen behind
 /// still sends), loses none of them: the close ends the sending half behind the last byte

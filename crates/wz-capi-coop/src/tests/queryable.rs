@@ -4279,6 +4279,116 @@ fn owing_a_full_stack(
     (sim, router, engine)
 }
 
+/// What a session owes a peer that reads nothing holds back nothing else for its wait: a peer beside
+/// it is asked and answered, and hears of the session within its lease however long the wait, and a
+/// put that may not be dropped waits its own bound, within that lease, in its call. A later query of
+/// the peer that is owed is kept, and handed once the wait is spent. The CONTROL is the wait, longer
+/// than the session's lease and under way at each step. Turned red by a wait spent holding the
+/// session, by a debt's wait taken for a put's (`SessionLinkActions::blocking_wait_us`), or by a query
+/// kept past the wait.
+#[cfg(all(wz_owes_answers, feature = "listen", feature = "push"))]
+#[test]
+fn an_answer_that_waits_for_a_full_stack_holds_back_nothing_else() {
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+    const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    const LEASE_US: u64 = 1_000_000;
+    const STEP_MS: u32 = 10;
+    let blocking = wz_session_core::sample::QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        CongestionControl::Block,
+        false,
+    );
+    let wait_us = super::client_config().tx_queue.wait_before_close_us;
+    assert!(wait_us > 2 * LEASE_US, "CONTROL");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(super::sim::SESSION_HOST);
+        let owed = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let beside = sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf8),
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    dial_set: crate::DialSet::Every,
+                    lease_ms: LEASE_US / 1_000,
+                    tx_queue: TxQueueConf {
+                        expiry_keeps_session: true,
+                        ..config.tx_queue
+                    },
+                    ..config
+                })
+                .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
+        );
+        sim.steps_until(&engine, 0, "both links to be up", || engine.faces_up() == 2);
+        let asked: Arc<Mutex<usize>> = Arc::default();
+        let count = asked.clone();
+        declare(&engine, "demo/full/**", move |engine, query, row| {
+            *count.lock().unwrap() += 1;
+            for _ in 0..HELD_FOR_A_FULL_STACK {
+                let _ = reply_own(engine, query, row, &[0x5a; 64]);
+            }
+        });
+        sim.rest(&engine);
+        sim.fill_stack_of(STAND_IN_AT, None);
+        owed.send(Command::QueryOf(48, "demo/full/a", blocking));
+        sim.steps_until(&engine, 0, "the query to be handed", || {
+            *asked.lock().unwrap() == 1
+        });
+        let from_us = sim.clock().now_us();
+        owed.send(Command::QueryOf(49, "demo/full/a", blocking));
+        beside.send(Command::QueryOf(50, "demo/full/b", blocking));
+        let (mut written, mut spoke_us, mut silent_us) = (0, from_us, 0);
+        sim.steps_with_time(&engine, STEP_MS, "a part of the wait", || {
+            let (now_us, now) = (sim.clock().now_us(), sim.recorded_writes()[1].len());
+            silent_us = silent_us.max(now_us - spoke_us);
+            if now > written {
+                (written, spoke_us) = (now, now_us);
+            }
+            now_us - from_us > 2 * LEASE_US
+        });
+        assert!(
+            silent_us < LEASE_US,
+            "the peer beside heard nothing for {silent_us} us (seed {seed:#x})"
+        );
+        assert_eq!(heard_of(&beside, 50), (HELD_FOR_A_FULL_STACK, 0, 1));
+        let before_us = sim.clock().now_us();
+        let _ = engine.publish_on_wire_all(
+            "demo/put",
+            &wz_capi_port::WireKey::literal(),
+            b"blocking",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        let put_us = sim.clock().now_us() - before_us;
+        assert!(
+            put_us < LEASE_US,
+            "a put waited {put_us} us (seed {seed:#x})"
+        );
+        assert_eq!(engine.answers_expired(), 0, "CONTROL: the debt waits still");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            2,
+            "CONTROL: the later query is kept"
+        );
+        sim.steps_with_time(&engine, STEP_MS, "the later query to be handed", || {
+            *asked.lock().unwrap() == 3
+        });
+        let kept_us = sim.clock().now_us() - from_us;
+        assert!(
+            (wait_us..wait_us + LEASE_US).contains(&kept_us),
+            "the later query was kept {kept_us} us (seed {seed:#x})"
+        );
+        assert_eq!(engine.faces_up(), 2, "each link stands");
+    });
+}
+
 /// How many replies [`owing_a_full_stack`] leaves the link owing.
 #[cfg(wz_owes_answers)]
 const HELD_FOR_A_FULL_STACK: usize = 6;
@@ -4319,9 +4429,10 @@ fn an_answer_waits_for_as_long_as_its_peer_reads_a_full_stack() {
 }
 
 /// An answer owed to a peer that reads nothing has one wait, the session's `wait_before_close`, and is
-/// then settled: nothing of what the stack holds went, so nothing begins the wait again. Turned red by
-/// a wait begun again though the peer took nothing (`Session::owed_until`), or by one the session's
-/// lease ends.
+/// then settled: nothing of what the stack holds went, so nothing begins the wait again. The CONTROL
+/// is what the stack holds, which grows by the session's KeepAlives meanwhile. Turned red by a wait
+/// begun again though the peer took nothing (`Session::owed_until`), or by one the session's lease
+/// ends.
 #[cfg(wz_owes_answers)]
 #[test]
 fn an_answer_owed_to_a_peer_that_reads_nothing_has_one_wait() {
@@ -4334,6 +4445,10 @@ fn an_answer_owed_to_a_peer_that_reads_nothing_has_one_wait() {
             engine.answers_expired() > 0
         });
         let waited_us = sim.clock().now_us() - from_us;
+        assert!(
+            sim.full_stack_took() > 0,
+            "CONTROL: the stack takes short frames of the session's still"
+        );
         assert!(
             (wait_us..=wait_us + 4 * u64::from(STEP_MS) * 1_000).contains(&waited_us),
             "{waited_us} us of {wait_us} (seed {seed:#x})"

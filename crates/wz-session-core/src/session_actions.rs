@@ -11669,7 +11669,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// [`Self::wait_before_close`] in microseconds: the wait this link's statement states where it
     /// states one, else the session's.
-    fn close_wait_us(&self) -> u64 {
+    pub fn close_wait_us(&self) -> u64 {
         #[cfg(feature = "link-times")]
         if let Some(wait_us) = self.stated_send_wait_us() {
             return wait_us;

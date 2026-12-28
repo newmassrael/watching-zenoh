@@ -64,6 +64,8 @@ use wz_capi_port::EngineCallbacks;
     wz_put_marks
 ))]
 use crate::atomic::AtomicBool;
+#[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+use crate::atomic::AtomicU32;
 #[cfg(wz_face_joins)]
 use crate::atomic::{AtomicPtr, AtomicUsize};
 use core::hint::cold_path;
@@ -7527,7 +7529,12 @@ trait SessionRowOwn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     fn end_owed_wait(&self);
 
     #[cfg(wz_owes_answers)]
-    fn mark_owed(&self, now_us: u64, wait_us: u64) -> u64;
+    fn mark_owed(
+        &self,
+        now_us: u64,
+        wait_us: u64,
+        #[cfg(wz_runtime_link_owes)] acked: &dyn Fn() -> u32,
+    ) -> u64;
 
     #[cfg(wz_owes_answers)]
     fn owed_spent(&self) -> bool;
@@ -7858,6 +7865,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.owed_since_us).write(AtomicU64::new(0));
             #[cfg(wz_owes_answers)]
             addr_of_mut!((*at).words.owed_spent).write(AtomicBool::new(false));
+            #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+            addr_of_mut!((*at).words.owed_acked).write(AtomicU32::new(0));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).words.legs));
             #[cfg(wz_runtime_room_promises)]
@@ -7888,19 +7897,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The face's link owes answers at `now_us`: its wait for room begins now where none had
-    /// begun, and is spent once `wait_us` passed since it began (`Self::owed_spent`). When the
-    /// wait ends.
+    /// begun, and is spent once `wait_us` passed since it began (`Self::owed_spent`). One that would
+    /// be spent begins again where `acked`, what the link's peer has acknowledged by now, moved
+    /// since it began: the peer reads, and its stack has no room to say so yet. `acked` is a call of
+    /// the system, so it is made at a wait's beginning and its end alone. When the wait ends.
     #[cfg(wz_owes_answers)]
-    fn mark_owed(&self, now_us: u64, wait_us: u64) -> u64 {
-        let since = match self.words.owed_since_us.load(Ordering::Relaxed) {
-            0 => {
-                let since = now_us.max(1);
-                self.words.owed_since_us.store(since, Ordering::Relaxed);
-                self.words.owes.begin_wait();
-                since
+    fn mark_owed(
+        &self,
+        now_us: u64,
+        wait_us: u64,
+        #[cfg(wz_runtime_link_owes)] acked: &dyn Fn() -> u32,
+    ) -> u64 {
+        let mut since = self.words.owed_since_us.load(Ordering::Relaxed);
+        let begins = since == 0;
+        #[cfg(wz_runtime_link_owes)]
+        let begins = {
+            let ends = !self.owed_spent() && now_us >= since.saturating_add(wait_us);
+            (begins || ends) && {
+                let acked = acked();
+                begins | (self.words.owed_acked.swap(acked, Ordering::Relaxed) != acked)
             }
-            since => since,
         };
+        if begins {
+            if since == 0 {
+                self.words.owes.begin_wait();
+            }
+            since = now_us.max(1);
+            self.words.owed_since_us.store(since, Ordering::Relaxed);
+        }
         let ends_us = since.saturating_add(wait_us);
         self.words
             .owed_spent
@@ -8308,6 +8332,11 @@ pub(super) struct DirectWords<
     /// (`Self::owed_since_us`): each send of what it owes is then made past its wait.
     #[cfg(wz_owes_answers)]
     owed_spent: AtomicBool,
+    /// What the peer of the face's link had acknowledged as that wait began
+    /// (`SessionDatagramLink::acked_by_peer`), zero where the link cannot tell: a wait that ends
+    /// with it moved begins again (`Self::owed_since_us`).
+    #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
+    owed_acked: AtomicU32,
     /// What wakes the reader of the row's link, which each link placed in the row is given
     /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
     #[cfg(any(wz_owners, feature = "udp-listen"))]
@@ -17981,20 +18010,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|face| face.words.owes.owes())
     }
 
-    /// How long what the link read by `read` owes waits for its room: the link's own wait, within
-    /// what the lease its peer holds it for leaves its KeepAlive
-    /// (`SessionLinkActions::blocking_wait_us`), else the session's.
+    /// How long what the link read by `read` owes waits for its room: the link's own
+    /// `wait_before_close`, else the session's. Not bounded by the lease, as a send that waits
+    /// inside its call is (`SessionLinkActions::blocking_wait_us`): nothing is held while it waits,
+    /// so no KeepAlive waits behind it.
     #[cfg(wz_owes_answers)]
     fn owed_wait_on(&self, read: &RowRead<L, C, Abi>) -> u64 {
-        records_of(read).map_or(self.owed_wait_us, |records| {
-            records.actions.blocking_wait_us()
-        })
+        records_of(read).map_or(self.owed_wait_us, |records| records.actions.close_wait_us())
     }
 
     /// The link of `face`, read by `read`, owes answers at `now_us`: when its wait for room ends
     /// (`DirectFace::mark_owed`). The wait counts from when the link last took bytes of what it
-    /// owes, a piece of a message as well as a whole one: a link whose peer reads slowly has as long
-    /// for all of it as it takes, and one that takes nothing has one wait.
+    /// owes, a piece of a message as well as a whole one, or from when a wait ended with bytes
+    /// acknowledged that were not as it began (`SessionDatagramLink::acked_by_peer`): a link whose
+    /// peer reads slowly has as long for all of it as it takes, and one whose peer reads nothing has
+    /// one wait.
     #[cfg(wz_owes_answers)]
     fn owed_until(
         &self,
@@ -18006,7 +18036,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if pump_of(read).is_some_and(|pump| SessionDatagramLink::took_owed(pump.link())) {
             face.end_owed_wait();
         }
-        face.mark_owed(now_us, self.owed_wait_on(read))
+        face.mark_owed(
+            now_us,
+            self.owed_wait_on(read),
+            #[cfg(wz_runtime_link_owes)]
+            &|| {
+                pump_of(read)
+                    .and_then(|pump| SessionDatagramLink::acked_by_peer(pump.link()))
+                    .unwrap_or(0)
+            },
+        )
     }
 
     /// Whether the read of a link whose face owes `debts` stops before its next record, the

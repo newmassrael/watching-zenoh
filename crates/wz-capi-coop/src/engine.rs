@@ -3374,7 +3374,7 @@ pub struct Session<
     #[cfg(wz_owes_answers)]
     requests_kept: parked::KeptRequests,
     /// How long what the reader owes a link waits for the link's room before it is settled by the
-    /// session's expiry policy, where no link's own is read (`wait_within_lease_us`).
+    /// session's expiry policy, where no link's own is read: the session's `wait_before_close`.
     #[cfg(wz_owes_answers)]
     owed_wait_us: u64,
     /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
@@ -18048,12 +18048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.engine.policy.keep_alive_pace(),
         );
         #[cfg(wz_owes_answers)]
-        let owed_wait_us = wait_within_lease_us(
-            core.engine.config.tx_queue.wait_before_close_us,
-            core.engine.config.lease_ms,
-            &core.engine.config.keep_alive,
-            core.engine.policy.keep_alive_pace(),
-        );
+        let owed_wait_us = core.engine.config.tx_queue.wait_before_close_us;
         let held_drop = core.engine.config.tx_queue.held_drop;
         #[cfg(feature = "push")]
         let droppable = core.engine.config.tx_queue.droppable;
@@ -27048,13 +27043,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         let copies = copies.chain([(
             "owed_wait_us",
-            self.owed_wait_us
-                == wait_within_lease_us(
-                    state.config.tx_queue.wait_before_close_us,
-                    state.config.lease_ms,
-                    &state.config.keep_alive,
-                    state.policy.keep_alive_pace(),
-                ),
+            self.owed_wait_us == state.config.tx_queue.wait_before_close_us,
         )]);
         Some(copies.collect())
     }

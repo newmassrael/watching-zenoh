@@ -820,6 +820,27 @@ impl StreamSocket for PosixTcpSocket {
         }
     }
 
+    // `tcpi_bytes_acked`, which the `tcp_info` of a C library may not name: the kernel's own layout
+    // of the structure, which it only ever adds to, has it in the sixteenth eight bytes. A kernel
+    // before 4.1 writes fewer.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn acked_by_peer(&self) -> Option<u32> {
+        let mut info = [0u64; 16];
+        let size = core::mem::size_of_val(&info) as libc::socklen_t;
+        let mut len = size;
+        // SAFETY: `info` and `len` are live and writable, and `len` is `info`'s size.
+        let rc = unsafe {
+            libc::getsockopt(
+                self.fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_INFO,
+                info.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        (rc == 0 && len >= size).then_some(info[15] as u32)
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         fn input_wait(&self) -> Option<WaitOn> {
             crate::net::wait_on(self.fd)

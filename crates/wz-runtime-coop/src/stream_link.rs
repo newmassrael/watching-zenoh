@@ -647,6 +647,16 @@ pub trait StreamSocket: Sized {
         true
     }
 
+    /// How many bytes of the stream its peer's stack has acknowledged, as a count that wraps: what
+    /// tells of a stream with no room whether its peer reads. A stack that filled takes nothing more
+    /// until a part of what it holds went, however evenly the peer reads, so no write says it
+    /// meanwhile; and what the stack holds rises with each short frame it still takes, so its size
+    /// does not say it either. The provided answer is `None`, a stack that cannot tell. Asked
+    /// without waiting.
+    fn acked_by_peer(&self) -> Option<u32> {
+        None
+    }
+
     /// The zid of the key the peer proved when the stream was opened, for a stream that is a
     /// secure channel (decision D1); `None` for a plain connection, which proves nobody.
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
