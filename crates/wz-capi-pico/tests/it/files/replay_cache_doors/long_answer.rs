@@ -1172,39 +1172,15 @@ mod held {
         }
     }
 
-    /// A cache its session's own get is answered from, and what its callbacks do with it.
-    #[cfg(all(feature = "local-subscriber", feature = "local-queryable"))]
+    /// A cache, and how often its session's own subscriber was handed a frame of it.
+    #[cfg(feature = "local-subscriber")]
     struct Own {
         cache: *mut zext_owned_replay_publisher_t,
-        /// The frame its put holds was handed to the session's own subscriber.
         heard: std::cell::Cell<usize>,
-        replies: std::cell::Cell<usize>,
-    }
-
-    /// On the first reply: hold a put for the answer under way, and drop the cache.
-    #[cfg(all(feature = "local-subscriber", feature = "local-queryable"))]
-    unsafe extern "C" fn on_own_reply(_: *mut z_loaned_reply_t, context: *mut c_void) {
-        let own = &*context.cast_const().cast::<Own>();
-        own.replies.set(own.replies.get() + 1);
-        if own.replies.get() > 1 {
-            return;
-        }
-        let bytes = long_frame(FRAMES);
-        let put = zext_replay_publisher_put(
-            zext_replay_publisher_loan(own.cache),
-            0,
-            FRAMES as u64 * 10,
-            bytes.as_ptr(),
-            bytes.len(),
-            ZEXT_REPLAY_SEND_EVENT,
-            std::ptr::null_mut(),
-        );
-        assert_eq!((put, own.heard.get()), (Z_OK, 0), "CONTROL: it is held");
-        zext_replay_publisher_drop(zext_replay_publisher_move(own.cache));
     }
 
     /// Drop the cache once more, in the drop that hands this the frame.
-    #[cfg(all(feature = "local-subscriber", feature = "local-queryable"))]
+    #[cfg(feature = "local-subscriber")]
     unsafe extern "C" fn on_own_live(_: *const z_loaned_sample_t, context: *mut c_void) {
         let own = &*context.cast_const().cast::<Own>();
         own.heard.set(own.heard.get() + 1);
@@ -1213,13 +1189,15 @@ mod held {
     }
 
     /// A cache dropped again by the callback its drop makes, of a subscriber of its own session that is
-    /// handed what it held, is dropped once: the second finds it null and does nothing. Turned red by a
-    /// drop that leaves its handle in place until it is through, which is then let go of twice.
-    #[cfg(all(feature = "local-subscriber", feature = "local-queryable"))]
+    /// handed what it held, is dropped once: the second finds it null and does nothing. A frame is held
+    /// for every link, and so sent by an ordinary put, while a query past the answers that go on side by
+    /// side waits to be told its end. Turned red by a drop that leaves its handle in place until it is
+    /// through, which is then let go of twice.
+    #[cfg(feature = "local-subscriber")]
     #[test]
     fn a_cache_dropped_again_in_its_own_drop_is_dropped_once() {
         let _program = crate::programs::admit();
-        // SAFETY: as the test above; what the callbacks read outlives the session.
+        // SAFETY: as the test above; what the callback reads outlives the session.
         unsafe {
             let Some(mut cfg) = holding(true) else {
                 return;
@@ -1228,39 +1206,42 @@ mod held {
             let own = Own {
                 cache: &mut pair.peer.cache,
                 heard: Default::default(),
-                replies: Default::default(),
             };
-            let context = std::ptr::from_ref(&own).cast_mut().cast();
-            let session = z_session_loan(&*pair.peer.session);
             let mut live = std::mem::zeroed();
+            let context = std::ptr::from_ref(&own).cast_mut().cast();
             let made = z_closure_sample(&mut live, Some(on_own_live), None, context);
             assert_eq!(made, Z_OK);
             let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
             let declared = z_declare_subscriber(
-                session,
+                z_session_loan(&*pair.peer.session),
                 &mut subscriber,
                 z_view_keyexpr_loan(&view(KEY)),
                 z_closure_sample_move(&mut live),
                 std::ptr::null(),
             );
             assert_eq!(declared, Z_OK);
-            let mut replies = std::mem::zeroed();
-            let made = z_closure_reply(&mut replies, Some(on_own_reply), None, context);
-            assert_eq!(made, Z_OK);
-            let mut options: z_get_options_t = std::mem::zeroed();
-            z_get_options_default(&mut options);
-            options.consolidation = z_query_consolidation_none();
-            let asked = z_get(
-                session,
-                z_view_keyexpr_loan(&view(ASKED)),
-                std::ptr::null(),
-                z_closure_reply_move(&mut replies),
-                &mut options,
-            );
-            assert_eq!(asked, Z_OK);
+            pair.stops_reading(true);
+            let gets: Vec<_> = (0..=wz_session_core::replay_publisher::MOST_ANSWERS)
+                .map(|_| ask(&pair.asker))
+                .collect();
             pair.world.for_ms(100);
-            assert!(own.replies.get() > 0, "CONTROL: it was answered");
+            let bytes = long_frame(FRAMES);
+            let put = zext_replay_publisher_put(
+                zext_replay_publisher_loan(own.cache),
+                0,
+                FRAMES as u64 * 10,
+                bytes.as_ptr(),
+                bytes.len(),
+                ZEXT_REPLAY_SEND_EVENT,
+                std::ptr::null_mut(),
+            );
+            assert_eq!((put, own.heard.get()), (Z_OK, 0), "CONTROL: it is held");
+            zext_replay_publisher_drop(zext_replay_publisher_move(own.cache));
             assert_eq!(own.heard.get(), 1);
+            pair.stops_reading(false);
+            pair.world.until("the gets to end", || {
+                gets.iter().all(|asked| asked.lock().unwrap().done)
+            });
             z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
             pair.finish();
         }
