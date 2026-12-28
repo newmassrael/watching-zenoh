@@ -60,6 +60,13 @@ use crate::policy_binding::{Driven, LimitKind};
 #[repr(transparent)]
 pub struct Quota(usize);
 
+/// The word a snapshot keeps a limit's value in, of one width on every target: a build's menu states
+/// no value past it ([`LIMIT_WORD_MOST`]), and every bit set is a bound that is none.
+type LimitWord = u32;
+
+/// The most a limit's word holds.
+const LIMIT_WORD_MOST: usize = LimitWord::MAX as usize;
+
 // SAFETY: a `Quota` is one `usize`; zero is `at_most(0)`, which admits nothing and holds nothing.
 unsafe impl crate::bounded::ZeroEmpty for Quota {}
 
@@ -108,18 +115,27 @@ impl Quota {
         }
     }
 
-    /// The quota a statement names.
+    /// The quota a statement names. The most a limit's word holds names no bound
+    /// ([`Self::from_build`]), on every target alike.
     pub const fn of_value(value: LimitValue) -> Self {
         match value {
-            LimitValue::Unbounded => Self::UNBOUNDED,
+            LimitValue::Unbounded | LimitValue::Integer(LIMIT_WORD_MOST) => Self::UNBOUNDED,
             LimitValue::Integer(most) => Self(most),
         }
     }
 
+    /// The quota a snapshot's word keeps: no bound where every bit of it is set.
+    const fn of_word(word: LimitWord) -> Self {
+        // Every bit set wraps to zero before it widens and to every bit of the wide word after, so
+        // no value is compared; where the two words are one width, the two steps are none.
+        Self((word.wrapping_add(1) as usize).wrapping_sub(1))
+    }
+
     /// The quota a build's value of a limit states where no storage is sized by it: the number,
-    /// or no bound where the number is `0` and the limit reads `0` as none (`zero_unbounded`).
+    /// or no bound where the number is `0` and the limit reads `0` as none (`zero_unbounded`), and
+    /// where it is the most a limit's word holds, the last value of a build's menu.
     pub const fn from_build(value: usize, zero_unbounded: bool) -> Self {
-        if value == 0 && zero_unbounded {
+        if (value == 0 && zero_unbounded) || value == LIMIT_WORD_MOST {
             Self::UNBOUNDED
         } else {
             Self(value)
@@ -238,8 +254,8 @@ impl fmt::Display for LimitValue {
 }
 
 /// The type a limit's value is held in: a [`Quota`] for a bound, a `usize` for a parameter.
-/// Sealed: an entry reads and writes the value as one `usize` word ([`LimitField`]), which only
-/// these two are.
+/// Sealed: an entry reads and writes the value as one word of its snapshot ([`LimitField`]), which
+/// only these two are read from.
 pub trait LimitValueType: sealed::OneWord + Copy + Eq + fmt::Debug + 'static {
     /// The kind of limit whose value this is.
     const KIND: LimitKind;
@@ -293,8 +309,8 @@ impl LimitDomain {
     /// is what a build that sizes a table of no rows runs with; a document that states `0` is
     /// refused by the document's own rule, not by the domain.
     pub const fn bound(capacity: Option<usize>) -> Self {
-        // `usize::MAX` is the quota no bound is held as ([`Quota`]), so the integers stop under it.
-        Self::bound_within(capacity, usize::MAX.saturating_sub(1))
+        // Every bit of a snapshot's word set is no bound, so the integers stop under it.
+        Self::bound_within(capacity, LIMIT_WORD_MOST.saturating_sub(1))
     }
 
     /// [`Self::bound`] of a bound whose code holds no count above `most` (a counter of a narrower
@@ -453,6 +469,13 @@ impl LimitDomain {
         most: usize,
         capped: bool,
     ) -> Self {
+        assert!(
+            match kind {
+                LimitKind::Bound => most < LIMIT_WORD_MOST,
+                LimitKind::Parameter => most <= LIMIT_WORD_MOST,
+            },
+            "a limit's domain is past what its snapshot's word holds"
+        );
         Self {
             kind,
             unbounded,
@@ -827,13 +850,13 @@ impl<L: LimitSpec, const HELD: usize> Limited<L, HELD> {
     /// `static` of zero bytes is `.bss`, and one byte of the build's value anywhere in it puts all
     /// of it in `.data`, in flash as well as in RAM.
     pub(crate) const UNSTATED: Self = Self {
-        value: [of_word(0); HELD],
+        value: [of_held(0); HELD],
     };
 
     /// The value a snapshot's `words` keep from the word `at` on: `HELD` words, none where the
     /// domain is one value. Read by the generated snapshots' accessors. A word past `words`, which
     /// [`LimitField`] rules out, reads as the build's value rather than stopping the program.
-    pub(crate) const fn in_words(words: &[usize], at: usize) -> Self {
+    pub(crate) const fn in_words(words: &[u32], at: usize) -> Self {
         let value = if HELD == 0 {
             L::DEFAULT
         } else {
@@ -849,7 +872,7 @@ impl<L: LimitSpec, const HELD: usize> Limited<L, HELD> {
 
     /// Keeps the value in a snapshot's `words` from the word `at` on, where [`Self::in_words`]
     /// reads it: nothing where the domain is one value.
-    pub(crate) const fn keep_in(&self, words: &mut [usize], at: usize) {
+    pub(crate) const fn keep_in(&self, words: &mut [u32], at: usize) {
         if let (Some(value), Some((_, [word, ..]))) =
             (self.value.first(), words.split_at_mut_checked(at))
         {
@@ -858,17 +881,27 @@ impl<L: LimitSpec, const HELD: usize> Limited<L, HELD> {
     }
 }
 
-/// `word` as the value type of a limit.
-const fn of_word<V: LimitValueType>(word: usize) -> V {
+/// `held` as the value type of a limit.
+const fn of_held<V: LimitValueType>(held: usize) -> V {
     // SAFETY: `LimitValueType` is sealed to `Quota`, transparent over a `usize`, and `usize`, so
-    // every word is a value of `V`, bit for bit, at the alignment of a `usize`.
-    unsafe { ptr::from_ref(&word).cast::<V>().read() }
+    // every `usize` is a value of `V`, bit for bit, at its alignment.
+    unsafe { ptr::from_ref(&held).cast::<V>().read() }
 }
 
-/// The word `value` is kept in.
-const fn word_of<V: LimitValueType>(value: &V) -> usize {
-    // SAFETY: as in `of_word`: `V` is one `usize` word.
-    unsafe { ptr::from_ref(value).cast::<usize>().read() }
+/// The value a snapshot's `word` keeps, of the value type of a limit.
+const fn of_word<V: LimitValueType>(word: LimitWord) -> V {
+    of_held(match V::KIND {
+        LimitKind::Bound => Quota::of_word(word).0,
+        LimitKind::Parameter => word as usize,
+    })
+}
+
+/// The word `value`, inside its limit's domain, is kept in.
+const fn word_of<V: LimitValueType>(value: &V) -> LimitWord {
+    // SAFETY: as in `of_held`: `V` is one `usize`.
+    let held = unsafe { ptr::from_ref(value).cast::<usize>().read() };
+    // No integer of a domain is past the word (`LimitDomain::with`), and no bound keeps every bit.
+    held as LimitWord
 }
 
 /// The word after those of `L` in the snapshot `S`: where the limit after it keeps its value, or,
@@ -922,14 +955,14 @@ impl<L: LimitSpec, const HELD: usize> Default for Limited<L, HELD> {
 }
 
 /// A limit that is held by the snapshot `S`: which of the snapshot's words keeps its value. A
-/// snapshot is one array of `usize` words, one for each of its limits whose domain is more than
+/// snapshot is one array of `u32` words, one for each of its limits whose domain is more than
 /// one value, so two snapshots compare as one slice. Every entry of a table selects and reads
 /// through the same two bodies, which reach the word by its index, so no limit links a function of
 /// its own. The generated module implements it for every limit's type.
 ///
 /// # Safety
 ///
-/// `S` is `#[repr(transparent)]` over `[usize; N]`, and where [`LimitSpec::HELD`] is one, `WORD`
+/// `S` is `#[repr(transparent)]` over `[u32; N]`, and where [`LimitSpec::HELD`] is one, `WORD`
 /// is less than `N` and no other limit of `S` keeps its value there: the word keeps the value
 /// ([`LimitValueType`] is sealed to [`Quota`] and `usize`, and [`Limited`] is transparent). Where
 /// the domain is one value the limit keeps no word and `WORD` is never read.
@@ -1051,7 +1084,7 @@ pub struct LimitEntry<S: 'static> {
 /// selection and one read serve every limit of every snapshot.
 ///
 /// A table holds a row for each limit of its snapshot, so the row keeps each fact in the fewest
-/// bytes that hold it: the three integers that are a `usize` each, the word's index in the
+/// bytes that hold it: the three integers in the width of a snapshot's word, the word's index in the
 /// integer every snapshot's words fit, and every yes-or-no in one byte of flags
 /// ([`LimitRow::KIND_PARAMETER`] and the rest). [`LimitRow::domain`] and
 /// [`LimitRow::capacity`] give back what [`LimitEntry::of`] was handed. The id is where it lies
@@ -1059,12 +1092,12 @@ pub struct LimitEntry<S: 'static> {
 #[derive(Clone, Copy)]
 struct LimitRow {
     /// The least integer of the domain ([`LimitDomain`]).
-    least: usize,
+    least: LimitWord,
     /// The most integer of the domain.
-    most: usize,
+    most: LimitWord,
     /// The capacity this build sized storage by, where [`LimitRow::HAS_CAPACITY`] is set; `0`
     /// where the build has none.
-    capacity: usize,
+    capacity: LimitWord,
     /// The index of the word the snapshot keeps the value in ([`LimitField::WORD`]), read only
     /// where the domain is more than one value: a limit of one value keeps no word.
     word: u16,
@@ -1107,9 +1140,9 @@ impl<S: LimitIds> LimitEntry<S> {
         assert!(
             L::HELD == 0
                 || (core::mem::size_of::<Limited<L, 1>>() == core::mem::size_of::<usize>()
-                    && core::mem::align_of::<S>() == core::mem::align_of::<usize>()
+                    && core::mem::align_of::<S>() == core::mem::align_of::<LimitWord>()
                     && matches!(
-                        core::mem::size_of::<S>().checked_div(core::mem::size_of::<usize>()),
+                        core::mem::size_of::<S>().checked_div(core::mem::size_of::<LimitWord>()),
                         Some(words) if L::WORD < words
                     )),
             "a limit's word is not inside its snapshot"
@@ -1242,7 +1275,7 @@ impl<S: LimitIds> LimitEntry<S> {
         // index of the limit's word in `S`, and `snapshot` is borrowed for the write.
         Some(unsafe {
             self.row
-                .select_at(ptr::from_mut(snapshot).cast::<usize>(), value)
+                .select_at(ptr::from_mut(snapshot).cast::<LimitWord>(), value)
         })
     }
 
@@ -1257,16 +1290,19 @@ impl<S: LimitIds> LimitEntry<S> {
         // one value.
         unsafe {
             ptr::from_mut(snapshot)
-                .cast::<usize>()
+                .cast::<LimitWord>()
                 .add(self.row.word())
-                .write(Quota::of_value(value).0);
+                .write(word_of(&Quota::of_value(value)));
         }
     }
 
     /// The value `snapshot` holds.
     pub fn value_in(&self, snapshot: &S) -> LimitValue {
         // SAFETY: as in `Self::select`, for a read.
-        unsafe { self.row.value_at(ptr::from_ref(snapshot).cast::<usize>()) }
+        unsafe {
+            self.row
+                .value_at(ptr::from_ref(snapshot).cast::<LimitWord>())
+        }
     }
 
     /// `snapshot` as its `Debug` shows it: `name`, and each limit of `entries` by its id with the
@@ -1324,6 +1360,14 @@ impl LimitRow {
             word <= u16::MAX as usize,
             "a snapshot keeps more words than a row's index reaches"
         );
+        let capacity_held = match capacity {
+            Some(capacity) => capacity,
+            None => 0,
+        };
+        assert!(
+            capacity_held <= LIMIT_WORD_MOST,
+            "a limit's capacity is past what a row keeps"
+        );
         let flags = flag(matches!(kind, LimitKind::Parameter), Self::KIND_PARAMETER)
             | flag(read_from_snapshot, Self::READ_FROM_SNAPSHOT)
             | flag(capacity.is_some(), Self::HAS_CAPACITY)
@@ -1335,13 +1379,11 @@ impl LimitRow {
             | flag(domain.capped, Self::DOMAIN_CAPPED)
             | flag(domain.pinned, Self::DOMAIN_PINNED);
         Self {
-            least: domain.least,
-            most: domain.most,
-            capacity: match capacity {
-                Some(capacity) => capacity,
-                None => 0,
-            },
-            // Asserted above to fit.
+            // No integer of a domain is past the word (`LimitDomain::with`), and the other two are
+            // asserted above to fit.
+            least: domain.least as LimitWord,
+            most: domain.most as LimitWord,
+            capacity: capacity_held as LimitWord,
             word: word as u16,
             id_at: 0,
             id_len: 0,
@@ -1386,7 +1428,7 @@ impl LimitRow {
     /// The capacity this build sized storage by.
     const fn capacity(&self) -> Option<usize> {
         if self.has(Self::HAS_CAPACITY) {
-            Some(self.capacity)
+            Some(self.capacity as usize)
         } else {
             None
         }
@@ -1401,8 +1443,8 @@ impl LimitRow {
                 LimitKind::Bound
             },
             unbounded: self.has(Self::DOMAIN_UNBOUNDED),
-            least: self.least,
-            most: self.most,
+            least: self.least as usize,
+            most: self.most as usize,
             capped: self.has(Self::DOMAIN_CAPPED),
             pinned: self.has(Self::DOMAIN_PINNED),
         }
@@ -1421,7 +1463,7 @@ impl LimitRow {
     /// value.
     unsafe fn select_at(
         &self,
-        base: *mut usize,
+        base: *mut LimitWord,
         value: LimitValue,
     ) -> Result<(), (LimitValue, Outside)> {
         let word = self.admits(value)?;
@@ -1438,7 +1480,7 @@ impl LimitRow {
     /// # Safety
     ///
     /// `base` points at a snapshot's words, whose word `self.word` keeps the limit's value.
-    unsafe fn value_at(&self, base: *const usize) -> LimitValue {
+    unsafe fn value_at(&self, base: *const LimitWord) -> LimitValue {
         let domain = self.domain();
         if domain.is_singleton() {
             return domain.only();
@@ -1446,8 +1488,8 @@ impl LimitRow {
         // SAFETY: the caller's contract.
         let word = unsafe { base.add(self.word()).read() };
         match self.kind() {
-            LimitKind::Bound => Quota(word).as_value(),
-            LimitKind::Parameter => LimitValue::Integer(word),
+            LimitKind::Bound => Quota::of_word(word).as_value(),
+            LimitKind::Parameter => LimitValue::Integer(word as usize),
         }
     }
 
@@ -1455,13 +1497,13 @@ impl LimitRow {
     /// why it was refused. A bound states the value as its quota does, so every bit set is
     /// `unbounded`; a parameter has no `unbounded`, refused before its domain is asked, whatever
     /// the domain keeps.
-    const fn admits(&self, value: LimitValue) -> Result<usize, (LimitValue, Outside)> {
+    const fn admits(&self, value: LimitValue) -> Result<LimitWord, (LimitValue, Outside)> {
         let (stated, word) = match (self.kind(), value) {
             (LimitKind::Bound, _) => {
                 let quota = Quota::of_value(value);
-                (quota.as_value(), quota.0)
+                (quota.as_value(), word_of(&quota))
             }
-            (LimitKind::Parameter, LimitValue::Integer(word)) => (value, word),
+            (LimitKind::Parameter, LimitValue::Integer(integer)) => (value, word_of(&integer)),
             (LimitKind::Parameter, LimitValue::Unbounded) => {
                 return Err((value, Outside::UnboundedParameter));
             }
@@ -1553,7 +1595,7 @@ mod tests {
     #[derive(Clone, Copy, PartialEq, Eq)]
     #[repr(transparent)]
     struct Snapshot {
-        words: [usize; SNAPSHOT_WORDS],
+        words: [u32; SNAPSHOT_WORDS],
     }
 
     const SNAPSHOT_WORDS: usize = word_after::<Pinned4, Snapshot>();
@@ -1685,7 +1727,7 @@ mod tests {
         facts::<Range64>();
         facts::<Pinned4>();
         assert!(
-            core::mem::size_of::<LimitEntry<Snapshot>>() <= 3 * core::mem::size_of::<usize>() + 8,
+            core::mem::size_of::<LimitEntry<Snapshot>>() <= 3 * core::mem::size_of::<u32>() + 8,
             "a row is three integers and eight bytes of the rest, its id among them"
         );
     }
@@ -1775,16 +1817,16 @@ mod tests {
         assert_eq!(SNAPSHOT_WORDS, 4, "the pinned limit keeps no word");
         assert_eq!(
             core::mem::size_of::<Snapshot>(),
-            4 * core::mem::size_of::<usize>()
+            4 * core::mem::size_of::<u32>()
         );
         let mut snapshot = Snapshot::build();
-        assert_eq!(snapshot.words, [usize::MAX, 8, 8, 4], "the build's values");
+        assert_eq!(snapshot.words, [u32::MAX, 8, 8, 4], "the build's values");
         snapshot.keep(&Limited::<Range64, { Range64::HELD }>::select(9).expect("inside"));
-        assert_eq!(snapshot.words, [usize::MAX, 8, 8, 9]);
+        assert_eq!(snapshot.words, [u32::MAX, 8, 8, 9]);
         snapshot.keep(&Limited::<Pinned4, { Pinned4::HELD }>::build_default());
         assert_eq!(
             snapshot.words,
-            [usize::MAX, 8, 8, 9],
+            [u32::MAX, 8, 8, 9],
             "one value keeps nothing"
         );
         assert_eq!(snapshot.range(), 9);
@@ -1798,16 +1840,16 @@ mod tests {
     fn a_word_past_the_snapshots_words_reads_the_build_value_and_keeps_nothing() {
         type Range = Limited<Range64, { Range64::HELD }>;
         const READ: usize = Range::in_words(&[7, 9], 1).get();
-        const KEPT: [usize; 2] = {
+        const KEPT: [u32; 2] = {
             let mut words = [7; 2];
             Range::build_default().keep_in(&mut words, 1);
             Range::build_default().keep_in(&mut words, 2);
             words
         };
         assert_eq!(READ, 9);
-        assert_eq!(KEPT, [7, Range64::DEFAULT]);
+        assert_eq!(KEPT, [7, 4], "the build's value of the limit");
 
-        let mut words = [7_usize; 2];
+        let mut words = [7_u32; 2];
         assert_eq!(
             Range::in_words(&words, 2).get(),
             Range64::DEFAULT,
@@ -1961,8 +2003,62 @@ mod tests {
         );
         assert_eq!(
             LimitDomain::bound(None),
-            LimitDomain::bound_within(None, usize::MAX - 1)
+            LimitDomain::bound_within(None, u32::MAX as usize - 1)
         );
+    }
+
+    /// A limit is kept in one width on every target: a bound of the most integer its domain holds
+    /// and one of none are told apart and read back whole, the most a word holds is no bound as a
+    /// statement and as a build's value, and a count past it is refused and not cut. Turned red by a
+    /// word widened as it stands, whose no bound would be a number, or by a domain that ends at the
+    /// target's own width.
+    #[test]
+    fn a_bound_is_told_from_none_and_a_count_past_a_word_is_refused() {
+        let open = LimitEntry::<Snapshot>::of::<Open>();
+        let mut snapshot = Snapshot::build();
+        let mut select = |value| {
+            open.select(&mut snapshot, value)
+                .expect("a limit read from the snapshot has a selector")
+                .map(|()| (open.value_in(&snapshot), snapshot.open()))
+        };
+        let most = u32::MAX as usize;
+        for bound in [0, 1, 1 << 31, most - 1] {
+            assert_eq!(
+                select(LimitValue::Integer(bound)),
+                Ok((LimitValue::Integer(bound), Quota::at_most(bound)))
+            );
+        }
+        for none in [LimitValue::Unbounded, LimitValue::Integer(most)] {
+            assert_eq!(
+                select(none),
+                Ok((LimitValue::Unbounded, Quota::UNBOUNDED)),
+                "{none}"
+            );
+        }
+        assert_eq!(Quota::from_build(most, false), Quota::UNBOUNDED);
+        assert_eq!(Quota::from_build(most - 1, false), Quota::at_most(most - 1));
+        #[cfg(target_pointer_width = "64")]
+        for past in [most + 1, usize::MAX - 1] {
+            let refused = select(LimitValue::Integer(past)).unwrap_err();
+            assert_eq!(
+                refused.why,
+                Outside::OutsideRange {
+                    least: 0,
+                    most: most - 1
+                }
+            );
+        }
+        let parameter = LimitDomain::parameter(0, most, None);
+        assert!(parameter.contains(LimitValue::Integer(most)));
+    }
+
+    /// A domain whose integers a word cannot keep does not compile. Turned red by a domain made of
+    /// any width.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    #[should_panic(expected = "a limit's domain is past what its snapshot's word holds")]
+    fn a_domain_past_a_snapshots_word_is_refused() {
+        let _ = LimitDomain::parameter(0, u32::MAX as usize + 1, None);
     }
 
     #[test]

@@ -1,0 +1,9 @@
+title = "an Open is counted against a peer's batch size by the body that writes it"
+design = "docs/size/steps/open-size-check.md"
+section = "2"
+status = "not-started"
+families = ["inbound", "open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "flake-capi"
+estimate = [150, 400]
+deletes = ["the Open's head encoded over a count in the admission of an Init"]

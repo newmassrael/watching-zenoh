@@ -1010,7 +1010,9 @@ fn a_door_called_inside_the_transports_own_send_is_refused_and_waits_for_nothing
             .err(),
             numbered: SessionApi::next_entity_id(engine).is_some(),
             placed: engine.with_places((), |_, ()| ()).is_some(),
-            stepped: engine.step_reported(0).is_ok(),
+            // One that would wait: one of no wait ends at its door where nothing is due, wherever
+            // it is called from.
+            stepped: engine.step_reported(1).is_ok(),
             shut: engine.shut(),
             closed: engine.is_closed(),
         }
@@ -1453,7 +1455,7 @@ fn watches(engine: &Engine) -> Arc<Mutex<Vec<bool>>> {
 /// A session that told its links a declaration of its own, or a retraction, owes them nothing: the
 /// step after it ends with nothing asked of the rows, as the one before it did. The CONTROL is the
 /// peer, which hears each. Turned red by a telling of a settled face counted as a move of the links
-/// (`Replays::tell_owing`).
+/// (`Replays::tell_owed`).
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_step_after_the_sessions_own_declaration_is_as_short_as_before_it() {
@@ -1505,7 +1507,7 @@ fn a_step_after_a_declaration_the_link_had_no_room_for_looks_at_the_rows() {
 /// not, those included whose bytes the link holds unwritten: how many it holds is the build's, so the
 /// face is what says which declaration was left. The CONTROL is the peer, which hears each once the
 /// link takes bytes. Turned red by a write
-/// that leaves a change owed and counts nothing, or counts one the link took (`Replays::tell_owing`).
+/// that leaves a change owed and counts nothing, or counts one the link took (`Replays::tell_owed`).
 #[cfg(all(
     feature = "std",
     feature = "liveliness",

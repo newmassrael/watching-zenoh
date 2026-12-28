@@ -467,6 +467,7 @@ pub fn encode_open_into<P, M>(
 #[cfg(any(
     all(
         wz_frame_admission,
+        feature = "session-unicast",
         feature = "codec-init-body",
         feature = "codec-open-body"
     ),

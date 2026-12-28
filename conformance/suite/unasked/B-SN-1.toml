@@ -1,10 +1,11 @@
 [[unasked]]
 text = "2^14 - 1 for 16 bits"
 beside = ["TP-SN-6", "TP-SN-10"]
-because = "unwritten"
+because = "waits"
 why = '''
 It is asked of what the implementation takes and of the first number it states itself. What it
-sends after that is followed to the largest of 8 bits alone.
+sends after that waits for a primitive that says with which number a session begins: from the one
+an implementation chooses, a run reads up to 16384 Fragments, whose record is of five megabytes.
 '''
 
 [[unasked]]

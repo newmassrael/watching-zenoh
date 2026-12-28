@@ -405,10 +405,11 @@ impl Default for SubscriberOverload {
 /// set, which the build generates into a read-only table: a message on any other key is
 /// dropped before a subscriber is looked up, and counted by reason. A closed build that is
 /// given no table takes no key at all. The selectors a peer asks with, a query or an
-/// interest, are patterns and not data keys, and are answered as in an open build. `closed`
-/// needs the cargo feature `key-set-closed` of wz-session-core, which compiles the mode in;
-/// a build that states it without the feature does not compile, and an open build has
-/// neither the code nor its bytes.
+/// interest, are patterns and not data keys, and are answered as in an open build. A
+/// session that routes for other nodes passes on no sample or reply on a key outside the
+/// set either. `closed` needs the cargo feature `key-set-closed` of wz-session-core, which
+/// compiles the mode in; a build that states it without the feature does not compile, and
+/// an open build has neither the code nor its bytes.
 /// Upstream: Takes a message on any key a peer sends, and finds the subscribers it reaches
 /// by matching that key against each subscription's pattern as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1617,15 +1618,17 @@ impl Default for HeldPublishDrop {
 /// write, and it alone. The filter's answer for the whole session, which a matching status
 /// reports, is the same under every value. `off` asks no peer what it declared and holds no
 /// write back: every write goes to every link its entity may use, for a deployment whose
-/// peers declare nothing. `peer-told` is zenoh's: the filter holds writes back as under
-/// `session`, and every put and delete, a publisher's or not, passes over a unicast link
-/// whose peer said it wants none of it. Two peers tell each other all they hold and then
-/// that this was all, so once that end came a subscriber not declared is not there; a peer
-/// that never sends the end, a router, a client and every group are sent the write. A get
-/// is sent as under `session`. It is a value here and not a policy of its own, because one
-/// rule says where a write goes: what a publisher's filter read of its peers and what a
-/// link's peer told are the same declarations. The tokio engine routes a put so under every
-/// value, and reads `peer-told` as `session`.
+/// peers declare nothing. A session that routes for other nodes sends its own writes so
+/// too, and what another node sends it goes on where a declaration asks for it. `peer-told`
+/// is zenoh's: the filter holds writes back as under `session`, and every put and delete, a
+/// publisher's or not, passes over a unicast link whose peer said it wants none of it. Two
+/// peers tell each other all they hold and then that this was all, so once that end came a
+/// subscriber not declared is not there; a peer that never sends the end, a router, a
+/// client and every group are sent the write. A get is sent as under `session`. It is a
+/// value here and not a policy of its own, because one rule says where a write goes: what a
+/// publisher's filter read of its peers and what a link's peer told are the same
+/// declarations. The tokio engine routes a put so under every value, and reads `peer-told`
+/// as `session`.
 /// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
 /// whole session, open when a peer behind any of its transports declared a match, and then
 /// sends the put or the query to every peer the session holds
@@ -2572,9 +2575,12 @@ impl Default for DeclaredKeyRetire {
 /// (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the key as `declared` names
 /// it, or the whole key as one text, which a peer reads without the declaration. Every peer
 /// finds the entity by its id under each value, and a key that cannot be composed within
-/// the bound of a key goes by the id alone. The retraction of a key expression and the end
-/// of an Interest carry no key under any value. A session opens at the value its document
-/// or profile states, else at the build's; a build that keeps one value has no other.
+/// the bound of a key goes by the id alone. A session that routes for other nodes numbers
+/// what it tells one of another itself, as zenoh's router does, and retracts it by that id:
+/// with the whole key beside it where the package answers the whole key, and alone
+/// otherwise. The retraction of a key expression and the end of an Interest carry no key
+/// under any value. A session opens at the value its document or profile states, else at
+/// the build's; a build that keeps one value has no other.
 /// Upstream: Names no key when a session's subscriber, queryable or liveliness token goes
 /// (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `ext_wire_expr: WireExprType::null(),`):
 /// a subscriber's retraction is its id alone (`commons/zenoh-codec/src/network/declare.rs`
@@ -18889,7 +18895,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b11,
     0b111,
-    0b1,
+    0b11,
     0b1111,
     #[cfg(feature = "carries-zenoh-session-rules")]
     0b11,
@@ -18921,7 +18927,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-keyexpr-declare-on-interest")]
     0b11,
     0b11,
-    0b1011,
+    0b1111,
     0b11,
     0b11,
     #[cfg(feature = "carries-multicast-declarations")]
@@ -18956,8 +18962,8 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-interest-future")]
     0b11,
     #[cfg(feature = "carries-interest-answer")]
-    0b10,
-    0b1,
+    0b11,
+    0b11,
     0b11,
     #[cfg(feature = "carries-reconnect-pace")]
     0b111111,
@@ -18973,7 +18979,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-concurrent-reads")]
     0b11,
     #[cfg(feature = "carries-query-replies-with-final")]
-    0b1,
+    0b11,
     #[cfg(feature = "carries-reassembly-router")]
     0b11,
     #[cfg(feature = "carries-multicast-send-hold")]
@@ -19015,7 +19021,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b111,
     0b11,
-    0b11,
+    0b111,
     0b11,
     0b11,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
@@ -19037,10 +19043,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
 
 /// The policies the build has no row of, as it does not carry their capability, whose one value
 /// keeps a session from becoming a node.
-pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[
-    #[cfg(not(feature = "carries-interest-answer"))]
-    "interest-answer",
-];
+pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];
 
 /// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`].
 const NAME_PARTS: [&str; POLICY_COUNT] = [

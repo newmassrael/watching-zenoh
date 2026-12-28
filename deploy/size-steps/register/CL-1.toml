@@ -1,0 +1,14 @@
+title = "an allocator is laid without writing its lists"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.23"
+status = "branch"
+branch = "lists-unwritten-1228"
+change = "Ib6ca1c6a9ee44d3c517a35903791815e2e3bd0a8"
+families = ["open-close"]
+cases = ["*"]
+owner = "RL-8"
+# Lines an open writes, and not bytes: about five lines of data in the single-thread profile, an
+# estimate. Nothing grows: the words that said "no block" are read only where a bitmap says a block
+# stands.
+estimate = [0, 0]
+deletes = ["the write of the bitmaps and the heads at the lay", "the second read of a list's head as its block is taken out"]

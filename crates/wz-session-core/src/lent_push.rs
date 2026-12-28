@@ -411,8 +411,9 @@ impl<'m> BodyParts<'m> {
             timestamp,
             #[cfg(not(feature = "pubsub-timestamp"))]
             timestamp: None,
+            // No message carries the default one.
             #[cfg(feature = "pubsub-encoding")]
-            encoding: encoding.filter(|_| put),
+            encoding: encoding.filter(|encoding| put && !encoding.is_default()),
             #[cfg(not(feature = "pubsub-encoding"))]
             encoding: None,
             #[cfg(feature = "pubsub-source-info")]
@@ -697,7 +698,7 @@ pub fn lay_put_fields(
     let parts = BodyParts::of_write(body);
     if body.timestamp.is_some()
         || parts.refused(true, &crate::byte_run::RunRef::EMPTY)
-        || parts.encoding.is_some() != body.encoding.is_some()
+        || parts.encoding.is_some() != body.encoding.is_some_and(|encoding| !encoding.is_default())
         || parts.attachment.is_some() != body.attachment.is_some()
     {
         return None;
@@ -1499,6 +1500,54 @@ mod tests {
                     assert_eq!(head.len_laid(run, &value), whole.len(), "{body:?}");
                 }
             }
+        }
+    }
+
+    /// A Put that states the default encoding, id 0 with no schema, is the bytes of one that states
+    /// none, from its parts, from the owned builders and from a body laid before; one whose id or
+    /// schema is another than the default's is not (CONTROL). Turned red by a field written for the
+    /// default, which zenoh and zenoh-pico leave out of a message.
+    #[test]
+    fn a_put_of_the_default_encoding_is_the_put_that_states_none() {
+        use crate::metadata::PushMetadata;
+        use crate::publish_options::WriteBody;
+        use crate::push_build::build_push_aliased_with_meta;
+        use crate::sample::{EncodingRef, SampleKind};
+        let bytes = |encoding: Option<EncodingRef<'_>>| {
+            let meta = PushMetadata {
+                encoding,
+                ..PushMetadata::default()
+            };
+            let value = crate::byte_run::RunRef::of(b"v");
+            let mut lent = alloc::vec::Vec::new();
+            crate::tx_buf::over_vec(&mut lent, |out| {
+                write_publication(out, 5, None, SampleKind::Put, &value, &meta)
+            })
+            .expect("a Vec grows");
+            let owned = build_push_aliased_with_meta(5, None, b"v", &meta)
+                .expect("within the bounds")
+                .try_as_borrowed()
+                .expect("the owned Push has a view")
+                .encode_to_vec();
+            let body = WriteBody {
+                encoding,
+                ..WriteBody::of_kind(SampleKind::Put)
+            };
+            let mut room = [0u8; PUT_FIELDS_MAX + 1];
+            let laid = lay_put_fields(&mut room, &body).map(|laid| room[..laid.len].to_vec());
+            (lent, owned, laid)
+        };
+        let typed = |packed_id, schema| Some(EncodingRef { packed_id, schema });
+        let none = bytes(None);
+        assert!(none.2.is_some(), "a plain body is laid");
+        assert_eq!(bytes(typed(0, None)), none);
+        for other in [typed(1 << 1, None), typed(1, Some(&b"s"[..]))] {
+            let other = bytes(other);
+            assert_eq!(other.0, other.1, "CONTROL: the owned builder's");
+            let differs = cfg!(feature = "pubsub-encoding");
+            assert_eq!(other.0 != none.0, differs, "CONTROL");
+            assert_eq!(other.2.is_some(), differs, "CONTROL: laid");
+            assert_ne!(other.2, none.2, "CONTROL");
         }
     }
 

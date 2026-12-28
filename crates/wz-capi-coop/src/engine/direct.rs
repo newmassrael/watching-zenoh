@@ -4623,6 +4623,10 @@ pub(crate) struct HoldersWait {
 struct BegunWait {
     /// The session's clock as the first place was found held, in microseconds.
     since_us: u64,
+    /// That clock as the last wait began.
+    seen_us: u64,
+    /// Whether the last wait was ended by a wake, its length told by that clock alone.
+    woken: bool,
     waited: wz_runtime_coop::session_drive::CloseClock,
 }
 
@@ -4648,25 +4652,38 @@ impl HoldersWait {
         }
     }
 
-    /// The next wait of these for the holder of a place, in microseconds, where `now_us` is the
-    /// session's clock and `bound_us` the time they are given: `None` once that is over. Counted as
-    /// made, so its caller makes it. No longer than a look, after which that clock is read again:
-    /// nothing wakes this wait as the program moves it.
+    /// What is left of the time the holders are given, in microseconds, where `now_us` is the
+    /// session's clock and `bound_us` that time: `None` once it is over. Its caller waits then, and
+    /// tells how the wait ended ([`Self::waited`]).
     #[cfg(wz_close_waits_place)]
-    fn next_us(&mut self, now_us: u64, bound_us: u64) -> Option<u64> {
+    fn left_us(&mut self, now_us: u64, bound_us: u64) -> Option<u64> {
         let begun = self.begun.get_or_insert(BegunWait {
             since_us: now_us,
+            seen_us: now_us,
+            woken: false,
             waited: Default::default(),
         });
+        // Wakes with the clock standing are counted, so none of them keeps the wait for good.
+        if core::mem::take(&mut begun.woken) && now_us == begun.seen_us {
+            begun.waited.waited(0);
+        }
+        begun.seen_us = now_us;
         let gone_us = now_us
             .saturating_sub(begun.since_us)
             .max(begun.waited.now_us());
-        let next_us = bound_us
-            .checked_sub(gone_us)
-            .filter(|&left_us| left_us > 0)?
-            .min(READER_LOOK_US);
-        begun.waited.waited(next_us);
-        Some(next_us)
+        bound_us.checked_sub(gone_us).filter(|&left_us| left_us > 0)
+    }
+
+    /// The wait begun by the last [`Self::left_us`] is over: `Some` with its length where it ran to
+    /// its end, `None` where a wake ended it.
+    #[cfg(wz_close_waits_place)]
+    fn waited(&mut self, whole_us: Option<u64>) {
+        if let Some(begun) = &mut self.begun {
+            match whole_us {
+                Some(us) => begun.waited.waited(us),
+                None => begun.woken = true,
+            }
+        }
     }
 }
 
@@ -7282,11 +7299,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Wake the thread that waits on the link of row `at`: the owner of the face where one owns
-    /// it, the session's reader otherwise.
+    /// it, the session's reader otherwise. On a closed session the thread that lets the rows go waits
+    /// for the row's send place too, on the session's wake whoever owns the face
+    /// (`Self::place_to_close`): the owner is woken and that thread with it.
     #[cfg(feature = "threads")]
     fn wake_reader_of(&self, at: usize) {
         #[cfg(wz_owners)]
-        if self.wake_owner(at) {
+        if self.wake_owner(at) && self.standing.stage() == Standing::OPEN {
             return;
         }
         #[cfg(not(wz_owners))]
@@ -14111,7 +14130,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The send place of `face`, tried, and waited for only where a thread holds it
-    /// ([`HoldersWait`]). The session's lock is taken between two waits with no place held here.
+    /// ([`HoldersWait`]): asleep on the session's wake, which that thread rings as it lets go and the
+    /// program's word that the clock moved on rings too, whatever row's reader it is
+    /// (`Self::wake_reader_of`). The session's lock is taken before each wait with no place held here.
+    /// Another walk asleep beside this one may take a wake meant for it, which then waits out its
+    /// time.
     #[cfg(wz_close_waits_place)]
     fn place_to_close<'p>(
         &self,
@@ -14121,19 +14144,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut placing = face.site.try_hold_for_placing();
         while placing.is_none() && wait.waits {
             cold_path();
-            let next_us = {
-                let held = self.lock_called();
-                let engine = &held.0.engine;
-                wait.next_us(
-                    engine.clock.now_us(),
-                    engine.config.tx_queue.wait_before_close_us,
-                )?
-            };
-            placing = face
-                .site
-                .hold_for_placing_within(next_us.saturating_mul(1_000));
+            // A place let go of since has no holder left to tell.
+            let over = face.site.tell_reader_if_held() && !self.wait_for_a_holder(wait);
+            placing = face.site.try_hold_for_placing();
+            if over {
+                break;
+            }
         }
         placing
+    }
+
+    /// One wait of a walk for the holder of a place, told to wake this thread: `false`, with no wait
+    /// made, once the time of `wait` is over.
+    #[cfg(wz_close_waits_place)]
+    #[inline(never)]
+    fn wait_for_a_holder(&self, wait: &mut HoldersWait) -> bool {
+        use wz_runtime_coop::session_drive::{LinkWaits, SessionWake, READ_OUT_TICK_US};
+        let (left_us, wake) = {
+            let held = self.lock_called();
+            let engine = &held.0.engine;
+            (
+                wait.left_us(
+                    engine.clock.now_us(),
+                    engine.config.tx_queue.wait_before_close_us,
+                ),
+                engine.wake.as_ref().map(SessionWake::on),
+            )
+        };
+        let Some(left_us) = left_us else {
+            return false;
+        };
+        let whole_us = match wake {
+            Some(wake) => (!self.rooms.waits().wait_wake(wake, left_us)).then_some(left_us),
+            // Nothing the holder does ends a wait of a stack that makes no wake: a tick.
+            None => {
+                let tick_us = left_us.min(READ_OUT_TICK_US);
+                super::sleep_us(tick_us);
+                Some(tick_us)
+            }
+        };
+        wait.waited(whole_us);
+        true
     }
 
     /// Close the row of `face`, its read slot `slot` held by the caller in the reader's seat or
@@ -17463,6 +17514,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.send_answers_owed();
             face.words.owes.owes()
         };
+        // A put that waits for the room comes again at the same look.
+        #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+        if debts.puts_wait() && !debts.owes() {
+            self.send_answers_owed();
+        }
         #[cfg(wz_owes_answers)]
         if !owes {
             face.end_owed_wait();
@@ -17527,6 +17583,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 } else {
                     u64::MAX
                 },
+                // A put waits for the room with no end but the link's (`Self::run_answered`).
+                #[cfg(feature = "replay-cache")]
+                waits_room: debts.puts_wait(),
                 ..left
             }
         };
@@ -17922,8 +17981,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The first place from `from` on that is owed what the reader left unsent there, in the order
     /// of the places: a face that owes its link a held reply, a refused Request's Final or a Final
-    /// left in its query's row, the faces' marks walked (`owed::OwesMark`) only while one is
-    /// marked.
+    /// left in its query's row, or one a put waits for to come again, the faces' marks walked
+    /// (`owed::OwesMark`) only while one is marked.
     #[cfg(wz_owes_answers)]
     fn next_owed_place(&self, from: usize) -> Option<usize> {
         if !self.answers_owed.owing_any() {
@@ -17933,7 +17992,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .slots()
             .enumerate()
             .skip(from)
-            .find(|(_, face)| face.is_some_and(|face| face.words.owes.owes()))
+            .find(|(_, face)| face.is_some_and(|face| face.words.owes.word().looked_for()))
             .map(|(at, _)| at)
     }
 
@@ -17957,7 +18016,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_owed_places(&self) {
         let mut from = 0;
         while let Some(at) = self.next_owed_place(from) {
-            self.send_owed_at(at);
+            #[cfg(feature = "replay-cache")]
+            let owes = self.direct.get(at).is_some_and(|face| {
+                self.answers_owed.take_puts(&face.words.owes);
+                face.words.owes.owes()
+            });
+            #[cfg(not(feature = "replay-cache"))]
+            let owes = true;
+            if owes {
+                self.send_owed_at(at);
+            }
             from = at.saturating_add(1);
         }
         #[cfg(feature = "replay-cache")]
@@ -18276,6 +18344,61 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn room_asked(&self, row: wz_capi_port::QueryRow) -> bool {
         self.face_answered(row)
             .is_some_and(|face| face.words.owes.asks_room())
+    }
+
+    /// Have the puts of a run that puts, which found no room on `faces`, come again once each was
+    /// looked at (`answered::Answered::run`).
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    pub(super) fn ask_puts(&self, faces: &super::answered::PutFaces) {
+        self.on_put_faces(faces, |face| {
+            self.answers_owed.ask_puts(&face.words.owes);
+            // A read that waits for this link's room already comes by itself.
+            if !face.site.facts().read().waits_for_room {
+                self.wake_face(face);
+            }
+        });
+    }
+
+    /// Whether each of `faces` was looked at since `Self::ask_puts`.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    pub(super) fn puts_looked(&self, faces: &super::answered::PutFaces) -> bool {
+        let mut looked = true;
+        self.on_put_faces(faces, |face| {
+            looked &= !face.words.owes.word().puts_wait();
+        });
+        looked
+    }
+
+    /// Give up the chain each link of `faces` may keep of a put that is not made again: its sender
+    /// comes back no more, and no other would write there until it waited the chain out.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn leave_puts(&self, faces: &super::answered::PutFaces) {
+        self.on_put_faces(faces, |face| {
+            let turn = self.place_turn();
+            let mut send = face.site.hold_send_under(turn.key());
+            if let Some(RowSend {
+                part: RowTx::Link(session),
+            }) = send.as_mut().and_then(|send| send.tx())
+            {
+                session.actions.disown_chain(super::room_wait::COMES_BACK);
+            }
+        });
+    }
+
+    /// `f` on each face `faces` names.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    fn on_put_faces(
+        &self,
+        faces: &super::answered::PutFaces,
+        mut f: impl FnMut(&DirectFace<L, C, Abi>),
+    ) {
+        for (at, face) in self.direct.slots().enumerate() {
+            if let Some(face) = face.filter(|_| faces.contains(at)) {
+                f(face);
+            }
+        }
     }
 
     /// The face whose link the query `row` names came by: `None` once that link is gone, and for a
@@ -19416,8 +19539,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut port = 0;
         loop {
             // A hold keeps connections on their port, not the refusal of a port's open from its
-            // judgement: a held port answers `Idle` and the walk goes on to the next one.
-            core.hold_ports_while_handshaking();
+            // judgement: a held port answers `Idle` and the walk goes on to the next one. With no
+            // open to answer for (`LinkSupervisor::ports_to_ask`), held ports have nothing to give.
+            if core.hold_ports_while_handshaking() && !core.engine.transport.links.ports_to_ask() {
+                *found = PortsFound::NONE;
+                return Ok(());
+            }
             // The face's row is made at its place's first face, before the place takes it.
             let given = if core.handshakes_full() {
                 Err(faces_added::Untaken::Handshaking)
@@ -19492,6 +19619,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         found: &mut PortsFound,
         untaken: faces_added::Untaken,
     ) -> Option<Result<(), TransportRefusal>> {
+        #[cfg(test)]
+        self.takes.unplaced_walks.fetch_add(1, Ordering::Relaxed);
         let mut frame = MaybeUninit::<L::Body>::uninit();
         // SAFETY: the place is this frame's, written by nothing else, and the link the accept
         // writes in it goes before the frame does, at the end of this call.
@@ -20336,7 +20465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => self.read_faces_up(core, generation),
         };
         if reach.takes_every_face() {
-            return up.stamped(take);
+            return self.reached_again(up.stamped(take));
         }
         let mut reached = DroppedOn::none(take);
         let mut from = 0;
@@ -20348,6 +20477,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .is_some_and(|face| core.reaches_face(&reach, at, face))
             {
                 reached.insert(at);
+            }
+        }
+        self.reached_again(reached)
+    }
+
+    /// `reached`, the faces a write goes to, of which a put a run makes again goes to those alone
+    /// that had no room for it (`answered::Answered::faces_left`).
+    #[cfg(wz_reached_faces)]
+    #[inline(always)]
+    fn reached_again(&self, reached: DroppedOn) -> DroppedOn {
+        #[cfg(all(feature = "push", feature = "replay-cache", wz_owes_answers))]
+        if self.comes_back() {
+            if let Some(left) = self.answered.faces_left(|at| reached.contains(at)) {
+                return left.stamped(reached.as_of());
             }
         }
         reached
@@ -21493,6 +21636,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_session_core::session_actions::RoomAsk::Tries
                 });
                 let named = alone.actions.set_chain_sender(sender);
+                #[cfg(feature = "replay-cache")]
+                let drops = self
+                    .comes_back()
+                    .then(|| alone.actions.set_drops_for_room(false));
                 // A refusal before this leg was another send's.
                 let _ = alone.actions.take_room_refused();
                 let kept = alone.actions.kept_chain_sent(sender);
@@ -21500,6 +21647,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let refused = alone.actions.take_room_refused();
                 if refused {
                     wait.kept(kept, alone.actions.kept_chain_sent(sender));
+                }
+                #[cfg(feature = "replay-cache")]
+                if let Some(drops) = drops {
+                    alone.actions.set_drops_for_room(drops);
                 }
                 alone.actions.set_chain_sender(named);
                 alone.actions.set_room_ask(before);
@@ -21600,10 +21751,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             RoomAsk::Waits
         });
+        // One that comes back is refused where it would be dropped, and its chain kept.
+        #[cfg(all(feature = "replay-cache", not(wz_in_place)))]
+        let own = self.comes_back().then(|| {
+            (
+                actions.set_chain_sender(super::room_wait::COMES_BACK),
+                actions.set_drops_for_room(false),
+            )
+        });
         // A refusal before this put was another send's. One that waits is settled by its send.
         #[cfg(not(wz_in_place))]
         let _ = actions.take_room_refused();
         let answered = put(tx);
+        #[cfg(all(feature = "replay-cache", not(wz_in_place)))]
+        if let Some((sender, drops)) = own {
+            actions.set_chain_sender(sender);
+            actions.set_drops_for_room(drops);
+        }
         let refused = cfg!(not(wz_in_place)) && actions.take_room_refused();
         actions.set_room_ask(before);
         (answered, refused)

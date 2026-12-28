@@ -87,6 +87,8 @@ faults! {
     CrossesClose,
     /// It leaves the last Fragment out of the message its Fragments carry.
     CutsFragments,
+    /// It reads the low 32 bits of a length that does not fit in them.
+    CutsLengths,
     /// It declares every entity under two ids to a peer that did not ask, and undeclares both.
     DeclaresTwice,
     /// It declares every entity to a peer that did not ask, which it may.
@@ -150,6 +152,8 @@ faults! {
     EndsFirst,
     /// It ends the Fragments of a message before the last of it.
     EndsFragmentsEarly,
+    /// It leaves what follows a final declaration in its Frame.
+    EndsFrameAtFinal,
     /// It ends a get with the first of its Requests that ends.
     EndsGetAtFirst,
     /// It ends the session it holds with a second link of the same peer that it refuses.
@@ -227,6 +231,8 @@ faults! {
     IgnoresSize,
     /// It gives the number of the Fragment it gave up a message at to the next message.
     JoinsCutMessage,
+    /// It rejoins a message in Fragments over a Frame that came between them.
+    JoinsOverFrame,
     /// It rejoins what came of a message a Fragment of which is missing.
     JoinsOverGap,
     /// It rejoins the Fragments of all the priorities of a channel as those of one.
@@ -364,8 +370,12 @@ faults! {
     PriorityPassesResolution,
     /// It gives a Request to all to one queryable.
     ReachesOne,
+    /// It takes the body of a Push for a Put, whatever its id.
+    ReadsAnyBody,
     /// It takes the first transport message of a batch and leaves the others.
     ReadsFirstMessage,
+    /// It takes an extension of the reserved encoding for one of no body.
+    ReadsReservedEncoding,
     /// After a Fragment went missing it takes none until a Frame has come.
     RecoversByFrame,
     /// It tells its user that a put it gave up in the middle failed.
@@ -380,7 +390,7 @@ faults! {
     RefusesNodeId,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
-    /// It refuses a Frame whose QoS extension has a reserved bit set.
+    /// It refuses an InitAck, or a Frame, that has a reserved bit set.
     RefusesReservedBits,
     /// It refuses a second link of a peer with a Close of the reason invalid.
     RefusesSecondAsInvalid,
@@ -609,6 +619,8 @@ struct Implementation {
     taken: [[u64; PRIORITIES]; 2],
     /// The bytes of the Fragments of a message that has not ended, as `taken` stands.
     fragments: [[Vec<u8>; PRIORITIES]; 2],
+    /// Whether a Frame came since the last Fragment, as `taken` stands.
+    parted: [[bool; PRIORITIES]; 2],
     /// Whether a Fragment went missing and no Frame has come since.
     broken: bool,
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
@@ -681,6 +693,7 @@ const DEL: u8 = 0x02;
 /// The encodings the made implementation has a name for. An id is of its own choice.
 const ENCODINGS: [&str; 2] = ["text/plain", "application/json"];
 
+const EXPRESSION: u8 = 0x00;
 const SUBSCRIBER: u8 = 0x02;
 const QUERYABLE: u8 = 0x04;
 const TOKEN: u8 = 0x06;
@@ -1804,7 +1817,11 @@ impl Implementation {
     /// Sends the declaration of an entity.
     fn tells(&mut self, now: Instant, declared: Declared, id: u8, keyexpr: &str) {
         let declaration = self.declaration(now, declared, id, keyexpr);
-        self.frames(now, &[&[0x1e], &declaration[..]].concat());
+        let declare: &[u8] = match self.fault {
+            Fault::SaysDefaultQos => &[0x1e | EXTENDED, 0x21, DATA as u8],
+            _ => &[0x1e],
+        };
+        self.frames(now, &[declare, &declaration[..]].concat());
     }
 
     /// Sends the declaration of an entity under the id of the Interest `interest`.
@@ -2144,6 +2161,7 @@ impl Implementation {
         // With the key expressions, whose declarations `names` makes as it needs them.
         const QUERYABLES_ON_A_KEY: u8 = 0x35;
         const TOKENS_ON_A_KEY: u8 = 0x38;
+        const EXPRESSIONS_ON_A_KEY: u8 = 0x31;
         if message[0] == FINAL {
             assert_eq!(message.len(), 2, "an id and nothing it asks for");
             if self.fault != Fault::KeepsInterest {
@@ -2175,6 +2193,7 @@ impl Implementation {
             SUBSCRIBERS_ON_A_KEY | SUBSCRIBERS_UNDER_AN_ID => SUBSCRIBER,
             QUERYABLES_ON_A_KEY | QUERYABLES_ALONE_ON_A_KEY => QUERYABLE,
             TOKENS_ON_A_KEY => TOKEN,
+            EXPRESSIONS_ON_A_KEY => EXPRESSION,
             other => panic!("{other} is no kind a case asks for"),
         };
         if self.fault == Fault::SendsNothing
@@ -2259,10 +2278,10 @@ impl Implementation {
                     return self.refuses_itself(now);
                 }
                 match of & 0x03 {
-                    0b10 => {}
+                    0b01 | 0b10 => {}
                     0b11 if self.fault == Fault::TakesReservedRole => {}
                     0b11 => return,
-                    other => panic!("{other} is no client's role"),
+                    other => panic!("{other} is no role a case opens a session in"),
                 }
                 let unsaid = message[0] & SIZED == 0;
                 let (sizes, extensions) = match rest {
@@ -2328,11 +2347,25 @@ impl Implementation {
         const RESPONSE_FINAL: u8 = 0x1a;
         const INTEREST: u8 = 0x19;
         const OAM: u8 = 0x1f;
+        if let Some((extended, after)) = past_final(message) {
+            return match self.fault {
+                Fault::RefusesOptional if extended => self.refuses(now),
+                Fault::EndsFrameAtFinal => {}
+                _ => self.takes(after, now),
+            };
+        }
         if message[0] & 0x1f == OAM {
             return match self.fault {
                 Fault::EndsOverOam => self.closed = true,
                 Fault::DropsAfterOam => {}
                 _ => self.takes(past_oam(message), now),
+            };
+        }
+        if let Some((reader, read)) = misread(message) {
+            return match self.fault {
+                fault if fault == reader => self.takes(&read, now),
+                Fault::SkipsRefused => {}
+                _ => self.refuses(now),
             };
         }
         const NODE_ID: u8 = 0x33;
@@ -2458,7 +2491,7 @@ impl Implementation {
     }
 
     /// The octets of the first transport message of `batch`, which stands before others only where it
-    /// is an OAM, a KeepAlive or a Frame of Pushes.
+    /// is an OAM, a KeepAlive or a Frame of Pushes. One of a Push to refuse is taken to the batch's end.
     fn length_of_message(batch: &[u8]) -> usize {
         const OAM: u8 = 0x00;
         const KEEP_ALIVE: u8 = 0x04;
@@ -2476,6 +2509,9 @@ impl Implementation {
         let first = batch.len() - read_number(&batch[1..]).1.len();
         let mut at = first;
         while batch.get(at).is_some_and(|header| header & 0x1f == PUSH) {
+            if misread(&batch[at..]).is_some() {
+                return batch.len();
+            }
             at += Self::length_of_push(&batch[at..]);
         }
         if at == first {
@@ -2553,10 +2589,13 @@ impl Implementation {
                 self.fragments[channel][priority].clear();
             }
         } else if of == FRAGMENT {
-            let follows = number == (last + 1) & self.largest;
+            let parted = std::mem::take(&mut self.parted[channel][priority]);
+            let whole = !parted || self.fault == Fault::JoinsOverFrame;
+            let follows = whole && number == (last + 1) & self.largest;
             self.takes_fragment(header, carried, (channel, priority), follows, now);
         } else {
             self.broken = false;
+            self.parted[channel][priority] = true;
             match self.first_write {
                 Some(_) => self.takes_two(carried, now),
                 None => self.takes(carried, now),
@@ -2624,6 +2663,7 @@ impl Implementation {
                 // The first number is the one after `taken`.
                 let (first, _) = read_number(rest);
                 self.taken = [[first.wrapping_sub(1) & self.largest; PRIORITIES]; 2];
+                self.parted = [[false; PRIORITIES]; 2];
                 self.confirms_made(now, 1, 1);
                 return self.keeps(now);
             }
@@ -2653,7 +2693,9 @@ impl Implementation {
             return self.confirms(now, 1, 5);
         }
         let none = of.iter().all(|octet| *octet == 0);
+        let reserved = message[2] & 0x0c != 0;
         let refuses = (wider && self.fault != Fault::TakesWider)
+            || (reserved && self.fault == Fault::RefusesReservedBits)
             || (none && self.fault != Fault::TakesZeroId)
             || (mandatory && self.fault != Fault::TakesMandatory)
             || (extension.is_some() && self.fault == Fault::RefusesOptional);
@@ -2872,6 +2914,61 @@ fn past_encoding(body: &[u8]) -> usize {
         0 => 1,
         _ if body[1] & SCHEMED == 0 => 2,
         _ => 3 + usize::from(body[2]),
+    }
+}
+
+/// Whether the final declaration that begins `messages` has an extension, and what follows it.
+/// `None` where another message begins them.
+fn past_final(messages: &[u8]) -> Option<(bool, &[u8])> {
+    const DECLARE_TO: u8 = 0x3e;
+    const FINAL: u8 = 0x1a;
+    let [DECLARE_TO, _, of, after @ ..] = messages else {
+        return None;
+    };
+    match (of & !EXTENDED == FINAL, of & EXTENDED != 0) {
+        (false, _) => None,
+        (true, false) => Some((false, after)),
+        (true, true) => Some((true, past_extensions(after))),
+    }
+}
+
+/// What reads the Push `message` where the base says that it is to be refused for what no codec
+/// writes: the fault of one that takes it, and the Push it takes it for.
+fn misread(message: &[u8]) -> Option<(Fault, Vec<u8>)> {
+    const PUSH: u8 = 0x1d;
+    const PUT: u8 = 0x01;
+    const ENCODING: u8 = 0x60;
+    const BYTES: u8 = 0x40;
+    if message[0] & (EXTENDED | 0x1f) != PUSH {
+        return None;
+    }
+    let (head, body) = message.split_at(Plain::of(message).past_key(1));
+    let past_bound = |octets: &[u8]| {
+        let (length, _) = read_number(octets);
+        (length > u32::MAX.into()).then_some(length as u32)
+    };
+    let as_put = |rest: &[u8]| [head, &[PUT], rest].concat();
+    match body[0] {
+        PUT => {
+            let length = u8::try_from(past_bound(&body[1..])?).unwrap();
+            let (_, payload) = read_number(&body[1..]);
+            Some((Fault::CutsLengths, as_put(&[&[length], payload].concat())))
+        }
+        of if of & !(EXTENDED | ENCODED) == PUT => {
+            let is_extended = of & EXTENDED != 0;
+            let extension = is_extended.then(|| &body[past_encoding(body)..])?;
+            match extension[0] & ENCODING {
+                ENCODING => Some((Fault::ReadsReservedEncoding, as_put(&extension[1..]))),
+                BYTES => {
+                    let length = past_bound(&extension[1..])? as usize;
+                    let (_, held) = read_number(&extension[1..]);
+                    Some((Fault::CutsLengths, as_put(&held[length..])))
+                }
+                _ => None,
+            }
+        }
+        of if of & 0x1f == DEL => None,
+        _ => Some((Fault::ReadsAnyBody, as_put(&body[1..]))),
     }
 }
 
@@ -3173,6 +3270,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         queries: Vec::new(),
         gets: Vec::new(),
         taken: [[0; PRIORITIES]; 2],
+        parted: [[false; PRIORITIES]; 2],
         fragments: Default::default(),
         broken: false,
         staged: None,
@@ -3193,7 +3291,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => {
             let stated = prepared.parameters().get("T_BATCH_MCAST");
-            let batch = stated.map_or(2048, |size| size.parse().unwrap());
+            let batch = stated.map_or(8192, |size| size.parse().unwrap());
             Box::new(Member::above(implementation, batch))
         }
         _ => Box::new(implementation),
@@ -3657,6 +3755,8 @@ fn a_message_of_a_record_is_a_codec_s_octets() {
     assert!(decode("stream_batch", &[1]).unwrap().is_err());
     let read = decode("stream_batch", &[0, 0]).unwrap().unwrap();
     assert_eq!(encode(&read), Some(Ok(vec![0, 0])));
+    let written = message(&octets_of(2), Datum::Octets(vec![1, 2]));
+    assert_eq!(encode(&written), Some(Ok(vec![1, 2])));
     assert!(codec("tmp/tmp_result.scxml").is_err());
 }
 

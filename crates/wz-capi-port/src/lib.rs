@@ -152,7 +152,7 @@ pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.
 #[cfg(feature = "replay-cache")]
-pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun, Awaited};
+pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun, Awaited, PUTS};
 pub use wz_session_core::callbacks::EngineDeliveries;
 // Why a declaration was refused is the core's, whose tables refuse it.
 pub use wz_session_core::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
@@ -1226,6 +1226,12 @@ pub enum FanoutError {
     /// is joined again, so a caller told it sent is told what is not so. Where another face or
     /// group took the publish it is answered as sent, as a held conduit's drop is.
     LinkLost,
+    /// The publish was made by a run that puts what waited for an answer
+    /// (`AfterAnswer::putting`, of `replay-cache` builds), and a link had no room for it, or for the
+    /// one the run made before it: the run comes again once that link has, and makes the publish
+    /// again then, which goes to the links that did not take it. Nothing of it was handed to a
+    /// subscriber of the session.
+    ComesBack,
 }
 
 impl From<StatementNotHonoured> for FanoutError {

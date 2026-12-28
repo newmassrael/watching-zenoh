@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-INT-1", words = ["bit 0 K (key expressions)"] },
+    { of = "B-INT-2", words = ["A node that receives an Interest", "or current and future, answers with a Declare for each declaration of the kinds the Interest asks for"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a queryable on a/b and a subscriber on a/c, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current and future, restricted to a/**, for key expressions alone, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads none of a queryable or a subscriber, then the final declaration."

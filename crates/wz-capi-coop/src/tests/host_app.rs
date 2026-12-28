@@ -256,8 +256,11 @@ fn open_on_under(
     config: crate::tests::Stated,
     policy: SessionPolicy,
 ) -> (Stepped, TransportHold) {
-    let transport =
-        AppTransport::over_port(AppLinkTable::new(), End(Arc::clone(bridge), side), None);
+    let transport = AppTransport::over_port(
+        AppLinkTable::new(),
+        End(Arc::clone(bridge), side),
+        Some(crate::calling_thread),
+    );
     let held = bridge
         .slot(side)
         .lock()
