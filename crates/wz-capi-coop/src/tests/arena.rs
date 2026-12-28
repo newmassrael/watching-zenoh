@@ -3324,11 +3324,7 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
     // The region holds the rows the preset lowers at the build's bound, which a session's preset
     // does not lower: each row the arena still lends is no larger than the build's, and so is
     // the arena.
-    // One face's room beside its link's buffers has no row in a region of many.
-    for laid in plan
-        .rows()
-        .filter(|row| row.part() != "places beside link buffers")
-    {
+    for laid in plan.rows() {
         let of_build = built.rows().find(|row| row.name == laid.name);
         assert!(
             of_build.is_some_and(|row| laid.span() <= row.span()),
@@ -3550,14 +3546,16 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         KEPT_PARTS.len() * usize::from(keeps)
     );
     let mut of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
-    // The client's one face lays a room beside its link's buffers where they are placed in a page.
-    let beside = |row: &crate::arena::ArenaRow| row.part() == "places beside link buffers";
-    assert_eq!(peer.rows().filter(beside).count(), 0);
-    assert_eq!(
-        client.rows().filter(beside).count(),
-        usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent))
-    );
-    let mut of_client: Vec<_> = client.rows().filter(|row| !beside(row)).collect();
+    let mut of_client: Vec<_> = client.rows().collect();
+    // Each lays a room beside its links' buffers where they are placed in a page.
+    for rows in [&of_peer, &of_client] {
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.part() == "places beside link buffers")
+                .count(),
+            usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent))
+        );
+    }
     assert_eq!(of_peer.len(), of_client.len());
     // The peer's links' buffers lie past its pools there, and the client's before.
     if crate::arena::ROWS_BESIDE {
@@ -3810,11 +3808,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
-    // The room beside the links' buffers is a session's of one face, which these are not.
-    let of_one_face =
-        usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent) && plan.peers().tables > 1);
     assert_eq!(
-        laid + of_one_face,
+        laid,
         crate::arena::ARENA_ROWS,
         "the rows laid out: {:?}",
         plan.rows().map(|row| row.part()).collect::<Vec<_>>()
