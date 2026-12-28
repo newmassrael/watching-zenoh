@@ -413,8 +413,8 @@ mod runtime_variable;
 #[cfg(feature = "held-close")]
 mod held_close;
 // The tasks of a session's paths: each path's receive task, the owner of its path's faces apart
-// from the pool, and its lease task.
-#[cfg(feature = "link-tasks")]
+// from the pool, and its lease task; and the session's own lease task.
+#[cfg(wz_path_tasks)]
 mod path_tasks;
 #[cfg(feature = "held-close")]
 pub use held_close::{CloseRefusing, CloseWithin, HeldClose, HoldCloseRefused};
@@ -562,23 +562,23 @@ use transport::TransportState;
 
 // The judge of each link's keep-alive made apart from the read, by the session's turn beside it
 // and by a path's lease task.
-#[cfg(any(feature = "lease-beside-read", feature = "link-tasks"))]
+#[cfg(any(feature = "paced-window", wz_path_tasks))]
 mod keep_alive_judge;
 // The keep-alives of a session whose config sends them beside the read.
-#[cfg(feature = "lease-beside-read")]
+#[cfg(feature = "paced-window")]
 mod lease_turn;
-#[cfg(feature = "lease-beside-read")]
+#[cfg(feature = "paced-window")]
 pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
 // The thread an ABI runs those turns on, where the host has `std`'s threads.
-#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+#[cfg(all(feature = "paced-window", feature = "std"))]
 mod lease_task;
 // The read a driver of the program's executor makes, turn by turn, in place of a read task.
 #[cfg(feature = "driven-reader")]
 mod driven;
-#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+#[cfg(all(feature = "paced-window", feature = "std"))]
 pub use lease_task::LeaseTask;
 // The turns' decision and their driver, which the tests drive on the simulated world's clock.
-#[cfg(all(test, feature = "push", feature = "lease-beside-read", feature = "std"))]
+#[cfg(all(test, feature = "push", feature = "paced-window", feature = "std"))]
 pub(crate) use lease_task::{run_turns, TurnsHost};
 
 /// The engine's hold of the place of the column that owns a periodic job ([`Tick::owner`]), kept in
@@ -1062,12 +1062,12 @@ pub struct CoopConfig {
     /// `auth-usrpwd`, whose [`SessionUsrPwd`] has no value.
     pub usrpwd: Option<SessionUsrPwd>,
     /// Whether the keep-alives the session owes its peers are sent beside the read, by a turn of
-    /// their own (`Session::lease_turn`, `lease-beside-read`) that a thread of the ABI's
+    /// their own (`Session::lease_turn`, `paced-window`) that a thread of the ABI's
     /// runs, as upstream zenoh's transmit task writes a link's KeepAlive apart from the task that
     /// hands its records to the callbacks: a callback that blocks past the lease then leaves the
     /// peers hearing the session.
     /// `None` is zenoh-pico's one executor, whose read sends them and whose blocked callback
-    /// stops them. Always `None` in a build without `lease-beside-read`, whose
+    /// stops them. Always `None` in a build without `paced-window`, whose
     /// [`LeaseBesideRead`] has no value.
     pub lease_beside_read: Option<LeaseBesideRead>,
     /// The public-key authentication of the session's links (zenoh's `transport/auth/pubkey`),
@@ -1938,15 +1938,15 @@ pub type SessionUsrPwd = wz_runtime_coop::auth::UsrPwdAuth;
 pub enum SessionUsrPwd {}
 
 /// What [`CoopConfig::lease_beside_read`] holds: the session's keep-alives go by
-/// [`Session::lease_turn`], beside the read (`lease-beside-read`).
-#[cfg(feature = "lease-beside-read")]
+/// [`Session::lease_turn`], beside the read (`paced-window`).
+#[cfg(feature = "paced-window")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LeaseBesideRead;
 
-/// What [`CoopConfig::lease_beside_read`] holds in a build without `lease-beside-read`: the read
+/// What [`CoopConfig::lease_beside_read`] holds in a build without `paced-window`: the read
 /// sends the keep-alives, so the type has no value and the field is `None`, as
 /// [`SessionUsrPwd`] is without `auth-usrpwd`, and takes no room.
-#[cfg(not(feature = "lease-beside-read"))]
+#[cfg(not(feature = "paced-window"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseBesideRead {}
 
@@ -3343,8 +3343,8 @@ pub struct Session<
     #[cfg(wz_owners)]
     owners: owners::Owners,
     /// The receive tasks of the session's paths, each the owner of the faces whose links stand at
-    /// its path's endpoints (`path_tasks`).
-    #[cfg(feature = "link-tasks")]
+    /// its path's endpoints, and the lease tasks (`path_tasks`).
+    #[cfg(wz_path_tasks)]
     paths: path_tasks::PathTaskTable,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
@@ -8536,12 +8536,12 @@ enum StopState {
 /// What a stop's wait for the paths' tasks answers (`Session::stop_path_tasks`): with
 /// `task-deadlines` whether every task waited for ended, false where a wait gave up at the stop's
 /// deadline; nothing without it.
-#[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
+#[cfg(all(wz_path_tasks, not(feature = "task-deadlines")))]
 pub(crate) type StopEnded = ();
 /// What a stop's wait for the paths' tasks answers (`Session::stop_path_tasks`): with
 /// `task-deadlines` whether every task waited for ended, false where a wait gave up at the stop's
 /// deadline; nothing without it.
-#[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
+#[cfg(all(wz_path_tasks, feature = "task-deadlines"))]
 pub(crate) type StopEnded = bool;
 
 /// Wait on `ended` under `guard` until notified, or until `by` passes: the caller reads its own
@@ -9125,7 +9125,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The wake of the thread that writes what the session's senders leave in the windows they
     /// pace (`Session::pace_batches`), given to each link as it comes up: `None` while no such
     /// thread runs, or where the session's queue does not batch.
-    #[cfg(feature = "lease-beside-read")]
+    #[cfg(feature = "paced-window")]
     paced_wake: Option<alloc::sync::Arc<dyn Fn() + Send + Sync>>,
     /// How often a let-go wrote the session's own due (`direct::SessionDue::leave`), which the
     /// tests count.
@@ -17059,9 +17059,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         key_ids.admit(policy)?;
         // Made after every refusal that costs nothing, where the open may still refuse the heap's
         // answer.
-        #[cfg(feature = "link-tasks")]
+        #[cfg(wz_path_tasks)]
         let paths = path_tasks::PathTaskTable::of(
+            #[cfg(feature = "link-tasks")]
             &statements,
+            #[cfg(feature = "lease-beside-read")]
+            policy.lease_beside_read(),
             #[cfg(feature = "link-dispatch")]
             limits,
         )
@@ -17331,7 +17334,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let settings_at = NonNull::new_unchecked(addr_of_mut!((*engine_at.as_ptr()).settings));
             addr_of_mut!((*at).engine.limits).write(SettingsRoom::keep_limits(settings_at, limits));
             addr_of_mut!((*at).engine.policy).write(SettingsRoom::keep_policy(settings_at, policy));
-            #[cfg(feature = "link-tasks")]
+            #[cfg(wz_path_tasks)]
             addr_of_mut!((*engine_at.as_ptr()).paths).write(paths);
             #[cfg(feature = "node-clock")]
             write_node_clock(
@@ -17760,7 +17763,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::new());
-            #[cfg(feature = "lease-beside-read")]
+            #[cfg(feature = "paced-window")]
             addr_of_mut!((*at).engine.paced_wake).write(None);
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).engine.retired_groups)
@@ -17934,7 +17937,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             verdict_writes: _,
                         #[cfg(feature = "listen")]
                             besides: _,
-                        #[cfg(feature = "lease-beside-read")]
+                        #[cfg(feature = "paced-window")]
                             paced_wake: _,
                         #[cfg(test)]
                             services: _,
@@ -18541,7 +18544,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     claim_room: _,
                 #[cfg(wz_owners)]
                     owners: _,
-                #[cfg(feature = "link-tasks")]
+                #[cfg(wz_path_tasks)]
                     paths: _,
                 #[cfg(all(
                     wz_leaders,
@@ -19168,7 +19171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.cut_runs();
         #[cfg(wz_owners)]
         self.wake_owners();
-        #[cfg(feature = "link-tasks")]
+        #[cfg(wz_path_tasks)]
         self.wake_path_tasks();
     }
 
@@ -25694,6 +25697,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let run = self.begin_run();
         #[cfg(feature = "read-team")]
         self.tell_start(StartState::Making);
+        // No thread of a build with no team waits for its start to stand, so the session's lease
+        // task, the one task beside the read task there, is made first: a host that gives it no
+        // thread refuses the start with no read begun, and one that gives the read none has it end
+        // with no callback of the program's run.
+        #[cfg(all(wz_path_tasks, not(feature = "read-team")))]
+        if let Err(refused) = self.start_path_tasks(
+            run,
+            #[cfg(feature = "task-deadlines")]
+            start_by,
+        ) {
+            self.run_ended(run);
+            return Err(refused);
+        }
         let (thread, id) = spawn(ReaderBody {
             engine,
             run,
@@ -25701,6 +25717,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             start_by,
         })
         .inspect_err(|_| {
+            #[cfg(all(wz_path_tasks, not(feature = "read-team")))]
+            self.halt_own_lease(false);
             self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
             #[cfg(feature = "read-team")]
             self.tell_start(StartState::Stands);
@@ -25726,7 +25744,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.followers.store(members > 0, Ordering::Release);
         // Each path's tasks start with the read task, each on a thread of its own, in the same
         // run, so the stop that ends the one ends the others.
-        #[cfg(feature = "link-tasks")]
+        #[cfg(all(wz_path_tasks, feature = "read-team"))]
         let short = self
             .start_path_tasks(
                 run,
@@ -25734,9 +25752,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 start_by,
             )
             .err();
-        #[cfg(feature = "link-tasks")]
+        #[cfg(all(wz_path_tasks, feature = "read-team"))]
         let members = if short.is_none() { members } else { 0 };
-        #[cfg(all(feature = "read-team", not(feature = "link-tasks")))]
+        #[cfg(all(feature = "read-team", not(wz_path_tasks)))]
         let short = None;
         #[cfg(feature = "read-team")]
         let (team, short) = {
@@ -25773,7 +25791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             for (member, _) in team.into_iter().flatten() {
                 member.join();
             }
-            #[cfg(feature = "link-tasks")]
+            #[cfg(wz_path_tasks)]
             self.join_refused_paths();
             #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
             self.followers.store(false, Ordering::Release);
@@ -26025,9 +26043,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The paths' tasks of the run end at their next turn, which reads the run over, and give
         // their faces back to the seat as they end.
-        #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
+        #[cfg(all(wz_path_tasks, not(feature = "task-deadlines")))]
         self.stop_path_tasks(Some(stopped), true);
-        #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
+        #[cfg(all(wz_path_tasks, feature = "task-deadlines"))]
         {
             ended &= self.stop_path_tasks(Some(stopped), true, by);
         }
@@ -28188,9 +28206,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The paths' tasks end before anything of the session goes, as the read task did: one the
         // program runs with no read task beside it among them, waited for as the stop waits, where
         // the close waits at all.
-        #[cfg(all(feature = "link-tasks", not(feature = "task-deadlines")))]
+        #[cfg(all(wz_path_tasks, not(feature = "task-deadlines")))]
         self.stop_path_tasks(None, joins);
-        #[cfg(all(feature = "link-tasks", feature = "task-deadlines"))]
+        #[cfg(all(wz_path_tasks, feature = "task-deadlines"))]
         let _ = self.stop_path_tasks(None, joins, None);
         // The watchers of the faces end first, so no face the close ends is told, as zenoh's and
         // zenoh-pico's closes take their listeners of transports and links out before anything of
@@ -30702,38 +30720,62 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine_ref().cancel_program_reader()
     }
 
-    /// How many tasks of its paths the session runs beside its read task: its receive tasks, none
-    /// where no thread of the build owns faces, whose session's read reads every link, then its
-    /// lease tasks.
-    #[cfg(feature = "link-tasks")]
+    /// How many tasks the session runs beside its read task: its paths' receive tasks, none where
+    /// no thread of the build owns faces, whose session's read reads every link, then its own lease
+    /// task where its `lease-beside-read` policy is on, then its paths' lease and dispatch tasks.
+    #[cfg(wz_path_tasks)]
     pub fn path_task_count(&self) -> usize {
         self.engine_ref().path_task_count()
     }
 
     /// The name of the session's path task `task`, held for the session's life: its path's for a
-    /// receive task, `<path>/lease` for a lease task.
-    #[cfg(feature = "link-tasks")]
+    /// receive task, `<path>/lease` for a lease task, `lease` for the session's own.
+    #[cfg(wz_path_tasks)]
     pub fn path_task_name(&self, task: usize) -> Option<&core::ffi::CStr> {
         self.engine_ref().path_task_name(task)
     }
 
     /// Arm the session's path task `task` for a thread the program makes, as
     /// [`Self::arm_program_read_task`] arms the read task.
-    #[cfg(feature = "link-tasks")]
+    #[cfg(wz_path_tasks)]
     pub fn arm_path_task(&self, task: usize) -> Result<(), ProgramTaskRefused> {
         self.engine_ref().arm_path_task(task)
     }
 
     /// Run the session's armed path task `task` on the calling thread, as
     /// [`Self::run_program_read_task`] runs the read task.
-    #[cfg(feature = "link-tasks")]
+    #[cfg(wz_path_tasks)]
     pub fn run_path_task(&self, task: usize) -> Result<(), ProgramTaskRefused> {
         self.engine_ref().run_path_task(task)
     }
 
+    /// Start the session's own lease task where a stop of it alone ended it
+    /// ([`Self::stop_own_lease_task`]) and its read task runs. Nothing for a session whose
+    /// `lease-beside-read` policy is off, whose read sends its keep-alives, or whose lease task
+    /// runs; the read task's start starts it otherwise.
+    #[cfg(feature = "lease-beside-read")]
+    pub fn start_own_lease_task(&self) -> Result<(), ReadTaskStartRefused> {
+        self.engine_ref().start_own_lease()
+    }
+
+    /// Stop the session's own lease task, its read task left running, and wait for it to have
+    /// ended. Nothing where none runs, and from a callback a stop of the read task waits for, which
+    /// ends it.
+    #[cfg(feature = "lease-beside-read")]
+    pub fn stop_own_lease_task(&self) {
+        self.engine_ref().stop_own_lease();
+    }
+
+    /// Whether the session's own lease task runs, on a thread of the library's or of the program's;
+    /// `None` for a session whose `lease-beside-read` policy is off, which has none.
+    #[cfg(feature = "lease-beside-read")]
+    pub fn own_lease_task_runs(&self) -> Option<bool> {
+        self.engine_ref().own_lease_runs()
+    }
+
     /// Withdraw the arm of the session's path task `task`, as
     /// [`Self::cancel_program_read_task`] withdraws the read task's.
-    #[cfg(feature = "link-tasks")]
+    #[cfg(wz_path_tasks)]
     pub fn cancel_path_task(&self, task: usize) -> Result<(), ProgramTaskRefused> {
         self.engine_ref().cancel_path_task(task)
     }
@@ -30758,7 +30800,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// State the attributes of the thread the session's path task `task` is started on, as
     /// [`Self::set_read_task_attributes`] states the read task's.
-    #[cfg(all(feature = "task-attributes", feature = "link-tasks"))]
+    #[cfg(all(feature = "task-attributes", wz_path_tasks))]
     pub fn set_path_task_attributes(
         &self,
         task: usize,

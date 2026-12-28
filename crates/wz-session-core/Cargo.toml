@@ -210,6 +210,7 @@ carries-keep-alive-after-send = ["transport-keepalive"]
 carries-listen-in-background = []
 carries-accept-pending-close = []
 carries-concurrent-reads = []
+carries-lease-beside-read = []
 carries-interest-future = []
 # A link told a key expression only as its peer asks for it (`key-declaration-demand`).
 carries-keyexpr-declare-on-interest = []

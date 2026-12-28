@@ -1405,6 +1405,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
+            },
+            "lease-beside-read": {
+              "description": "Whether a session runs a lease task of its own beside its read, which sends its keep-alives while the read is inside a callback.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
             }
           },
           "additionalProperties": false

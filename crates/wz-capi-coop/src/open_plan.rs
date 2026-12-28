@@ -1772,7 +1772,7 @@ pub(crate) mod tests {
     fn the_abis_choice_of_the_keep_alives_reaches_the_config() {
         let left = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
         assert_eq!(left.config.lease_beside_read, None);
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
                 .expect("a document this engine reads");

@@ -3361,15 +3361,15 @@
 "wz-capi-coop:tests::late_rows:::64f22dc4 memory-rows" = ""
 "wz-capi-coop:tests::late_rows:::64f22dc4 push" = ""
 
-# The keep-alives of a session sent beside its read (`lease-beside-read`,
+# The keep-alives of a session sent beside its read (`paced-window`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
 # a turn with no read sends each silent tick's KeepAlive, a callback that blocks past the lease
 # leaves them going, and a session that leaves them to its read refuses the turn; and the thread
 # that makes the turns keeps the time a program supplies (`time-base`), searched (`model`).
 "wz-capi-coop:tests::lease_turn:::9baef017" = "wz-capi-coop|hook|tests::lease_turn::|"
-"wz-capi-coop:tests::lease_turn:::9baef017 lease-beside-read" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 model" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 open-plan" = ""
+"wz-capi-coop:tests::lease_turn:::9baef017 paced-window" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 time-base" = ""
 
 # The NICs a link said, read back by where its row names them (`link-accessors`): the simulated
@@ -3985,6 +3985,31 @@
 "wz-capi-coop:tests::owed_interests:::38295bd1 queryable" = ""
 "wz-capi-coop:tests::owed_interests:::38295bd1 std" = ""
 "wz-capi-coop:tests::owed_interests:::38295bd1 threads" = ""
+
+# The lease task a session runs beside its read (`lease-beside-read`), whose module only that feature
+# compiles (`tests::own_lease::`), searched (`model`): the peers hear a session whose callback blocks
+# past the lease, and the task starts and ends with the read task; alone, and in a build whose paths
+# have tasks of their own (`link-tasks`), beside which it is one more of the session's.
+"wz-capi-coop:tests::own_lease:::416589b7" = "wz-capi-coop|hook|tests::own_lease::|"
+"wz-capi-coop:tests::own_lease:::416589b7 declare" = ""
+"wz-capi-coop:tests::own_lease:::416589b7 lease-beside-read" = ""
+"wz-capi-coop:tests::own_lease:::416589b7 listen" = ""
+"wz-capi-coop:tests::own_lease:::416589b7 model" = ""
+"wz-capi-coop:tests::own_lease:::416589b7 push" = ""
+"wz-capi-coop:tests::own_lease:::416589b7 query" = ""
+"wz-capi-coop:tests::own_lease:::416589b7 queryable" = ""
+"wz-capi-coop:tests::own_lease:::416589b7 time-base" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e" = "wz-capi-coop|hook|tests::own_lease::|"
+"wz-capi-coop:tests::own_lease:::fc84cd4e declare" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e lease-beside-read" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e link-dispatch" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e link-tasks" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e listen" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e model" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e push" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e query" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e queryable" = ""
+"wz-capi-coop:tests::own_lease:::fc84cd4e time-base" = ""
 
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
@@ -5107,6 +5132,7 @@
 "wz-capi-pico:*:24b1f6a5 interest-answer" = ""
 "wz-capi-pico:*:24b1f6a5 interest-future" = ""
 "wz-capi-pico:*:24b1f6a5 keep-alive-after-send" = ""
+"wz-capi-pico:*:24b1f6a5 lease-beside-read" = ""
 "wz-capi-pico:*:24b1f6a5 link-admission" = ""
 "wz-capi-pico:*:24b1f6a5 link-takeover" = ""
 "wz-capi-pico:*:24b1f6a5 listen-in-background" = ""
@@ -5297,6 +5323,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 handshake-sieve" = ""
 "wz-capi-pico:--test-target=it:80ccec16 interest-answer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 interest-future" = ""
+"wz-capi-pico:--test-target=it:80ccec16 lease-beside-read" = ""
 "wz-capi-pico:--test-target=it:80ccec16 link-admission" = ""
 "wz-capi-pico:--test-target=it:80ccec16 link-takeover" = ""
 "wz-capi-pico:--test-target=it:80ccec16 listen-in-background" = ""

@@ -1341,7 +1341,7 @@ that hold it, read against the features each image turns on in `wz-capi-coop`
 | none of the four | 456 |
 
 None of the four turns on `std`, `router`, `open-plan`, `admin-space`, `transport-shm`,
-`gossip`, `read-team`, `lease-beside-read`, `driven-reader`, `interceptors`, `link-tasks`
+`gossip`, `read-team`, `paced-window`, `driven-reader`, `interceptors`, `link-tasks`
 or `tls-rustls`; `wz_owners` (`build.rs`) needs `read-team` and is off in all four.
 
 ### 10.2 The classes

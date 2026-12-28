@@ -9676,7 +9676,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The window the session's senders pace is the link's from its first send, its replay
             // among them (`Session::pace_batches`).
-            #[cfg(feature = "lease-beside-read")]
+            #[cfg(feature = "paced-window")]
             if let Some(wake) = &state.engine.paced_wake {
                 records
                     .actions
@@ -9708,8 +9708,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .link_slot
                     .tell(super::link_sets::face_link(&place.row));
             }
-            // The lease task of the link's path owes it a turn before its first tick ends.
-            #[cfg(feature = "link-tasks")]
+            // The lease tasks that send its keep-alives owe it a turn before its first tick ends.
+            #[cfg(wz_path_tasks)]
             self.engine.ring_path_leases(at);
         }
     }

@@ -190,7 +190,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("claim_room", offset_of!(Engine, claim_room)));
     #[cfg(wz_owners)]
     engine.push(("owners", offset_of!(Engine, owners)));
-    #[cfg(feature = "link-tasks")]
+    #[cfg(wz_path_tasks)]
     engine.push(("paths", offset_of!(Engine, paths)));
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     engine.push(("handed_limits", offset_of!(Engine, handed_limits)));
@@ -395,7 +395,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("verdict_writes", offset_of!(Half, verdict_writes)));
     #[cfg(feature = "listen")]
     half.push(("besides", offset_of!(Half, besides)));
-    #[cfg(feature = "lease-beside-read")]
+    #[cfg(feature = "paced-window")]
     half.push(("paced_wake", offset_of!(Half, paced_wake)));
     #[cfg(all(test, any(feature = "listen", feature = "group")))]
     half.push(("due_readings", offset_of!(Half, due_readings)));
