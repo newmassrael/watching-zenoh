@@ -3767,6 +3767,7 @@ fn a_reply_whose_wait_for_room_is_spent_is_refused_whatever_its_kind() {
     feature = "threads",
     feature = "publish-targets",
     feature = "listen",
+    feature = "query",
     wz_plans,
     wz_owes_answers
 ))]
