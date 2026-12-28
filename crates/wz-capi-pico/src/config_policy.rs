@@ -3841,8 +3841,9 @@ mod tests {
 
     /// A locator of a document's lists and the address of its scouting group are read as the open
     /// reads them, whatever the mode they are stated for: one that reading refuses refuses the
-    /// document, and the config keeps what it held. A scheme the build has no link for is no fault
-    /// of the document, and stays the open's. Turned red by a list or an address taken unread.
+    /// document, and the config keeps what it held, a scheme the build has no link for and a port no
+    /// link takes among them; what the session decides, a listener on port 0, stays the open's.
+    /// Turned red by a list or an address taken unread, or by a judgement other than the open's.
     #[cfg(feature = "config-document")]
     #[test]
     fn a_document_of_a_locator_the_open_does_not_read_is_refused_and_the_config_kept() {
@@ -3857,8 +3858,15 @@ mod tests {
         ];
         let mut config = Config::new();
         assert_eq!(config.document(control), Z_OK, "the CONTROL");
-        let endpoints = ["nowhere", "tcp/", "/192.0.2.1:7447", ""]
-            .map(|locator| alloc::format!(r#"["{locator}"]"#));
+        let endpoints = [
+            "nowhere",
+            "tcp/",
+            "/192.0.2.1:7447",
+            "",
+            "unheard/192.0.2.1:7447",
+            "tcp/192.0.2.1:70000",
+        ]
+        .map(|locator| alloc::format!(r#"["{locator}"]"#));
         let lists = endpoints.iter().flat_map(|list| {
             [
                 alloc::format!("{{ connect: {{ endpoints: {list} }} }}"),
@@ -3887,7 +3895,7 @@ mod tests {
             }
         }
         for taken in [
-            r#"{ connect: { endpoints: ["unheard/192.0.2.1:7447"] } }"#,
+            r#"{ listen: { endpoints: ["tcp/192.0.2.3:0"] } }"#,
             // A config of no pair is read as none, as zenoh-pico's open reads it.
             r#"{ connect: { endpoints: ["tcp/192.0.2.3:7447#"] } }"#,
             r#"{ connect: { endpoints: ["tcp/192.0.2.3:7447#iface=lo", "tcp/\u0031.0.2.4:7447"] } }"#,

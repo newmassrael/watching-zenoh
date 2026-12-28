@@ -1279,9 +1279,9 @@ impl LinkStatements {
     /// The statements as an open holds them: each endpoint of `rows`, where the config lists it and
     /// its text as the config writes it, read once here, its own statement inside the one of the path
     /// that bundles it, and kept by where it is listed. A link reads what is stated for its endpoint
-    /// by that alone, whatever part of the text the session keeps. An endpoint the config lists and
-    /// the open passed over is no row, so no link reads its statement; two rows of one text read the
-    /// same one. Taken fallibly as [`Self::state`] takes one.
+    /// by that alone, whatever part of the text the session keeps. A dial
+    /// beside a group the session joins is no row, so no link reads its statement; two rows of one
+    /// text read the same one. Taken fallibly as [`Self::state`] takes one.
     pub fn bind<'e>(
         &self,
         rows: impl Iterator<Item = (EndpointAt, &'e str)>,

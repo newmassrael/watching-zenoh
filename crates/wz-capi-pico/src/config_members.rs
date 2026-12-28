@@ -54,7 +54,8 @@ use wz_session_core::WhatAmI;
 use crate::config::{
     ValueText, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_DEFAULT, Z_CONFIG_MODE_KEY,
 };
-use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_LOCATOR_INVALID};
+use crate::endpoint::Side;
+use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
 use crate::config::{MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY, SCOUTING_TIMEOUT_KEY};
 /// pico `Z_CONFIG_ADD_TIMESTAMP_KEY`: whether a sent sample is stamped.
@@ -184,13 +185,22 @@ pub(crate) trait ReadsRows<'t> {
     fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused>;
 }
 
+/// The list a locator of a document stands in, which tells what an open asks it for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listed {
+    /// The endpoints to connect to.
+    Connect,
+    /// The endpoints to listen on.
+    Listen,
+}
+
 /// The form of a mapped value and how it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Form {
     /// `client` or `peer`; pico has no router role.
     Mode,
     /// An array of locators.
-    Endpoints,
+    Endpoints(Listed),
     /// A whole number an `int32_t` holds, as pico reads the timeouts, written in decimal.
     Int32,
     /// A whole number of milliseconds, written in decimal.
@@ -285,7 +295,7 @@ const CONNECT: &[Member] = &[
     member("timeout_ms", key(CONNECT_TIMEOUT_KEY, Form::Int32, true)),
     member(
         "endpoints",
-        key(Z_CONFIG_CONNECT_KEY, Form::Endpoints, true),
+        key(Z_CONFIG_CONNECT_KEY, Form::Endpoints(Listed::Connect), true),
     ),
     member(
         "exit_on_failure",
@@ -296,7 +306,10 @@ const CONNECT: &[Member] = &[
 
 const LISTEN: &[Member] = &[
     member("timeout_ms", key(LISTEN_TIMEOUT_KEY, Form::Int32, true)),
-    member("endpoints", key(Z_CONFIG_LISTEN_KEY, Form::Endpoints, true)),
+    member(
+        "endpoints",
+        key(Z_CONFIG_LISTEN_KEY, Form::Endpoints(Listed::Listen), true),
+    ),
     member(
         "exit_on_failure",
         key(LISTEN_EXIT_ON_FAILURE_KEY, Form::Bool, true),
@@ -875,7 +888,7 @@ impl<'t> DocumentKeys<'t> {
                         lex.consume(b'[', "[ opening a list of locators")?;
                         binds = Some(lex.clone());
                         while let Some(bind) = next_locator(lex)? {
-                            judge_locator(bind)?;
+                            judge_locator(Listed::Listen, bind)?;
                         }
                     }
                     2 => {
@@ -1381,7 +1394,7 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
                 .map(Value::Literal)
                 .ok_or(Refused)
         }
-        Form::Endpoints if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(lex),
+        Form::Endpoints(list) if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(list, lex),
         Form::Int32 if lex.at_number() => {
             let number = signed_of(lex.number()?).ok_or(Refused)?;
             i32::try_from(number).map_err(|_| Refused)?;
@@ -1409,12 +1422,12 @@ fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
         .map_err(|_| Refused)
 }
 
-/// Whether `locator` has a form the open reads, by the open's own reading of it: a group's
-/// endpoint by the reading its join is made of, and every other by the one judgement of an open's
-/// endpoints (`crate::endpoint::checked`), of which the refusal of the text alone counts here. A
-/// scheme the build has no link for and a port the side does not take are no fault of the
-/// document's form, and stay the open's to refuse.
-fn judge_locator(locator: Json5Str<'_>) -> Result<(), Refused> {
+/// Whether `locator` is an endpoint of `list` some open of this build takes, by the open's own
+/// judgement of it: a group's endpoint by the reading its join is made of, and every other by the
+/// one judgement of an open's endpoints (`crate::endpoint::checked`), which refuses the open for a
+/// text it refuses. What only the session tells (its role, `listen-port-zero`, whether its transport
+/// carries datagrams) stays the open's to refuse.
+fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
     let mut decoded = alloc::string::String::new();
     let text = match locator.plain() {
         Some(text) => text,
@@ -1428,20 +1441,25 @@ fn judge_locator(locator: Json5Str<'_>) -> Result<(), Refused> {
             .map(|_| ())
             .map_err(|_| Refused);
     }
-    match crate::endpoint::checked(text, crate::endpoint::Side::Dial) {
-        Err(Z_ERR_CONFIG_LOCATOR_INVALID) => Err(Refused),
-        _ => Ok(()),
-    }
+    let takes = |side| crate::endpoint::checked(text, side).is_ok();
+    let taken = match list {
+        Listed::Connect => takes(Side::Dial) || takes(Side::Peer),
+        Listed::Listen => takes(Side::Listen {
+            port_zero: true,
+            udp: true,
+        }),
+    };
+    taken.then_some(()).ok_or(Refused)
 }
 
 /// An array of locators, each a string the open reads ([`judge_locator`]): its text and how many
 /// it names. A list of none states nothing.
-fn read_endpoints<'t>(lex: &mut Lexer<'t>) -> Result<Value<'t>, Refused> {
+fn read_endpoints<'t>(list: Listed, lex: &mut Lexer<'t>) -> Result<Value<'t>, Refused> {
     lex.consume(b'[', "[ opening a list of locators")?;
     let from = lex.clone();
     let mut count = 0usize;
     while let Some(locator) = next_locator(lex)? {
-        judge_locator(locator)?;
+        judge_locator(list, locator)?;
         count = count.saturating_add(1);
     }
     if count == 0 {
