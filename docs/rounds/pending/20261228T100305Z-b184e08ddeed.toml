@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A queryable of the zenoh crate that answers a query with an error is told when the session refused it: reply_err answers the refusal, as reply and reply_del do. It answered Ok with nothing sent.
+'''
+changes = '''
+- crates/wz-zenoh/src/api/session/query_glue.rs: write_answer hands on what the engine's send_err answered, the refusal the error's source
+- crates/wz-zenoh/src/api/session/query_glue.rs: an_answer_the_engine_refuses_is_an_error_to_its_maker hands both kinds of answer to a responder that refuses
+- docs/design/reader-stops-for-room.md: how a reply longer than the store of the replies held is to wait for its link's room in its call; not built
+'''
+verification = '''
+- zenoh answer_tests with unstable and internal at 604ab2266f4: 1 passed, 0 failed
+- turned red: with the refusal dropped again (a branch of its own, never to land), the same test: 0 passed, 1 failed, the error reply answered Ok
+- cargo clippy of zenoh, default features, all targets, warnings denied, at 604ab2266f4: rc 0
+- land_preflight rc 0 at the tip; the commit after 604ab2266f4 is the design's text alone
+- shown and not mended: in the simulated world a callback's reply of 100,000 bytes on a stream that holds 4,096 is told NoRoom and the asker hears no reply, with a reply of 512 bytes taken as its control; the test is kept on a branch of its own, red
+- not run: the upstream session tests, any other form
+'''
+carry = '''
+- A reply longer than the store of the replies held, made on the reader while its link has no room, is refused to its callback, and the asker is sent the Final alone; the wait that mends it is designed and not built.
+'''
