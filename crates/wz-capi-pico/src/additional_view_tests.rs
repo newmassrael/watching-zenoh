@@ -263,9 +263,6 @@ mod transfer_binding_types {
         view::connectivity::z_moved_transport_events_listener_t => crate::connectivity::z_moved_transport_events_listener_t,
         view::connectivity::z_transport_events_listener_options_t => crate::connectivity::z_transport_events_listener_options_t,
         view::publication::zext_send_report_t => crate::publication::zext_send_report_t,
-        view::publication::zext_qos_t => crate::publication::zext_qos_t,
-        view::publication::zext_link_set_t => crate::link_slots::zext_link_set_t,
-        view::publication::zext_retry_t => crate::publication::zext_retry_t,
         view::publication::zext_put_options_t => crate::publication::zext_put_options_t,
     );
 
@@ -617,50 +614,15 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         outcome,
         reserved
     );
-    same_size!(
-        view::publication::zext_qos_t,
-        crate::publication::zext_qos_t
-    );
-    same_fields!(
-        view::publication::zext_qos_t,
-        crate::publication::zext_qos_t;
-        stated,
-        congestion_control,
-        priority,
-        reliability,
-        is_express
-    );
-    same_size!(
-        view::publication::zext_link_set_t,
-        crate::link_slots::zext_link_set_t
-    );
-    same_fields!(view::publication::zext_link_set_t, crate::link_slots::zext_link_set_t; slots);
-    same_size!(
-        view::publication::zext_retry_t,
-        crate::publication::zext_retry_t
-    );
-    same_fields!(
-        view::publication::zext_retry_t,
-        crate::publication::zext_retry_t;
-        attempts,
-        delay_us
-    );
     same_fields!(
         view::publication::zext_put_options_t,
         crate::publication::zext_put_options_t;
         struct_size,
         reserved_size,
-        qos,
-        links,
-        retry,
         destination,
         attachment,
         report,
         reserved_tail,
-        targets,
-        target_count,
-        fallback,
-        reserved_fallback,
         link_report,
         reserved_link_report
     );
@@ -675,6 +637,23 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         ends,
         "the view's defaults state that struct's size"
     );
+    // The members between the named ones, which the view leaves at zero.
+    for (unstated, first) in [
+        (
+            core::mem::offset_of!(view::publication::zext_put_options_t, how_unstated),
+            core::mem::offset_of!(crate::publication::zext_put_options_t, qos),
+        ),
+        (
+            core::mem::offset_of!(view::publication::zext_put_options_t, set_unstated),
+            core::mem::offset_of!(crate::publication::zext_put_options_t, targets),
+        ),
+        (
+            core::mem::offset_of!(view::publication::zext_put_options_t, fallback_unstated),
+            core::mem::offset_of!(crate::publication::zext_put_options_t, fallback),
+        ),
+    ] {
+        assert_eq!(unstated, first);
+    }
     assert_eq!(
         align_of::<view::publication::zext_put_options_t>(),
         align_of::<crate::publication::zext_put_options_t>()

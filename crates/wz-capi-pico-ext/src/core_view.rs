@@ -642,50 +642,24 @@ pub mod publication {
         pub reserved: [u8; 7],
     }
 
-    /// The QoS one write states (`zext_qos_t`): all zero states nothing.
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct zext_qos_t {
-        pub stated: u32,
-        pub congestion_control: u8,
-        pub priority: u8,
-        pub reliability: u8,
-        pub is_express: u8,
-    }
-
-    /// A set of the session's links (`zext_link_set_t`): no slot for every link.
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct zext_link_set_t {
-        pub slots: u64,
-    }
-
-    /// A bounded retry of a write (`zext_retry_t`): all zero for none.
-    #[repr(C)]
-    #[derive(Default)]
-    pub struct zext_retry_t {
-        pub attempts: u32,
-        pub delay_us: u32,
-    }
-
     /// What a put states beside its upstream options (`zext_put_options_t`), up to the report of
-    /// its links, which every build of the core with the binding reads. The core reads a member
-    /// past the struct as zero (the sized-struct rule), so the view states none of them.
+    /// its links, which every build of the core with the binding reads; a member past the struct
+    /// the core reads as zero (the sized-struct rule). The members the binding states are named,
+    /// and those it leaves at zero, nothing stated, are the bytes between them.
     #[repr(C)]
     pub struct zext_put_options_t {
         pub struct_size: usize,
         pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-        pub qos: zext_qos_t,
-        pub links: zext_link_set_t,
-        pub retry: zext_retry_t,
+        /// `qos`, `links` and `retry`.
+        pub how_unstated: [u64; 3],
         pub destination: *const super::zid::z_id_t,
         pub attachment: *mut super::abi::z_moved_bytes_t,
         pub report: *mut zext_send_report_t,
         pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
-        pub targets: *const super::zid::z_id_t,
-        pub target_count: usize,
-        pub fallback: u8,
-        pub reserved_fallback: [u8; 7],
+        /// `targets` and `target_count`.
+        pub set_unstated: [usize; 2],
+        /// `fallback` and what is reserved behind it.
+        pub fallback_unstated: [u8; 8],
         pub link_report: *mut crate::link_report::zext_link_report_t,
         pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
     }
@@ -696,17 +670,13 @@ pub mod publication {
             Self {
                 struct_size: core::mem::size_of::<Self>(),
                 reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-                qos: zext_qos_t::default(),
-                links: zext_link_set_t::default(),
-                retry: zext_retry_t::default(),
+                how_unstated: [0; 3],
                 destination: core::ptr::null(),
                 attachment: core::ptr::null_mut(),
                 report: core::ptr::null_mut(),
                 reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
-                targets: core::ptr::null(),
-                target_count: 0,
-                fallback: 0,
-                reserved_fallback: [0; 7],
+                set_unstated: [0; 2],
+                fallback_unstated: [0; 8],
                 link_report: core::ptr::null_mut(),
                 reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
             }
