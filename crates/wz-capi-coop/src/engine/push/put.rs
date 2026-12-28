@@ -128,7 +128,7 @@ impl<'a> PutBy<'a> {
 
     /// Whether the put is block-first: one of its priority waits for a link's room with its caller
     /// gone on (`SendWait::goes_first`).
-    #[cfg(all(wz_link_pipeline, wz_dial_alone, not(wz_one_link)))]
+    #[cfg(all(wz_link_pipeline, wz_send_waits, wz_dial_alone, not(wz_one_link)))]
     pub(in crate::engine) fn block_first(&self) -> bool {
         self.rides().1 == wz_session_core::qos::CongestionControl::BlockFirst
     }
@@ -665,7 +665,7 @@ const _: () =
 impl PutBody<'_> {
     /// Whether the put is block-first: one of its priority waits for a link's room with its caller
     /// gone on (`SendWait::goes_first`).
-    #[cfg(all(wz_link_pipeline, not(wz_dial_alone)))]
+    #[cfg(all(wz_link_pipeline, wz_send_waits, not(wz_dial_alone)))]
     #[inline(always)]
     fn block_first(&self) -> bool {
         (self.meta.qos).is_some_and(|qos| {
@@ -676,7 +676,7 @@ impl PutBody<'_> {
 
 impl<'l, 'a> Leg<'l, 'a> {
     /// Whether the put is block-first ([`PutBody::block_first`]).
-    #[cfg(all(wz_link_pipeline, any(wz_face_places, wz_send_lock)))]
+    #[cfg(all(wz_link_pipeline, wz_send_waits, any(wz_face_places, wz_send_lock)))]
     #[inline(always)]
     fn block_first(self) -> bool {
         match self {

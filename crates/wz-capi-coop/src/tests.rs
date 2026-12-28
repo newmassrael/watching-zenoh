@@ -8821,7 +8821,7 @@ mod ended_look {
 ))]
 mod placing_left;
 // What a hold's let-go writes, counted through the engine's test seam.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", feature = "declare"))]
 mod let_go;
 // What a write filter lets through before its peers have told all they hold.
 #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
