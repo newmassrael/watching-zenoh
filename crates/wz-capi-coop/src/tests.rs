@@ -721,6 +721,10 @@ enum Command {
         all(feature = "std", feature = "push", feature = "declare")
     ))]
     MuteInterests,
+    /// End the answer to Interest `.0`, and answer Interest `.1` whole with a token on the key `.2`, all
+    /// in one frame.
+    #[cfg(feature = "liveliness-get")]
+    EndAndAnswer(u64, u64, &'static str),
     /// End the answer to Interest `.0`, as a router does once it told what it holds of it.
     #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
     EndAnswer(u64),
@@ -2400,6 +2404,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 {
                     self.seen.lock().unwrap().settled = true;
                 }
+            }
+            #[cfg(feature = "liveliness-get")]
+            Command::EndAndAnswer(ended, answered, key) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.batch_start();
+                let _ = self.actions.send_declare_final_reply(ended);
+                let _ = self.actions.send_declare_token_reply(7, key, answered);
+                let _ = self.actions.send_declare_final_reply(answered);
+                let _ = self.actions.batch_stop();
             }
             #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
             Command::EndAnswer(id) => {

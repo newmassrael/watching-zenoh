@@ -1118,3 +1118,57 @@ fn a_snapshot_of_two_peers_whose_calls_are_long_ends_as_its_last_final_is_read()
         }
     });
 }
+
+/// A snapshot whose last DeclFinal shares its frame with the answer to another ends as that DeclFinal is
+/// read, and the other as its own is: both of two peers. Turned red by a call taken for the first's
+/// DeclFinal, which hands nothing, that the answer behind it takes the place of: the first then waits for
+/// the end of a call no one makes, past its deadline.
+#[cfg(all(feature = "listen", feature = "threads"))]
+#[test]
+fn a_snapshot_ends_with_its_final_where_another_ones_answer_shares_the_frame() {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = super::listen::world_listening(&sim, |config| {
+            config.max_faces = 2;
+            config.lease_ms = 60_000;
+        });
+        let at: SocketAddr = endpoint
+            .strip_prefix("tcp/")
+            .and_then(|at| at.parse().ok())
+            .expect("the endpoint names its port");
+        let peers = [(3, 0xc1), (5, 0xc2)].map(|(n, zid)| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+            let peer = sim.tcp_stand_in_dialling(host, at, zid, wz_session_core::WhatAmI::Peer);
+            peer.send(Command::MuteInterests);
+            peer
+        });
+        sim.turns_until("the faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let snapshot = |key| {
+            let (issued, leg) = ask(&listener, key, 60_000, None);
+            assert_eq!(issued, Ok(2), "seed {seed:#x}: every peer is asked");
+            sim.turns_to_rest();
+            let asked = peers
+                .each_ref()
+                .map(|peer| peer.seen(|s| *s.interest_ids.last().expect("the peer was asked")));
+            (leg, asked)
+        };
+        let (first, firsts) = snapshot("demo/snap/a");
+        let (second, seconds) = snapshot("demo/snap/b");
+        for (peer, (one, two)) in peers.iter().zip(firsts.into_iter().zip(seconds)) {
+            assert!(
+                !first.lock().unwrap().ended,
+                "CONTROL: a peer owes its Final"
+            );
+            peer.send(Command::EndAndAnswer(one, two, "demo/snap/b"));
+            sim.turns_to_rest();
+        }
+        assert!(first.lock().unwrap().ended, "seed {seed:#x}: the first");
+        assert!(second.lock().unwrap().ended, "seed {seed:#x}: the second");
+        assert_eq!(keys(&first), [""; 0]);
+        assert_eq!(keys(&second), ["demo/snap/b", "demo/snap/b"]);
+        drop(peers);
+    });
+}

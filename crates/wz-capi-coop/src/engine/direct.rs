@@ -2035,6 +2035,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if let Some(held) = taken {
             self.end_declare(held, quiet && !moved);
         }
+        #[cfg(wz_leaves_answers)]
+        self.answer_handed();
         true
     }
 
@@ -2861,8 +2863,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     &mut self.records.answers.taken,
                     key,
                 );
-                #[cfg(wz_leaves_answers)]
-                self.answer_handed();
             }
             TokenLent::News {
                 #[cfg(feature = "advanced")]

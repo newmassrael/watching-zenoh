@@ -80,6 +80,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// let go of at once, and read on once that is made.
     #[inline(never)]
     fn take_for_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        // One taken for an answer that was dropped before it was read is not written over: a call no one
+        // ends would have its get stand past its time.
+        self.let_go_answer();
         let Some((answered, named)) = answered_by(head) else {
             return false;
         };
@@ -144,11 +147,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         full
     }
 
-    /// The answer read last was handed, or refused by its get with what was taken for it unused, which
-    /// is let go of here. After a call, the step is judged ([`StepAnswers::ends_step`]).
+    /// Let go of what was taken for an answer and not used, with the session's lock let go of first.
+    #[inline(always)]
+    fn let_go_answer(&mut self) {
+        if self.records.answers.taken.is_some() {
+            cold_path();
+            self.let_go();
+            self.engine.let_go_unused(&mut self.records.answers.taken);
+            #[cfg(wz_one_lock)]
+            self.take_again();
+        }
+    }
+
+    /// The answer read last, a Response or a Declare made for an Interest, was handed; or it needed
+    /// nothing of what was taken for it, as the Final of a snapshot and one its get refused, which is let
+    /// go of here. After a call, the step is judged ([`StepAnswers::ends_step`]).
     #[inline(always)]
     pub(super) fn answer_handed(&mut self) {
-        self.engine.let_go_unused(&mut self.records.answers.taken);
+        self.let_go_answer();
         if self.records.answers.calls {
             self.answer_called();
         }
