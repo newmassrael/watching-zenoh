@@ -6183,7 +6183,7 @@ fn a_start_given_no_thread_is_refused_and_a_later_start_runs_the_task() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     assert_eq!(
-        engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)),
+        engine.start_reader(false, |_| Err(ReadTaskStartRefused::NoThread)),
         Err(ReadTaskStartRefused::NoThread)
     );
     assert!(!SessionDrive::read_task_is_running(&*engine));
@@ -6219,7 +6219,7 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     let engine = open_with_under(stated, policy);
     let ended = Arc::new(AtomicBool::new(false));
     let mut asked = 0;
-    let refused = engine.start_reader(|body| {
+    let refused = engine.start_reader(false, |body| {
         asked += 1;
         if asked > 1 {
             return Err(ReadTaskStartRefused::NoThread);
@@ -6507,7 +6507,7 @@ fn starting_the_read_task_makes_nothing_of_the_heap_of_its_own() {
     let engine = open(&router);
     let mut refused = None;
     let allocations = redial_heap::counted(|| {
-        refused = Some(engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)));
+        refused = Some(engine.start_reader(false, |_| Err(ReadTaskStartRefused::NoThread)));
     });
     assert_eq!(refused, Some(Err(ReadTaskStartRefused::NoThread)));
     assert_eq!(

@@ -8,8 +8,10 @@
 //!
 //! A program that places its threads itself arms a task and runs it on a thread of its own
 //! (`session_task`); one that lets the library start them states here what each is started with.
-//! The attributes of the read task reach every thread of it (a team's too), those of a path's task
-//! the thread of that task, from the task's next start. What the host does not take is a refusal,
+//! The attributes of the read task reach every thread of it, those of a path's task the thread of
+//! that task, from the task's next start. A session that states some of its read task reads with
+//! threads of its own, not with the receiving threads the sessions of the process share, so what
+//! one session states is no other's. What the host does not take is a refusal,
 //! never an attribute left unset: the door refuses what can be judged before a thread is made, and
 //! the start (`zp_start_read_task`, an open that starts the task) refuses what the host refuses as
 //! the thread sets it on itself, the task then not running.
