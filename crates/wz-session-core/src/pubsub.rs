@@ -645,6 +645,16 @@ impl Moved<'_> {
     }
 }
 
+/// What tells a peer a declaration that answers an AGGREGATE Interest of its, by its kind, its id
+/// and its key: that it stands and whether it is complete, or its end at `None`; whether it was told
+/// ([`SubscriberPeer::settle_aggregates`]).
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+pub type TellAggregate<'t> = dyn FnMut(DeclaredKind, u32, &str, Option<bool>) -> bool + 't;
+
 /// What a session's peer asked to be told about our subscriptions. See [`SubscriberPeer`].
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 struct InterestSide<P: Storage = Profile> {
@@ -5581,7 +5591,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         subs: &L,
         moved: Option<Moved<'_>>,
         queryable: &dyn Fn(&str, FaceLink) -> Option<bool>,
-        tell: &mut dyn FnMut(DeclaredKind, u32, &str, Option<bool>) -> bool,
+        tell: &mut TellAggregate<'_>,
     ) -> bool {
         let (table, keys) = self.parts();
         table.settle_aggregates(keys, subs, moved, queryable, tell)
@@ -5998,7 +6008,7 @@ impl<P: Storage> SubscriberPeer<P> {
         subs: &L,
         moved: Option<Moved<'_>>,
         queryable: &dyn Fn(&str, FaceLink) -> Option<bool>,
-        tell: &mut dyn FnMut(DeclaredKind, u32, &str, Option<bool>) -> bool,
+        tell: &mut TellAggregate<'_>,
     ) -> bool {
         #[cfg(not(feature = "declare-queryable"))]
         let _ = queryable;

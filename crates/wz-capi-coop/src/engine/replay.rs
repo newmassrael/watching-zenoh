@@ -6013,7 +6013,8 @@ mod tests {
     /// declaration told once and held as told by the kept row's id once it is. The CONTROL is the
     /// answer with room. Turned red by a send the link refused taken as told
     /// (`LinkAnswer::took`), by an answer that goes on from another row than the one it stopped
-    /// at (`answer_interest`'s place), or by an end that tells its gathered declaration again.
+    /// at (`answer_interest`'s place), by an end that tells its gathered declaration again, or by one
+    /// that names subscribers gone while it waited (`LinkAnswer::end`).
     #[cfg(feature = "interest-answer")]
     #[test]
     fn a_link_answer_stopped_for_room_goes_on_where_it_stopped() {
@@ -6106,7 +6107,7 @@ mod tests {
         }
 
         with_placed_tables(|tables| {
-            for key in ["demo/a", "other/b", "demo/c"] {
+            let rows = ["demo/a", "other/b", "demo/c"].map(|key| {
                 // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
                 let sink =
                     unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
@@ -6120,8 +6121,8 @@ mod tests {
                         ),
                     )
                     .map_err(|refused| refused.why)
-                    .expect("the subscriber is declared");
-            }
+                    .expect("the subscriber is declared")
+            });
             let plain = LinkInterest {
                 id: 5,
                 subscribers: true,
@@ -6166,6 +6167,17 @@ mod tests {
                 (whole, 1, true),
                 "the aggregate answer stopped at its Final tells the Final alone after"
             );
+            let link = Rationed::default();
+            let start = AnswerProgress::start(tables);
+            let (_, stopped) = answer_link(tables, &aggregate, start, FaceLink::UNNAMED, &link);
+            let stopped = stopped.expect("CONTROL: it waits for room ahead of its declaration");
+            for row in rows {
+                assert!(tables.undeclare_subscriber(row.handle).is_some());
+            }
+            link.room.set(usize::MAX);
+            let (told, again) = answer_link(tables, &aggregate, stopped, FaceLink::UNNAMED, &link);
+            assert!(again.is_none() && !told.subscribers);
+            assert_eq!(link.lines.take(), ["final 5"], "nothing stands to be named");
         });
     }
 
