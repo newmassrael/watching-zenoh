@@ -10683,8 +10683,8 @@ fn unspoken_yet<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 /// Whether a declaration of the session `state` is the take of has lost the links it would be told
 /// on: one came up, no transport is held now over a face a declaration reaches, and the
 /// `send-without-link` policy refuses a write for want of one. The one rule of a link that is gone
-/// and of one that refused a change and whose end the session has yet to read: a client's
-/// declaration made then would be told to nobody before the next link.
+/// and of one that refused a change or ended under one, whose end the session has yet to read: a
+/// client's declaration made then would be told to nobody before the next link.
 #[inline(always)]
 fn links_lost<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
@@ -10697,23 +10697,16 @@ fn links_lost<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
         && !transport_over(state, faces_reached(state))
 }
 
-/// How many of the faces that stand a declaration made now reaches: each, but for one whose link
-/// refused a change (`Replay::admits_changes`).
+/// How many of the faces that stand a declaration made now reaches (`Replay::admits_changes`):
+/// each, but for one whose link refused a change or ended under one.
 fn faces_reached<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> usize {
-    #[cfg(feature = "declaration-refusal-excludes")]
-    {
-        state
-            .faces
-            .placed()
-            .filter(|(_, place)| FaceRec::facts(place).is_some() && place.replay.admits_changes())
-            .count()
-    }
-    #[cfg(not(feature = "declaration-refusal-excludes"))]
-    {
-        state.engine.standing.count()
-    }
+    state
+        .faces
+        .placed()
+        .filter(|(_, place)| FaceRec::facts(place).is_some() && place.replay.admits_changes())
+        .count()
 }
 
 /// Whether the session delivers to its own entities of `plane`'s kind: its subscribers and its
@@ -21656,7 +21649,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Some(LegFate::Took) => {}
                     Some(LegFate::TookNothing) => {
                         if leg.excludes(at) {
-                            self.leg_refused(face, at);
+                            self.leg_refused(face, at, false);
                         }
                     }
                     None => {

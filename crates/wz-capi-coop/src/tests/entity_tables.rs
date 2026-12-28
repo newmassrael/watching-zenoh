@@ -1904,8 +1904,8 @@ fn a_clients_declaration_after_a_refused_replay_waits_for_the_next_link() {
 /// is not written there and stands in both, for the next link to be told. The CONTROL is the
 /// declaration made before the end. Turned red by a refusal of an ended stream the operation is not
 /// told of, in a form that writes it under the session's lock (`Replays::tell_owed`), by a face
-/// left in the view, whose closed gate refuses the next (`Replay::end_sends`), and by a link ended
-/// before its receive (`replay::ended_stream`).
+/// left in the view, whose closed gate refuses the next (`Replay::sends_ended`), and by a link
+/// ended before its receive (`replay::ended_stream`).
 #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
 #[test]
 fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a_peers() {

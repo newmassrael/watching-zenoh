@@ -58,6 +58,19 @@ enum Sent {
     SendsEnded,
 }
 
+/// The stream of the face at `at` ended under a change: the face is told no other, and its
+/// receive ends the link.
+#[cold]
+fn sends_ended<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    at: usize,
+) -> Sent {
+    if let Some(place) = core.faces.face(at) {
+        place.replay.sends_ended();
+    }
+    Sent::SendsEnded
+}
+
 /// How a walk of the rows that stand ended ([`walk_rows`]).
 enum Walked {
     /// Every row of it was told.
@@ -160,7 +173,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
             );
             Sent::Refused
         }
-        Some(Wrote::Refused) if ended => Sent::SendsEnded,
+        Some(Wrote::Refused) if ended => sends_ended(core, at),
         Some(Wrote::Refused | Wrote::Apart) => Sent::Refused,
     }
 }
@@ -190,7 +203,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
             Wrote::Took => return Sent::Took,
             // The tables of a build that tells at once hold no key back, so no send answers `Held`.
             Wrote::Untold | Wrote::Held => return Sent::Untold,
-            Wrote::Refused if ended => return Sent::SendsEnded,
+            Wrote::Refused if ended => return sends_ended(core, at),
             Wrote::Refused | Wrote::Apart => return Sent::Refused,
             Wrote::NoRoom => {}
         }
@@ -313,13 +326,6 @@ pub(super) fn tell<
                     }
                 }
             }
-            // Its receive ends the link, which hears nothing more until then.
-            #[cfg(feature = "declaration-refusal-excludes")]
-            if matches!(sent, Sent::SendsEnded) {
-                if let Some(place) = core.faces.face(at) {
-                    place.replay.excluded.set(true);
-                }
-            }
             refused |= !matches!(sent, Sent::Took | Sent::Untold);
         }
     }
@@ -427,7 +433,10 @@ pub(super) fn transfer<
         }
         Walked::Spent => replay.goes_on(told, now_ms, pacing),
         // Its receive ends the link.
-        Walked::SendsEnded => replay.end_sends(),
+        Walked::SendsEnded => {
+            replay.discard();
+            replay.sends_ended();
+        }
         Walked::Refused => {
             let end = replay.refused(told, now_ms, pacing);
             #[cfg(feature = "declaration-refusal-excludes")]
