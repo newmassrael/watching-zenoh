@@ -997,6 +997,7 @@ impl Shared {
             if awaits & ZEXT_AFTER_ANSWER_ENDED != 0 {
                 cache.answer_over(answer, awaits & ZEXT_AFTER_ANSWER_CUT != 0);
             }
+            cache.run_begins(answer);
         }
         // Whoever has either asks for this run again once it is through.
         let Some(mut release) = self.release.try_lock() else {

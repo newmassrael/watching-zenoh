@@ -213,6 +213,7 @@ pub struct OwedFrame {
     /// Of one every link is owed, [`Sent::as_of`].
     pub as_of: u32,
     seq: u64,
+    periodic: bool,
 }
 
 /// Says that every frame of an answer went; the cache alone makes one.
@@ -430,6 +431,8 @@ pub struct ReplayPublisher<'a> {
     /// Those whose link went before they began.
     gone: u32,
     links: [OfLink; MOST_ANSWERS],
+    /// Those whose run began and was handed nothing since ([`Self::run_begins`]).
+    begins: u32,
     /// Whose oldest frame was handed out and is not told the end of, as [`Owed`]'s bits.
     handed: u64,
     /// How many sends are recorded and not told the end of ([`Self::send_went`]).
@@ -512,6 +515,7 @@ impl<'a> ReplayPublisher<'a> {
             owing: 0,
             gone: 0,
             links: [OfLink::default(); MOST_ANSWERS],
+            begins: 0,
             handed: 0,
             sending: 0,
             closing: false,
@@ -811,12 +815,17 @@ impl<'a> ReplayPublisher<'a> {
         let owed = self.owed_at(place);
         self.handed &= !(self.handed_at(place) & to);
         self.set_owed(place, owed & !(to & OWED));
-        let count = if owed & PERIODIC != 0 {
+        let count = self.given_up(owed & PERIODIC != 0);
+        *count = count.saturating_add((owed & to & OWED).count_ones().into());
+    }
+
+    /// The count of the frames given up that are `periodic`, or else events.
+    fn given_up(&mut self, periodic: bool) -> &mut u64 {
+        if periodic {
             &mut self.counts.periodic_replaced
         } else {
             &mut self.counts.deferred_overwritten
-        };
-        *count = count.saturating_add((owed & to & OWED).count_ones().into());
+        }
     }
 
     /// Of the events held for the one `to` says, the latest [`Shape::queue_len`] stay. One that began to
@@ -1174,6 +1183,13 @@ impl<'a> ReplayPublisher<'a> {
         self.standing & self.on_link(link)
     }
 
+    /// A run for the link of `answer` began, by which alone what stopped there goes on. Until it is handed
+    /// a frame, that link is among those of [`Self::due`]: a run that finds the room to send from in use
+    /// ends with nothing sent, and is asked for again by who had it.
+    pub fn run_begins(&mut self, answer: Answer) {
+        self.begins |= answer.bit();
+    }
+
     /// The oldest frame `to` is owed, copied into `room`, which has the bytes of the longest, for the
     /// caller to send with the cache let go of. Until it said what became of it
     /// ([`Self::owed_went`]) the same one is handed out, and is not given up for another but where the
@@ -1188,6 +1204,8 @@ impl<'a> ReplayPublisher<'a> {
         room.get_mut(..len)?.copy_from_slice(frame);
         let again = self.handed & to.bit() != 0;
         self.handed |= to.bit();
+        // The bit of every link is past the answers'.
+        self.begins &= !(to.bit() as u32);
         if to == Owed::All && !again {
             self.handed_as = self.begun;
         }
@@ -1196,13 +1214,19 @@ impl<'a> ReplayPublisher<'a> {
             len,
             again,
             seq: self.place_seq(place),
+            periodic: self.owed_at(place) & PERIODIC != 0,
         })
     }
 
-    /// `frame` was `sent` to those of `to`, or never will be, which is counted.
+    /// `frame` was `sent` to those of `to`, or never will be, which is counted. One that went though it
+    /// was given up as it was being sent is counted no more.
     pub fn owed_went(&mut self, to: Owed, frame: &OwedFrame, sent: bool) {
         let place = self.oldest_owed(to.bit());
         let Some(place) = place.filter(|&place| self.place_seq(place) == frame.seq) else {
+            if sent {
+                let count = self.given_up(frame.periodic);
+                *count = count.saturating_sub(1);
+            }
             return;
         };
         if sent {
@@ -1216,7 +1240,8 @@ impl<'a> ReplayPublisher<'a> {
     }
 
     /// The answers whose links have something to be sent, or may be passed over no more, a bit each:
-    /// a link that has a part of a frame is not among them, as its sends go on by themselves.
+    /// a link that has a part of a frame is not among them, as its sends go on by themselves, but where a
+    /// run of it came to nothing ([`Self::run_begins`]).
     pub fn due(&self) -> u32 {
         if self.standing == 0 {
             return 0;
@@ -1228,7 +1253,7 @@ impl<'a> ReplayPublisher<'a> {
                 if owed & to.bit() == 0 {
                     self.lets_go(answer, owed)
                 } else {
-                    self.handed & to.bit() == 0
+                    (self.handed & to.bit() == 0 || self.begins & answer.bit() != 0)
                         && self.is_sent_to(to)
                         && self.next_place(to.bit()).is_some()
                 }
@@ -1253,7 +1278,12 @@ impl<'a> ReplayPublisher<'a> {
 
     /// The link of `answer` is passed over for it no more.
     pub fn let_go(&mut self, answer: Answer) {
-        for set in [&mut self.standing, &mut self.over, &mut self.owing] {
+        for set in [
+            &mut self.standing,
+            &mut self.over,
+            &mut self.owing,
+            &mut self.begins,
+        ] {
             *set &= !answer.bit();
         }
         if let Some(of) = self.links.get_mut(answer.index()) {
@@ -2328,8 +2358,9 @@ mod tests {
     }
 
     /// With no place for any other frame the one a link has a part of is given up too, and the link
-    /// is told apart that the next is another. Turned red by a frame that follows the part of one
-    /// that is gone as though it were the rest of it.
+    /// is told apart that the next is another. One that went whole all the same is counted no more.
+    /// Turned red by a frame that follows the part of one that is gone as though it were the rest of
+    /// it, or by one that is on its link and counted as given up.
     #[test]
     fn a_frame_given_up_half_sent_is_not_handed_out_again() {
         let s = shape(1, 1, 4);
@@ -2342,8 +2373,45 @@ mod tests {
         put(&mut cache, b"e2", SendKind::Event);
         assert_eq!(cache.counts().deferred_overwritten, 1);
         cache.owed_went(to, &part, true);
+        assert_eq!(cache.counts().deferred_overwritten, 0, "it went");
         let next = cache.next_owed(to, &mut out).unwrap();
         assert_eq!((&out[..next.len], next.again), (&b"e2"[..], false));
+        put(&mut cache, b"e3", SendKind::Event);
+        cache.owed_went(to, &next, false);
+        assert_eq!(cache.counts().deferred_overwritten, 1, "it did not");
+    }
+
+    /// A link whose frame stopped is asked for by no one while its own look is waited for, and by who had
+    /// the room to send from once a run of it came and could not have that. Turned red by a link never
+    /// run again, its look taken by a run that sent nothing.
+    #[test]
+    fn a_stopped_link_whose_run_sent_nothing_is_asked_for_again() {
+        let s = shape(2, 1, 4);
+        let mut bytes = storage_keeping(s, 4);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
+        let answer = begin(&mut cache, 7);
+        put(&mut cache, b"a", SendKind::Event);
+        let (to, mut out) = (Owed::Link(answer), [0u8; 4]);
+        cache.run_begins(answer);
+        let stops = cache.next_owed(to, &mut out).unwrap();
+        assert_eq!(cache.due(), 0, "its look brings it");
+        cache.run_begins(answer);
+        assert_eq!(
+            cache.due(),
+            answer.bit(),
+            "the run had no room to send from"
+        );
+        cache.run_begins(answer);
+        let goes_on = cache.next_owed(to, &mut out).unwrap();
+        assert_eq!((goes_on.again, goes_on.seq), (true, stops.seq));
+        assert_eq!(cache.due(), 0);
+        cache.owed_went(to, &goes_on, true);
+        cache.leave_answer(answer, true);
+        cache.answer_over(answer, false);
+        cache.run_begins(answer);
+        assert!(cache.may_let_go(answer));
+        cache.let_go(answer);
+        assert_eq!((cache.due(), cache.phase()), (0, Phase::Idle));
     }
 
     /// A frame its link never took is counted as its kind is, one its caller gives up and each one
