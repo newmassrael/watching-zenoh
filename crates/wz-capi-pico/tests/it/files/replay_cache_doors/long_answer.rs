@@ -143,8 +143,7 @@ unsafe fn ask(session: &Node) -> Arc<Mutex<Asked>> {
 }
 
 /// Two sessions that ask, each over a link of its own to a peer whose full cache answers them, and
-/// the index of the peer's transport. What the second asks reaches the cache while the first's link
-/// is full, whose own next query is read once the answer on it went.
+/// the indexes of the peer's transport and of the first asker's.
 struct Pair {
     world: World,
     streams: Arc<Streams>,
@@ -152,6 +151,7 @@ struct Pair {
     other: Node,
     peer: Peer,
     answers: usize,
+    asks: usize,
 }
 
 impl Pair {
@@ -165,6 +165,7 @@ impl Pair {
         let streams = Streams::new();
         let answers = streams.next_session();
         let serving = streams.open_listening(&world, cfg);
+        let asks = streams.next_session();
         // A client dials its node again once the link to it is lost.
         let dials = [
             (Z_CONFIG_MODE_KEY, c"client"),
@@ -183,6 +184,7 @@ impl Pair {
             other,
             peer,
             answers,
+            asks,
         };
         for at in 0..FRAMES {
             pair.record(at);
@@ -330,47 +332,63 @@ fn a_long_answer_goes_on_past_its_callback_and_its_final_comes_last() {
     }
 }
 
-/// Queries that come while an answer goes on are answered after it, in the order they came and each
-/// whole, of the cache as it is at its turn: a frame recorded meanwhile is in theirs and not in the
-/// first's. The CONTROL is the first answer. Turned red by a snapshot taken over the answer under
-/// way, a query that waits left unanswered, or a line served from its other end.
+/// A peer that stops reading holds up its own answers and no other's: what another asks meanwhile is
+/// answered whole, in the time it took with nobody stopped, of the rings as they stand then. Once
+/// it reads again both of its answers are whole, each with its final: the first of the rings as they
+/// stood when it began, though half of its frames were replaced since, and the second, whose query
+/// its link kept behind the first's answer, as they stand by then. The CONTROL is that its link had
+/// no room and it was told neither end. Turned red by one place that every answer waits for in its
+/// turn, by a frame replaced before the stopped answer sent it, or by an answer that never goes on.
 #[test]
-fn queries_that_come_while_a_long_answer_goes_on_wait_for_their_turn() {
+fn a_peer_that_stops_reading_holds_up_its_own_answers_alone() {
     let _program = crate::programs::admit();
     // SAFETY: as the test above.
     unsafe {
         let pair = Pair::new();
-        let first = pair.ask_with_room_for(2);
-        let second = ask(&pair.other);
-        pair.world.for_ms(50);
-        let third = ask(&pair.asker);
-        pair.world.for_ms(50);
-        pair.record(FRAMES);
-        let came = |asked: &Mutex<Asked>| asked.lock().unwrap().bytes.len();
-        // One write a turn is taken, on either link, so what came is what was sent till then.
-        pair.trickle("the first answer", || came(&first) >= FRAMES * FRAME_BYTES);
-        assert!(first.lock().unwrap().bytes == joined(0..FRAMES), "CONTROL");
-        assert_eq!(came(&second), 0, "the second is behind the first");
-        pair.trickle("the second answer", || {
-            came(&second) >= FRAMES * FRAME_BYTES
-        });
-        assert_eq!(came(&third), 0, "the third is behind the second");
-        pair.trickle("the three finals", || {
-            let mut asked = [&first, &second, &third].into_iter();
-            asked.all(|asked| asked.lock().unwrap().done)
-        });
-        // The oldest frame of the first instance gave its place to the new one.
-        let ring = joined(1..FRAMES + 1);
-        for asked in [&second, &third] {
+        // How long an answer to the other took, whole, of the frames `at` counts.
+        let took = |at: std::ops::Range<usize>| {
+            let from = pair.world.now_ms();
+            let asked = ask(&pair.other);
+            pair.world
+                .until("the other's answer", || asked.lock().unwrap().done);
             let asked = asked.lock().unwrap();
             assert_eq!(asked.errors, 0);
-            assert!(asked.bytes == ring, "the ring as it was at its turn");
+            assert!(asked.bytes == joined(at), "{:?}", frames_in(&asked.bytes));
+            pair.world.now_ms() - from
+        };
+        let alone = took(0..FRAMES);
+        pair.streams.stop_reading(pair.answers, pair.asks, true);
+        let refused = pair.streams.refused_for_room();
+        let stopped = [(); 2].map(|()| ask(&pair.asker));
+        pair.world.for_ms(100);
+        assert!(pair.streams.refused_for_room() > refused, "CONTROL");
+        let ended = |asked: &Arc<Mutex<Asked>>| asked.lock().unwrap().done;
+        assert_eq!(took(0..FRAMES), alone, "as with nobody stopped");
+        for at in FRAMES..FRAMES + FRAMES / 2 {
+            pair.record(at);
         }
+        assert_eq!(took(FRAMES / 2..FRAMES + FRAMES / 2), alone);
+        assert!(!stopped.iter().any(ended), "CONTROL: it still waits");
+        pair.streams.stop_reading(pair.answers, pair.asks, false);
+        pair.world
+            .until("both of its answers", || stopped.iter().all(ended));
+        for (asked, first) in stopped.iter().zip([0, FRAMES / 2]) {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.errors, 0);
+            assert!(
+                asked.bytes == joined(first..first + FRAMES),
+                "{:?}",
+                frames_in(&asked.bytes)
+            );
+        }
+        pair.until_over();
+        let counts = pair.counts();
+        assert_eq!((counts.answers, counts.answers_short), (5, 0));
         pair.finish();
     }
 }
 
-/// A cache dropped while its answer goes on, and while a query waits behind it, tells both askers an
+/// A cache dropped while the answers to two askers go on tells both an
 /// error before their finals and reads nothing more of the program's storage, which the test writes
 /// over. The CONTROL is what came before the error: whole frames of the answer and not all of them.
 /// Turned red by a final alone behind a part of the answer, or a frame read out of the storage after
@@ -396,14 +414,9 @@ fn an_answer_whose_cache_is_dropped_ends_with_an_error_before_its_final() {
             (asked.errors, asked.past_error)
         });
         assert_eq!(told, [(1, 0); 2], "an error each, last");
-        for (asked, some) in [(&first, true), (&second, false)] {
+        assert!(!first.lock().unwrap().bytes.is_empty(), "CONTROL: it began");
+        for asked in [&first, &second] {
             let asked = asked.lock().unwrap();
-            assert_eq!(
-                !asked.bytes.is_empty(),
-                some,
-                "{:?}",
-                frames_in(&asked.bytes)
-            );
             assert!(
                 asked.bytes.len() < FRAMES * FRAME_BYTES
                     && joined(0..FRAMES).starts_with(&asked.bytes),

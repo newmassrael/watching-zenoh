@@ -23,16 +23,16 @@
 //!
 //! The rings are the program's byte area, `zext_replay_publisher_storage_size` long, which the
 //! cache writes when it is made and owns until it is dropped. Past the rings the same area holds
-//! what an answer is copied into, so an answer allocates nothing: the order of the cells, a copy of
-//! every frame, and one frame's room the held sends are released through, which is no answer's. The
-//! cache is bound to the session it
-//! is made on and to the publisher it puts the message on; the program keeps both until it drops
-//! the cache, and drops the cache before it undeclares the publisher or drops the session.
+//! what the answers under way need, so an answer allocates nothing: the frames the rings gave up
+//! before an answer sent them, the room its next frame is copied into, and the one the held sends
+//! are released through. The cache is bound to the session it is made on and to the publisher it
+//! puts the message on; the program keeps both until it drops the cache, and drops the cache before
+//! it undeclares the publisher or drops the session.
 //!
 //! # Threads
 //!
 //! One cache may be called from several threads, each door under its lock. A query is answered on
-//! the thread the session hands it to: the snapshot is taken under the lock and the replies are sent
+//! the thread the session hands it to: each frame is copied under the lock and its replies are sent
 //! after it is let go. An answer is over once its final has left, which is after the queryable's
 //! callback returned ([`zext_interface_after_answer`]), and that run is told whether the final left
 //! behind the whole of it (`ZEXT_AFTER_ANSWER_CUT`): the held sends go out once the last one is,
@@ -45,11 +45,14 @@
 //! # An answer its link has no room for
 //!
 //! A reply made inside a callback is refused once the session holds all it may for the link. The
-//! cache then keeps the query ([`Kept`]) and where its answer stands ([`Rest`]), and goes on from
-//! there each time the session has room again, outside the callback, on the thread that found it. The
-//! area holds one snapshot, so a query that comes meanwhile waits for its turn ([`AnswerLine`]). An
+//! cache then keeps the query ([`Kept`]) and goes on with its answer each time the session has room
+//! again, outside the callback, on the thread that found it. The answers under way are sent by one
+//! thread at a time ([`AnswerLine`]), which leaves one whose link has no room and goes on with the next: a
+//! requester that stops reading holds up its own answers and no other link's. An
 //! answer that cannot be finished is given up ([`Told::short`]): its session tells the requester an
 //! error and then the final, both kept for the link as any reply is, for as long as the link lives.
+//! So is one that lags so far behind the program's records that the storage keeps its frames no
+//! longer.
 //! Each answer whose final did not leave behind the whole of it, the link that ended before it
 //! included, is counted in `answers_short`.
 
@@ -59,7 +62,7 @@ use alloc::string::ToString;
 use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void, CStr};
-use core::mem::{align_of, size_of, ManuallyDrop};
+use core::mem::{size_of, ManuallyDrop};
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
@@ -67,8 +70,8 @@ use crate::lent::Lent;
 use wz_app_frame::segment_sender::{Cut, Rollover, SegmentSender, SplitError};
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
-    AnswerLine, AnswerPlace, CreateRefused, Dispatch, Phase, RecordRefused, ReplayPublisher,
-    SendKind, Shape,
+    Answer, AnswerLine, CreateRefused, Dispatch, EveryFrameWent, LinedUp, Next, Phase,
+    RecordRefused, ReplayPublisher, SendKind, Shape, Within, MOST_ANSWERS,
 };
 
 use crate::abi::{
@@ -305,12 +308,12 @@ struct Shared {
     live_segments: ThreadsMutex<Option<SegmentSender>>,
     chunk_bytes: ThreadsMutex<usize>,
     shape: ReplayReplyShape,
-    /// Whether an answer is under way, and the queries that wait for theirs. Never held while a reply
-    /// is sent.
+    /// The answers under way, and whether a thread sends them. Never held while a reply is sent.
     line: ThreadsMutex<AnswerLine<Kept>>,
-    /// The answer under way, in the region of the program's storage it is copied into.
-    turn: ThreadsMutex<Turn<'static>>,
-    /// The number of the thread that has the turn, 0 for none.
+    /// The region of the program's storage a frame is copied into as an answer sends it, held by the
+    /// thread that sends them. No answer waits for its link's room with it held.
+    turn: ThreadsMutex<&'static mut [u8]>,
+    /// The number of the thread that sends the answers, 0 for none.
     answering: AtomicUsize,
     /// The held frame that goes out, held by the thread that sends them.
     release: ThreadsMutex<Release<'static>>,
@@ -327,7 +330,8 @@ struct Shared {
     after: UnsafeCell<zext_after_answer_t>,
     /// The same for an answer given up, whose requester is told an error before the final.
     short: UnsafeCell<zext_after_answer_t>,
-    /// What the session runs once it has room to go on with the answer under way ([`after_room`]).
+    /// What the session runs once a link has room to go on with its answer ([`after_room`]), one for
+    /// every answer that waits.
     room: UnsafeCell<zext_after_answer_t>,
 }
 
@@ -352,85 +356,6 @@ struct Pending {
     kind: SendKind,
     /// Where its pieces stopped, once some went.
     cut: Option<Cut>,
-}
-
-/// The region of the program's storage past the rings that an answer is copied into: the order of
-/// the ring cells an answer lists, the length of each frame it copies and a copy of every frame in
-/// that order. The replies go out
-/// after the cache's lock is let go, while a record may write the rings, so the answer reads its
-/// copy; it lies in the storage the program sized (`zext_replay_publisher_storage_size`), so an
-/// answer allocates nothing. One answer at a time holds it.
-///
-/// zenoh-pico answers its cache the same way: one outbox for each cache, held for the whole answer,
-/// and the cache's own lock only while the samples are copied into it
-/// (`vendor/zenoh-pico/src/collections/advanced_cache.c` @
-/// `res = _z_mutex_lock(&cache->_outbox_mutex);`), so its answers run one at a time and a send
-/// is cached while one is replied. zenoh-ext replies under a read lock of its cache
-/// (`zenoh-ext/src/advanced_cache.rs` @ `if let Ok(queue) = cache.read() {`): its answers run
-/// side by side, and a send waits for them to end before it is cached.
-struct AnswerArea<'a> {
-    order: &'a mut [usize],
-    lens: &'a mut [usize],
-    frames: &'a mut [u8],
-    frame_max: usize,
-}
-
-impl<'a> AnswerArea<'a> {
-    /// The most bytes the words' alignment skips at the start of the area.
-    const WORD_SLACK: usize = align_of::<usize>() - 1;
-
-    /// The bytes an area for `shape` takes and one frame's room past it, which the held frames are
-    /// released through, with the slack that aligns the words wherever the program's storage
-    /// starts; `None` when the count overflows.
-    fn bytes(shape: &Shape) -> Option<usize> {
-        let cells = shape.instances.checked_mul(shape.depth)?;
-        let words = cells.checked_mul(2)?.checked_mul(size_of::<usize>())?;
-        let copies = cells.checked_add(1)?.checked_mul(shape.frame_max)?;
-        words.checked_add(copies)?.checked_add(Self::WORD_SLACK)
-    }
-
-    /// The area over `storage`, its words and its copies zero, and the room the held frames are
-    /// released through; `None` when `storage` is shorter than [`Self::bytes`] of `shape`.
-    fn over(mut storage: Lent<'a>, shape: &Shape) -> Option<(Self, &'a mut [u8])> {
-        let cells = shape.ring_cells();
-        let area = Self {
-            order: storage.carve(cells, || 0)?,
-            lens: storage.carve(cells, || 0)?,
-            frames: storage.carve(cells.checked_mul(shape.frame_max)?, || 0)?,
-            frame_max: shape.frame_max,
-        };
-        Some((area, storage.carve(shape.frame_max, || 0)?))
-    }
-
-    /// Begin an answer of `cache` and copy each frame it lists into the area, in its order: how
-    /// many.
-    fn snapshot(&mut self, cache: &mut ReplayPublisher<'_>) -> usize {
-        let listed = cache.begin_answer(self.order);
-        let rows = self.order.iter().take(listed).zip(self.lens.iter_mut());
-        for (slot, (&cell, len)) in rows.enumerate() {
-            let frame = cache.frame(cell);
-            // Each slot's copy has `frame_max` bytes, which a frame of the cache does not pass.
-            let copy = slot
-                .checked_mul(self.frame_max)
-                .and_then(|at| self.frames.get_mut(at..at.checked_add(frame.len())?));
-            *len = match copy {
-                Some(copy) => {
-                    copy.copy_from_slice(frame);
-                    frame.len()
-                }
-                None => 0,
-            };
-        }
-        listed
-    }
-
-    /// The copy of the `slot`th frame of the last snapshot.
-    fn frame(&self, slot: usize) -> &[u8] {
-        let len = self.lens.get(slot).copied().unwrap_or(0);
-        slot.checked_mul(self.frame_max)
-            .and_then(|at| self.frames.get(at..at.checked_add(len)?))
-            .unwrap_or_default()
-    }
 }
 
 /// A query kept past its callback: its final leaves once this lets go of it, which it does for a
@@ -460,18 +385,21 @@ impl Kept {
     }
 }
 
-/// How far the answer to a query stands: which frames of the snapshot went, or that it was given up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rest {
-    Frames {
-        /// How many the snapshot lists.
-        listed: usize,
-        /// How many of them went whole.
-        sent: usize,
-        /// Where the pieces of the next one stopped, once some went.
-        cut: Option<Cut>,
-    },
-    GivenUp,
+/// Where the pieces of an answer's next frame stopped, as its row keeps it.
+fn within(cut: Option<Cut>) -> Within {
+    cut.map_or(Within::default(), |cut| Within {
+        transfer: cut.transfer,
+        // The pieces of a frame, which has fewer than 2^32 bytes.
+        pieces: cut.sent as u32,
+    })
+}
+
+/// [`within`], read back.
+fn cut_of(within: Within) -> Option<Cut> {
+    (within.pieces != 0).then_some(Cut {
+        transfer: within.transfer,
+        sent: within.pieces as usize,
+    })
 }
 
 /// What ends an answer. Made by the constructors of this module alone, so an answer that was cut has
@@ -501,10 +429,9 @@ mod told {
     }
 
     impl Told {
-        /// Every frame `rest` counts went, which the final alone says; `None` while one did not.
-        pub(super) fn whole(rest: &Rest) -> Option<Self> {
-            matches!(rest, Rest::Frames { listed, sent, .. } if sent == listed)
-                .then_some(Self { whole: true })
+        /// Every frame of the answer went, which the final alone says.
+        pub(super) fn whole(_went: &EveryFrameWent) -> Self {
+            Self { whole: true }
         }
 
         /// The answer is given up, which the session says by an error before the final.
@@ -520,30 +447,6 @@ mod told {
 }
 use told::{Settled, Told};
 
-/// The answer under way. Used by the one thread that sends it, whose number `Shared::answering` is,
-/// and by none while the session is waited for.
-struct Turn<'a> {
-    area: AnswerArea<'a>,
-    /// Where the answer stands.
-    rest: Rest,
-    /// The query it answers, once its callback returned.
-    asked: Option<Kept>,
-}
-
-impl Turn<'_> {
-    /// Begin an answer of `cache`: its snapshot, or one given up of a cache the program dropped.
-    fn begin(&mut self, cache: &ThreadsMutex<Option<ReplayPublisher<'_>>>) {
-        self.rest = match locked(cache).as_mut() {
-            Some(cache) => Rest::Frames {
-                listed: self.area.snapshot(cache),
-                sent: 0,
-                cut: None,
-            },
-            None => Rest::GivenUp,
-        };
-    }
-}
-
 /// Why a frame did not go whole.
 enum Stop {
     /// The session refused a reply; the pieces of the frame stopped at the cut.
@@ -552,12 +455,33 @@ enum Stop {
     Never,
 }
 
-/// The bytes of storage a cache of `shape` takes: the rings and the answer's area; `None` when the
-/// count overflows.
+/// What the handle's rows hold of the answers beside their queries.
+const IN_THE_ROWS: usize =
+    size_of::<AnswerLine<Kept>>().saturating_sub(MOST_ANSWERS * size_of::<Option<Kept>>());
+
+/// The bytes of storage a cache of `shape` takes: the rings, what is kept of them for the answers
+/// under way, and two frames' room at the end, one an answer's frame is copied into as it goes and
+/// one a held frame is; `None` when the count overflows.
+///
+/// The replies go out after the cache's lock is let go, while a record may write the rings. What is
+/// kept is a frame that a record took the place of before an answer sent it, two words and a frame
+/// for each ring cell but one, less what the handle's rows hold of each answer beside its query:
+/// about as many as the rings hold where the frames are long, which is the most one answer needs.
+///
+/// zenoh-pico answers its cache one query at a time: one outbox for each cache, held for the whole
+/// answer (`vendor/zenoh-pico/src/collections/advanced_cache.c` @
+/// `res = _z_mutex_lock(&cache->_outbox_mutex);`), so a requester that reads nothing holds up the
+/// others'. zenoh-ext replies under a read lock of its cache
+/// (`zenoh-ext/src/advanced_cache.rs` @ `if let Ok(queue) = cache.read() {`): its answers run side
+/// by side, and a send waits for them to end before it is cached.
 fn storage_bytes_of(shape: &Shape) -> Option<usize> {
+    let cells = shape.instances.checked_mul(shape.depth)?;
+    let words = cells.checked_mul(2)?.checked_mul(size_of::<usize>())?;
+    let kept = cells.checked_sub(1)?.checked_mul(shape.frame_max)?;
     shape
         .storage_bytes()?
-        .checked_add(AnswerArea::bytes(shape)?)
+        .checked_add(words.checked_add(kept)?.saturating_sub(IN_THE_ROWS))?
+        .checked_add(shape.frame_max.checked_mul(2)?)
 }
 
 /// Behind a handle: the shared state, the session it was made on, and the queryable once it
@@ -897,16 +821,18 @@ impl Shared {
         }
     }
 
-    /// Send `query` what `turn` has left to tell it: what it was told, or `None` where the session
-    /// refused a reply, `turn` standing at that one.
+    /// Send `query` what `answer` has left to tell it, from `cut` on, each frame copied into `room`:
+    /// what it was told, or, where the session refused a reply, the cut its pieces stopped at.
     ///
     /// # Safety
     /// `query` is a live loaned query.
     unsafe fn send_rest(
         &self,
-        turn: &mut Turn<'_>,
+        room: &mut [u8],
+        answer: Answer,
         query: *const z_loaned_query_t,
-    ) -> Option<Told> {
+        mut cut: Option<Cut>,
+    ) -> Result<Told, Option<Cut>> {
         let keyexpr = z_query_keyexpr(query);
         let reply = |bytes: &[u8]| {
             let sent = with_payload(bytes, |payload| {
@@ -921,133 +847,138 @@ impl Shared {
             }
             Ok(())
         };
-        while let Rest::Frames { listed, sent, cut } = turn.rest {
-            if sent >= listed {
-                return Told::whole(&turn.rest);
-            }
-            let went = if self.is_gone() {
-                Err(Stop::Never)
-            } else {
-                self.send_frame(turn.area.frame(sent), cut, &reply)
+        loop {
+            let next = match locked(&self.cache).as_ref() {
+                Some(cache) => cache.next_frame(answer, room),
+                None => Next::Lost,
             };
-            match went {
+            let next = match next {
+                Next::Frame(next) => next,
+                Next::Whole(went) => return Ok(Told::whole(&went)),
+                Next::Lost => return Ok(Told::short()),
+            };
+            let frame = room.get(..next.len).unwrap_or_default();
+            match self.send_frame(frame, cut.take(), &reply) {
                 Ok(()) => {
-                    turn.rest = Rest::Frames {
-                        listed,
-                        sent: sent.saturating_add(1),
-                        cut: None,
+                    if let Some(cache) = locked(&self.cache).as_mut() {
+                        cache.frame_went(answer, &next);
                     }
                 }
-                Err(Stop::Refused(cut)) => {
-                    turn.rest = Rest::Frames { listed, sent, cut };
-                    return None;
-                }
-                Err(Stop::Never) => turn.rest = Rest::GivenUp,
+                Err(Stop::Refused(cut)) => return Err(cut),
+                Err(Stop::Never) => return Ok(Told::short()),
             }
         }
-        Some(Told::short())
     }
 
-    /// Tell `query` the rest of its answer, having waited for room first where the session just
-    /// `refused` a reply of it: what it was told, or `None` where the turn waits for room. An
-    /// answer no room will come for is given up.
+    /// `answer` sends nothing more: its place is the next query's, and `query` is `told` its end
+    /// ([`Self::end`]).
     ///
     /// # Safety
-    /// As [`Self::runs_after`]'s; the caller has the turn, and leaves it to the run for `None`.
-    unsafe fn tell(
+    /// As [`Self::runs_after`]'s.
+    unsafe fn over(
         self: &Arc<Self>,
-        turn: &mut Turn<'_>,
+        answer: Answer,
         query: *const z_loaned_query_t,
-        refused: bool,
-    ) -> Option<Told> {
-        if !refused {
-            if let Some(told) = self.send_rest(turn, query) {
-                return Some(told);
-            }
+        told: Told,
+    ) -> Settled {
+        if let Some(cache) = locked(&self.cache).as_mut() {
+            cache.leave_answer(answer);
         }
-        if self.runs_after(query, &self.room) == Z_OK {
-            return None;
-        }
-        turn.rest = Rest::GivenUp;
-        Some(Told::short())
+        self.end(query, told)
     }
 
-    /// Go on with the answers of the queries that are kept, the one under way and each that waits,
-    /// until none is left or the session has no room. `refused` as [`Self::tell`]'s, for the first.
+    /// Leave `answer`, a reply of which the session refused at `cut`, until its link has room, or
+    /// give it up where the session tells of no room: its link took nothing for as long as a send
+    /// waits, or is gone.
     ///
     /// # Safety
-    /// The caller has the turn.
-    unsafe fn go_on(self: &Arc<Self>, turn: &mut Turn<'_>, mut refused: bool) {
+    /// The caller sends the answers.
+    unsafe fn wait_for_room(self: &Arc<Self>, answer: Answer, query: Kept, cut: Option<Cut>) {
+        // Held as the session is asked, so a room told at once finds the row.
+        let mut line = locked(&self.line);
+        // Refused as waited for already: another link's room came first, and this one's comes yet.
+        if matches!(self.runs_after(query.loan(), &self.room), Z_OK | Z_EINVAL) {
+            line.waits(answer, query, within(cut));
+            return;
+        }
+        drop(line);
+        let settled = self.over(answer, query.loan(), Told::short());
+        query.let_go(settled);
+    }
+
+    /// Go on with every answer that is ready, each until it is over or its link has no room.
+    ///
+    /// # Safety
+    /// The caller sends the answers.
+    unsafe fn go_on(self: &Arc<Self>, room: &mut [u8]) {
         loop {
-            if turn.asked.is_none() {
-                turn.asked = locked(&self.line).take_next();
-                if turn.asked.is_none() {
-                    return;
+            // The line is let go of before a reply.
+            let next = locked(&self.line).next_ready();
+            let Some((answer, query, at)) = next else {
+                return;
+            };
+            match self.send_rest(room, answer, query.loan(), cut_of(at)) {
+                Ok(told) => {
+                    let settled = self.over(answer, query.loan(), told);
+                    query.let_go(settled);
                 }
-                turn.begin(&self.cache);
-            }
-            let Some(query) = turn.asked.as_ref().map(Kept::loan) else {
-                return;
-            };
-            let Some(told) = self.tell(turn, query, refused) else {
-                return;
-            };
-            refused = false;
-            let settled = self.end(query, told);
-            if let Some(kept) = turn.asked.take() {
-                kept.let_go(settled);
+                Err(cut) => self.wait_for_room(answer, query, cut),
             }
         }
     }
 
-    /// Run `f` with the turn, which the caller has.
-    fn with_turn<R>(&self, f: impl FnOnce(&mut Turn<'static>) -> R) -> R {
-        let mut turn = locked(&self.turn);
+    /// Run `f` on the room a frame is sent from, as the thread that sends the answers, which the
+    /// caller is.
+    fn with_turn<R>(&self, f: impl FnOnce(&mut [u8]) -> R) -> R {
+        let mut room = locked(&self.turn);
         self.answering
             .store(wz_host_sync::current_thread(), Ordering::Release);
-        let done = f(&mut turn);
+        let done = f(&mut room);
         self.answering.store(0, Ordering::Release);
         done
     }
 
-    /// Answer `query` with an error alone.
-    ///
-    /// # Safety
-    /// As [`Self::runs_after`]'s.
-    unsafe fn refuse(self: &Arc<Self>, query: *const z_loaned_query_t) -> Settled {
-        if let Some(cache) = locked(&self.cache).as_mut() {
-            // An answer of no frame, which the end of this one ends.
-            cache.begin_answer(&mut []);
-        }
-        self.end(query, Told::short())
-    }
-
-    /// Answer `query` with the snapshot of the rings, as the shape says: here as far as the session
-    /// takes it, and the rest once it has room.
+    /// Answer `query` with every frame of the rings as they stand, as the shape says: here as far as
+    /// its link takes it, and the rest once that has room. One past the [`MOST_ANSWERS`] under way is
+    /// answered with an error alone, as is every one of a cache the program dropped.
     ///
     /// # Safety
     /// `query` is the loaned query the queryable's callback was handed.
     unsafe fn answer(self: &Arc<Self>, query: *const z_loaned_query_t) -> Settled {
-        let mut line = locked(&self.line);
-        let refused = match line.line_up(|| Kept::of(query)) {
-            AnswerPlace::Waits(kept) => return Settled::kept(kept),
-            AnswerPlace::Refused => true,
-            AnswerPlace::Turn => false,
+        let begun = locked(&self.cache).as_mut().and_then(|cache| {
+            let begun = cache.begin_answer();
+            if begun.is_none() {
+                // Of no frame, which the end below ends.
+                cache.begin_no_frame();
+            }
+            begun
+        });
+        let Some(answer) = begun else {
+            return self.end(query, Told::short());
         };
-        drop(line);
-        if refused {
-            return self.refuse(query);
+        let place = locked(&self.line).line_up(answer, || {
+            let kept = Kept::of(query)?;
+            let settled = Settled::kept(&kept);
+            Some((kept, settled))
+        });
+        match place {
+            LinedUp::Turn => {}
+            LinedUp::Ready(settled) => return settled,
+            LinedUp::Refused => return self.over(answer, query, Told::short()),
         }
-        self.with_turn(|turn| {
-            turn.begin(&self.cache);
-            let (settled, refused) = match self.send_rest(turn, query) {
-                Some(told) => (self.end(query, told), false),
-                None => match Kept::of(query) {
-                    Some(kept) => (Settled::kept(turn.asked.insert(kept)), true),
-                    None => (self.end(query, Told::short()), false),
+        self.with_turn(|room| {
+            let settled = match self.send_rest(room, answer, query, None) {
+                Ok(told) => self.over(answer, query, told),
+                Err(cut) => match Kept::of(query) {
+                    Some(kept) => {
+                        let settled = Settled::kept(&kept);
+                        self.wait_for_room(answer, kept, cut);
+                        settled
+                    }
+                    None => self.over(answer, query, Told::short()),
                 },
             };
-            self.go_on(turn, refused);
+            self.go_on(room);
             settled
         })
     }
@@ -1092,11 +1023,17 @@ unsafe fn after_answer(context: *mut c_void, cut: fn(&Shared) -> bool) {
     }
 }
 
-/// What the session runs once it has room to go on with the answer under way. `context` is a share
-/// of the state, let go of here.
+/// What the session runs once a link has room to go on with its answer: every answer that waits is
+/// tried again, as the session does not say whose link it is. `context` is a share of the state, let
+/// go of here.
 unsafe extern "C" fn after_room(context: *mut c_void) {
     let shared = Arc::from_raw(context.cast_const().cast::<Shared>());
-    let _ = crate::ffi::catch(|| shared.with_turn(|turn| shared.go_on(turn, false)));
+    let _ = crate::ffi::catch(|| {
+        let turn = locked(&shared.line).room_came();
+        if turn {
+            shared.with_turn(|room| shared.go_on(room));
+        }
+    });
 }
 
 /// A node of the state for the session to run `run` by, once what it `awaits` has come.
@@ -1207,20 +1144,21 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             Err(code) => return code,
         };
         let depth_max = quota_of_count(facts.replay_depth_max);
-        // The rings' bytes, when the storage holds the rings and the answer's area.
-        let fits = |rings: usize| {
-            storage_bytes_of(&shape)
-                .is_some_and(|total| total <= storage_len)
-                .then_some(rings)
+        // The cache's part, and the rooms of two frames behind it.
+        let mut parts = || {
+            let total = storage_bytes_of(&shape).filter(|&total| total <= storage_len)?;
+            let rooms = shape.frame_max.checked_mul(2)?;
+            let cache = storage.split(total.checked_sub(rooms)?)?;
+            let answer = storage.split(shape.frame_max)?;
+            let release = storage.split(shape.frame_max)?;
+            Some([cache, answer, release].map(|part| part.into_bytes()))
         };
-        let rings = shape.storage_bytes().and_then(fits);
-        let made = match rings.and_then(|rings| storage.split(rings)) {
-            Some(rings) => {
-                let rings = rings.into_bytes();
-                ReplayPublisher::new(rings, shape, depth_max, policy.serve_holds_sends)
-                    .map(|cache| (cache, storage))
+        let made = match parts() {
+            Some([cache, answer, release]) => {
+                ReplayPublisher::new(cache, shape, depth_max, policy.serve_holds_sends)
+                    .map(|cache| (cache, answer, release))
             }
-            // Storage short of the rings and the answer's area, or a shape whose size overflows:
+            // Storage short of what the shape takes, or a shape whose size overflows:
             // the reason is the one the cache gives over no storage, which names a fault of the
             // shape first and writes nothing.
             _ => match ReplayPublisher::new(&mut [], shape, depth_max, policy.serve_holds_sends) {
@@ -1228,13 +1166,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
                 Ok(_) => Err(CreateRefused::StorageShort),
             },
         };
-        // The answer's area is what the shape's bytes left after the rings, so it holds one.
-        let made = made.and_then(|(cache, answer)| {
-            let (area, release) =
-                AnswerArea::over(answer, &shape).ok_or(CreateRefused::StorageShort)?;
-            Ok((cache, area, release))
-        });
-        let (cache, area, release) = match made {
+        let (cache, answer, release) = match made {
             Ok(made) => made,
             Err(why) => {
                 tell_refusal(refusal, create_text(why));
@@ -1248,11 +1180,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             chunk_bytes: ThreadsMutex::for_threads(0),
             shape: policy.reply_shape,
             line: ThreadsMutex::for_threads(AnswerLine::new()),
-            turn: ThreadsMutex::for_threads(Turn {
-                area,
-                rest: Rest::GivenUp,
-                asked: None,
-            }),
+            turn: ThreadsMutex::for_threads(answer),
             answering: AtomicUsize::new(0),
             release: ThreadsMutex::for_threads(Release {
                 room: release,
@@ -1736,7 +1664,6 @@ mod tests {
         });
     }
     use super::*;
-    use alloc::vec::Vec;
     use wz_session_core::limit_binding::Quota;
 
     /// The counts are refused, untouched, to a struct a byte short of theirs, before the cache is
@@ -1752,78 +1679,37 @@ mod tests {
         );
     }
 
-    /// An answer is told whole once its every frame went, and an empty one at once. Turned red by one
-    /// told whole with a frame left, by a frame in pieces counted before its last, or by an answer
-    /// given up told whole.
+    /// Where a frame's pieces stopped is kept in a row and read back, and a frame none of whose pieces
+    /// went begins anew. Turned red by a cut read back as another, or a frame begun anew behind a
+    /// piece of it.
     #[test]
-    fn an_answer_is_whole_once_every_frame_went() {
-        let rest = |sent, cut| Rest::Frames {
-            listed: 2,
-            sent,
-            cut,
-        };
-        let cut = Some(Cut {
-            transfer: 1,
+    fn where_a_frames_pieces_stopped_is_read_back_from_its_row() {
+        let cut = Cut {
+            transfer: u64::MAX,
             sent: 3,
-        });
-        for unfinished in [rest(0, None), rest(1, None), rest(1, cut), Rest::GivenUp] {
-            assert!(Told::whole(&unfinished).is_none(), "{unfinished:?}");
-        }
-        for whole in [
-            rest(2, None),
-            Rest::Frames {
-                listed: 0,
-                sent: 0,
-                cut: None,
-            },
-        ] {
-            assert!(Told::whole(&whole).is_some_and(|told| told.is_whole()));
-        }
-        assert!(!Told::short().is_whole());
+        };
+        assert_eq!(cut_of(within(Some(cut))), Some(cut));
+        assert_eq!(cut_of(within(None)), None);
     }
 
-    /// An answer is copied into the area past the rings, in the cache's order, and nowhere else:
-    /// every copy and the release's room lie in the program's storage, aligned wherever that
-    /// storage starts. Turned red by an answer copied anywhere but the program's storage.
+    /// An answer is told whole on the cache's word that every frame of it went, and one given up is
+    /// not. Turned red by an answer given up told whole.
     #[test]
-    fn an_answer_is_copied_into_the_programs_storage_in_order() {
+    fn an_answer_is_whole_once_every_frame_went() {
         let shape = Shape {
-            depth: 2,
-            instances: 2,
-            frame_max: 8,
+            depth: 1,
+            instances: 1,
+            frame_max: 4,
         };
-        let rings = shape.storage_bytes().expect("a shape that fits");
-        let total = storage_bytes_of(&shape).expect("a shape that fits");
-        let mut storage = alloc::vec![0xAA_u8; total + align_of::<usize>()];
-        let recorded: [(usize, &[u8]); 3] = [(1, b"one"), (0, b"two"), (1, b"three")];
-        let expected: [&[u8]; 3] = [b"one", b"two", b"three"];
-        for offset in 0..align_of::<usize>() {
-            let program = &mut storage[offset..offset + total];
-            let span = program.as_ptr_range();
-            let (ring_bytes, answer_bytes) = program.split_at_mut(rings);
-            let mut cache = ReplayPublisher::new(ring_bytes, shape, Quota::at_most(2), false)
-                .expect("a cache over its rings");
-            for (time, (instance, frame)) in recorded.iter().enumerate() {
-                cache
-                    .record(*instance, time as u64, frame)
-                    .expect("recorded");
-            }
-            // SAFETY: the bytes are the test's, which reads them through the area alone.
-            let lent = unsafe { Lent::new(answer_bytes.as_mut_ptr().cast(), answer_bytes.len()) };
-            let (mut area, release) =
-                AnswerArea::over(lent.expect("not null"), &shape).expect("an area over its bytes");
-            assert_eq!(area.snapshot(&mut cache), 3, "offset {offset}");
-            let copies: Vec<&[u8]> = (0..3).map(|slot| area.frame(slot)).collect();
-            assert_eq!(copies, expected, "offset {offset}");
-            for copy in &copies {
-                assert!(
-                    span.contains(&copy.as_ptr()),
-                    "offset {offset}: a copy outside the program's storage"
-                );
-            }
-            assert_eq!(release.len(), shape.frame_max);
-            assert!(span.contains(&release.as_ptr()));
-        }
+        let mut storage = alloc::vec![0u8; shape.storage_bytes().expect("a shape that fits")];
+        let mut cache = ReplayPublisher::new(&mut storage, shape, Quota::at_most(1), false)
+            .expect("a cache over its rings");
+        let answer = cache.begin_answer().expect("a place");
+        let Next::Whole(went) = cache.next_frame(answer, &mut [0; 4]) else {
+            panic!("an empty cache answers no frame");
+        };
+        assert!(Told::whole(&went).is_whole());
+        assert!(!Told::short().is_whole());
     }
 
     #[test]
@@ -1847,30 +1733,34 @@ mod tests {
         );
     }
 
-    /// The storage a cache takes is the model's rings and the answer's area past them. Turned red
-    /// by a size that leaves the area out.
+    /// The storage a cache takes is the rings, what is kept of them and two frames' room, less what
+    /// the handle's rows took of it, and no less than the rings and the rooms. Turned red by a size
+    /// that leaves the rooms out, or one that wraps below them.
     #[test]
-    fn the_storage_size_is_the_rings_and_the_answers_area_and_zero_for_a_shape_refused() {
+    fn the_storage_size_is_the_rings_and_what_the_answers_need_and_zero_for_a_shape_refused() {
         let shape = zext_replay_shape_t {
             struct_size: core::mem::size_of::<zext_replay_shape_t>(),
-            frame_max: 12,
+            frame_max: 1000,
             depth: 3,
             instances: 2,
         };
         let model = shape_of(&shape);
-        // Two words of each of the six cells, six copies and one frame's room, and the slack.
+        let small = Shape {
+            frame_max: 1,
+            ..model
+        };
         assert_eq!(
-            AnswerArea::bytes(&model),
-            Some(12 * size_of::<usize>() + 7 * 12 + align_of::<usize>() - 1)
+            storage_bytes_of(&small),
+            small.storage_bytes().map(|rings| rings + 2),
+            "too small to keep a frame"
         );
         let mut out = usize::MAX;
         // SAFETY: a local shape and out, and null ones.
         unsafe {
             assert_eq!(zext_replay_publisher_storage_size(&shape, &mut out), Z_OK);
-            assert_eq!(
-                out,
-                model.storage_bytes().unwrap() + AnswerArea::bytes(&model).unwrap()
-            );
+            // Two words of each of the six cells and five frames, then the two rooms.
+            let kept = 12 * size_of::<usize>() + 5 * 1000 - IN_THE_ROWS;
+            assert_eq!(out, model.storage_bytes().unwrap() + kept + 2 * 1000);
             out = usize::MAX;
             assert_eq!(
                 zext_replay_publisher_storage_size(core::ptr::null(), &mut out),

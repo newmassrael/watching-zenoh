@@ -2068,6 +2068,8 @@
 "C1g :: wz-session-core|src/lib.rs|query_rows::tests::a_query_short_of_a_reply_told_as_sent_is_handed_no_final" = "replaced by query_rows::tests::a_query_short_of_a_reply_told_as_sent_is_read_so: its final follows an error"
 "C1g :: wz-session-core|src/lib.rs|query_rows::tests::a_query_whose_held_reply_was_lost_takes_no_other_and_owes_no_final" = "replaced by query_rows::tests::a_query_whose_held_reply_was_lost_takes_no_other: its final follows an error"
 "C1g :: wz-session-core|src/lib.rs|raweth_link::tests::by_picos_rule_a_reth_endpoint_is_read_up_to_a_key_its_link_does_not_know" = "a_reth_endpoint_is_read_past_a_key_its_link_does_not_know: the rule that ended there is gone"
+"C1g :: wz-session-core|src/lib.rs|replay_publisher::tests::a_short_order_lists_the_first_frames_of_the_order" = "an answer holds no list of the order any more"
+"C1g :: wz-session-core|src/lib.rs|replay_publisher::tests::an_answer_is_the_snapshot_taken_when_it_began" = "an_answer_is_of_the_rings_as_they_stood_when_it_began"
 "C1g :: wz-session-core|src/lib.rs|reply::tests::a_receive_alone_gates_a_peers_reply_by_its_key" = "the gate is the tables', held by session_tables::tests::a_reply_is_admitted_through_the_tables_one_key_gate"
 "C1g :: wz-session-core|src/lib.rs|reply_sink::consolidating_sink_tests::a_timeout_under_discard_hands_the_timeout_alone" = "no build lets go of what a get held at its deadline: timeout_flushes_latest_before_the_error_then_finals of the same module"
 "C1g :: wz-session-core|src/lib.rs|reply_sink::tests::a_boxed_sink_tells_its_deadline_as_its_get_said" = "how a get is told of its end is the session's get-tells-cut-short policy, in wz-capi-coop tests::get"

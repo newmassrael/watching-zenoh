@@ -79,8 +79,8 @@ typedef uint8_t zext_replay_live_t;
  * header included), recorded before it is put and whether or not the put
  * succeeds. Serving declares a queryable on the message's key followed by the
  * program's suffix, which answers a query with every frame of every ring in
- * ascending (time, instance, sequence) order, from a snapshot taken when the
- * answer begins, then the final; an empty cache answers the final only. Under
+ * ascending (time, instance, sequence) order, as the rings stood when the
+ * answer began, then the final; an empty cache answers the final only. Under
  * the session's replay-reply-shape policy segmented, each frame is answered as
  * the pieces of a segment profile, every frame under the next transfer number.
  * Under replay-serve-holds-sends on, a put while an answer is served is held:
@@ -96,12 +96,15 @@ typedef uint8_t zext_replay_live_t;
  * counted together: the final of one past them is not waited for, and what is
  * held may leave before it, by ordinary puts.
  * An answer longer than its link takes at once goes on past the query's
- * callback, each time the session has room again, and the queries that come
- * meanwhile, up to 32, are answered after it in the order they came. A final
- * says that every frame of the answer went before it, but behind an error
- * reply, which ends an answer that cannot be finished: the cache was dropped,
- * the link took nothing for as long as a send waits for room, or the query came
- * past those 32. That error and the final behind it wait for the link's room as
+ * callback, each time the session has room again. Up to 32 go on side by side,
+ * each at the pace of its own link: a peer that stops reading holds up its own
+ * answers and no other's. A final says that every frame of the answer went
+ * before it, but behind an error reply, which ends an answer that cannot be
+ * finished: the cache was dropped, the link took nothing for as long as a send
+ * waits for room, the query came past those 32, or the program recorded so much
+ * since the answer began that the storage, which keeps the frames an answer has
+ * yet to send, had no place for one more; the answer furthest behind is cut
+ * then. That error and the final behind it wait for the link's room as
  * long as the link lives, so whoever asked is told; no final leaves only where
  * the link or the session ended first. answers_short of the counts tells how
  * many answers were cut either way.

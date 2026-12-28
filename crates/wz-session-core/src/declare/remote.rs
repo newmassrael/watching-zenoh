@@ -14,6 +14,8 @@
 use crate::bounded::EpochCounter;
 use crate::bounded::{Profile, Static, Storage};
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+use crate::declare_ext_keyexpr::{resolve_ext_keyexpr_in, ExtKeyexpr};
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::id_map::key_text_within;
 #[cfg(feature = "storage-profile")]
 use crate::id_map::{IdRead, PairedIds, PeerDeclaration, PeerDeclarations, PeerIds};
@@ -102,6 +104,26 @@ impl DeclKind {
             Self::Token => None,
         }
     }
+}
+
+/// The first id an entity a peer declares under the id `0` is held under: above any id a peer
+/// numbers its entities with, so that the two never meet in the rows.
+///
+/// `0` names no entity: a peer that answers an Interest it keeps no row of, and a node that brokers
+/// another's token, declares under it, and what tells such an entity is its keyexpr. Each is held
+/// under an id of the rows' own from here up, and found again by its keyexpr there
+/// ([`RemoteDeclPeer::sourced_id`]); held under `0`, the next one's keyexpr would replace it.
+#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+pub(crate) const SOURCED_ID_BASE: u64 = 1 << 62;
+
+/// The id the entity the rows hold under `id` was declared by on the wire: `0` for one held under
+/// an id of the rows' own ([`SOURCED_ID_BASE`]), which names it to no one else; `id` for any other.
+#[cfg(all(feature = "declare-relay", feature = "storage-profile"))]
+pub(crate) const fn wire_entity_id(id: u64) -> u64 {
+    if id >= SOURCED_ID_BASE {
+        return 0;
+    }
+    id
 }
 
 /// What a peer's Declare came to in the tables that keep what the peer declared, as the dispatch
@@ -958,6 +980,60 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
+    /// The id the entity of `kind` a peer declared under `0` on `keyexpr` is held under
+    /// ([`SOURCED_ID_BASE`]), or, where the rows hold none, the id the next such entity is held
+    /// under: past every one held, and none when the greatest id there is is held.
+    #[cfg(feature = "codec-declare")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn sourced_id(
+        &self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        keyexpr: &str,
+    ) -> Result<u64, Option<u64>> {
+        let mut last = None;
+        for (id, held) in self.rows(keys, kind).into_entries() {
+            if id < SOURCED_ID_BASE {
+                continue;
+            }
+            if held.keyexpr.as_ref() == keyexpr {
+                return Ok(id);
+            }
+            last = last.max(Some(id));
+        }
+        Err(last.map_or(Some(SOURCED_ID_BASE), |last| last.checked_add(1)))
+    }
+
+    /// The id the entity an undeclaration of `0` takes is held under: the one of the key it names
+    /// (`named` in `spaces`, composed in `out`), and, where it names none, the one there is. None
+    /// where it names a key that no such entity is held on or that does not resolve, and where it
+    /// names no key and there are several: which of them went is not said, and one kept past its end
+    /// is sent what nobody reads, where one let go of early hears nothing more.
+    #[cfg(feature = "codec-declare")]
+    #[cold]
+    #[inline(never)]
+    fn sourced_undeclared<'k, PS: Storage, OS: Storage>(
+        &self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        named: Option<ExtKeyexpr<'k>>,
+        spaces: MappingSpaces<'k, PS, OS>,
+        out: KeyexprOut<'k>,
+    ) -> Option<u64> {
+        if named.is_none() {
+            let mut sourced = self
+                .rows(keys, kind)
+                .into_entries()
+                .map(|(id, _)| id)
+                .filter(|id| *id >= SOURCED_ID_BASE);
+            let first = sourced.next()?;
+            return sourced.next().is_none().then_some(first);
+        }
+        let key = resolve_ext_keyexpr_in(named, spaces, out).ok()??;
+        self.sourced_id(keys, kind, key).ok()
+    }
+
     /// Count a declaration of `kind` refused before it reached the rows, with what they refuse.
     #[cfg(feature = "codec-declare")]
     pub(super) fn count_refused(&mut self, keys: &P::Keys, kind: DeclKind) {
@@ -1485,6 +1561,21 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: LocalMatch<'_>,
     ) {
+        let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
+        // The id an undeclaration takes, the key it names read where its own id names nothing.
+        let taken = |peer: &RemoteDeclPeer<Q>, id: u64, extensions: Option<&[_]>| {
+            if id != 0 {
+                return id;
+            }
+            peer.sourced_undeclared(
+                keys,
+                kind,
+                ExtKeyexpr::of_chain(extensions),
+                peer_keyexpr_table,
+                (&mut KeyexprBuf::new()).into(),
+            )
+            .unwrap_or(id)
+        };
         // The completeness rides the same insert, read off the declaration's own `QueryableInfo`
         // ext: a re-declaration that only changes it updates the row in place, the case upstream
         // reuses the id for (pico `net/filtering.c:202`).
@@ -1501,16 +1592,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 .complete,
             ),
             (DeclKind::Subscriber, DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl)) => {
-                self.apply_undeclared(kind, peer, keys, undecl.id, Reads::every(local_matching));
+                let extensions = crate::held_list::HeldList::entries(&undecl.extensions);
+                let id = taken(peer, undecl.id, extensions);
+                self.apply_undeclared(kind, peer, keys, id, Reads::every(local_matching));
                 return;
             }
             (DeclKind::Queryable, DeclareOwnedVariant::CodecZenohUndeclQueryable(undecl)) => {
-                self.apply_undeclared(kind, peer, keys, undecl.id, Reads::every(local_matching));
+                let extensions = crate::held_list::HeldList::entries(&undecl.extensions);
+                let id = taken(peer, undecl.id, extensions);
+                self.apply_undeclared(kind, peer, keys, id, Reads::every(local_matching));
                 return;
             }
             _ => return,
         };
-        let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
         let mut composed = KeyexprBuf::new();
         let resolution = resolve_wireexpr_into(wire, peer_keyexpr_table, (&mut composed).into());
         let resolved = match peer.resolved(keys, kind, resolution) {
@@ -1562,11 +1656,27 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
                 decl.extensions.as_option().is_some() && states_complete(decl),
             ),
             (DeclKind::Subscriber, DeclareVariant::CodecZenohUndeclSubscriber(undecl)) => {
-                let met = self.apply_undeclared(kind, peer, keys, undecl.id, reads);
+                let mut id = undecl.id;
+                if id == 0 {
+                    let named = undecl.wire_expr.as_option().map(ExtKeyexpr::kept);
+                    let spaces = peer_keyexpr_table.into();
+                    id = peer
+                        .sourced_undeclared(keys, kind, named, spaces, out)
+                        .unwrap_or(id);
+                }
+                let met = self.apply_undeclared(kind, peer, keys, id, reads);
                 return DeclareCame::moving(met);
             }
             (DeclKind::Queryable, DeclareVariant::CodecZenohUndeclQueryable(undecl)) => {
-                let met = self.apply_undeclared(kind, peer, keys, undecl.id, reads);
+                let mut id = undecl.id;
+                if id == 0 {
+                    let named = undecl.wire_expr.as_option().map(ExtKeyexpr::kept);
+                    let spaces = peer_keyexpr_table.into();
+                    id = peer
+                        .sourced_undeclared(keys, kind, named, spaces, out)
+                        .unwrap_or(id);
+                }
+                let met = self.apply_undeclared(kind, peer, keys, id, reads);
                 return DeclareCame::moving(met);
             }
             (DeclKind::Subscriber, DeclareVariant::CodecZenohDeclFinal(_)) => {
@@ -1639,6 +1749,20 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let keys = lent.keys();
         // Consumed only by the `session-matching` re-evaluation below.
         let _ = &local_matching;
+        // An entity declared under `0` is one for each key, held under an id of the rows' own. With
+        // no id left past the ones held it is refused as past the room.
+        let id = if id == 0 {
+            match peer.sourced_id(keys, kind, resolved) {
+                Ok(held) => held,
+                Err(Some(next)) => next,
+                Err(None) => {
+                    peer.count_refused(keys, kind);
+                    return self.missed(kind, peer, keys, local_matching, DeclareCame::REFUSED);
+                }
+            }
+        } else {
+            id
+        };
         #[cfg(feature = "declaration-repeats-once")]
         let told_as = peer.told_as(keys, kind, resolved, complete);
         // A repeat is kept as an alias, whose rows may be taken at their first alias: one they
@@ -2276,6 +2400,133 @@ mod tests {
             alloc::vec![(7, "home/sub", false)],
             "a subscriber's row, never complete"
         );
+    }
+
+    /// Entities a peer declares under the id `0`, as one that answers a CURRENT Interest it keeps no
+    /// row of does, are one for each key: each is held beside the others and beside an entity of an
+    /// id, one declared again is the row it was, of the completeness it states last, and an
+    /// undeclaration of `0` takes the row of the key it names, and the one there is where it names
+    /// none. The CONTROLs are an undeclaration that names a key none is held on, and one that names
+    /// none while two are, which take nothing. Turned red by a row bound under the id it came by
+    /// (`RemoteDeclTable::apply_declared`), which the next key replaces, and by an undeclaration
+    /// that reads no key (`RemoteDeclPeer::undeclared_as`).
+    #[test]
+    fn entities_declared_under_id_zero_are_one_for_each_key() {
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable] {
+            let mut table = Table::default();
+            let mut peer = RemoteDeclPeer::<Profile>::default();
+            let keys = <Profile as Storage>::Keys::default();
+            let queryable = kind == DeclKind::Queryable;
+            let declare = |id: u64, key: &str, complete: bool| {
+                if queryable {
+                    DeclareOwnedVariant::CodecZenohDeclQueryable(decl_queryable_with_info(
+                        id,
+                        0,
+                        Some(key),
+                        complete,
+                        0,
+                    ))
+                } else {
+                    DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(id, 0, Some(key)))
+                }
+            };
+            let undeclare = |key: Option<&str>| match (queryable, key) {
+                (true, Some(key)) => DeclareOwnedVariant::CodecZenohUndeclQueryable(
+                    undecl_queryable_naming(0, 0, key),
+                ),
+                (true, None) => DeclareOwnedVariant::CodecZenohUndeclQueryable(undecl_queryable(0)),
+                (false, Some(key)) => DeclareOwnedVariant::CodecZenohUndeclSubscriber(
+                    undecl_subscriber_naming(0, 0, key),
+                ),
+                (false, None) => {
+                    DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(0))
+                }
+            };
+            let mut held_after = |body: DeclareOwnedVariant| {
+                table.dispatch_declare_with_local(
+                    kind,
+                    &mut peer,
+                    &keys,
+                    &body,
+                    &HashMap::new(),
+                    LocalMatch::new(&|_| false),
+                );
+                let mut held: Vec<(String, bool)> = peer
+                    .iter_declared_info(&keys, kind)
+                    .map(|(_, key, complete)| (key.to_string(), complete))
+                    .collect();
+                held.sort();
+                held
+            };
+            let rows = |keys: &[(&str, bool)]| -> Vec<(String, bool)> {
+                keys.iter()
+                    .map(|(key, complete)| (key.to_string(), *complete))
+                    .collect()
+            };
+            assert_eq!(
+                held_after(declare(7, "demo/7", false)),
+                rows(&[("demo/7", false)])
+            );
+            let _ = held_after(declare(7, "demo/moved", false));
+            assert_eq!(
+                held_after(declare(7, "demo/7", false)),
+                rows(&[("demo/7", false)]),
+                "{kind:?}: CONTROL: an id of the peer's moves to the key it names last"
+            );
+            let _ = held_after(declare(0, "demo/a", false));
+            let three = rows(&[("demo/7", false), ("demo/a", false), ("demo/b", false)]);
+            assert_eq!(held_after(declare(0, "demo/b", false)), three, "{kind:?}");
+            assert_eq!(
+                held_after(declare(0, "demo/b", true)),
+                rows(&[("demo/7", false), ("demo/a", false), ("demo/b", queryable)]),
+                "{kind:?}: declared again"
+            );
+            let _ = held_after(declare(0, "demo/b", false));
+            for (named, why) in [
+                (Some("demo/c"), "CONTROL: a key none is held on"),
+                (None, "CONTROL: no key, of two"),
+            ] {
+                assert_eq!(held_after(undeclare(named)), three, "{kind:?}: {why}");
+            }
+            assert_eq!(
+                held_after(undeclare(Some("demo/a"))),
+                rows(&[("demo/7", false), ("demo/b", false)]),
+                "{kind:?}: the row of the key named"
+            );
+            assert_eq!(
+                held_after(undeclare(None)),
+                rows(&[("demo/7", false)]),
+                "{kind:?}: the one there is"
+            );
+        }
+    }
+
+    /// An entity declared under the id `0` with no id left to hold it under is refused, and the rows
+    /// miss it, so every filter is read as open; it is not held under an id another entity has. The
+    /// CONTROL is the rows before it, which miss nothing. Turned red by an id past the last one that
+    /// wraps, or by a refusal that leaves the rows read as whole (`RemoteDeclTable::apply_declared`).
+    #[test]
+    fn an_entity_of_id_zero_past_the_last_id_is_refused_and_missed() {
+        let mut table = Table::default();
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        let keys = <Profile as Storage>::Keys::default();
+        for (id, key) in [(u64::MAX, "demo/last"), (0, "demo/new")] {
+            assert!(!peer.misses(DeclKind::Subscriber), "CONTROL: before {key}");
+            table.dispatch_declare_with_local(
+                DeclKind::Subscriber,
+                &mut peer,
+                &keys,
+                &DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(id, 0, Some(key))),
+                &HashMap::new(),
+                LocalMatch::new(&|_| false),
+            );
+        }
+        assert!(peer.misses(DeclKind::Subscriber), "the one refused");
+        let held: Vec<(u64, String)> = peer
+            .iter_declared(&keys, DeclKind::Subscriber)
+            .map(|(id, key)| (id, key.to_string()))
+            .collect();
+        assert_eq!(held, [(u64::MAX, "demo/last".to_string())]);
     }
 
     /// The one reach reads the criterion's kind: a publisher is reached by an intersecting row
