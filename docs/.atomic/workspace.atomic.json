@@ -14696,6 +14696,24 @@
       "carry_forward_bullets": [
         "A history of a depth of one still hands on a live sample at once, so an older sample its cache held is dropped with no miss told, as in both originals."
       ]
+    },
+    "Round 8472": {
+      "decision_summary": "A test of a get whose reply found no room read the reply that says so by the copy of a whole run, which a build with `alloc` alone has. It reads the slice the run lends now, as the three beside it do, so the forms of the session core with no `alloc` compile their tests.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables/tests.rs: the fourth reader of a cut reply goes through flat_bytes too"
+      ],
+      "verification_bullets": [
+        "cargo check --tests of the three forms that stopped there (no feature, session-slot, and the no_std session form): no error",
+        "the test by name: 1 of 1 with every feature and 1 of 1 in the no_std session form",
+        "clippy of wz-session-core by default, all targets: no finding",
+        "Not run: the crate's whole suite, and clippy in the three forms"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
