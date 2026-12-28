@@ -7687,6 +7687,10 @@ build for a host. At least 1; a session may lower it and never raise it.
 zenoh = "none"
 reason = "No key of upstream's configuration states it: a zenoh transport reads each link into buffers of its own, and the count of wz's shared receive buffers is wz's own."
 
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico reads every peer of a transport into one buffer and keeps a stream peer's partial batch in one of that peer's, counted by no constant."
+
 [limit.no_os]
 value = 2
 reason = "A microcontroller's image holds each buffer's memory whether a link reads into it or not. zenoh-pico reads every peer of a unicast transport into the transport's one receive buffer and keeps a stream peer's batch that arrived in part in a buffer of that peer's (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`, `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_handle_remaining_data(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,`): one buffer read into and one part held."
