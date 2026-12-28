@@ -11618,6 +11618,53 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8333": {
+      "decision_summary": "An open judges its node's clock once, before the clock is built, and leaves the room of its heard events as its memory came. The zid the clock stamps under, the role's answer and the bound of its source are one value now, read before anything is made: a config whose clock cannot be made is refused there, with the code it had, and the clock placed after it holds no refusal of its own. The two rooms a watch of declarations tells from are empty where their bytes are zero, so an open over zeroed memory writes nothing into them. A link this node accepts sends no keep-alive behind its answer to the peer's OPEN: its first keep-alive tick begins with that answer and ends an interval after the establishment, so a listener's stream goes from the answer to its declarations, and an idle one says so a tick later. The side that dialled still sends one as its link comes up, as before.",
+      "changes_bullets": [
+        "crates/wz-node-time/src/node_clock.rs: NodeClockBound carries the zid, the role's answer and the bound; the makers of a placed clock take it; the placed clock's place for a refusal and six makers that judged again are gone; a test",
+        "crates/wz-capi-coop/src/engine.rs: the open hands the judged bound to write_node_clock, which reads no zid again",
+        "crates/wz-session-core/src/decl_watch/heard.rs, round.rs: a heard event and its room are empty at zero; HeardRoom::init_at is gone",
+        "crates/wz-capi-coop/src/engine/decl_watch.rs, state_places.rs: the watch's rooms are left as the state lies",
+        "deploy/size-steps, docs/size/steps/reloc-free.md: the steps OD-26 and OD-27",
+        "crates/wz-session-core/src/session_actions.rs, drive.rs: the answer to an OPEN begins the link's first keep-alive tick (OPEN_ANSWER_TICK), which arming the worker keeps; a test",
+        "crates/wz-capi-coop/src/tests/listen.rs: the streams of both sides of a link on a set clock, and an accepted link left idle, in place of the test that each side sends one"
+      ],
+      "verification_bullets": [
+        "on the merged tree: wz-capi-pico checked in the single-threaded and the multi-threaded profile's form, exit 0; wz-capi-coop keep_alive: 18 passed",
+        "before the merge: wz-session-core keepalive in a form with the accept: 25 passed; wz-capi-coop decl_watch: 14 passed, node_clock: 2 passed; wz-session-core heard: 12 passed; wz-node-time node_clock: 67 passed with a program's clock, 42 without",
+        "the static gates and the land preflight on the merged tree, exit 0",
+        "not run: clippy of the touched crates, the wz-session-lwip pool tests in a form that compiles them, a release build, the image sizes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the first-touch lines of the two steps are not measured: 3 to 5 are estimated for the clock and 4 for the heard room; the image sizes are not measured",
+        "the rest of the first-touch lines of an open: the policies carried by value, an endpoint read twice, the id read by four copies of one body"
+      ]
+    },
+    "Round 8334": {
+      "decision_summary": "The multilink module of the tokio engine joins a second link to a session of that engine, and its 20 tests went with it once each had been read against the tests that hold the same promise elsewhere. Fifteen are of which link of an aggregate a frame leaves by and of what a deleted transport owes the other links: the session core decides both, and its own tests of two joined links hold them. Five are of the exchange that lets a link join: the cooperative engine's tests run it with real keys between two sessions, joined, refused where one end holds one link, and refused with another key. The function stays, for the accept loop of that engine still calls it.",
+      "changes_bullets": [
+        "crates/wz-runtime-tokio/src/multilink.rs: the tests module, 20 tests, is deleted",
+        "crates/wz-runtime-tokio/src/test_fixtures.rs: the recorder of a link's kind is one function, gated by the two users left",
+        "scripts/run-ci.sh: the legs multilink of Layers C1bb and C1ba, which ran only those tests, are deleted",
+        "deploy/test-sets/removed.toml: 20 rows in C1bb",
+        "docs/design/tokio-engine-exit.md: the module is named among those done"
+      ],
+      "verification_bullets": [
+        "the users left of the changed recorder ran by name with every feature: router_forward::joined_link_tests and shm_link_handoff_tests, 8 passed",
+        "clippy -D warnings over all targets of wz-runtime-tokio: its default form, every feature, the form of Layer C1bb and the form of Layer C1ba",
+        "the static gates, the four gates of wz-verify and the landing preflight of the tip passed",
+        "not run: the whole suite and Layers C1bb and C1ba, whose records and legs change"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
