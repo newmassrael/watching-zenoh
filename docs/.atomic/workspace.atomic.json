@@ -13183,6 +13183,48 @@
       "carry_forward_bullets": [
         "A link whose socket has ended is to be read ended at its session's next step and dialled again by its policy; it is read at the link's next due today."
       ]
+    },
+    "Round 8405": {
+      "decision_summary": "- an endpoint's config is read past a key its link does not read; the rule that ended the reading there (UnknownKey::Stop of the zenoh-pico preset) and its type are gone\n- on an endpoint whose link is encrypted (tls/, dtls/, quic/, quic-datagram/), to dial or to listen on, such a key refuses the open and the log names it: z_open answers -91 in the pico ABI and Z_EINVAL in zenoh-c's, and the Rust API's open is an error\n- on any other link the key is passed over and named in the log, as zenoh passes over it\n- the judgement stands in the one open every library and both sides take; the engine's in OpenEndpoints::judge, a document host's in PlannedOpen::of by the table of keys it reads\n- two rows of deploy/capi-pico-differential say what zenoh-pico loses behind such a key",
+      "changes_bullets": [
+        "A tls/ endpoint that stated a check of its peer after a key the link did not know opened without the check, and so did one whose check was misspelt: the pico preset ended the reading at the key as zenoh-pico does, the zenoh-c ABI and the Rust API passed over it, and z_open answered 0. A listener told to ask for a client's certificate took a client with none."
+      ],
+      "verification_bullets": [
+        "the new test of each library's open failed on the code before the fix (a branch that does not land) and passed after it: wz-capi-pico with Mbed TLS and with rustls, wz-capi-c, the zenoh crate over tls/ and quic/",
+        "zenoh-pico's own reader, asked the same texts, loses the interface and the check: endpoint_link_table, 5 passed",
+        "the named tests of wz-session-core, wz-runtime-coop, wz-capi-coop, wz-capi-pico (default form, tls-mbedtls, link-dtls) and wz-capi-c that read an endpoint",
+        "cargo clippy -D warnings of the seven crates touched, one form each and wz-capi-pico in two",
+        "not run: ws/ over TLS, which no build of wz opens; the size of the images is read after the hand-over",
+        "one leg more: wz-capi-pico with link-settings and tls-mbedtls, a form that did not compile its tests before (an unused argument)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8406": {
+      "decision_summary": "A put to two nodes that waits for the room of one link, whose connection is then reset, answered that the transport did not send it, though the other node's link had taken it. A caller told so sends it again, and the node that has it receives it twice. A put to a set whose links were all lost while it waited read the lost link before the set, and the next put to the same set was answered another way.\n\nWhat several links answered one message is now folded in one place, folded(): sent where a link took it, whichever others failed, and the failure where none did. The sends to the faces, the put to a set of nodes, the all-or-none put and the rows of the groups read it. A put to a set of nodes that none took, their links lost, is answered that the nodes are unreached, as the next put to them is.\n\nA peer whose only link had ended answered the put made at that moment as not sent and the next one as sent. A peer's transport stands without a link, so both are now answered as made with none up: Z_OK, and no route where the links are reported. A put that waited in the link keeps the failure, since its caller knows it was made before the end, and a client keeps it for every put, its link being its transport.",
+      "changes_bullets": [
+        "wz-capi-coop: folded() is the one fold of several links' answers; deleted the bodies of it SendWait::answer and GroupsSent::answer each held",
+        "wz-capi-coop: nodes_answer answers a set whose links were all lost in the put's wait as unreached",
+        "wz-session-core, wz-runtime-coop: a link says whether it ended as a send waited in it (ended_a_wait), and a write asks whether its session fails without the link (fails_unlinked)",
+        "the policy send-without-link says what a peer's write at the end of its last link is answered"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, the tests of the put to a set, a send lost in a wait, a call beside a loss, the room's wait and the all-or-none put: 43 green in the shipped library's features, 30 green with one lock (WZ_COOP_VALUE_LOCKS=off), where a_put_to_a_set_whose_link_is_lost_is_answered_as_one_after is one of them",
+        "the same without threads: 22 green and one red, a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent, which is red on main without this change too",
+        "wz-capi-pico, three_peers_dial_once: 6 green",
+        "clippy of wz-capi-coop in its default form green; the landing preflight answers 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A build of the shipped features without threads finds a peer that left in a call's wait only when the wait is spent, where the stream holds nothing to tell it by; the wait reading ahead of the call closes it.",
+        "A send that some links took and others lost is answered as sent; telling the two apart (ZEXT_SEND_PARTIAL) comes out of the same fold."
+      ]
     }
   },
   "inventory_entries": {
