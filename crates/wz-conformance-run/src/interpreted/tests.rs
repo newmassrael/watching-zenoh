@@ -196,6 +196,8 @@ faults! {
     GivesEncodingToo,
     /// It indicates a reply that is an error as one that is a sample.
     GivesErrorAsSample,
+    /// Its upper tester indicates one thing, and nothing after it.
+    GivesFirstAlone,
     /// It gives every reply and every end to the first of its gets that has not ended.
     GivesFirstGet,
     /// Its cookie is the one a test case holds for another.
@@ -214,8 +216,18 @@ faults! {
     GivesNoSample,
     /// It indicates no query and no reply.
     GivesNothing,
+    /// Its upper tester indicates something else in the place of the first thing.
+    GivesOtherFirst,
+    /// Its upper tester indicates something else in the place of the second thing.
+    GivesOtherSecond,
+    /// Its upper tester indicates something else in the place of the third thing.
+    GivesOtherThird,
+    /// Its upper tester indicates three things, and nothing after them.
+    GivesThreeAlone,
     /// It indicates one sample, or one reply, twice.
     GivesTwice,
+    /// Its upper tester indicates two things, and nothing after them.
+    GivesTwoAlone,
     /// It indicates a query that none of its queryables matches.
     GivesUnmatched,
     /// It does what a marker of a Fragment asks where no patch was agreed.
@@ -657,6 +669,8 @@ struct Implementation {
     itself: bool,
     /// What it holds of the time on the link of its session, while the session is open.
     idle: Option<Idle>,
+    /// How many things its upper tester was to indicate so far.
+    indicated: u8,
 }
 
 /// The time on a link, as one end of it reckons.
@@ -895,6 +909,25 @@ impl Implementation {
     }
 
     fn indicates(&mut self, now: Instant, of: &str, record: &[&[u8]]) {
+        self.indicated += 1;
+        let (most, other) = match self.fault {
+            Fault::GivesFirstAlone => (1, 0),
+            Fault::GivesTwoAlone => (2, 0),
+            Fault::GivesThreeAlone => (3, 0),
+            Fault::GivesOtherFirst => (u8::MAX, 1),
+            Fault::GivesOtherSecond => (u8::MAX, 2),
+            Fault::GivesOtherThird => (u8::MAX, 3),
+            _ => (u8::MAX, 0),
+        };
+        if self.indicated > most {
+            return;
+        }
+        // The end of a get nobody made.
+        let end: [&[u8]; 3] = [&[0xa1], &text("get"), &[0x18, 0x63]];
+        let (of, record) = match self.indicated == other {
+            true => ("REPLY_END", &end[..]),
+            false => (of, record),
+        };
         let (at, report, of) = (text("at_ns"), text("report"), text(of));
         let head: [&[u8]; 6] = [&[0xa2], &at, &[7], &report, &[0xa1], &of];
         let octets = [&head.concat()[..], &record.concat()].concat();
@@ -3309,6 +3342,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         closed: false,
         itself: false,
         idle: None,
+        indicated: 0,
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
