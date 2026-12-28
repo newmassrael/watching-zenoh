@@ -213,8 +213,7 @@ fn a_latest_get_orders_by_the_timestamp_it_does_not_show() {
 /// A `Latest` get is handed the newest reply of each key and no other, however many keys answer it
 /// and however long the values, those that cross in fragments among them: each key is answered by
 /// an older and a newer value, which of the two comes first turning from key to key. The newer
-/// values all bear one time, so replies of different keys that tie are each kept, where zenoh-pico
-/// drops one of them. The CONTROL is the count of the replies sent, two a key. Turned red by a hold
+/// values all bear one time, so replies of different keys that tie are each kept. The CONTROL is the count of the replies sent, two a key. Turned red by a hold
 /// of fewer keys or shorter replies than these, past which a key's older value is handed on too.
 #[cfg(feature = "query")]
 #[test]

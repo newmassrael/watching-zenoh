@@ -887,11 +887,11 @@ pub struct HeldReplies<P: Storage = Profile> {
     rows: HeldColumn<P>,
     refused: u32,
     /// The rows past the table, in a build that may have them.
-    apart: [HeldApart<P>; APART as usize],
+    apart: [RowsPastTable<P>; APART as usize],
 }
 
 /// A hold's rows past its table.
-struct HeldApart<P: Storage> {
+struct RowsPastTable<P: Storage> {
     at: RowsApartAt<P>,
     /// How many fewer replies the session holds than the build's `MAX_PENDING_REPLIES`: zero, as a
     /// table of zero bytes says, for a session no limit of whose own was stated.
@@ -917,7 +917,7 @@ impl<P: Storage> Default for HeldReplies<P> {
             rows: VecColumn::empty(),
             refused: 0,
             apart: [const {
-                HeldApart {
+                RowsPastTable {
                     at: RowsApartAt(None),
                     fewer: 0,
                 }
@@ -997,15 +997,17 @@ unsafe fn free_at<'h, P: Storage>(mut row: NonNull<HeldReply<P>>) -> Option<&'h 
     // SAFETY: the caller's contract, the mark alone read of a row that is not free.
     unsafe {
         let free = core::ptr::addr_of!((*row.as_ptr()).free);
-        (*free)
-            .load(crate::atomic::Ordering::Acquire)
-            .then(|| row.as_mut())
+        if (*free).load(crate::atomic::Ordering::Acquire) {
+            Some(row.as_mut())
+        } else {
+            None
+        }
     }
 }
 
 /// The row of `apart` that was made `at`th, or `None` past the last.
 fn made_apart<P: Storage>(
-    apart: &[HeldApart<P>; APART as usize],
+    apart: &[RowsPastTable<P>; APART as usize],
     at: usize,
 ) -> Option<NonNull<HeldReply<P>>> {
     let rows = apart.first()?.at.0?;
@@ -1063,7 +1065,7 @@ where
 pub struct HeldView<'h, P: Storage> {
     rows: <HeldColumn<P> as VecColumn<HeldReply<P>>>::Lent<'h>,
     refused: &'h mut u32,
-    apart: &'h mut [HeldApart<P>; APART as usize],
+    apart: &'h mut [RowsPastTable<P>; APART as usize],
     /// The session's keys, in whose arena the rows past the table and the longer replies lie.
     keys: &'h P::Keys,
 }
