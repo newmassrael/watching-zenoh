@@ -555,6 +555,8 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
 fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
     /// The listener's second send of a handshake: the OpenAck, behind its InitAck.
     const OPEN_ACK: usize = 2;
+    /// More steps of both ends than a handshake takes, two each way.
+    const HANDSHAKE_STEPS: usize = 16;
 
     let _program = crate::programs::admit();
     for refused in [false, true] {
@@ -598,24 +600,32 @@ fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
         // The open returns with its dial begun; the handshake is the turns'.
         // SAFETY: closed once, below.
         let peer = unsafe { open_peer(&world, &streams) };
-        world.until("the OpenAck to be sent", || seen(inside).len() >= 2);
         // SAFETY: the peer is open.
         let zid = unsafe { wz_capi_pico::zid::z_info_zid(z_session_loan(&*peer)).id };
+        // Stepped by hand and not in turns: a client whose handshake is cut ends, and its step in
+        // the turn the listener cuts it in would be refused.
+        for _ in 0..HANDSHAKE_STEPS {
+            if !seen(inside).is_empty() {
+                break;
+            }
+            world.faces_up(&peer);
+            world.faces_up(&session);
+        }
         let named = |line: &String| line.contains(&format!("zid={}", hex(&zid)));
         let listed = seen(inside);
         assert_eq!(listed.len(), 2, "a transport and its link: {listed:?}");
         assert!(listed.iter().all(named), "{listed:?}");
 
         if refused {
-            world.until("the ended handshake to leave the lists", || {
-                let after = sink();
-                // SAFETY: the session is open.
-                unsafe {
-                    assert_eq!(list_transports(&session, after), Z_OK);
-                    assert_eq!(list_links(&session, std::ptr::null_mut(), after), Z_OK);
-                }
-                seen(after).is_empty()
-            });
+            // The cut is read by the listener's next step.
+            assert_eq!(world.faces_up(&session), 0, "no link came up");
+            let after = sink();
+            // SAFETY: the session is open.
+            unsafe {
+                assert_eq!(list_transports(&session, after), Z_OK);
+                assert_eq!(list_links(&session, std::ptr::null_mut(), after), Z_OK);
+            }
+            assert!(seen(after).is_empty(), "still listed: {:?}", seen(after));
             assert!(seen(live).is_empty(), "never came: {:?}", seen(live));
             assert!(seen(history).is_empty(), "{:?}", seen(history));
         } else {

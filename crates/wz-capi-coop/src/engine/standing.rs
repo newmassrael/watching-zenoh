@@ -156,7 +156,7 @@ impl HeldFacts {
     }
 
     /// [`Self::say`] and [`Self::stand`] in one: what the tests of the moves bring a face up by.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "connectivity"))]
     pub(super) fn bring_up(
         &mut self,
         standing: &mut FacesStanding,
