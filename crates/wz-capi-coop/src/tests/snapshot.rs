@@ -453,7 +453,10 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
         (Some(crate::LivelinessToSelf::EachKey), true),
     ];
     // What a request on the full link answered, and how long after it was asked, in microseconds.
-    let refused = |seed, whatami, (to_self, holds), snapshot: bool| {
+    let refused = |seed: u64,
+                   whatami: WhatAmI,
+                   (to_self, holds): (Option<crate::LivelinessToSelf>, bool),
+                   snapshot: bool| {
         let case = format!("seed {seed:#x}, {whatami:?}, {to_self:?}, holds {holds}");
         let sim = Sim::new(seed);
         let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
