@@ -14,8 +14,8 @@ use core::net::SocketAddr;
 
 use crate::address_text::{cut_host_port, read_port};
 use crate::locator_grammar::{
-    config_extent, split_once_byte, split_tail, LinkKey, LinkKeys, LinkWords, PairRule, UnknownKey,
-    TLS_MATERIAL,
+    split_byte, split_once_byte, split_tail, LinkKey, LinkWords, PairRule, KEY_SEPARATOR,
+    PAIR_SEPARATOR, TLS_MATERIAL,
 };
 use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 
@@ -90,6 +90,18 @@ impl Scheme {
         Scheme::Vsock,
         Scheme::Reth,
     ];
+
+    /// Whether the scheme's link is sealed: its config states what the link's peer is checked by.
+    pub const fn is_sealed(self) -> bool {
+        match self {
+            Scheme::Tls | Scheme::Quic => true,
+            #[cfg(feature = "link-dtls")]
+            Scheme::Dtls => true,
+            #[cfg(feature = "link-quic-datagram")]
+            Scheme::QuicDatagram => true,
+            _ => false,
+        }
+    }
 
     /// The name a locator writes before its `/`; empty for [`Self::Unnamed`] and
     /// [`Self::Other`], which no one name stands for.
@@ -231,7 +243,7 @@ impl<'a> EndpointView<'a> {
         // The host opens the address, or the byte after its bracket.
         let from = usize::from(bracketed);
         let host = address.get(from..from.wrapping_add(host.len()))?;
-        let digits = if matches!(PairRule::OF_THE_BUILD.unknown, UnknownKey::Stop) {
+        let digits = if PairRule::OF_THE_BUILD.is_pico() {
             past_strtouls_lead(written)
         } else {
             written
@@ -289,12 +301,38 @@ pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
 
 impl EndpointView<'_> {
     /// Whether zenoh-pico's reading refuses the metadata, which it reads of every endpoint, its
-    /// scheme's link built or not, with no key and before the config: a span whose first pair has
-    /// no `=` (`vendor/zenoh-pico/src/link/endpoint.c` @
-    /// `z_result_t _z_locator_metadata_from_string(`), as the one reader of a span reads it by
-    /// pico's rule.
+    /// scheme's link built or not, with no key and before the config: a span that holds no `=`
+    /// (`vendor/zenoh-pico/src/link/endpoint.c` @
+    /// `z_result_t _z_locator_metadata_from_string(`).
     pub fn metadata_unread(&self) -> bool {
-        config_extent(self.metadata, LinkKeys::NONE, PairRule::PICO).malformed
+        !self.metadata.is_empty() && split_once_byte(self.metadata, KEY_SEPARATOR).is_none()
+    }
+
+    /// Whether an open takes the endpoint for the keys of its config, where `read` answers whether
+    /// a pair is one its link, or the host that makes the link, reads. A key the link does not read
+    /// asks for something no link here gives. On a sealed link ([`Scheme::is_sealed`]) that may be a
+    /// check of the peer, so the endpoint is refused, `false`; on any other it is passed over, as
+    /// upstream's links pass it over. Each is named in the log, by its key alone: a value may be a
+    /// secret.
+    // Out of line, as few endpoints state a config, and one body for every reader of keys.
+    #[cold]
+    #[inline(never)]
+    pub fn admits_keys(&self, read: &dyn Fn(&str) -> bool) -> bool {
+        let locator = self.locator;
+        for pair in split_byte(self.config, PAIR_SEPARATOR) {
+            if pair.is_empty() || read(pair) {
+                continue;
+            }
+            let key = split_once_byte(pair, KEY_SEPARATOR).map_or("(a word)", |(key, _)| key);
+            if self.scheme.is_sealed() {
+                crate::diag_warn!(
+                    "the endpoint {locator} is refused: its link reads no key `{key}`"
+                );
+                return false;
+            }
+            crate::diag_warn!("the endpoint {locator}: the key `{key}` is passed over, unread");
+        }
+        true
     }
 }
 
@@ -497,15 +535,14 @@ mod tests {
         read_endpoint(written).metadata_unread() || pico_read(written).malformed
     }
 
-    /// A link reads its keys up to the first it does not know, the last value of a key given twice
-    /// standing, and writes what it kept in its own order of the keys; an empty pair makes the key
-    /// after it one no link knows, as pico's key runs to the next `=`; a rest with no `=` before
-    /// the first unknown key is malformed, one after it is not read. zenoh-pico's own parser
-    /// answers the same rows (`it_zenoh_pico_sys`'s `endpoint_link_table`). Turned red by a read
-    /// that goes on past an unknown key, keeps a key's first value, writes the pairs in the order
-    /// they came, passes over an empty pair, or reads a pair past the first unknown key.
+    /// A link reads its keys past any it does not know, the last value of a key given twice
+    /// standing, and writes what it kept in its own order of the keys; an empty pair is passed
+    /// over, and a word with no `=` is malformed. zenoh-pico's own parser answers the rows of keys
+    /// its link knows alike and ends at any other (`it_zenoh_pico_sys`'s `endpoint_link_table`).
+    /// Turned red by a read that ends at an unknown key or an empty pair, keeps a key's first value,
+    /// or writes the pairs in the order they came.
     #[test]
-    fn a_link_reads_its_keys_up_to_the_first_it_does_not_know() {
+    fn a_link_reads_its_keys_past_one_it_does_not_know() {
         // The keys of a `reth/` and a `serial/` link are read where the build has the link.
         let reth = if LinkKey::Ethtype.read_by_the_build() {
             "reth/eth0#ethtype=8;whitelist=a"
@@ -520,21 +557,22 @@ mod tests {
         for (written, expected) in [
             ("udp/a:1#tout=5;iface=lo", "udp/a:1#iface=lo;tout=5"),
             ("udp/a:1#tout=5;tout=6", "udp/a:1#tout=6"),
-            ("udp/a:1#tout=5;;tout=6", "udp/a:1#tout=5"),
-            ("udp/a:1#x;iface=lo", "udp/a:1"),
-            ("udp/a:1#tout=5;rel=1;iface=lo", "udp/a:1#tout=5"),
+            ("udp/a:1#tout=5;;tout=6", "udp/a:1#tout=6"),
+            ("udp/a:1#x=1;iface=lo", "udp/a:1#iface=lo"),
+            ("udp/a:1#tout=5;rel=1;iface=lo", "udp/a:1#iface=lo;tout=5"),
             ("udp/a:1?rel=1#join=x", "udp/a:1#join=x"),
-            ("tcp/a:1#iface=lo;tout=5", "tcp/a:1"),
+            ("tcp/a:1#iface=lo;tout=5", "tcp/a:1#tout=5"),
             ("tcp/a:1", "tcp/a:1"),
             ("reth/eth0#whitelist=a;ethtype=8", reth),
             ("ws/a:1#tout=5", "ws/a:1#tout=5"),
-            ("ws/a:1#path=x;tout=5", "ws/a:1"),
+            ("ws/a:1#path=x;tout=5", "ws/a:1#tout=5"),
             ("serial/s#baudrate=9600;exclusive=false", serial),
         ] {
             assert_eq!(kept(written), expected, "{written}");
         }
         assert!(malformed("udp/a:1#tout=5;iface"));
-        assert!(!malformed("udp/a:1#rel=1;iface"));
+        assert!(malformed("udp/a:1#rel=1;iface"));
+        assert!(malformed("udp/a:1#x;iface=lo"));
         assert!(!malformed("udp/a:1"));
         assert!(malformed("udp/a:1#;"));
         assert!(malformed("udp/a:1?rel#iface=lo"));
@@ -881,9 +919,9 @@ mod tests {
         }
     }
 
-    /// A `tls/` endpoint's config is read with zenoh-pico's `tls/` keys as every link's is: up to
-    /// the first key the link does not know, and written back in the order of its link's mapping.
-    /// Turned red by a key of the list left out.
+    /// A `tls/` endpoint's config is read with zenoh-pico's `tls/` keys as every link's is, past a
+    /// key the link does not know, and written back in the order of its link's mapping. Turned red by
+    /// a key of the list left out, or one lost behind a key the link does not know.
     #[test]
     #[cfg(feature = "carries-tls-material-at-link")]
     fn a_tls_config_is_read_with_picos_tls_keys() {
@@ -893,15 +931,32 @@ mod tests {
         assert_eq!(read.words.get(LinkKey::EnableMtls), Some("1"));
         assert_eq!(read.words.get(LinkKey::RootCaCertificateBase64), Some("AA"));
         assert_eq!(read.words.get(LinkKey::VerifyNameOnConnect), Some("0"));
-        assert_eq!(
-            read.words.get(LinkKey::ListenCertificate),
-            None,
-            "past an unknown key"
-        );
+        assert_eq!(read.words.get(LinkKey::ListenCertificate), Some("x"));
         assert_eq!(
             kept(text),
-            "tls/127.0.0.1:7447#root_ca_certificate_base64=AA;enable_mtls=1;verify_name_on_connect=0"
+            "tls/127.0.0.1:7447#root_ca_certificate_base64=AA;listen_certificate=x;enable_mtls=1;verify_name_on_connect=0"
         );
+    }
+
+    /// An endpoint of a sealed link is refused for a key its link does not read, a word with no
+    /// `=` among them, wherever it stands; an endpoint of any other link is taken with it, and so
+    /// is a sealed one whose every key is read, an empty pair among them. Turned red by a sealed
+    /// scheme left out of the answer, or a judgement that ends at the first key read.
+    #[test]
+    fn a_sealed_endpoint_is_refused_for_a_key_its_link_does_not_read() {
+        let takes =
+            |text: &str| read_endpoint(text).admits_keys(&|pair: &str| pair.starts_with("read="));
+        for scheme in ["tls", "quic", "tcp", "udp", "ws", "serial", "unixpipe"] {
+            let sealed = matches!(scheme, "tls" | "quic");
+            for config in ["other=1", "read=1;other=1", "other=1;read=1", "read=1;word"] {
+                let text = alloc::format!("{scheme}/h:1?rel=1#{config}");
+                assert_eq!(takes(&text), !sealed, "{text}");
+            }
+            for config in ["", "read=1", "read=1;;read=2;"] {
+                let text = alloc::format!("{scheme}/h:1#{config}");
+                assert!(takes(&text), "{text}");
+            }
+        }
     }
 
     /// An endpoint read is written back as it was written, into a growing sink and a fixed one

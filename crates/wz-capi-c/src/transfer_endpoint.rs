@@ -320,11 +320,16 @@ mod port {
             Some(zid) => statement.with_target_peer(zid),
             None => statement,
         };
+        let mut options: crate::put::z_put_options_t = core::mem::zeroed();
+        crate::put::z_put_options_default(&mut options);
+        // An endpoint's puts are for other nodes: the session's own subscribers, the endpoint's
+        // among them, are not handed them.
+        options.allowed_destination = crate::publisher::ZC_LOCALITY_REMOTE;
         match crate::put::put_published(
             session,
             z_view_keyexpr_loan(key),
             core::ptr::from_mut(&mut payload).cast::<z_moved_bytes_t>(),
-            core::ptr::null_mut(),
+            &mut options,
             Ok(statement),
         ) {
             Ok(sent) => outcome_of(sent, &links),

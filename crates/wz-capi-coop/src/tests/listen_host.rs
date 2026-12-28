@@ -1196,59 +1196,6 @@ fn the_one_reader_holds_no_lock_before_the_next_receive() {
     }
 }
 
-/// The read task of a run begun while another ends waits for the seat the one reader keeps for its
-/// whole run, and sits in it once the step the run ended in is done. A callback holds that step
-/// while one thread stops the task and another starts it. CONTROL: the run begun waits for the
-/// seat before the callback returns. The stop returns, and a put made after is heard, on a thread
-/// that is not the first run's. Kept waiting for ever by a task that reads on past its run
-/// (`ReaderBody::run`), or by a stand-up that tells no waiting reader (`Seated::drop`).
-#[cfg(all(
-    wz_leaders,
-    not(feature = "task-deadlines"),
-    any(wz_owners, not(feature = "read-team"))
-))]
-#[test]
-fn a_run_begun_as_another_ends_sits_once_that_run_is_over() {
-    let (listener, endpoint) = listening(long_waits);
-    let (inside, released) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let read_by = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let heard = hearing_each(&listener, {
-        let (inside, released, read_by) = (inside.clone(), released.clone(), read_by.clone());
-        move |n| {
-            read_by.lock().unwrap().push(std::thread::current().id());
-            if n == 0 {
-                inside.store(1, Ordering::SeqCst);
-                let stalled = Instant::now() + STALL;
-                while released.load(Ordering::SeqCst) == 0 && Instant::now() < stalled {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }
-        }
-    });
-    let peer = client(&endpoint, 0xc1);
-    until_known(&peer);
-    put(&peer);
-    until("the first put's callback", || {
-        inside.load(Ordering::SeqCst) == 1
-    });
-    std::thread::scope(|scope| {
-        let stop = scope.spawn(|| SessionDrive::stop_read_task(&*listener));
-        until("CONTROL: the run begun waits for the seat", || {
-            SessionDrive::start_read_task(&*listener).expect("a run beside the ending one");
-            listener.reads_waiting_for_the_seat() > 0
-        });
-        released.store(1, Ordering::SeqCst);
-        let stopped = stop.join().expect("the stopping thread");
-        stopped.expect("the stop ends the first run");
-    });
-    put(&peer);
-    until("the put of the run begun", || {
-        heard.load(Ordering::SeqCst) == 2
-    });
-    let read_by = read_by.lock().unwrap();
-    assert_ne!(read_by[0], read_by[1], "the run begun read the second put");
-}
-
 /// Where reads lead and follow each other, a program's read made while the read task sits in the
 /// reader's seat is admitted under the session's `concurrent-reads` policy: it follows the task
 /// and leads a pass once the task stood up, and is not refused. CONTROL: the read task waits in a

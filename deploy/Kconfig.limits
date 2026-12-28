@@ -598,12 +598,14 @@ config WZ_LIMIT_MAX_PENDING_REPLIES
 
 config WZ_LIMIT_MAX_PENDING_FINALS
 	int "MAX_PENDING_FINALS"
-	default 8
+	default 8 if WZ_LIMITS_NO_OS
+	default 1024
 	help
-	  The queries a session may owe the end of an answer between two sends. A
-	  query that would need one more is refused, and counted, before its
-	  queryables run: an answer that could not be ended would leave the asker
-	  waiting until its own timeout.
+	  The queries a session answers at once: each a callback runs on, one the
+	  program keeps to answer later, and one whose end waits for its link's
+	  room. A query past them is handed to no queryable and counted: where a
+	  queryable would have been asked, its asker is answered with an error,
+	  then with the end of the answer.
 
 config WZ_LIMIT_MAX_REPLY_PAYLOAD_BYTES
 	int "MAX_REPLY_PAYLOAD_BYTES"

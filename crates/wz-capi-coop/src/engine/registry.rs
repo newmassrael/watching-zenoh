@@ -3660,7 +3660,6 @@ pub(super) mod test_faces {
         open_counts: wz_session_core::link_life::OpenCounts::APART,
         redial_ms: None,
         dial_look_ms: 10,
-        accept_timeout_ms: 1_000,
         open_retry: wz_session_core::link_life::OpenRetry::Once,
         pace: wz_session_core::link_life::PaceRule::PICO,
         reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,

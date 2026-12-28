@@ -240,6 +240,10 @@ pub enum PlanNotOpened {
     /// (`crate::endpoint_tails::uncarried_key`). A link made without what its endpoint asked for
     /// would drop it, and nothing would say so.
     EndpointKey(&'static str),
+    /// An endpoint to dial or to listen on over a sealed link states a key that no link reads,
+    /// which may be a check of its peer misspelled; the log names it
+    /// (`crate::endpoint_tails::admits_keys`).
+    EndpointKeyUnread,
 }
 
 /// What a session of `plan` counts beside its links' counters ([`crate::SessionStats`]): the keys
@@ -279,6 +283,14 @@ impl PlannedOpen {
             .find_map(|endpoint| crate::endpoint_tails::uncarried_key(endpoint))
         {
             return Err(PlanNotOpened::EndpointKey(key));
+        }
+        if !plan
+            .connect
+            .iter()
+            .chain(&plan.listen)
+            .all(|endpoint| crate::endpoint_tails::admits_keys(endpoint))
+        {
+            return Err(PlanNotOpened::EndpointKeyUnread);
         }
         let dial_from = dial_from(&plan)?;
         // A session that looked its node up dials it no more after a loss, as zenoh's client
@@ -1671,9 +1683,9 @@ pub(crate) mod tests {
 
     /// A listen endpoint's `#` config is read as a dialled one's: the engine listens on the text
     /// before it with the buffers its reader reads (the CONTROL is a config of keys the engine acts
-    /// on), and a key its links drop refuses the open, where one its links read is handed to them.
-    /// Turned red by a key the open reads handed to the engine, or a listen endpoint's keys left
-    /// unread.
+    /// on), and a key its links drop refuses the open, where one its links read is handed to them. A
+    /// key no link reads refuses a sealed endpoint's and is left out of any other's. Turned red by a
+    /// key the open reads handed to the engine, or a listen endpoint's keys left unread.
     #[cfg(feature = "listen")]
     #[test]
     fn a_listen_endpoints_config_is_read_as_a_dialled_ones() {
@@ -1701,6 +1713,14 @@ pub(crate) mod tests {
             listened(sized),
             dropped_unless(cfg!(feature = "quic"), "initial_mtu")
                 .map_or_else(|| Ok(vec![String::from(sized)]), Err)
+        );
+        assert_eq!(
+            listened("tls/127.0.0.1:0#none=lo;enable_mtls=true"),
+            Err(PlanNotOpened::EndpointKeyUnread)
+        );
+        assert_eq!(
+            listened("tcp/127.0.0.1:0#none=lo;so_sndbuf=4096"),
+            Ok(vec![String::from("tcp/127.0.0.1:0#so_sndbuf=4096")])
         );
         assert_eq!(
             listened("quic/127.0.0.1:0#close_link_on_expiration=true"),

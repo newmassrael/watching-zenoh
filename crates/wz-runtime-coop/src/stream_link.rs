@@ -2434,8 +2434,9 @@ pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
     /// The failure the socket reported first, kept for the deploy to report. Once it holds one,
     /// the link writes nothing more (`Self::unwritable`), while its receive reads what the stream
     /// still holds, and ends the link once it holds nothing more (`Self::receive`).
-    /// A datagram socket's failure, of a receive or of a send after which it sends no more, is
-    /// kept here alike, and its link's loss read from it (`Self::lost`).
+    /// A datagram socket's failure is kept here only where it ends the link, a receive that says so
+    /// or a send after which the socket sends no more, and its link's loss is read from it
+    /// (`Self::lost`).
     error: FirstError<SocketFault>,
     /// What the link keeps of the flow it is: a stream's framing, end and close, or a datagram
     /// socket's peer.
@@ -3049,7 +3050,8 @@ mod tx_half {
         ))]
         locks: crate::lockset::Lockset,
         /// What the last frame written to the stream found of its room, and a question of room since:
-        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], and [`WAITS`] while one of them waits.
+        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], [`WAITS`] while one of them waits and
+        /// [`ENDED_A_WAIT`] once the link ended in such a wait.
         #[cfg(not(feature = "keeps-rest"))]
         full: AtomicU8,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
@@ -3075,6 +3077,10 @@ mod tx_half {
     /// A sender waits for the stream's room now (`TxHalf::full`).
     #[cfg(not(feature = "keeps-rest"))]
     const WAITS: u8 = 3;
+
+    /// The link ended as a sender waited for the stream's room (`TxHalf::full`).
+    #[cfg(not(feature = "keeps-rest"))]
+    const ENDED_A_WAIT: u8 = 4;
 
     /// A hold of the half stands (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
@@ -3265,6 +3271,23 @@ mod tx_half {
         #[cfg(not(feature = "keeps-rest"))]
         pub(super) fn waits(&self) -> bool {
             self.full.load(Ordering::Relaxed) == WAITS
+        }
+
+        /// Note that the link ended as a sender waited for its stream's room.
+        #[cfg(not(feature = "keeps-rest"))]
+        #[cold]
+        pub(super) fn note_ended_a_wait(&self) {
+            self.full.store(ENDED_A_WAIT, Ordering::Relaxed);
+        }
+
+        /// Whether the link ended so since this was last asked ([`Self::note_ended_a_wait`]).
+        #[cfg(not(feature = "keeps-rest"))]
+        pub(super) fn ended_a_wait(&self) -> bool {
+            let ended = self.full.load(Ordering::Relaxed) == ENDED_A_WAIT;
+            if ended {
+                self.note_full(true);
+            }
+            ended
         }
 
         /// Note whether the stream was found full ([`Self::met_full`]).
@@ -3763,8 +3786,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The failure the socket reported first, if it has failed: the one that ended a stream's
-    /// link, and a datagram socket's first failure of a receive or of a send after which it sends
-    /// no more.
+    /// link, and a datagram socket's first failure that ended its link.
     pub fn error(&self) -> Option<SocketFault> {
         self.error.get()
     }
@@ -5121,6 +5143,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return Some(self.send_datagram_frame(peer, slot, start, len));
         }
         Some(self.hand_over(slot, start, len, reliability, priority))
+    }
+
+    /// Whether the link ended as a send waited in it ([`BoxedLinkDriver::ended_a_wait`]).
+    #[cfg(not(feature = "keeps-rest"))]
+    pub(crate) fn ended_a_wait(&self) -> bool {
+        self.tx.ended_a_wait()
     }
 
     /// Whether a frame handed over waits in the ring behind one the session still writes. A

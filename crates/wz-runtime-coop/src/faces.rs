@@ -7205,7 +7205,6 @@ mod tests {
             // The session dials the dial role's endpoints alone again.
             redial_ms: core::num::NonZeroU64::new(5).filter(|_| role == LinkRole::Dial),
             dial_look_ms: DIAL_LOOK_MS,
-            accept_timeout_ms: 1,
             open_retry,
             pace: wz_session_core::link_life::PaceRule::PICO,
             reconnect: wz_session_core::link_life::Reconnect::AT_ONCE,

@@ -3151,6 +3151,20 @@ A change of meaning, approved by the owner's delegate, 2026-12-28: A session kee
 past it is refused where it is stated and never cut.
 '''
 
+[[revision]]
+revision = 170
+major = 1
+records = ["an-endpoint-is-refused-for-a-key-nothing-reads"]
+summary = '''
+An endpoint's config is read past a key its link does not read. Until now, as in zenoh-pico, the reading
+ended at that key, and every key written after it was lost unsaid. On an endpoint
+whose link is encrypted (tls/, dtls/, quic/), to dial or to listen on, such a key now refuses the open:
+z_open answers _Z_ERR_CONFIG_LOCATOR_INVALID (-91), and the log names the key. On any other link it is
+passed over and named in the log. A word of the config with no `=` now refuses the endpoint wherever it
+stands.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a check of the peer that stood after such a key, or was misspelt, was left out and the link opened unchecked.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

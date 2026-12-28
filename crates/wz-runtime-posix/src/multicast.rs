@@ -4187,11 +4187,12 @@ mod tests {
 
         /// A send the group's socket refuses for good ends the group's link, by `try_send_to_group`
         /// (a data emit) and by `send_to_group` (a beacon) alike; a datagram refused as longer than
-        /// the socket sends is lost alone (the CONTROL), the carrier stays up and the next one goes.
-        /// The refusal for good is a send to the broadcast address from a socket that did not ask to
-        /// broadcast (`EACCES`), standing in for a send out of an interface that went away. Turned
-        /// red by a transport whose refused sends leave its carrier up, or one that ends the link at a
-        /// refusal the table reads as the datagram's loss alone.
+        /// the socket sends, or by the host for a reason of its own (one to the broadcast address
+        /// from a socket that did not ask to broadcast, `EACCES`), is lost alone (the CONTROL), the
+        /// carrier stays up and the next one goes. The refusal for good is that of a socket that has
+        /// ended (`datagram_loss::end_socket`). Turned red by a transport whose ended socket leaves
+        /// its carrier up, or one that ends the link at a refusal the table reads as the datagram's
+        /// loss alone.
         #[test]
         #[cfg_attr(miri, ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have")]
         fn a_send_the_groups_socket_refuses_for_good_ends_its_link() {
@@ -4219,7 +4220,15 @@ mod tests {
             );
             assert_eq!(emits.try_send_to_group(b"next"), GroupSend::Sent);
             emits.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
-            assert_eq!(emits.try_send_to_group(b"refused"), GroupSend::Lost);
+            assert_eq!(emits.try_send_to_group(b"refused"), GroupSend::Failed);
+            assert!(
+                emits.carrier_up(),
+                "CONTROL: a datagram the host refuses is lost alone"
+            );
+            emits.group = to;
+            assert_eq!(emits.try_send_to_group(b"next"), GroupSend::Sent);
+            crate::datagram_loss::end_socket(emits.write.as_ref().expect("a send socket"));
+            assert_eq!(emits.try_send_to_group(b"ended"), GroupSend::Lost);
             assert!(
                 !emits.carrier_up(),
                 "a data emit refused for good ends the link"
@@ -4234,6 +4243,12 @@ mod tests {
             ) = open();
             beacons.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
             beacons.send_to_group(b"refused");
+            assert!(
+                beacons.carrier_up(),
+                "CONTROL: a beacon the host refuses is lost alone"
+            );
+            crate::datagram_loss::end_socket(beacons.write.as_ref().expect("a send socket"));
+            beacons.send_to_group(b"ended");
             assert!(
                 !beacons.carrier_up(),
                 "a beacon refused for good ends the link"

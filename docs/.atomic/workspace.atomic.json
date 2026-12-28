@@ -13140,6 +13140,154 @@
         "wz's router sends a peer the undeclaration of what an ended Interest had brought it: TP-ROUTE-13 is expected to fail on both until it sends none",
         "six requirements still wait for a primitive, a configuration or an implementation that keeps to them: B-ENC-4, B-INIT-4, B-INIT-8, B-NET-4, B-OPEN-3 and B-SN-1"
       ]
+    },
+    "Round 8403": {
+      "decision_summary": "A query refused for want of a row is answered with an error, and a host keeps 1,024\n\nA program that keeps its queries and answers them outside the callback had the ninth one lost: the\nsession held eight rows (MAX_PENDING_FINALS), a query past them ran no callback and was answered with\nits Final alone, and its asker read that nothing answers its key. Two things were wrong, and both are\nchanged. The number was a guess of a small target used on a host: a host's session now keeps up to\n1,024 queries, their rows in the block the session reserves whose pages are touched as they are\nwritten, so the number costs address space and no memory until it is used; a target with no host keeps\nits 8. And a refusal is no longer silent: where a queryable of the session's would have been asked, the\nasker is sent an Err that says why and then the Final, the refusal is counted where it was and told in\nthe log with its request and the limit. A refused query that no queryable would have taken ends with\nits Final alone, as it does with a row free. Without room on the link both wait in the face's place, in\norder, the Err sent once. The other tables of the same limits were read: replies past\nMAX_PENDING_REPLIES are refused to their maker with an error, and a get past MAX_PENDING_QUERIES is\nrefused in its call. A router that has no room for a query's branches still ends it with a Final alone,\ncounted and logged; that is the next step.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine: a refused query walks the queryables it would have reached, and an Err leaves before its Final (hand_query, tell_refusal, OwesMark::refusal_told, AnswerEnd)",
+        "crates/wz-capi-coop/src/engine/table_rows.rs: the rows of the queries held lie first among the engine's rows, which no open writes",
+        "crates/wz-session-core/src/reply_stage.rs: ReplyParts::refusal, and RequestFinals::refused says whether the dispatch goes on",
+        "crates/wz-session-core/src/dropped.rs: a refused query is a drop the log names",
+        "deploy/wz-config.toml: MAX_PENDING_FINALS is 1,024 on a host and 8 with no host",
+        "conformance/suite/ats/expected/TP-REQ-15.toml: the three wz libraries are expected to pass",
+        "docs/upstream-parity.md, docs/c-abi-no-heap-pools.md, docs/design: what answers a query past the rows"
+      ],
+      "verification_bullets": [
+        "Twelve queries kept past their callbacks at the build's limits: twelve replies, each with its Final, none refused",
+        "One row: the query past it hears an Err and its Final over a link and over a group, and the refusal is counted and logged",
+        "The engine's queryable, group, log and owed-answer tests on the tip: 222 passed, exit 0",
+        "The engine's wider run before the last merge of a test: 611 passed; the core's 175; the router's 655, exit 0",
+        "Every feature on: 1046 passed, 3 failed: two fail on main as well or by a commit of main (the held put's table, the group slot search), one passed when run again",
+        "The one-thread engine: 975 passed, 1 failed, which fails on main alone too (let_go)",
+        "clippy of the engine in its default form and with queries and groups, and of the core with default and all features, exit 0",
+        "The 18 static gates and the landing preflight on the tip, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A router's query past its branches is ended with its Final alone and is to be answered with an Err as this one is."
+      ]
+    },
+    "Round 8404": {
+      "decision_summary": "A datagram the host refuses is lost alone, whatever the code, unless the code names a socket that has ended. The refusal is read by one table a platform: Linux and macOS, Winsock, Zephyr and lwIP. A group's socket is read by the same table, so its members stand through a refusal. A socket that has ended still ends its link's sends; the link's own end is read at its session's next due step, and having it read at once is the next item.",
+      "changes_bullets": [
+        "The table names the codes that end a socket and loses the datagram for every other, where it used to end the writer for every code it did not name. A send that ends the socket is kept as the link's loss, a receive the link outlives no longer hides one, and a send to no peer yet is a lost datagram. A message a link takes no more because its writer ended, answered as sent, is counted lost to that link."
+      ],
+      "verification_bullets": [
+        "cargo test wz-capi-coop, leg form 6246b3d4, tests::listen::a_datagram_the_: 2 passed, each code refused on a udp link at both ends and the count of an ended link. cargo test wz-runtime-posix --all-features, the refusal tables and sockets: 18 passed. cargo test wz-runtime-coop --all-features, the table and the udp and group links: 23 passed. cargo test wz-link-lwip datagram and wz-session-core's two tests of a dropped write: passed. cargo clippy -D warnings in the default form of the seven crates touched: clean. The land preflight of the tip: 0. The Winsock and Zephyr C arms were compiled by no run here."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A link whose socket has ended is to be read ended at its session's next step and dialled again by its policy; it is read at the link's next due today."
+      ]
+    },
+    "Round 8405": {
+      "decision_summary": "- an endpoint's config is read past a key its link does not read; the rule that ended the reading there (UnknownKey::Stop of the zenoh-pico preset) and its type are gone\n- on an endpoint whose link is encrypted (tls/, dtls/, quic/, quic-datagram/), to dial or to listen on, such a key refuses the open and the log names it: z_open answers -91 in the pico ABI and Z_EINVAL in zenoh-c's, and the Rust API's open is an error\n- on any other link the key is passed over and named in the log, as zenoh passes over it\n- the judgement stands in the one open every library and both sides take; the engine's in OpenEndpoints::judge, a document host's in PlannedOpen::of by the table of keys it reads\n- two rows of deploy/capi-pico-differential say what zenoh-pico loses behind such a key",
+      "changes_bullets": [
+        "A tls/ endpoint that stated a check of its peer after a key the link did not know opened without the check, and so did one whose check was misspelt: the pico preset ended the reading at the key as zenoh-pico does, the zenoh-c ABI and the Rust API passed over it, and z_open answered 0. A listener told to ask for a client's certificate took a client with none."
+      ],
+      "verification_bullets": [
+        "the new test of each library's open failed on the code before the fix (a branch that does not land) and passed after it: wz-capi-pico with Mbed TLS and with rustls, wz-capi-c, the zenoh crate over tls/ and quic/",
+        "zenoh-pico's own reader, asked the same texts, loses the interface and the check: endpoint_link_table, 5 passed",
+        "the named tests of wz-session-core, wz-runtime-coop, wz-capi-coop, wz-capi-pico (default form, tls-mbedtls, link-dtls) and wz-capi-c that read an endpoint",
+        "cargo clippy -D warnings of the seven crates touched, one form each and wz-capi-pico in two",
+        "not run: ws/ over TLS, which no build of wz opens; the size of the images is read after the hand-over",
+        "one leg more: wz-capi-pico with link-settings and tls-mbedtls, a form that did not compile its tests before (an unused argument)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8406": {
+      "decision_summary": "A put to two nodes that waits for the room of one link, whose connection is then reset, answered that the transport did not send it, though the other node's link had taken it. A caller told so sends it again, and the node that has it receives it twice. A put to a set whose links were all lost while it waited read the lost link before the set, and the next put to the same set was answered another way.\n\nWhat several links answered one message is now folded in one place, folded(): sent where a link took it, whichever others failed, and the failure where none did. The sends to the faces, the put to a set of nodes, the all-or-none put and the rows of the groups read it. A put to a set of nodes that none took, their links lost, is answered that the nodes are unreached, as the next put to them is.\n\nA peer whose only link had ended answered the put made at that moment as not sent and the next one as sent. A peer's transport stands without a link, so both are now answered as made with none up: Z_OK, and no route where the links are reported. A put that waited in the link keeps the failure, since its caller knows it was made before the end, and a client keeps it for every put, its link being its transport.",
+      "changes_bullets": [
+        "wz-capi-coop: folded() is the one fold of several links' answers; deleted the bodies of it SendWait::answer and GroupsSent::answer each held",
+        "wz-capi-coop: nodes_answer answers a set whose links were all lost in the put's wait as unreached",
+        "wz-session-core, wz-runtime-coop: a link says whether it ended as a send waited in it (ended_a_wait), and a write asks whether its session fails without the link (fails_unlinked)",
+        "the policy send-without-link says what a peer's write at the end of its last link is answered"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, the tests of the put to a set, a send lost in a wait, a call beside a loss, the room's wait and the all-or-none put: 43 green in the shipped library's features, 30 green with one lock (WZ_COOP_VALUE_LOCKS=off), where a_put_to_a_set_whose_link_is_lost_is_answered_as_one_after is one of them",
+        "the same without threads: 22 green and one red, a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent, which is red on main without this change too",
+        "wz-capi-pico, three_peers_dial_once: 6 green",
+        "clippy of wz-capi-coop in its default form green; the landing preflight answers 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A build of the shipped features without threads finds a peer that left in a call's wait only when the wait is spent, where the stream holds nothing to tell it by; the wait reading ahead of the call closes it.",
+        "A send that some links took and others lost is answered as sent; telling the two apart (ZEXT_SEND_PARTIAL) comes out of the same fold."
+      ]
+    },
+    "Round 8407": {
+      "decision_summary": "A transfer endpoint puts its protocol's messages on the keys the program gave it, through the program's session. Where that session delivers its puts to its own subscribers, the program's own subscriber on such a key was handed what the endpoint sent to other nodes, and so was the endpoint itself.\n\nWhat an endpoint sends is for other nodes. Its put now states a remote destination in both libraries, as a program states it for a put of its own, so no subscriber of its session hears it. What the program puts itself is delivered as before.",
+      "changes_bullets": [
+        "wz-capi-pico: the endpoint's put states Z_LOCALITY_REMOTE, in a build whose put options carry a destination (locality-options-sub)",
+        "wz-capi-c: the endpoint's put states ZC_LOCALITY_REMOTE",
+        "a leg runs the pico binding's tests with the session's own delivery on"
+      ],
+      "verification_bullets": [
+        "wz-capi-c, the bound endpoint's tests: 18 green, among them what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears, which was red while the destination was stated where the put's own options overrode it",
+        "wz-capi-pico with locality-options-sub, the same tests: 35 green",
+        "clippy of wz-capi-c green in the endpoint's form and its default form, of wz-capi-pico in the form of the leg; the landing preflight answers 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A pico build that delivers a session's puts to itself and has no destination in its put options still hands the session's own subscribers what the endpoint puts; the outcome is judged by the links there too."
+      ]
+    },
+    "Round 8408": {
+      "decision_summary": "A session that listens judges the peer of a link it took by that peer's silence alone, and not by the time its own read lost",
+      "changes_bullets": [
+        "A listening session gave the link it took one second from the taking, and judged it at the first turn after, before anything was read. A session whose read stood still that long closed the link with the peer's first word unread on it, and the peer's open failed as a lost link. The same body served every form, with a read task and with the program's own reads.",
+        "The life of a taken link counts no time of its own now. The session's machine alone bounds an accept, from the first turn it takes on the link, and judges it after what waits on the link is read.",
+        "The peer has the bound for each word it owes: its first, and the second from the answer to the first. An answer given late leaves the peer its whole time.",
+        "An accept that goes nowhere holds its place for twice the bound at most. The words of its peer that move nothing arm nothing.",
+        "A bound an endpoint states for its links holds the links taken on it as before, read by the machine alone.",
+        "zenoh and zenoh-pico count one time over both words, so a slow peer they would let go at the bound may be held here for up to twice it."
+      ],
+      "verification_bullets": [
+        "In the simulated world a listener whose reads stop for three bounds, at every place of the exchange, takes the peer that spoke meanwhile, read by a task and by the program. An accept that goes nowhere is let go by twice the bound, its first word said again every turn or not.",
+        "The listener's, the one-face, the entries' and the threaded listener's tests of the engine pass in the form with a driven reader, link tasks, listening and queries (112 passed, 1 ignored). The core's tests of the life, the deadlines, the timers and the row pass with every feature (113), and the runtime's of the faces and the drive (9).",
+        "The compiler's lints pass on the engine in its default form and in that form, and on the core, the runtime and the open plan in their default forms.",
+        "The landing preflight of the tip answers 0. No size was measured.",
+        "Scene for the release rules: a listening peer, a bare dialler that connects and sends its InitSyn at once, the listener stopped (SIGSTOP) for 900, 1,100, 1,500 and 3,000 ms right after it took the link; the dialler is to read an InitAck, to send its OpenSyn and to read an OpenAck, 10 of 10 at each stop, in both thread forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8409": {
+      "decision_summary": "A session over a datagram link gathers the declarations a new peer is told into a datagram. Where the socket had no room for it once (ENOBUFS on a UDP link), the session read the answer as its link's refusal of the declarations and ended the link, dialled or accepted, in the default configuration.\n\nA datagram that is lost is no end of its link: the next may leave. One place now says what a refusal leaves, lost_alone() for a datagram link that takes sends still and ended_stream() for a stream whose end its write found, and the declarations' burst, a single declaration and a plan's or a request's write all read it.\n\nWhat the lost datagram held is owed still. The face is told everything it is owed again on the same link, by the turn of the replay it already has: a millisecond after the loss, and at waits that double while the socket takes nothing, so a socket that is full is not asked at every pass.",
+      "changes_bullets": [
+        "wz-capi-coop: lost_alone() and leaves_link() say what a refusal leaves of a link; Replay::tell_again owes the face a turn after a loss, in a build that reaches no pace of the replay too (Replay::TIMED)",
+        "wz-session-core: close_burst answers whether the link failed a frame of the burst, whatever the session answers a lost write; deleted its reading of the policy",
+        "the test a_replay_whose_frame_is_lost_ends_its_link held the defect and is replaced by a_replay_whose_datagram_is_lost_is_told_again_on_its_link"
+      ],
+      "verification_bullets": [
+        "on the merge with the socket's table of refused sends, wz-capi-coop in the shipped library's features with threads and link-facts: 57 green, both changes' engine tests among them; the replay and the listener's declarations are each lost to ENOBUFS, EMSGSIZE and EPERM",
+        "the same without threads: 41 green",
+        "clippy of wz-capi-coop green in its default form; the landing preflight answers 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One declaration sent alone to a peer over a datagram link, past the replay, whose datagram is lost is answered as taken and not told again, as zenoh-pico does.",
+        "A build that keeps nothing of what its peers were told (the small images) is unchanged."
+      ]
     }
   },
   "inventory_entries": {
