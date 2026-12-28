@@ -4476,31 +4476,52 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The session is done with `unit` and reads on (`SessionDatagramLink::unit_after`): the next one
     /// where the link holds input, and else whether it holds any. A place of the stream's own stays the
     /// link's while it holds more past the unit, the front there read once, as the next unit's.
-    // Laid out for a batch that ends its place, as most do: `unit_over`, which asks what only a
-    // buffer or a kept unit has, is not run for it.
+    // The one body of a build that reads no place; of one that does, a batch that ends its place, as
+    // most do, is let go of in the walk that read it, where a call and its answer through memory
+    // would be paid per message, and `Self::unit_after_within` is the rest.
+    #[cfg(feature = "placed-reads")]
+    #[inline(always)]
     pub(crate) fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        #[cfg(feature = "placed-reads")]
-        if self.rx.place.get().is_some() {
-            let start = self.rx.spent.get().wrapping_add(unit.used());
-            let ends = start == self.rx.held.get();
-            if ends || !self.gone() {
-                self.rx.out.set(false);
-                self.unit_passed();
-                self.rx.spent.set(start);
-                if ends {
-                    self.rx.place.set(None);
-                    self.rx.spent.set(0);
-                    self.rx.held.set(0);
-                    self.rx.behind.set(Behind::Part);
-                    // The stream's answer to the let go stands for the walk's end too: what comes
-                    // in behind it is marked for the next one.
-                    if !self.reads_unread(self.stream_socket().let_go_input(start)) {
-                        return Err(false);
-                    }
-                }
-                return self.receive_placed().ok_or_else(|| self.none_after());
-            }
+        let held = self.rx.held.get();
+        if self.rx.place.get().is_none() || self.rx.spent.get().wrapping_add(unit.used()) != held {
+            return self.unit_after_within(unit);
         }
+        self.rx.out.set(false);
+        self.unit_passed();
+        self.rx.place.set(None);
+        self.rx.spent.set(0);
+        self.rx.held.set(0);
+        self.rx.behind.set(Behind::Part);
+        // The stream's answer to the let go stands for the walk's end too: what comes in behind it
+        // is marked for the next one.
+        if !self.reads_unread(self.stream_socket().let_go_input(held)) {
+            return Err(false);
+        }
+        self.receive_placed().ok_or_else(|| self.none_after())
+    }
+
+    /// [`Self::unit_after`] of a unit that ends no place of the stream's: one with more of its place
+    /// behind it, or one that lies in the link's buffer.
+    #[cfg(feature = "placed-reads")]
+    #[inline(never)]
+    fn unit_after_within(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+        if self.rx.place.get().is_some() && !self.gone() {
+            self.rx.out.set(false);
+            self.unit_passed();
+            self.rx
+                .spent
+                .set(self.rx.spent.get().wrapping_add(unit.used()));
+            return self.receive_placed().ok_or_else(|| self.none_after());
+        }
+        if !self.unit_over(unit, AfterUnit::Passed) {
+            return Err(false);
+        }
+        self.next_unit().ok_or_else(|| self.none_after())
+    }
+
+    /// [`Self::unit_after`] of a build whose streams hold no input in a place of their own.
+    #[cfg(not(feature = "placed-reads"))]
+    pub(crate) fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
         }
