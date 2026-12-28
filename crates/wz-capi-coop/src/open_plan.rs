@@ -873,7 +873,7 @@ pub(crate) fn dials_behind(plan: &OpenPlan) -> bool {
 }
 
 /// `plan` with the endpoints its open tries once before those it connects behind it
-/// ([`dialled_behind`]), each in the order stated: the engine dials one endpoint at a time until a
+/// (`dialled_behind`), each in the order stated: the engine dials one endpoint at a time until a
 /// link is up, and zenoh's open tries the first whatever becomes of the others, which it connects on
 /// tasks of their own (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `self.spawn_peer_connector(endpoint.clone()).await`). The material an endpoint states goes with

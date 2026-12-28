@@ -39,16 +39,16 @@
 //! before any later send, so whoever reads the final of an answer has the whole of it, and what
 //! comes behind it is live. They go out on the thread that found the answer over, one thread at a
 //! time. That thread may be the session's reader, which waits for no room, so the frame a link had
-//! no room for stays first ([`Pending`]) and the same run comes again once the link has room or is
+//! no room for stays first (`Pending`) and the same run comes again once the link has room or is
 //! gone (`ZEXT_AFTER_ANSWER_PUTS`). One that no link can take is counted as given up.
 //!
 //! # An answer its link has no room for
 //!
 //! A reply made inside a callback is refused once the session holds all it may for the link. The
-//! cache then keeps the query ([`Kept`]) and where its answer stands ([`Rest`]), and goes on from
+//! cache then keeps the query (`Kept`) and where its answer stands (`Rest`), and goes on from
 //! there each time the session has room again, outside the callback, on the thread that found it. The
 //! area holds one snapshot, so a query that comes meanwhile waits for its turn ([`AnswerLine`]). An
-//! answer that cannot be finished is given up ([`Told::short`]): its session tells the requester an
+//! answer that cannot be finished is given up (`Told::short`): its session tells the requester an
 //! error and then the final, both kept for the link as any reply is, for as long as the link lives.
 //! Each answer whose final did not leave behind the whole of it, the link that ended before it
 //! included, is counted in `answers_short`.

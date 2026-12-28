@@ -11439,7 +11439,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         bytes
     };
 
-    /// Where the words a step that finds nothing reads lie ([`Self::door`]): the address the
+    /// Where the words a step that finds nothing reads lie (`Self::door`): the address the
     /// session's block starts at, and each run as how far into the block it starts and its bytes, the
     /// session's and those of the first face's row, from the counts of its link's writes to what it
     /// owes. What the test of a build's own layout counts their lines by.

@@ -435,9 +435,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     ///
     /// The record of the filter keeps `keyexpr` and holds the declaration `wire` names, as a
     /// subscriber's record holds its key's, until the filter is undeclared: the entity keeps no
-    /// copy of its key and lends it from the record, as the declaration answers it with the id
-    /// ([`Declared::key`]), its text and the declaration the record holds that the key is named
-    /// by, when it holds one. The caller holds that declaration through the call; a count with no
+    /// copy of its key and lends it from the record ([`Self::filter_key_loan`]), its text and the
+    /// declaration the record holds that the key is named by, when it holds one. The caller holds that declaration through the call; a count with no
     /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]).
     ///
     /// The record keeps `schema` too, the schema of the encoding the filter's entity is declared
@@ -1101,7 +1100,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
     /// `life` for each of its own reaches of the place (the row, each side row that carries the
     /// column where its form walks side rows at dispatch (`SubscriberSink::Column`), each get and
-    /// each job the column owns, by owner, as [`crate::ReplyCallback::owner`] and
+    /// each job the column owns, by owner, as `QueryAsk::owner` and
     /// [`crate::Tick::owner`] name it), each hold let go of where the engine lets that reach go,
     /// and the last runs the let-go once, with no lock of the engine held: at once, or once no
     /// delivery of the engine in flight can reach the place where the engine keeps that list

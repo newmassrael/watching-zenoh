@@ -1315,7 +1315,7 @@ pub unsafe extern "C" fn z_bytes_is_empty(this_: *const z_loaned_bytes_t) -> boo
 /// Upstream fails (`Z_EINVAL`) when the `ZBytes` is a sequence of several buffers, because
 /// there is no single run to point at, and `z_api_payload_test` holds a writer-built payload of
 /// ten one-byte appends to that. wz keeps the bytes in one run but records the slice
-/// boundaries ([`BytesState`]), and the boundaries are what "fragmented" means here: more than
+/// boundaries (`BytesState`), and the boundaries are what "fragmented" means here: more than
 /// one of them is the payload upstream would not give a view of. A caller that wants the
 /// pieces asks [`z_bytes_get_slice_iterator`].
 ///

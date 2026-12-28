@@ -34,7 +34,7 @@
 //! token is `wz_capi_port::cancellation::CancellationToken`, the one model the
 //! pico ABI's gets already registered into, and `z_get`, `z_querier_get` and
 //! `z_liveliness_get` hand it to the engine's one get, which registers the get's fan on it
-//! before any leg is asked ([`take_moved_cancellation_token`]). `cancel` runs every registered get's
+//! before any leg is asked (`take_moved_cancellation_token`). `cancel` runs every registered get's
 //! undo and then waits until each get's callbacks have been dropped, which is
 //! upstream's "If the query callback is being executed, the call blocks until
 //! execution of callback is finished" (`zenoh-c/src/cancellation_token.rs` @

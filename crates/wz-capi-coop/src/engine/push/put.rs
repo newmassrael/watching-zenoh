@@ -6542,7 +6542,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::holds_back`]: the word `Self::way_of` reads, for a write not
-    /// made yet. A filter with no word is judged first ([`Self::judged_first`]), where nobody else
+    /// made yet. A filter with no word is judged first (`Self::judged_first`), where nobody else
     /// holds the session; where one does it is said to hold none back, and the write made of it
     /// has it judged. A closed session holds none back: its write is refused by the take.
     pub fn holds_back(&self, filter: FilterId) -> bool {
