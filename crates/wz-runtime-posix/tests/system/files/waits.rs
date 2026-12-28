@@ -7,6 +7,9 @@
 
 use core::ffi::c_int;
 use core::net::{Ipv4Addr, SocketAddr};
+use std::io::{ErrorKind, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 use wz_runtime_coop::udp_link::DatagramSocket;
@@ -64,6 +67,39 @@ fn a_wait_ends_at_the_last_socket_of_a_full_set_and_looks_at_one_past_it() {
     assert_eq!(ready_now(&set), 1);
     // It ends at its look: no socket it holds has input.
     PosixWaits.wait(&vec![on(&quiet); NAMED + 1], LONG_US);
+}
+
+/// A wait for a stream's room alone ends as the peer closes the stream with bytes of it unread,
+/// which the system answers with a reset, and the write after the wait fails: a send that waits
+/// with no read beside it learns so that its peer left. CONTROL: the stream was full. Turned red by
+/// a wait that ends on room and on no other event, which would sleep on.
+#[test]
+fn a_wait_for_room_ends_as_the_peer_resets_the_stream() {
+    let port = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let mut near = TcpStream::connect(port.local_addr().expect("its address")).expect("a stream");
+    let (far, _) = port.accept().expect("the peer's end");
+    near.set_nonblocking(true)
+        .expect("a write that waits for nothing");
+    let on = WaitOn::Socket(usize::try_from(near.as_raw_fd()).expect("a descriptor"));
+    while ready_now(&[LinkWait::room(on)]) == 1 {
+        let _ = near.write(&[0; 4096]);
+    }
+    assert!(!PosixWaits.wait_room(on, 0), "CONTROL: the stream is full");
+    drop(far);
+    // Room the system finds late, as the peer took the last bytes, is written full again: each wait
+    // ends, the last ones at the reset.
+    let failed = loop {
+        PosixWaits.wait(&[LinkWait::room(on)], LONG_US);
+        assert!(PosixWaits.wait_room(on, LONG_US));
+        match near.write(&[0; 4096]) {
+            Err(error) if error.kind() != ErrorKind::WouldBlock => break error.kind(),
+            _ => {}
+        }
+    };
+    assert!(
+        matches!(failed, ErrorKind::ConnectionReset | ErrorKind::BrokenPipe),
+        "{failed:?}"
+    );
 }
 
 /// A wait that tells what it found ready moves the socket with a datagram and the handle it
