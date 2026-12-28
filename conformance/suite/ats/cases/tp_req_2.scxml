@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-2 (purposes/network.toml): a query is sent as one Request, and its replies and its end are
+  TP-REQ-2 (purposes/network): a query is sent as one Request, and its replies and its end are
   read from the messages of its id.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

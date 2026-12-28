@@ -993,12 +993,15 @@ struct Seen {
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
     /// The id of each queryable the router was told went, in the order the retractions arrived.
-    #[cfg(all(
-        feature = "router",
-        feature = "interest-answer",
-        feature = "query",
-        feature = "queryable",
-        feature = "local-queryable"
+    #[cfg(any(
+        all(
+            feature = "router",
+            feature = "interest-answer",
+            feature = "query",
+            feature = "queryable",
+            feature = "local-queryable"
+        ),
+        all(feature = "listen", feature = "interest-answer", feature = "queryable")
     ))]
     undeclared_queryables: Vec<u64>,
     /// Each subscriber's declaration (`true`) and retraction (`false`) the router was told, by
@@ -1076,6 +1079,10 @@ struct Seen {
     /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
     queryable_answers: Vec<(u64, bool)>,
+    /// Each queryable declaration the router was told: the Interest it answers (`None` for none)
+    /// and its id, in the order they arrived (`tests::link_interest` reads it).
+    #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
+    queryables_told: Vec<(Option<u64>, u64)>,
     /// Each token declaration the router was told: the Interest it answers (`None` for none) and
     /// its id, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(
@@ -1859,13 +1866,23 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 queryable,
                             ) => {
                                 seen.queryables.push(queryable.id);
+                                #[cfg(all(feature = "listen", feature = "interest-answer"))]
+                                seen.queryables_told
+                                    .push((declare.interest_id.as_option().copied(), queryable.id));
                             }
-                            #[cfg(all(
-                                feature = "router",
-                                feature = "interest-answer",
-                                feature = "query",
-                                feature = "queryable",
-                                feature = "local-queryable"
+                            #[cfg(any(
+                                all(
+                                    feature = "router",
+                                    feature = "interest-answer",
+                                    feature = "query",
+                                    feature = "queryable",
+                                    feature = "local-queryable"
+                                ),
+                                all(
+                                    feature = "listen",
+                                    feature = "interest-answer",
+                                    feature = "queryable"
+                                )
                             ))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclQueryable(
                                 gone,
@@ -6183,7 +6200,7 @@ fn a_start_given_no_thread_is_refused_and_a_later_start_runs_the_task() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     assert_eq!(
-        engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)),
+        engine.start_reader(false, |_| Err(ReadTaskStartRefused::NoThread)),
         Err(ReadTaskStartRefused::NoThread)
     );
     assert!(!SessionDrive::read_task_is_running(&*engine));
@@ -6219,7 +6236,7 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     let engine = open_with_under(stated, policy);
     let ended = Arc::new(AtomicBool::new(false));
     let mut asked = 0;
-    let refused = engine.start_reader(|body| {
+    let refused = engine.start_reader(false, |body| {
         asked += 1;
         if asked > 1 {
             return Err(ReadTaskStartRefused::NoThread);
@@ -6507,7 +6524,7 @@ fn starting_the_read_task_makes_nothing_of_the_heap_of_its_own() {
     let engine = open(&router);
     let mut refused = None;
     let allocations = redial_heap::counted(|| {
-        refused = Some(engine.start_reader(|_| Err(ReadTaskStartRefused::NoThread)));
+        refused = Some(engine.start_reader(false, |_| Err(ReadTaskStartRefused::NoThread)));
     });
     assert_eq!(refused, Some(Err(ReadTaskStartRefused::NoThread)));
     assert_eq!(

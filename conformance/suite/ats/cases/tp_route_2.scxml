@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-2 (purposes/network.toml): a router sends a Request on to the queryable it matches, and
+  TP-ROUTE-2 (purposes/network): a router sends a Request on to the queryable it matches, and
   answers the requester with the Response it is sent and one ResponseFinal.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

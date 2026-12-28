@@ -244,12 +244,6 @@ impl PolicyStatements {
     pub(crate) fn document_groups(&self) -> &[crate::session_groups::GroupRow] {
         &[]
     }
-
-    /// No group to listen on: a config handed no document lists none.
-    #[cfg(feature = "session-groups")]
-    pub(crate) fn document_listened_groups(&self) -> &[crate::session_groups::GroupRow] {
-        &[]
-    }
 }
 
 /// What a session of this ABI opens under that names a profile and states no policy, a row for each
@@ -439,24 +433,10 @@ impl PolicyStatements {
         self.document.tables().groups.rows()
     }
 
-    /// The groups the `listen/endpoints` of the document `zext_config_apply_document` was handed
-    /// names beside the one its listen key takes, each an unnamed row, in the list's order.
-    #[cfg(all(feature = "config-document", feature = "session-groups"))]
-    pub(crate) fn document_listened_groups(&self) -> &[crate::session_groups::GroupRow] {
-        self.document.tables().listened_groups.rows()
-    }
-
     /// See the twin with the document door: a build without it hands no document, so it states
     /// no group row.
     #[cfg(all(not(feature = "config-document"), feature = "session-groups"))]
     pub(crate) fn document_groups(&self) -> &[crate::session_groups::GroupRow] {
-        &[]
-    }
-
-    /// See the twin with the document door: a build without it hands no document, so it lists
-    /// no group to listen on.
-    #[cfg(all(not(feature = "config-document"), feature = "session-groups"))]
-    pub(crate) fn document_listened_groups(&self) -> &[crate::session_groups::GroupRow] {
         &[]
     }
 
@@ -685,10 +665,6 @@ struct DocumentTables {
     /// The rows `zext/groups` states, in its order: what `zext_config_group` adds.
     #[cfg(feature = "session-groups")]
     groups: crate::session_groups::StatedGroups,
-    /// The groups `listen/endpoints` names beside the one the listen key takes, each an unnamed
-    /// row, in the list's order: set by `apply_document` once the keys are resolved for the mode.
-    #[cfg(feature = "session-groups")]
-    listened_groups: crate::session_groups::StatedGroups,
     /// What `zext/e2e` states, read and judged once (`crate::config_e2e`), which the config's
     /// clones share.
     #[cfg(feature = "config-e2e")]
@@ -718,8 +694,6 @@ impl DocumentTables {
             link_sets,
             #[cfg(feature = "session-groups")]
             groups,
-            #[cfg(feature = "session-groups")]
-            listened_groups,
             #[cfg(feature = "config-e2e")]
                 e2e: _,
         } = self;
@@ -727,7 +701,7 @@ impl DocumentTables {
         #[cfg(feature = "entity-link-table")]
         let asks = asks | !link_sets.is_empty();
         #[cfg(feature = "session-groups")]
-        let asks = asks | !groups.rows().is_empty() | !listened_groups.rows().is_empty();
+        let asks = asks | !groups.rows().is_empty();
         asks
     }
 }
@@ -1169,8 +1143,6 @@ impl DocumentRows {
             link_sets: alloc::vec::Vec::new(),
             #[cfg(feature = "session-groups")]
             groups: crate::session_groups::StatedGroups::NONE,
-            #[cfg(feature = "session-groups")]
-            listened_groups: crate::session_groups::StatedGroups::NONE,
             #[cfg(feature = "config-e2e")]
             e2e: None,
         };
@@ -1200,8 +1172,7 @@ impl DocumentRows {
             || self.tables().key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
         #[cfg(feature = "entity-link-table")]
         let stated = stated || !self.tables().link_sets.is_empty();
-        // A group a session joins: a runtime's document that states one is refused by it. The
-        // entries of `listen/endpoints` are zenoh's key, which a runtime's document steps over.
+        // A group a session joins: a runtime's document that states one is refused by it.
         #[cfg(feature = "session-groups")]
         let stated = stated || !self.tables().groups.is_empty();
         #[cfg(feature = "config-e2e")]
@@ -1210,13 +1181,11 @@ impl DocumentRows {
     }
 
     /// Whether the rows hold nothing of any document, what no resolution reads among it: the keys of
-    /// `scouting/gossip` and the groups of `listen/endpoints`.
+    /// `scouting/gossip`.
     fn hold_nothing(&self) -> bool {
         let nothing = self.states_nothing();
         #[cfg(feature = "gossip")]
         let nothing = nothing && self.said.gossip == crate::gossip::DocumentGossip::default();
-        #[cfg(feature = "session-groups")]
-        let nothing = nothing && self.tables().listened_groups.is_empty();
         nothing
     }
 
@@ -1773,7 +1742,8 @@ fn judge_document(statements: &PolicyStatements) -> Result<(), ZResult> {
 }
 
 /// The keys a document's rows `keys` resolve to for `state`'s mode, written to `state` all of
-/// them or none, and the groups it listens on kept with its document's rows: the write's code.
+/// them or none, the groups its listen list names beside the key's rows with that key: the write's
+/// code.
 #[cfg(feature = "config-document")]
 #[inline(never)]
 fn write_document(state: &mut ConfigState, keys: &DocumentKeys<'_>) -> ZResult {
@@ -1782,11 +1752,10 @@ fn write_document(state: &mut ConfigState, keys: &DocumentKeys<'_>) -> ZResult {
         Err(code) => return code,
     };
     #[cfg(feature = "session-groups")]
-    match listened_rows(written.listened_beside()) {
-        Ok(rows) if rows.is_empty() => {}
-        Ok(rows) => state.policies.document.tables_mut().listened_groups = rows,
+    let groups = match listened_rows(written.listened_beside()) {
+        Ok(rows) => rows,
         Err(code) => return code,
-    }
+    };
     // The all-or-none write walks the values several times: they are read once here, the
     // document's locator lists lexed once, and walked as a slice. The list lies on the stack, as
     // the door may be called after a session opens and takes no memory then, and only the rows
@@ -1810,6 +1779,10 @@ fn write_document(state: &mut ConfigState, keys: &DocumentKeys<'_>) -> ZResult {
     #[cfg(feature = "listen-set")]
     if let Some(shares) = shares.filter(|_| code == Z_OK) {
         state.listen_shares = shares;
+    }
+    #[cfg(feature = "session-groups")]
+    if code == Z_OK && written.writes_listen() {
+        state.list_groups(groups);
     }
     code
 }
@@ -3662,13 +3635,15 @@ mod tests {
     /// The door reads `zext/groups` into rows judged as `zext_config_group` judges its arguments,
     /// in the document's order. Of the listen list for the session's mode, the listen key takes
     /// the one unicast locator, else the first group, and each other group is an unnamed row, in
-    /// the list's order. The rows state no policy. Each refused shape or row refuses the document
+    /// the list's order: together the list's one value, which a document that states no listen list
+    /// leaves whole and one that states it, or a value inserted for the key, replaces whole. The
+    /// rows state no policy. Each refused shape or row refuses the document
     /// with the config left as it was, a list of no row states none, and a runtime's document
     /// states no row, which is a session's, while its listen list is stepped over. Turned red by a
     /// door that drops `zext/groups` (`read_groups`) or the groups beside the key's
     /// (`listened_beside`), takes a row the C door refuses (`GroupRow::judged`), hands the key a
-    /// group where the list names a unicast locator (`listen_kept`), or keeps what a refused
-    /// document stated.
+    /// group where the list names a unicast locator (`listen_kept`), keeps what a refused
+    /// document stated, or keeps the list's groups apart from its key.
     #[cfg(all(feature = "config-document", feature = "session-groups"))]
     #[test]
     fn the_document_door_reads_group_rows_and_the_groups_of_the_listen_list() {
@@ -3682,6 +3657,10 @@ mod tests {
                     (id, row.endpoint.clone(), row.options)
                 })
                 .collect()
+        }
+        fn listed(config: &Config) -> &[GroupRow] {
+            let beside = config.state().beside();
+            beside.map_or(&[], |beside| beside.listed_groups.rows())
         }
         let text = r#"{ mode: "peer",
             listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo", "tcp/192.0.2.1:7447",
@@ -3728,10 +3707,7 @@ mod tests {
             "the key takes the list's unicast locator"
         );
         assert_eq!(seen(config.state().policies.document_groups()), groups);
-        assert_eq!(
-            seen(config.state().policies.document_listened_groups()),
-            listened
-        );
+        assert_eq!(seen(listed(&config)), listened);
         assert_eq!(
             config.resolved(),
             stating_nothing(),
@@ -3785,7 +3761,7 @@ mod tests {
                 "a refused document keeps the rows the config held: {refused}"
             );
             assert_eq!(
-                seen(config.state().policies.document_listened_groups()),
+                seen(listed(&config)),
                 listened,
                 "and the listen list's: {refused}"
             );
@@ -3806,7 +3782,7 @@ mod tests {
             "with no unicast locator the key takes the mode's first group"
         );
         assert_eq!(
-            seen(config.state().policies.document_listened_groups()),
+            seen(listed(&config)),
             [(
                 None,
                 String::from("udp/239.10.0.6:7455#iface=lo"),
@@ -3814,24 +3790,39 @@ mod tests {
             )],
             "a list by mode is read for the session's mode"
         );
-        assert_eq!(config.document(r#"{ mode: "peer" }"#), Z_OK);
-        assert!(
-            config
-                .state()
-                .policies
-                .document_listened_groups()
-                .is_empty(),
-            "a document with no listen list states no group beside the key"
+        let whole = |config: &Config| {
+            let key = config.state().get(crate::config::Z_CONFIG_LISTEN_KEY);
+            (key.map(String::from), listed(config).len())
+        };
+        let list = (Some(String::from("udp/239.10.0.5:7454#iface=lo")), 1);
+        for of_no_listen in [r#"{ mode: "peer" }"#, "{}", r#"{ zext: { groups: [] } }"#] {
+            assert_eq!(config.document(of_no_listen), Z_OK);
+            assert_eq!(
+                whole(&config),
+                list,
+                "a document that states no listen list leaves the whole of it: {of_no_listen}"
+            );
+        }
+        let one = r#"{ mode: "peer", listen: { endpoints: ["udp/239.10.0.7:7456#iface=lo"] } }"#;
+        assert_eq!(config.document(one), Z_OK);
+        assert_eq!(
+            whole(&config),
+            (Some(String::from("udp/239.10.0.7:7456#iface=lo")), 0),
+            "a list stated again is the whole of it"
         );
         assert_eq!(config.document(by_mode), Z_OK);
-        assert_eq!(config.document("{}"), Z_OK);
-        assert!(
-            config
-                .state()
-                .policies
-                .document_listened_groups()
-                .is_empty(),
-            "nor does one that states no key at all"
+        assert_eq!(whole(&config), list);
+        assert_eq!(
+            config.insert(
+                crate::config::Z_CONFIG_LISTEN_KEY,
+                "udp/239.10.0.8:7457#iface=lo"
+            ),
+            Z_OK
+        );
+        assert_eq!(
+            whole(&config),
+            (Some(String::from("udp/239.10.0.8:7457#iface=lo")), 0),
+            "a value inserted for the key is the whole of it too"
         );
         assert_eq!(
             runtime_limits_of(
@@ -3846,6 +3837,64 @@ mod tests {
                 .is_ok(),
             "and steps over the session's listen list"
         );
+    }
+
+    /// A locator of a document's lists and the address of its scouting group are read as the open
+    /// reads them, whatever the mode they are stated for: one that reading refuses refuses the
+    /// document, and the config keeps what it held. A scheme the build has no link for is no fault
+    /// of the document, and stays the open's. Turned red by a list or an address taken unread.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_document_of_a_locator_the_open_does_not_read_is_refused_and_the_config_kept() {
+        use crate::config::{MULTICAST_LOCATOR_KEY, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
+        let control = r#"{ connect: { endpoints: ["tcp/192.0.2.1:7447"] },
+            listen: { endpoints: ["tcp/192.0.2.2:7447"] },
+            scouting: { multicast: { address: "224.0.0.9:7449" } } }"#;
+        let held = [
+            (Z_CONFIG_CONNECT_KEY, "tcp/192.0.2.1:7447"),
+            (Z_CONFIG_LISTEN_KEY, "tcp/192.0.2.2:7447"),
+            (MULTICAST_LOCATOR_KEY, "udp/224.0.0.9:7449"),
+        ];
+        let mut config = Config::new();
+        assert_eq!(config.document(control), Z_OK, "the CONTROL");
+        let endpoints = ["nowhere", "tcp/", "/192.0.2.1:7447", ""]
+            .map(|locator| alloc::format!(r#"["{locator}"]"#));
+        let lists = endpoints.iter().flat_map(|list| {
+            [
+                alloc::format!("{{ connect: {{ endpoints: {list} }} }}"),
+                alloc::format!("{{ listen: {{ endpoints: {list} }} }}"),
+                alloc::format!("{{ connect: {{ endpoints: {{ router: {list} }} }} }}"),
+            ]
+        });
+        let addresses = [
+            "224.0.0.1",
+            "udp/224.0.0.1:7446",
+            "224.0.0.1:70000",
+            "nowhere:7446",
+            "",
+        ]
+        .map(|address| {
+            alloc::format!(r#"{{ scouting: {{ multicast: {{ address: "{address}" }} }} }}"#)
+        });
+        for refused in lists.chain(addresses) {
+            assert_eq!(
+                config.document(&refused),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{refused}"
+            );
+            for (key, value) in held {
+                assert_eq!(config.state().get(key), Some(value), "{refused}");
+            }
+        }
+        for taken in [
+            r#"{ connect: { endpoints: ["unheard/192.0.2.1:7447"] } }"#,
+            // A config of no pair is read as none, as zenoh-pico's open reads it.
+            r#"{ connect: { endpoints: ["tcp/192.0.2.3:7447#"] } }"#,
+            r#"{ connect: { endpoints: ["tcp/192.0.2.3:7447#iface=lo", "tcp/\u0031.0.2.4:7447"] } }"#,
+            r#"{ connect: { endpoints: ["udp/239.10.0.1:7450#iface=lo"] } }"#,
+        ] {
+            assert_eq!(config.document(taken), Z_OK, "{taken}");
+        }
     }
 
     // A document known by its text and stated again unread.

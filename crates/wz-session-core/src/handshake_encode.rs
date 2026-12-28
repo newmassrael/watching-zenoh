@@ -462,8 +462,14 @@ pub fn encode_open_into<P, M>(
 /// Z is `has_ext`, since this half is handed no chain; A, T and the message id follow from
 /// the fields as the Open written whole has them (`OpenMessage::header`).
 // Its callers: the lend-only Open send in `session_actions`, whose gate this
-// carries, and the test that holds its two halves to the Open written whole.
+// carries, the count of the Open a peer is to take (`SessionLinkActions::peer_takes_open`), and the
+// test that holds its two halves to the Open written whole.
 #[cfg(any(
+    all(
+        wz_frame_admission,
+        feature = "codec-init-body",
+        feature = "codec-open-body"
+    ),
     all(
         feature = "tx-lend-only",
         feature = "session-unicast",
@@ -657,7 +663,7 @@ pub fn encode_close(reason: u8, session: bool) -> Vec<u8> {
 /// A Close as `_z_close_encode` writes it: the header with the scope (S), then the reason. A
 /// Close declares no extension of its own, so Z is clear.
 #[cfg(feature = "codec-close")]
-const fn close_bytes(reason: u8, session: bool) -> [u8; 2] {
+const fn close_bytes(reason: u8, session: bool) -> [u8; crate::close_reason::CLOSE_BYTES] {
     let header = if session {
         wire_const::T_MID_CLOSE | wire_const::FLAG_T_CLOSE_S
     } else {

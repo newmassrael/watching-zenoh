@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-LEASE-4 (purposes/transport.toml): a link an implementation took is held for the lease its
+  TP-LEASE-4 (purposes/transport): a link an implementation took is held for the lease its
   peer states.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

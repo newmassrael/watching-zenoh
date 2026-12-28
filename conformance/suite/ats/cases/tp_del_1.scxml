@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DEL-1 (purposes/network.toml): the attachment of a Del, which stands after its
+  TP-DEL-1 (purposes/network): the attachment of a Del, which stands after its
   source info, is given with the sample.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

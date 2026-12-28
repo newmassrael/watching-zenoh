@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-14 (purposes/transport.toml): the InitAck of a peer states the role of a peer.
+  TP-INIT-14 (purposes/transport): the InitAck of a peer states the role of a peer.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

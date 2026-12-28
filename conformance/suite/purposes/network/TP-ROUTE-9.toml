@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-ROUTE-3", words = ["A router declares to a face the subscribers", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt1 has sent an Interest of mode current and future for the subscribers that match b/**, and read the final declaration that ends the answer."
+when = "lt2 declares a subscriber on b/* and, once lt1 has read the declaration of it, undeclares it."
+then = "lt1 reads a declaration of a subscriber on b/* and then the undeclaration of its id, each without an interest id."
