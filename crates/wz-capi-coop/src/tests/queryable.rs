@@ -2745,11 +2745,11 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
             );
             let made = made.clone();
             declare(&engine, key, move |engine, query, row| {
-                for _ in 0..REPLIES {
-                    if reply_own(engine, query, row, &[0x5a; PAYLOAD]).is_ok() {
-                        *made.lock().unwrap() += 1;
-                    }
-                }
+                let went = (0..REPLIES)
+                    .filter(|_| reply_own(engine, query, row, &[0x5a; PAYLOAD]).is_ok())
+                    .count();
+                // An answer a reply of which was refused ends with an Err of its own.
+                *made.lock().unwrap() += went + usize::from(went < REPLIES);
             });
             sim.hand(engine)
         };
@@ -2783,8 +2783,16 @@ fn two_sessions_that_fill_each_others_stream_with_answers_both_finish() {
             made.iter().all(|&made| made >= GETS),
             "CONTROL: each callback answers"
         );
-        assert_eq!(heard(&legs[0]), made[1], "A hears every reply B made");
-        assert_eq!(heard(&legs[1]), made[0], "B hears every reply A made");
+        assert_eq!(
+            heard(&legs[0]),
+            made[1],
+            "A hears every reply B made, and each cut"
+        );
+        assert_eq!(
+            heard(&legs[1]),
+            made[0],
+            "B hears every reply A made, and each cut"
+        );
     });
 }
 
@@ -2905,8 +2913,8 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
 /// While the session's link to the router takes no bytes, a callback's replies past the ones the
 /// session holds for that link are refused to it, the first of them counted, and the replies held
 /// reach the router once the link takes bytes again, an Err that says the answer was cut and the
-/// query's Final after them. The CONTROL is
-/// every reply before the first refused, each answered `Ok`. Turned red by a reply past the
+/// query's Final after them. The CONTROL is every reply before the first refused, each answered `Ok`.
+/// Turned red by a reply past the
 /// replies held answered `Ok` and dropped, by a refusal not counted, by a held reply lost, or, where
 /// a send waits behind what a link is owed, by the last of it leaving with no ring
 /// (`Session::write_owed`), or by a Final read as the end of the whole answer

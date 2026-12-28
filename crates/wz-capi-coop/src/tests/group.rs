@@ -6546,9 +6546,10 @@ mod cut {
         });
         let kept = (0..went.len()).map(|at| [at as u8; 512].to_vec());
         let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD.to_vec();
+        // The get hands out an Err as it comes, and holds the replies it consolidates to its end.
         assert_eq!(
             *heard.lock().unwrap(),
-            kept.chain([cut]).collect::<Vec<_>>(),
+            [cut].into_iter().chain(kept).collect::<Vec<_>>(),
             "every reply answered Ok, none refused, and the Err of a cut answer were heard"
         );
         SessionDrive::close(&*second.engine);
