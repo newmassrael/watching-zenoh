@@ -22,7 +22,7 @@ use wz_session_core::sink::SampleRef;
 #[cfg(feature = "local-subscriber")]
 use super::delivering_locally as listener_policy;
 use super::listen::{host, world_client, world_listener_under};
-use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
+use super::sim::{each_seed, room_again, HandedSession, IpEngine, Sim, SESSION_HOST};
 #[cfg(any(
     not(wz_in_place),
     not(feature = "threads"),
@@ -265,6 +265,41 @@ fn a_write_that_may_not_be_dropped_is_told_that_a_standing_link_missed_it() {
                 assert_eq!(own, every, "{at}: its own subscriber");
             } else {
                 assert!(own.is_empty(), "{at}: a session handed nothing of its own");
+            }
+        });
+    }
+}
+
+/// A write that may not be dropped, whose full link has room again within its wait, is answered as
+/// sent and heard once by each client. The CONTROL is that the room came inside a wait. Turned red
+/// by a pass that found no room kept as a miss once a later one took the write.
+#[test]
+fn a_write_whose_full_link_has_room_again_in_its_wait_is_sent() {
+    for write in [Write::Put, Write::Fragments] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let world = World::up(&sim);
+            let full = world.reads_at[0];
+            sim.withhold_room(full);
+            let waited = std::rc::Rc::new(core::cell::Cell::new(false));
+            let inside = std::rc::Rc::clone(&waited);
+            sim.beside_withheld_room(move || {
+                inside.set(true);
+                room_again(full);
+            });
+            let mut sent = Vec::new();
+            while !waited.get() && sent.len() < WRITES_AT_MOST {
+                let (payload, answer) = world.write(write, CongestionControl::Block, sent.len());
+                assert!(answer.is_ok(), "{write:?}, seed {seed:#x}: {answer:?}");
+                sent.push(payload);
+            }
+            assert!(waited.get(), "CONTROL: {write:?}, seed {seed:#x}");
+            sim.turns_until("both clients to hear every write", || {
+                (world.heard.iter()).all(|heard| heard.lock().unwrap().len() >= sent.len())
+            });
+            sim.turns_to_rest();
+            for heard in &world.heard {
+                assert_eq!(*heard.lock().unwrap(), sent, "{write:?}, seed {seed:#x}");
             }
         });
     }

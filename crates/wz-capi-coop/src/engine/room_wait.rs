@@ -421,17 +421,23 @@ impl SendWait {
         self.owes
     }
 
-    /// A face's send of the message came to `failed`, or to no failure: kept where the link stands
-    /// and is owed the message, which no later failure of another link hides. A link that is lost
+    /// Whether `failed` is that of a link that stands and is owed the message. A link that is lost
     /// (`FanoutError::LinkLost`) owes its peer nothing more, and its end is told by itself; a retry
     /// tells its own chain (`FanoutError::RetriedChain`).
     #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
+    fn misses(&self, failed: Option<FanoutError>) -> bool {
+        failed.is_some_and(|error| {
+            let refused =
+                error == FanoutError::HeldConduit || error == FanoutError::ExceedsCapacity;
+            kept_waiting(&Err(error)) || (refused && self.owed())
+        })
+    }
+
+    /// A face's send of the message came to `failed`, or to no failure: kept where its link missed
+    /// the message ([`Self::misses`]), which no later failure of another link hides.
+    #[cfg(all(feature = "push", wz_send_legs, not(wz_dial_alone)))]
     pub(super) fn failed_on(&self, failed: Option<FanoutError>) {
-        let Some(error) = failed else {
-            return;
-        };
-        let refused = error == FanoutError::HeldConduit || error == FanoutError::ExceedsCapacity;
-        if kept_waiting(&Err(error)) || (refused && self.owed()) {
+        if self.misses(failed) {
             self.missed.set(true);
         }
     }
@@ -459,8 +465,7 @@ impl SendWait {
     /// a message told as taken in part is its caller's to weigh.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
-        self.failed_on(outcome.err());
-        if self.missed.get() && self.took.get() {
+        if self.took.get() && (self.missed.get() || self.misses(outcome.err())) {
             return Err(FanoutError::TookInPart);
         }
         // Most messages fail on no link, and nothing below is of one of them.

@@ -753,10 +753,11 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
 }
 
 /// A publisher with two faces, the first a stream whose peer reads nothing more, makes blocking
-/// puts until one has waited its whole wait on the first face: each is answered as sent, the
-/// second face's link having taken it, and each reaches the session's own subscriber where the
-/// build carries that delivery. zenoh-pico writes a put to each peer of its transport and answers
-/// it by none of their writes
+/// puts until one has waited its whole wait on the first face: that one is told as taken in part
+/// and each before it is answered as sent, the second face's link having taken every one, and each
+/// reaches the session's own subscriber where the build carries that delivery. zenoh-pico writes a
+/// put to each peer of its transport and answers it by none of their writes, which hides from the
+/// caller a peer that never reads a put it may not lose
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {`),
 /// then hands its own subscribers what it sent
@@ -764,11 +765,11 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
 /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`): its put fails only
 /// where it wrote the message to no peer. CONTROL: a put waited the whole wait, and the first
 /// face's peer, reading again, was sent fewer puts than the second's. Turned red by a link's
-/// expiry answered to the caller though another link took the put (`SendWait::answer`), which
-/// the caller reads as a put that went nowhere, and which hands its own subscribers nothing.
+/// expiry another link's taking hides (`SendWait::answer`), or by one that hands the session's own
+/// subscribers nothing (`Session::put`).
 #[cfg(feature = "listen")]
 #[test]
-fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_spent() {
+fn a_blocking_put_one_face_took_is_told_that_another_faces_wait_was_spent() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use wz_capi_port::SubscriberSink;
@@ -831,12 +832,12 @@ fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_s
                 )
                 .map(drop);
             waited = clock.now_us() - started >= CLOSE_WAIT_US;
-            assert_eq!(
-                answer,
-                Ok(()),
-                "put {}: the second face's link took it",
-                sent.len()
-            );
+            let expected = if waited {
+                Err(FanoutError::TookInPart)
+            } else {
+                Ok(())
+            };
+            assert_eq!(answer, expected, "put {}, waited: {waited}", sent.len());
             sent.push(payload);
         }
         assert!(
@@ -858,7 +859,7 @@ fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_s
         assert_eq!(
             own.load(Ordering::SeqCst),
             sent.len(),
-            "each put answered as sent reached the session's own subscriber"
+            "each put a link took reached the session's own subscriber"
         );
         #[cfg(not(feature = "local-subscriber"))]
         let _ = own;
