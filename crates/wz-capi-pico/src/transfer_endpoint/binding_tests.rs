@@ -629,8 +629,8 @@ fn a_bound_receiver_whose_link_never_has_room_ends_stalled() {
 fn a_put_is_settled_by_what_its_reports_say() {
     use super::port::came_of;
     use crate::publication::{
-        ZEXT_SEND_DROPPED, ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_REFUSED,
-        ZEXT_SEND_SENT,
+        ZEXT_SEND_DROPPED, ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_PARTIAL,
+        ZEXT_SEND_REFUSED, ZEXT_SEND_SENT,
     };
     use wz_app_frame::transfer_endpoint::Outcome;
     for (outcome, linked, no_room, came) in [
@@ -638,6 +638,7 @@ fn a_put_is_settled_by_what_its_reports_say() {
         (ZEXT_SEND_SENT, true, true, Outcome::Sent),
         (ZEXT_SEND_SENT, false, false, Outcome::Unreachable),
         (ZEXT_SEND_HELD_BACK, true, false, Outcome::Sent),
+        (ZEXT_SEND_PARTIAL, true, true, Outcome::Sent),
         (ZEXT_SEND_DROPPED, false, false, Outcome::Later),
         (ZEXT_SEND_DROPPED, true, true, Outcome::Later),
         (ZEXT_SEND_REFUSED, true, true, Outcome::Later),
