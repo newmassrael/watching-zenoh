@@ -15354,6 +15354,29 @@
       "carry_forward_bullets": [
         "A machine where the installer ran before this change keeps the files the tool store set aside; removing them is the store's"
       ]
+    },
+    "Round 8501": {
+      "decision_summary": "Two gates that a landing left red are answered at their sites. A router test of an answer that waits for the gateway returned early, and so passed, where its build refuses the answer-once policy; it now fails there and says so. The census of narrow integer reads met one with no row: the read that tells, from a message's first bytes, which get a Response answers. The read is right, as it refuses a request id past 32 bits as the upstream codec does, and the record's own read then refuses the message; so it has a row, and a test holds that such an id answers no get. Two leftovers of the same sites go with them: that test compiled only where a build has pushes and responses, though its gate asked neither, and a comment named a test file that is deleted.",
+      "changes_bullets": [
+        "an_answer_that_waits_for_the_gateway_is_asked_for_once expects the answer-once policy of its build in place of returning",
+        "narrow_vle_read_census has a row for network_message.rs answered_by, REFUSE, by the upstream read of a Response's request id",
+        "a_message_says_what_it_answers_in_its_first_bytes also holds that an id of 2^32 answers none, and is built only with codec-push and codec-response",
+        "The comment of the UDP face queue tells its measurement without a deleted file's name"
+      ],
+      "verification_bullets": [
+        "wz-router-core an_answer_that_waits_for_the_gateway_is_asked_for_once 1 passed in the features of the crate's full leg",
+        "wz-session-core network_message::record_walk_tests 22 passed in the session-slot leg's form, the first-bytes test among them, and 6 passed in the storage-profile leg's",
+        "wz-verify narrow_vle_read_census 13 passed, 1 ignored",
+        "Clippy with all targets, no warning of this tree's: wz-session-core in two forms, wz-router-core, wz-runtime-tokio, wz-verify",
+        "No product code changed, so no image was measured",
+        "No rule was undone to see these tests red"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Nothing of these two sites is left owed"
+      ]
     }
   },
   "inventory_entries": {
