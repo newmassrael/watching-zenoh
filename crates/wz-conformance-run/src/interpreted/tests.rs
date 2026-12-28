@@ -2589,10 +2589,13 @@ impl Implementation {
                 self.fragments[channel][priority].clear();
             }
         } else if of == FRAGMENT {
-            let follows = number == (last + 1) & self.largest;
+            let parted = std::mem::take(&mut self.parted[channel][priority]);
+            let whole = !parted || self.fault == Fault::JoinsOverFrame;
+            let follows = whole && number == (last + 1) & self.largest;
             self.takes_fragment(header, carried, (channel, priority), follows, now);
         } else {
             self.broken = false;
+            self.parted[channel][priority] = true;
             match self.first_write {
                 Some(_) => self.takes_two(carried, now),
                 None => self.takes(carried, now),
