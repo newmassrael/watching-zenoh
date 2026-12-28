@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer states in its Init the size of a batch it takes. wz read a stated 0 as nothing said and put 65535 in its place, so an Init that said 0 was answered with an InitAck of batch 1024, and an open whose InitAck said 0 waited for its deadline. A 0 the peer wrote is now 0, and only the flag that says the field is there tells a size stated from one left out: an Init without the field keeps the default, as before. A peer whose stated batch cannot hold the Open it is owed is refused at its Init: the listener writes no InitAck and the open fails at once, so no session stands that could not carry its shortest messages. This refusal, a size past the offer and a refused patch leave by one place, which judges the patch first and the sizes after it, so an InitAck wrong in both answers the open with the patch's code, as zenoh-pico does. The refusal is a Close where the stated batch holds one, and the end of the link with nothing written where it does not.
+'''
+changes = '''
+- crates/wz-session-core/src/peer_init_caps.rs: a stated batch size is read as it was written, 0 among them
+- crates/wz-session-core/src/drive.rs: one place refuses an Init, for its patch, then its sizes, then a batch that holds no Open, in each role
+- crates/wz-session-core/src/session_actions.rs: what the Open to come takes, counted by the writer that lays it out
+- crates/wz-session-core/src/close_reason.rs: the length of a Close, one constant for the session and its stream link
+- crates/wz-capi-coop/src/tests/receive_table.rs: the sizes on both sides of the least in both roles, and the refusals that meet in one InitAck
+- crates/wz-session-core/tests/it/files/handshake/handshake_stray_message.rs: a batch a Close fits and one it does not, under every value
+- crates/wz-session-wire-fixtures: the crafted Inits state a full batch where they stated 0
+- docs/abi/pending: what an open answers for an Init refused for its batch
+'''
+verification = '''
+- two world tests failed before the change and pass with it
+- wz-capi-coop: 8 receive table tests on the tip; 95 tests of the receive table, link faults and open answers before its last commits
+- wz-session-core: 290 handshake tests on the tip
+- wz-capture: 119 tests passed before the refusals were put in one place, which changes nothing it reads
+- clippy of wz-session-core on the tip, of wz-capi-coop and wz-runtime-coop before its last commits, all targets: exit 0
+- size against the merge base: nostd +256, pdef +416 bytes of flash, no RAM
+'''
+carry = '''
+- a stated 0 of a multicast Join is shown as 0 too, and bounds nothing: a group has no Init to refuse
+- a wz-session-core build with session-extshm and without pubsub-encoding warns of an unused import in the tests of its bundles
+'''
