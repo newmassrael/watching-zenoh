@@ -8802,6 +8802,14 @@ mod lost_in_a_wait;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
+// A get of two peers whose link to one takes no request.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+mod unasked;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;

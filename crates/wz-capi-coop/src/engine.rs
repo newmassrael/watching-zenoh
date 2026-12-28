@@ -7903,9 +7903,11 @@ fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
         GetFate::TimedOut => wz_capi_port::GetOutcome::TimedOut,
         GetFate::Closed => wz_capi_port::GetOutcome::Closed,
         GetFate::Cancelled => wz_capi_port::GetOutcome::Cancelled,
-        GetFate::Standing | GetFate::Answered | GetFate::Lost | GetFate::Refused => {
-            wz_capi_port::GetOutcome::Answered
-        }
+        GetFate::Standing
+        | GetFate::Answered
+        | GetFate::Lost
+        | GetFate::Unasked
+        | GetFate::Refused => wz_capi_port::GetOutcome::Answered,
     }
 }
 
@@ -11206,10 +11208,10 @@ struct GetSend<'a> {
     /// Whether the session passes over a face whose link ended under the send
     /// (`Ending::passes_ended_links`), read by the decision under the session's lock.
     passes_ended: core::cell::Cell<bool>,
-    /// Whether a link of the get ended under its request in a session that passes over it: the get
-    /// goes on without that peer's answer, and is cut short of it. A link that carries no such
-    /// request to its peer is none.
-    cut: core::cell::Cell<bool>,
+    /// What the first link of the get that did not take its request left it, where the get goes on
+    /// without that peer's answer and is cut short of it (`Self::cut_by`). A link that carries no
+    /// such request to its peer leaves it nothing.
+    cut: core::cell::Cell<Option<GetFate>>,
     /// Whether the get's row owes a leg to its issue while the request waits for its links' room
     /// (`registry::ISSUE_PLACE`), which the issue's last hold takes back.
     #[cfg(wz_issue_waits)]
@@ -11267,8 +11269,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         self.left_now
             .set(took != FaceTook::Sent && (passed || replay::leaves_link(actions)));
         self.ended_now.set(passed || took == FaceTook::Ended);
-        if took == FaceTook::Ended && !passed {
-            self.cut.set(true);
+        if took != FaceTook::Sent && !passed && !actions.sends_open() {
+            self.cut_by(GetFate::Lost);
         }
         #[cfg(feature = "link-report")]
         self.cut_now.set(!actions.sends_open());
@@ -11316,6 +11318,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
                 },
             );
         }
+        if !took && !ended {
+            self.cut_by(GetFate::Unasked);
+        }
         // What most sends come to: nothing noted before, and nothing to note.
         if took && !gated && !self.legs.get().any() {
             return;
@@ -11329,7 +11334,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     #[cfg(any(wz_plans, wz_request_passes, wz_request_after_take))]
     fn told_no_link(&self, at: usize) {
         self.ended_now.set(self.passes_ended.get());
-        self.cut.set(self.cut.get() || self.passes_ended.get());
+        self.cut_by(GetFate::Lost);
         // Its link ended between the decision and the write: no link refused it, whatever the
         // send before this one came to.
         #[cfg(feature = "link-report")]
@@ -11559,6 +11564,15 @@ impl GetSend<'_> {
     #[cfg(wz_request_places)]
     fn not_yet(&self, at: usize) {
         self.note_leg(at, false, false, false);
+    }
+
+    /// A peer of the get is not asked, its link having ended (`GetFate::Lost`) or not taken the
+    /// request (`GetFate::Unasked`): kept for the hold that settles the get's legs, the first such
+    /// peer's word, as the get's row keeps the first (`GetRow::cut`).
+    fn cut_by(&self, why: GetFate) {
+        if wz_session_core::session_tables::MAY_TELL_CUT && self.cut.get().is_none() {
+            self.cut.set(Some(why));
+        }
     }
 
     /// Note what the leg of the face at `at` came to: whether its link `took` it, whether nothing
@@ -11859,7 +11873,7 @@ impl<'a> GetSend<'a> {
             refused: core::cell::Cell::new(None),
             legs: core::cell::Cell::new(registry::LinkNotes::NONE),
             passes_ended: core::cell::Cell::new(passes_ended),
-            cut: core::cell::Cell::new(false),
+            cut: core::cell::Cell::new(None),
             #[cfg(wz_issue_waits)]
             holds: core::cell::Cell::new(false),
             #[cfg(all(wz_issue_waits, wz_request_after_take))]
@@ -11997,8 +12011,8 @@ fn a_gets_message_settles_its_report_as_each_link_made_of_it() {
 /// A get's message notes the faces whose links did not take it, and those alone, whichever way the
 /// faces were told (sent now, or by a plan's write): the column the issue reads to take back each
 /// leg no link took. One whose link had no room at first and took it after is noted no more. Turned
-/// red by a `told` that notes a face its link took, forgets one it refused, or leaves a note of a
-/// try before.
+/// red by a `told` that notes a face its link took, forgets one it refused, leaves a note of a
+/// try before, or leaves the get uncut of a peer whose link refused it (`GetSend::cut_by`).
 #[cfg(all(test, feature = "query", feature = "std"))]
 #[test]
 fn a_gets_message_notes_only_the_faces_whose_link_did_not_take_it() {
@@ -12012,7 +12026,12 @@ fn a_gets_message_notes_only_the_faces_whose_link_did_not_take_it() {
     };
     told(1, true);
     assert!(!send.legs.get().any(), "nothing to note of a leg taken");
+    assert_eq!(send.cut.get(), None, "nor is the get cut short of it");
     told(2, false);
+    let full = wz_session_core::session_tables::MAY_TELL_CUT.then_some(GetFate::Unasked);
+    assert_eq!(send.cut.get(), full, "a peer the get did not ask");
+    send.cut_by(GetFate::Lost);
+    assert_eq!(send.cut.get(), full, "the first cut stands");
     let mut tried = send.legs.get();
     tried.note(LegNote::Lost, 3);
     send.legs.set(tried);
@@ -12047,6 +12066,8 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             "passes over ended links: {passes_ended}"
         );
         assert!(send.legs.get().has(LegNote::Lost, 2), "no link took it");
+        let lost = wz_session_core::session_tables::MAY_TELL_CUT.then_some(GetFate::Lost);
+        assert_eq!(send.cut.get(), lost, "its link ended, whoever answers it");
         assert!(!send.ended_now.get(), "the note is that face's alone");
         #[cfg(feature = "link-report")]
         {
@@ -23602,7 +23623,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 refused: core::cell::Cell::new(None),
                 legs: core::cell::Cell::new(registry::LinkNotes::NONE),
                 passes_ended: core::cell::Cell::new(false),
-                cut: core::cell::Cell::new(false),
+                cut: core::cell::Cell::new(None),
                 #[cfg(wz_issue_waits)]
                 holds: core::cell::Cell::new(false),
                 #[cfg(all(wz_issue_waits, wz_request_after_take))]
@@ -24320,6 +24341,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             // A group the get's row has no count for: asked nothing, told why when no
                             // other leg goes out.
                             unsent = Some(Declined::GroupsPastBound);
+                            send.cut_by(GetFate::Unasked);
                         }
                         // Narrowed to its node's answers before the query is written, so no other
                         // member's reply or Final is taken, unless it takes every member's.
@@ -24370,6 +24392,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if written {
                             issued = issued.saturating_add(1);
                         } else if owed {
+                            send.cut_by(GetFate::Unasked);
                             // Nothing was queued: the leg goes back with the hold's others, and with it
                             // its members' count on the get's row.
                             let _ = back.owe(at, wz_session_core::get_legs::LegOwes::Final);
@@ -24421,8 +24444,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         wz_session_core::get_legs::LegOwes::Final,
                     );
                 }
-                // Cut short of the peer of a link that ended under the request.
-                let cut = send.cut.get().then_some(GetFate::Lost);
+                // Cut short of a peer that was not asked, read once every one was tried: the node of a
+                // get that fell back to a group was asked there, whatever its link made of the request.
+                let cut = send.cut.get().filter(|_| !unsettled);
+                #[cfg(feature = "group")]
+                let cut = cut.filter(|_| issued == 0 || reach.fallback_node().is_none());
                 let stands = self.settle_issue(core, get, &back, cut, ended, refused);
                 drop(guard);
                 // Cancelled, past its deadline or short of its links since its first hold: handed out
@@ -24456,7 +24482,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         registry::LOCAL_PLACE,
                         wz_session_core::get_legs::LegOwes::Final,
                     );
-                    let cut = Some(GetFate::Lost);
+                    let cut = send.cut.get().or(Some(GetFate::Lost));
                     let refused = refuses(&answer);
                     if !self.settle_issue(&mut guard.0, get, &back, cut, ended, refused) {
                         break 'legs Ok(issued);

@@ -4689,6 +4689,77 @@ fn a_get_cut_short_is_handed_the_reply_that_says_why_and_no_other_is() {
     assert!(ends(true).iter().all(|(_, _, reply)| reply.is_none()));
 }
 
+/// A get whose issue took back a leg no link took goes on for the other face and is handed, before
+/// its end, the one reply that a link was full, as is one whose other face is lost behind that; one
+/// its deadline ended is handed the deadline's alone, and an ender that tells none hands none. Where
+/// a call of it runs as it ends, that reply is left to the call and handed after it. Turned red by
+/// `TakenGet::cut_reply` reading that end as another, by a later cut told in place of the first
+/// (`GetRow::cut`), or by an end told beside a call that runs (`SessionTables::take_get`).
+#[test]
+fn a_get_not_every_peer_was_asked_is_handed_the_word_of_the_full_link_alone() {
+    use crate::get_legs::LegOwes;
+    #[derive(Clone, Copy)]
+    enum Other {
+        Answers,
+        IsLost,
+        IsLate,
+    }
+    let told = |other, silent, in_a_call: bool| {
+        let mut tables = latched_tables();
+        let ask = PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline: u64::MAX,
+        };
+        let get = tables.begin_get(ask, latched(1)).unwrap().handle;
+        let running = in_a_call.then(|| tables.begin_reply(get).expect("a call of the get"));
+        for at in [3, 5] {
+            assert!(tables.owe_leg(get, at, LegOwes::Final));
+        }
+        let full = Some(GetFate::Unasked);
+        assert_eq!(
+            tables.settle_get_issue(get, &[1 << 3], full),
+            Some(LegEnded::Owed),
+            "the other face owes its Final still"
+        );
+        match other {
+            Other::Answers => assert_eq!(tables.answer_leg(get, 5), Some(LegEnded::Over)),
+            Other::IsLost => {
+                tables.lose_face_legs(5);
+            }
+            Other::IsLate => assert!(tables.time_out_get(get)),
+        }
+        let mut claim = tables.take_ended_gets().expect("the get ended");
+        let mut ender = Ender {
+            silent,
+            ..Ender::default()
+        };
+        if let Some(running) = running {
+            let beside = tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
+            assert!(beside.is_none(), "left to the call that runs");
+            // SAFETY: the row stands where the call was begun on it, and the call is ended once.
+            let end = unsafe { running.finish() };
+            assert_eq!(end, crate::row_callback::Finish::Again, "owed its end");
+            claim = tables.take_left_gets().expect("the get was left");
+        }
+        let taken = tables
+            .take_get(GetsPicked::Claim(claim), &mut 0, &mut ender)
+            .expect("the get is handed out");
+        taken
+            .cut_reply(request_of(get))
+            .map(|reply| reply.payload.to_vec())
+    };
+    let full = crate::session_tables::get_row::MAY_TELL_CUT.then(|| b"Link full".to_vec());
+    for in_a_call in [false, true] {
+        assert_eq!(told(Other::Answers, false, in_a_call), full);
+        assert_eq!(told(Other::IsLost, false, in_a_call), full);
+        let late = Some(b"Timeout".to_vec());
+        assert_eq!(told(Other::IsLate, false, in_a_call), late);
+        assert_eq!(told(Other::Answers, true, in_a_call), None);
+    }
+}
+
 /// Retiring the earliest get never loses the next one's due: the due it leaves is a lower bound,
 /// at or before the next get's deadline, and the walk that finds it passed with no get expired
 /// moves it to that deadline. The CONTROL is the due before the retirement. Turned red by a miss
@@ -15817,9 +15888,9 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         "an ended get takes none"
     );
 
-    // One of the links it was to go to ended under the request: the get is cut short of that peer's answer, whether another still owes one as it is taken back or none does.
-    for left in [0, 1 << 5] {
-        let cut = GetFate::Lost;
+    // One of the links it was to go to ended under the request, or did not take it: the get is cut
+    // short of that peer's answer, whether another still owes one as it is taken back or none does.
+    for (left, cut) in [(0, GetFate::Lost), (1 << 5, GetFate::Unasked)] {
         let get = begun_get(&mut tables, GetKind::Query, 2);
         assert!(tables.owe_legs(get.handle, &[(1 << 3) | left]));
         let settled = tables.settle_get_issue(get.handle, &[1 << 3], Some(cut));

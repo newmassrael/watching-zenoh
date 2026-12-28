@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get of several peers whose link to one had no room for the request was asked of the others alone and ended by the drop of its closure, as one answered whole, so its program read a part of the answer as all of it. The leg of the full link was taken back in the hold that settles the issue, and only a link that had ended marked the get as cut short. The settle now carries what the first link that did not take the request left the get, and its closure is told once, after the replies and before the drop, Link full, or Link lost where the link ended as the request was sent. A get no link took is refused by its call alone, as before; one its deadline ends is told the deadline; a session whose policy tells no cut is told nothing.
+'''
+changes = '''
+- crates/wz-session-core/src/session_tables/get_row.rs, get_end.rs, reply_sink.rs: a fate for a get a peer of which was not asked, kept as the first cut, and its error reply
+- crates/wz-capi-coop/src/engine.rs: each leg of a get a link did not take notes why, and the settle of the issue ends the get by the first
+- crates/wz-capi-coop/src/tests/unasked.rs: a get, a querier's and a liveliness get of two peers, one full, both full, and one ended
+- crates/wz-capi-port/include/zext/routing.h, deploy/wz-config.toml, docs/upstream-parity.md: the third text and which one is told
+- docs/abi/pending: a change of meaning for each of the two C families
+'''
+verification = '''
+- the new engine tests in three forms, each face its own send place, one thread in place, and threads in place: 3 of 3 each
+- the same with the note of a refused leg taken out, one thread in place: 2 of the 3 fail
+- the session core's tables and reply tests: 344 of 344; the group's asked tests: 14 of 14
+- the listening, get and snapshot tests in the form of threads in place: 90 of 90
+- clippy of wz-session-core and wz-capi-coop, all targets, default form: exit 0
+'''
+carry = '''
+- a session in the router's role whose own dispatch passes over a full face tells its get nothing of it
+'''
