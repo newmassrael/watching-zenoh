@@ -7034,6 +7034,8 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features,liveliness-get,interest-answer,config-policy" --test model_sessions -- models::a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers models::liveliness_gets:: --test-threads=1
     _runci_leg blocking-past-lease -- _runci_guarded_test "C1mc blocking-past-lease" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read --test-threads=1
+    _runci_leg own-lease -- _runci_guarded_test "C1mc own-lease" \
+        cargo test -p wz-capi-pico --features "$features,config-policy,lease-beside-read" --test model_sessions -- models::own_lease:: --test-threads=1
     _runci_leg quick -- _runci_guarded_test "C1mc quick" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_idle_close_returns_without_waiting_on_the_clock models::an_open_its_peer_never_answers_fails_as_its_time_passes models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery models::a_session_opened_without_its_read_task_is_stepped_by_the_program --test-threads=1
     _runci_leg channel-waits -- _runci_guarded_test "C1mc channel-waits" \

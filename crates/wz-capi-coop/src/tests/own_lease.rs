@@ -267,6 +267,73 @@ fn a_peer_that_died_in_a_callback_is_let_go_and_one_that_spoke_is_not() {
     });
 }
 
+/// A link another thread writes on keeps the lease task from no other: while a send holds the send
+/// place of one link through a whole tick, the other peer hears the session in it, and a stop of the
+/// task returns. CONTROL: the held link is silent meanwhile, and both speak once it is let go of.
+/// Turned red by a turn that waits for a link's send place (`Session::keep_alive_at`), as one written
+/// from a plan does: the stop then waits for the send, which the model tells as a deadlock.
+#[cfg(debug_assertions)]
+#[test]
+fn a_link_that_is_held_delays_no_other_keep_alive_and_no_stop() {
+    drawn_schedules(|sim| {
+        let _nodes = two_nodes(sim);
+        let engine = open(sim, dialling_both(sim), LeaseBesideRead::On);
+        assert_eq!(engine.faces_up(), 2);
+        let clock = sim.clock();
+        start_unread(&engine).expect("the read task starts");
+        a_tick_passes(&clock);
+        let spoke = |tick: &dyn Fn()| {
+            let before = heard();
+            tick();
+            let after = heard();
+            (0..2).filter(|&at| after[at] > before[at]).count()
+        };
+        let held = engine.holding_the_send_place_of(0, || {
+            let spoke = spoke(&|| a_tick_passes(&clock));
+            engine.stop_own_lease();
+            spoke
+        });
+        assert_eq!(
+            held,
+            Some(1),
+            "the link that is not held, and not the other"
+        );
+        assert_eq!(engine.start_own_lease(), Ok(()));
+        assert_eq!(spoke(&|| a_tick_passes(&clock)), 2);
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A lease task that lets go of the session after everyone else ends by itself: the session is
+/// closed inside a callback, which waits for no task, and the program's hold goes before the task has
+/// ended. Turned red, as a deadlock, by a close that joins the thread it runs on
+/// (`Session::stop_path_tasks`).
+#[test]
+fn the_lease_task_that_holds_the_session_last_ends() {
+    drawn_schedules(|sim| {
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open(sim, leasing(sim.config()), LeaseBesideRead::On);
+        let closed = Arc::<AtomicUsize>::default();
+        {
+            let (session, closed) = (EngineHold::downgrade(&engine), closed.clone());
+            subscribe(&engine, move || {
+                let engine = session.upgrade().expect("the session that calls back");
+                SessionDrive::close(&*engine);
+                closed.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        start_unread(&engine).expect("the read task starts");
+        router.push(KEY, b"1");
+        sim.reads_until(&engine, "the callback to close the session", || {
+            closed.load(Ordering::SeqCst) == 1
+        });
+        let session = EngineHold::downgrade(&engine);
+        drop(engine);
+        wz_host_sync::sleep_ms(2 * TICK_MS);
+        assert!(session.upgrade().is_none(), "the task let go of it");
+    });
+}
+
 /// The lease task starts with the read task and with nothing else, once however often a start is
 /// asked; a stop of it alone leaves the read task running and the ticks silent, and its start makes
 /// it again beside the read task; the stop of the read task and the close end it. Turned red by a
@@ -346,7 +413,7 @@ fn a_session_whose_policy_is_off_has_no_lease_task() {
 #[test]
 fn a_close_and_a_stop_inside_a_callback_return_beside_the_lease_task() {
     for closes in [true, false] {
-        every_schedule(move |sim| {
+        drawn_schedules(move |sim| {
             let router = sim.stand_in(CatchAll::None);
             let engine = open(sim, leasing(sim.config()), LeaseBesideRead::On);
             sim.waits_block();
