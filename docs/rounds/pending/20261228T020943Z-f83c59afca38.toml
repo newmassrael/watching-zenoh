@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session that states attributes of its read task is read by its own threads, each made with them, and gives no face to the process's shared owners, which have none. Two sessions may state each otherwise, and a stop, a set and a start take the new ones. A session that states none is read as before.
+'''
+changes = '''
+- The start of the read task chooses once per run: the session's own team when attributes are stated, the shared owners when none are. A face is not given to the owners by a session with a team of its own, and a driven team of such a session makes no owner. The header says who gets the attributes, what a second session may state and what a start after a stop takes.
+'''
+verification = '''
+- Tests read the name, the nice value, the processors and the stack back from the threads that run the callbacks: two sessions that state each otherwise beside one that states nothing, a stop, a set and a start, a path's task beside the read task, a driven team, and a start the host refuses. The first three were red without the change. Clippy of the engine in three forms and of the C ABI in one.
+'''
+carry = '''
+- None.
+'''

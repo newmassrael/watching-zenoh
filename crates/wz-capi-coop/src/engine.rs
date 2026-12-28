@@ -3394,7 +3394,8 @@ pub struct Session<
     #[cfg(all(feature = "threads", feature = "read-team"))]
     start_told: os::Condvar,
     /// What the program stated of the read task's threads (`Session::set_read_task_attributes`),
-    /// read at each start of the task: every thread of it is started with them.
+    /// read at each start of the task: every thread of it is started with them, none of which is
+    /// the process's owners' where one is stated.
     #[cfg(feature = "task-attributes")]
     read_attributes: os::Mutex<os::ThreadAttributes>,
     /// The deadlines the program stated of the read task's start and stop
@@ -25215,7 +25216,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leave the C caller nothing to read on a build that aborts on one. With `read-team` the
     /// task is [`READ_TEAM`] threads, each made by `spawn`, or its first alone where the session has
     /// one reader ([`Self::has_one_reader`]) or the stack makes readiness sets, the faces going to
-    /// the process's owners (`owners`): a team the system gives fewer threads is answered
+    /// the process's owners (`owners`). A task `apart` gives them none: its threads have what the
+    /// program stated of them (`task-attributes`), which the owners, every session's, have not, so
+    /// it is the team on any stack. A team the system gives fewer threads is answered
     /// `NoThread` as well, the threads made joined, none of which ran anything
     /// (`Self::start_stands`), and a path's task of the program's left as it was. A start from a
     /// callback the pool's owner runs in a turn of this session is refused as one from the task's
@@ -25227,6 +25230,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     pub(crate) fn start_reader(
         &self,
+        apart: bool,
         #[cfg(not(feature = "read-team"))] spawn: impl FnOnce(
             ReaderBody<L, C, Abi>,
         ) -> Result<
@@ -25277,12 +25281,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(engine) = self.hold() else {
             return Err(ReadTaskStartRefused::Closed);
         };
-        // The pool's owners are made here, the width's and no more, before anything of the run:
-        // none is made past the start, and a host that gives no thread refuses it, as zenoh-pico's
-        // start of its read task is refused.
+        // Where the stack makes readiness sets the faces go to the process's owners as each link
+        // is up, and the task is the seat alone, which serves the ports and the session's own entry
+        // (`owners`), but for a task apart. The pool's owners are made here, the width's and no
+        // more, before anything of the run: none is made past the start, and a host that gives no
+        // thread refuses it, as zenoh-pico's start of its read task is refused.
         #[cfg(wz_owners)]
-        if !self.open_owners() {
+        let pooled = !apart && self.makes_owner_sets();
+        #[cfg(not(wz_owners))]
+        let _ = apart;
+        #[cfg(wz_owners)]
+        if pooled && !self.open_owners() {
             return Err(ReadTaskStartRefused::NoThread);
+        }
+        // The owners stand for a session that gives them faces, which this one does no more.
+        #[cfg(all(wz_owners, feature = "task-attributes"))]
+        if apart {
+            self.pool().close_owners(&self.owners);
         }
         // Read under the reader's lock, which every stop moves the run under too. Begun before a
         // thread is made, so a callback it runs at once finds the task running.
@@ -25300,10 +25315,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "read-team")]
             self.tell_start(StartState::Stands);
         })?;
-        // Where the stack makes readiness sets the faces go to the process's owners as each link
-        // is up, and the task is the seat alone, which serves the ports and the session's own entry
-        // (`owners`); elsewhere the rest of a team of reads that lead and follow each other. A
-        // session with one reader has one read thread, as zenoh-pico has one read task a session.
+        // Past the seat of a task whose faces go to the owners no thread is the session's own;
+        // elsewhere the rest of a team of reads that lead and follow each other. A session with
+        // one reader has one read thread, as zenoh-pico has one read task a session.
         #[cfg(feature = "read-team")]
         let members = if self.has_one_reader() {
             0
@@ -25311,13 +25325,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             READ_TEAM - 1
         };
         #[cfg(wz_owners)]
-        let owning = if self.makes_owner_sets() {
-            self.pool().width()
-        } else {
-            0
-        };
-        #[cfg(wz_owners)]
-        let members = if owning == 0 { members } else { 0 };
+        let members = if pooled { 0 } else { members };
         // Written under the reader's lock, which the stop clears it under: a pass of the seat
         // reads whether the team leads and follows by it (`Session::team_follows`).
         #[cfg(all(
@@ -27989,7 +27997,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         static READ_TASK: os::ThreadRole = os::ThreadRole::new("zext-read");
         #[cfg(feature = "task-attributes")]
         let attributes = *lock(&self.read_attributes);
-        self.start_reader(|body| {
+        #[cfg(feature = "task-attributes")]
+        let apart = !attributes.is_host();
+        #[cfg(not(feature = "task-attributes"))]
+        let apart = false;
+        self.start_reader(apart, |body| {
             #[cfg(feature = "task-deadlines")]
             let start_by = body.start_by;
             let caller = wz_platform::caller_span::CallerSpan::current();
@@ -28014,7 +28026,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// stack, its CPUs and its priority (`os::ThreadAttributes`), each the host's default where it
     /// is not stated. What the host does not take, as far as it tells before a thread is made, is
     /// refused here with nothing changed; what it refuses as a thread sets it on itself, its start.
-    /// A task of the program's thread is the program's to place, so this reaches none.
+    /// A session with any stated reads with threads of its own, none of its faces going to the
+    /// process's owners, which other sessions share: so each session states its own whatever
+    /// another did, and one started with none stated again shares the owners again. A task of the
+    /// program's thread is the program's to place, so this reaches none, and a driven team
+    /// (`Session::arm_driven_team`) of such a session leaves every face to its driver.
     #[cfg(feature = "task-attributes")]
     pub fn set_read_task_attributes(
         &self,

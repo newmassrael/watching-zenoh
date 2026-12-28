@@ -55,6 +55,14 @@ impl PathTasks {
             .position(|task| task.path == path)
     }
 
+    /// Whether the row `at` stands at a path that asks a receive task, which has its face
+    /// (`Session::give_path`).
+    #[cfg(feature = "task-attributes")]
+    pub(in super::super) fn reads_row(&self, at: usize) -> bool {
+        self.of_row(at)
+            .is_some_and(|path| self.read_of(path).is_some())
+    }
+
     /// Whether the calling thread runs a task of the session's paths that calls the program: a
     /// receive task, or a dispatch task.
     pub(in super::super) fn runs_here(&self) -> bool {
