@@ -2906,7 +2906,7 @@
 # A blocking put of a peer whose one link has no room, the peer behind it leaving before it has any:
 # no link takes the message. zenoh-pico drops what the link's send answers and answers 0; wz waits for
 # the room, and answers -100 as the link ends.
-"z_put 0 scene-peer-leaves-a-full-link" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `if put operation is successful, ``negative value`` otherwise.` by crates/wz-integration-tests/tests/system/files/pico_peer_full_link_twice_and_diff.rs::a_put_a_leaving_peer_kept_waiting_is_refused_on_wz_alone"
+"z_put 0 scene-peer-leaves-a-full-link" = "pico-defect `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);` against `vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `if put operation is successful` by crates/wz-integration-tests/tests/system/files/pico_peer_full_link_twice_and_diff.rs::a_put_a_leaving_peer_kept_waiting_is_refused_on_wz_alone"
 
 # The put of a peer that has no session with anyone, nobody having dialled it or its last link gone:
 # sent to nobody and answered Z_OK. zenoh-pico's header promises 0 for a success and says nothing of a
