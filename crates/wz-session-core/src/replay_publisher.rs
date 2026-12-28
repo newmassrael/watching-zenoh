@@ -2000,7 +2000,7 @@ mod tests {
     /// which another than the link's subscriber may have asked for.
     #[test]
     fn the_last_answer_of_a_link_has_what_the_link_was_owed() {
-        let s = shape(1, 2, 4);
+        let s = shape(8, 1, 4);
         let mut bytes = storage_keeping(s, 4);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
         let first = begin(&mut cache, 7);
@@ -2017,7 +2017,7 @@ mod tests {
         let sent = cache.send(0, 4, b"d", SendKind::Event).unwrap();
         cache.send_went(&sent);
         assert_eq!(cache.next_owed(Owed::Link(last), &mut out), None);
-        assert_eq!(send(&mut cache, last, usize::MAX).0, [b"c"], "its ring's");
+        assert_eq!(send(&mut cache, last, usize::MAX).0, [b"a", b"b", b"c"]);
         cache.leave_answer(last, true);
         cache.answer_over(last, false);
         assert_eq!(cache.next_owed(Owed::Link(last), &mut out), None, "behind");
@@ -2056,24 +2056,23 @@ mod tests {
         assert_eq!(drain(&mut cache, Owed::Link(stopped)), [b"one", b"two"]);
     }
 
-    /// Where the storage is full the oldest frame that is owed alone is given up and told to its
-    /// sender, no frame an answer needs is, and the one a link has a part of is not. Turned red by an
+    /// Where the storage is full the oldest frame that is owed alone is given up and counted, no frame an answer needs is, and the one a link has a part of is not. Turned red by an
     /// answer cut for a frame that is owed, a frame lost uncounted, or by one given up half sent.
     #[test]
     fn with_no_room_left_the_oldest_frame_owed_is_given_up_and_no_answer_cut() {
         let s = shape(2, 1, 4);
         let mut bytes = storage_keeping(s, 3);
-        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
         for frame in [b"h1", b"h2"] {
             put(&mut cache, frame, SendKind::Event);
         }
         let sent = begin(&mut cache, 7);
         for frame in [b"e1", b"e2", b"e3"] {
-            assert_eq!(put(&mut cache, frame, SendKind::Event), DEFERRED);
+            put(&mut cache, frame, SendKind::Event);
         }
-        let overwrote = Dispatch::Deferred { overwrote: true };
-        assert_eq!(put(&mut cache, b"e4", SendKind::Event), overwrote, "e1");
-        assert_eq!(cache.counts().deferred_overwritten, 1);
+        assert_eq!(cache.counts().deferred_overwritten, 0);
+        put(&mut cache, b"e4", SendKind::Event);
+        assert_eq!(cache.counts().deferred_overwritten, 1, "e1");
         assert_eq!(send(&mut cache, sent, usize::MAX).0, [b"h1", b"h2"]);
         cache.leave_answer(sent, true);
         cache.answer_over(sent, false);
@@ -2084,7 +2083,8 @@ mod tests {
         for frame in [b"e5", b"e6"] {
             put(&mut cache, frame, SendKind::Event);
         }
-        assert_eq!(put(&mut cache, b"e7", SendKind::Event), overwrote, "e3");
+        put(&mut cache, b"e7", SendKind::Event);
+        assert_eq!(cache.counts().deferred_overwritten, 2, "e3");
         let part = cache.next_owed(to, &mut out).unwrap();
         assert_eq!((&out[..part.len], part.again), (&b"e2"[..], true));
         assert_eq!(drain(&mut cache, to), [b"e2", b"e4", b"e5", b"e6", b"e7"]);
@@ -2116,7 +2116,7 @@ mod tests {
     /// frame neither sent nor counted, or a link that is gone passed over still.
     #[test]
     fn what_a_link_that_is_gone_was_owed_is_counted() {
-        let s = shape(4, 1, 4);
+        let s = shape(6, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
         let answer = begin(&mut cache, 7);
@@ -2154,20 +2154,25 @@ mod tests {
         assert_eq!(cache.counts().answers_short, 2);
     }
 
-    /// A frame recorded for its sender to send by itself is owed to the links that are passed over,
-    /// as that send passes them over too. Turned red by one that such a link never has.
+    /// A frame recorded and not sent is owed to no link, and is in the answers that begin after it
+    /// alone. Turned red by one a link is sent behind its answer.
     #[test]
-    fn a_frame_recorded_alone_is_owed_to_a_link_that_is_passed_over() {
+    fn a_frame_recorded_alone_is_owed_to_no_link() {
         let s = shape(2, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
         let answer = begin(&mut cache, 7);
         cache.record(0, 1, b"r1").unwrap();
+        assert_eq!((cache.held(), cache.owed_links()), (0, 0));
+        let after = begin(&mut cache, 8);
+        assert_eq!(send(&mut cache, after, usize::MAX).0, [b"r1"]);
+        put(&mut cache, b"e1", SendKind::Event);
+        assert_eq!(cache.owed_links(), answer.bit() | after.bit());
         cache.close();
         assert_eq!(
             drain(&mut cache, Owed::Link(answer)),
-            [b"r1"],
-            "a cache that is let go of waits for no answer"
+            [b"e1"],
+            "it waits for no answer"
         );
     }
 

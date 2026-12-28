@@ -344,7 +344,7 @@ struct Shared {
     /// Written by those runs alone, of which a session has one at a time until it is through.
     comes_again: AtomicBool,
     /// The cache is dropped and its last sends ran out of time: what a link has no room for is given up.
-    gives_up: AtomicBool,
+    out_of_time: AtomicBool,
     /// What stands for the links of the answers at the first places, one each.
     lanes: Lanes<Lane>,
     /// The program's publisher, as its loan reads.
@@ -957,7 +957,7 @@ impl Shared {
                 match cache.next_owed(to, room) {
                     Some(next) => next,
                     // In the run its puts were refused in, so the session counts them.
-                    None if self.gives_up.load(Ordering::Acquire) => {
+                    None if self.out_of_time.load(Ordering::Acquire) => {
                         lane.let_go();
                         cache.link_gone(answer);
                         return true;
@@ -985,7 +985,7 @@ impl Shared {
             let frame = room.get(..next.len).unwrap_or_default();
             let put = self.put_by(pieces.as_deref_mut(), frame, waited.flatten(), true);
             if let (Err((ZEXT_ERR_BUSY, cut)), false) =
-                (&put, self.gives_up.load(Ordering::Acquire))
+                (&put, self.out_of_time.load(Ordering::Acquire))
             {
                 lane.waits.set(Some(*cut));
                 return false;
@@ -1005,7 +1005,7 @@ impl Shared {
         let waits = self.answering.load(Ordering::Acquire) != thread;
         loop {
             let over = !waits || from.elapsed().as_millis() >= LAST_SENDS_MS;
-            self.gives_up.store(over, Ordering::Release);
+            self.out_of_time.store(over, Ordering::Release);
             let owed = || {
                 locked(&self.cache)
                     .as_ref()
@@ -1564,7 +1564,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             }),
             releasing: AtomicUsize::new(0),
             comes_again: AtomicBool::new(false),
-            gives_up: AtomicBool::new(false),
+            out_of_time: AtomicBool::new(false),
             lanes: Lanes::new(links, Lane::new),
             // The loan's words, copied as a C program copies the struct its header declares.
             publisher: core::ptr::read(publisher),
