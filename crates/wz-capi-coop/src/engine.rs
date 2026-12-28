@@ -3631,6 +3631,24 @@ pub struct Session<
     /// replay's first turn, or its life at rest with no link (`direct::Session::look`). Written
     /// by the look that came to it, and read by the open after each of its reads.
     dial_opened: AtomicBool,
+    /// Whether a link's read left an answer where the link holds it (`owed::OwesMark::leave_answer`),
+    /// so the end of a get's call reads one word to know whether any waits for it. Written under the
+    /// session's lock.
+    #[cfg(wz_leaves_answers)]
+    links_left: AtomicBool,
+    /// The row of the link the last room was given to (`Self::read_next_left`), so the links left are
+    /// read on in turn.
+    #[cfg(wz_leaves_answers)]
+    left_last: crate::atomic::AtomicUsize,
+    /// Whether the answers of a get may come from more than one place, so a link's read takes what
+    /// each is handed or kept by before it reads it (`direct::DirectSink::leaves_behind`). Written
+    /// under the session's lock, by the get that begins (`Self::note_answerers`), and kept.
+    #[cfg(wz_leaves_answers)]
+    answers_meet: AtomicBool,
+    /// Whether a link's step found that something waits for the call it ended, which is handed once
+    /// the step let go of its link (`Self::link_call_ended`). Meanwhile no answer is read.
+    #[cfg(wz_leaves_answers)]
+    waits_owed: AtomicBool,
     /// Whether a row of the faces' table owes the parts of a link it lost to the send place of
     /// another row's face (`direct::Session::pay_joined`), so the session reads one word to know
     /// whether any does. Written under the session's lock.
@@ -4322,6 +4340,9 @@ pub(crate) struct Takes {
     /// (`DirectSink::declare_token`).
     #[cfg(feature = "liveliness")]
     pub(crate) token_rooms: core::sync::atomic::AtomicUsize,
+    /// The answers a link's read left where the link holds them (`DirectSink::leaves_behind`).
+    #[cfg(wz_leaves_answers)]
+    pub(crate) answers_left: core::sync::atomic::AtomicUsize,
     /// The holds of the peers' declarations let go of as a read's (`Session::let_go_quiet`).
     #[cfg(feature = "declare")]
     pub(crate) quiet_ends: core::sync::atomic::AtomicUsize,
@@ -18402,6 +18423,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 this,
             );
             addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
+            #[cfg(wz_leaves_answers)]
+            addr_of_mut!((*at).links_left).write(AtomicBool::new(false));
+            #[cfg(wz_leaves_answers)]
+            addr_of_mut!((*at).left_last).write(crate::atomic::AtomicUsize::new(usize::MAX));
+            #[cfg(wz_leaves_answers)]
+            addr_of_mut!((*at).answers_meet).write(AtomicBool::new(false));
+            #[cfg(wz_leaves_answers)]
+            addr_of_mut!((*at).waits_owed).write(AtomicBool::new(false));
             #[cfg(wz_joins_apart)]
             addr_of_mut!((*at).owes_parts).write(AtomicBool::new(false));
             #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -18618,6 +18647,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_reads_out_beside)]
                     reading_out: _,
                 dial_opened: _,
+                #[cfg(wz_leaves_answers)]
+                    links_left: _,
+                #[cfg(wz_leaves_answers)]
+                    left_last: _,
+                #[cfg(wz_leaves_answers)]
+                    answers_meet: _,
+                #[cfg(wz_leaves_answers)]
+                    waits_owed: _,
                 #[cfg(wz_joins_apart)]
                     owes_parts: _,
                 #[cfg(all(wz_send_lock, not(wz_in_place)))]
@@ -21191,6 +21228,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         self.deliveries
             .within(|| self.retire_gets_by(GetsPicked::Claim(ended), false, core));
+        // Of a get whose end was left to its running call, the walk took none.
+        #[cfg(wz_leaves_answers)]
+        self.read_left_links();
     }
 
     /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): the hold
@@ -22166,6 +22206,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.0.engine.get_left();
             }
             drop(core);
+            // What a link left behind the get's call waits for it no more, whether that is over or
+            // not: told before this walk waits for its end.
+            #[cfg(wz_leaves_answers)]
+            self.read_left_links();
             // Joined, the calls that ran are over and the row is this walk's to hand from and let go
             // of. Unjoined, the call that ends last lets the row go.
             if after_calls {
@@ -22191,6 +22235,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
             // the session does, and the hand-out read them for the last time.
             unsafe { taken.held.give_back() };
+            // The session's gets share its hold: what this one held may be the room another's waits for.
+            #[cfg(wz_leaves_answers)]
+            self.read_left_links();
             #[cfg(feature = "advanced")]
             if after_calls {
                 self.note_get_left();
@@ -23953,6 +24000,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     legs.owe_links(beside_links.words());
                     legs
                 };
+                #[cfg(wz_leaves_answers)]
+                {
+                    let beside_link = query.is_none();
+                    #[cfg(feature = "local-queryable")]
+                    let beside_link = beside_link || asks_own;
+                    #[cfg(feature = "router")]
+                    let beside_link = beside_link || routes;
+                    self.note_answerers(core, beside_link);
+                }
                 // The row reserved and judged before the callback is handed: a refused get's
                 // callback stays where the issue holds it (`by`), dropped there with no lock held.
                 let slot = match tables_mut(&mut core.app).reserve_get(&ask) {

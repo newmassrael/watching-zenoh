@@ -233,7 +233,7 @@ fn own_interest(
 /// a Final: what a token or a DeclFinal of that face answers. `None` for an id that names no
 /// pending snapshot, or one that face was not asked.
 #[cfg(feature = "liveliness-get")]
-fn snapshot_asked_of<Abi: EngineCallbacks>(
+pub(super) fn snapshot_asked_of<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     interest_id: wz_session_core::wire_id::InterestId,
     at: usize,
@@ -448,6 +448,12 @@ mod departed_tests {
     }
 }
 
+/// What an answer a link's read has not read yet holds of its get (`DirectSink::leaves_behind`).
+#[cfg(wz_leaves_answers)]
+pub(super) type Reserved<Abi> = wz_session_core::session_tables::Reserved<
+    wz_session_core::row_callback::RowCall<super::CoopGet<Abi>>,
+>;
+
 /// Admit `reply`, come from the face at place `at` (and from `member` of the group there, where
 /// the engine names the member a group's reply came from), to the get `get` names, of the kind
 /// `answers`, under the tables' key gate where that is a query, the get's standing, that face's
@@ -465,10 +471,13 @@ fn admit_to<Abi: EngineCallbacks>(
     at: usize,
     member: Option<&[u8]>,
     reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
 ) -> Option<GetCall<Abi>> {
-    #[cfg(wz_group_senders)]
+    #[cfg(wz_leaves_answers)]
+    let admitted = tables.admit_reply_placed(get, answers, at, member, reply, taken);
+    #[cfg(all(wz_group_senders, not(wz_leaves_answers)))]
     let admitted = tables.admit_reply_from(get, answers, at, member, reply);
-    #[cfg(not(wz_group_senders))]
+    #[cfg(not(any(wz_group_senders, wz_leaves_answers)))]
     let admitted = {
         let _ = member;
         tables.admit_reply(get, answers, at, reply)
@@ -563,6 +572,7 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         &mut self,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+        #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
     ) -> Option<GetCall<Abi>> {
         // Every leg to a peer carries its get's one id: the handle is read off it, and the
         // tables' key gate, the row and the face's leg are read by the one admission.
@@ -572,7 +582,16 @@ impl<Abi: EngineCallbacks> ReplyFace<'_, Abi> {
         let member = sender.as_ref().map(SessionZid::as_slice);
         #[cfg(not(wz_group_senders))]
         let member = None;
-        admit_to(self.tables, get, GetKind::Query, self.at, member, reply)
+        admit_to(
+            self.tables,
+            get,
+            GetKind::Query,
+            self.at,
+            member,
+            reply,
+            #[cfg(wz_leaves_answers)]
+            taken,
+        )
     }
 }
 
@@ -3282,6 +3301,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             LOCAL_PLACE,
             None,
             reply,
+            #[cfg(wz_leaves_answers)]
+            &mut None,
         )
     }
 
@@ -3311,6 +3332,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             ROUTER_PLACE,
             None,
             reply,
+            #[cfg(wz_leaves_answers)]
+            &mut None,
         )
     }
 
@@ -3444,6 +3467,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         get: PendingGetHandle,
         at: usize,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+        #[cfg(wz_leaves_answers)] taken: &mut Option<Reserved<Abi>>,
     ) -> Option<GetCall<Abi>> {
         admit_to(
             &mut self.state.app.tables,
@@ -3452,6 +3476,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             at,
             None,
             reply,
+            #[cfg(wz_leaves_answers)]
+            taken,
         )
     }
 
@@ -3469,9 +3495,21 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     ) -> Option<GetCall<Abi>> {
         #[cfg(wz_own_snapshot)]
         if at.place & OWN_TOKENS != 0 {
-            return self.admit_token(get, LOCAL_PLACE, reply);
+            return self.admit_token(
+                get,
+                LOCAL_PLACE,
+                reply,
+                #[cfg(wz_leaves_answers)]
+                &mut None,
+            );
         }
-        self.admit_token(get, at.place, reply)
+        self.admit_token(
+            get,
+            at.place,
+            reply,
+            #[cfg(wz_leaves_answers)]
+            &mut None,
+        )
     }
 }
 

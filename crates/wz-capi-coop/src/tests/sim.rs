@@ -226,6 +226,7 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     feature = "model",
     any(
         feature = "router",
+        feature = "local-queryable",
         all(feature = "push", feature = "listen", feature = "lease-beside-read")
     )
 ))]

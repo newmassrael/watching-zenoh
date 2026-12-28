@@ -501,6 +501,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.leaves_long_request(wire)
     }
 
+    fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        self.0.leaves_answer(head, wire)
+    }
+
     fn end_records(&mut self) {
         self.0.end_records();
     }

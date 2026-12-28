@@ -164,8 +164,8 @@ its peer's read: a reader that stops at its first owed answer makes its own room
 
 A link that owes answers is read on while the Requests read past them fit one batch. Every record
 but a Request is handed as it is read: a peer's answers to this session's gets, its declarations,
-its Interests, its data. None of them makes an answer this link is owed, so none waits for room,
-and none is dropped. A Request read while its link owes, or while Requests read before it are still
+its Interests, its data. None of them makes an answer this link is owed, so none waits for the link's
+room, and none is dropped; an answer to a get may wait for the program instead (section 8). A Request read while its link owes, or while Requests read before it are still
 kept, is kept undispatched (`KeptRequests`, `crates/wz-capi-coop/src/engine/parked.rs`): its bytes
 as the frame held them, its key resolved as it was read, and the channel and priority of its frame.
 Once the link owes nothing its walk hands the kept Requests in the order they came, before it reads
@@ -247,7 +247,7 @@ shared by every face; a Request longer than that, which a build whose chains gro
 `transport/link/rx/max_message_size` may rejoin (`growing-chains`), is kept nowhere: while its link
 owes answers, or Requests read before it are kept, its last fragment stays in the stream
 (`EventSink::leaves_long_request`) and the fragments before it in their chain, and it is handed whole
-in its turn. Only a Request is left so, known by the first byte of its chain, so the read of the
+in its turn. Only a Request is left for the link's room, known by the first byte of its chain, so the read of the
 peer's answers goes on past one of any length. zenoh waits in the same place, its receive task in
 the send of the answer before the Request (section 2), and its requester is answered late and not
 with nothing. The store holds each kept Request with its face's link (`FaceGate::link`), and one
@@ -566,3 +566,66 @@ losing what it answered as sent. Under this load clause 6 is what this build doe
 (`atomic-tx`, `publish-targets`) turn it on: a face's own place is there so that one face's wait holds
 no other, a program's own transport makes its room in the program's own steps, and a promise of room on
 every face is asked with no face waited for.
+
+## 8. The read of a link stops behind a get's callback
+
+### The defect
+
+The calls of one get never overlap. A reply another link brings while one runs waits in the session's
+hold of replies (`MAX_PENDING_REPLIES` rows, and the bytes of the key arena), and one that found no
+room there was let go of: two peers answering faster than the callback takes them lost what the hold
+could not keep. zenoh waits in that place, its receive task inside the callback of the reply before.
+
+### The invariant
+
+What an answer is handed or kept by is taken before the answer is read, in the one hold of the
+session's lock that asks for it (`SessionTables::place_answer`): the call of its get, where none runs
+and none is waited for, or a place in the hold. Where there is neither, the read of THAT LINK stops
+before the answer (`EventSink::leaves_answer`, `crates/wz-capi-coop/src/engine/direct/left.rs`): the
+record stays where the link holds it, the link's stream holds its peer back, and the thread reads its
+other links. A thread never waits. The last fragment of a long answer is left so, the fragments before
+it staying joined. A call or a place taken and not used (a reply consolidated away, or of a get that
+ended) is given back once the reply is handled.
+
+Only a reply whose get may be answered from more than one place asks: while every get of a session was
+asked of one link alone, its answers come one after the other and nothing is taken for them.
+
+### What waited is handed one by one, by a thread that holds no link
+
+The end of a call says whether something waits for it. A link's step that is told so notes it, lets go
+of the link and only then hands what waited (`Session::hand_waited`), one reply in each call, its room
+given back after each and given to one link left behind, in rotation over the links. An owner of the
+pool is marked blocked for that time, so its links are read by another, and the seat gives the calls to
+an owner as it gives the ends of gets. A step that made such a call reads no other
+record, of any kind, before it lets go of the link: a slow subscriber's Push behind the answer would hold
+up what waited. Nor does a step go on past a call that returns ten milliseconds or more after it began.
+So where a thread reads several links, each waits for one call of every link that answers, one round of
+them, and not for those of a batch, however the answers lie in their frames.
+
+A link left behind keeps its receive buffer. So a host's session has a buffer for each link
+(`RX_POOL_BUFFERS`); an image for no operating system has two by default, and there a link that finds
+none free is read late, not lost.
+
+### Its ends, and its lease
+
+A get that ends (its deadline, its cancellation, its querier's undeclaration, the session's close) has
+every link left read on at once, whether the call that runs has returned or not
+(`Session::read_left_links`). A link stopped here waits for the program and not for its peer, so what
+its peer sent and nobody read counts as heard at each look at its lease
+(`LinkPump::hear_unread`), and the link's own KeepAlives leave meanwhile. This is not the rule of a
+read stopped for the link's room (sections 4 to 6), which leaves the link to its lease. Where both stop
+one link, the rule of the room holds.
+
+### What it leaves
+
+- Everything else a stopped link carries waits behind the answer: its peer's values, its answers to
+  other gets, its declarations and its Close. A peer that dies meanwhile is found once the link is read
+  on.
+- A callback that itself waits for something a stopped link is yet to bring waits till its get's
+  deadline. Where as many callbacks as reading threads stand, no link is read.
+- A peer whose answers are taken so slowly that its link has no room for the length of a send's wait is
+  refused by its own session. One batch of many short replies may take longer to hand than that.
+- A datagram link holds nobody back: what its socket has no room for is lost.
+- A reply that no link's read can stop before is still let go of where the hold is full, and its get told
+  `Reply lost`: one of the session's own queryables or tokens, of a group's member, or passed on by the
+  engine's router.

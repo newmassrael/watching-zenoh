@@ -18,7 +18,6 @@
 //! which waits for this delivery; a read from a callback reads nothing; and the frame is the
 //! pump's, which the read holds through the delivery (`pinned`).
 
-use super::pinned::GetHand;
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
@@ -44,6 +43,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: HeldFace,
         #[cfg(wz_group_senders)] sender: Option<wz_session_core::session_zid::SessionZid>,
         #[cfg(feature = "group")] names: wz_session_core::wire_id::RequestNames,
+        #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         // Named before the admission, which may hold the reply for its get's consolidation and
@@ -100,11 +100,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_group_senders)]
             sender,
             reply,
+            #[cfg(wz_leaves_answers)]
+            taken,
         );
         drop(held);
         // A read a callback makes reads nothing, so no record is handed out inside the call.
         if let Some(call) = call {
-            self.call_get(GetHand::Reply(reply, call));
+            self.call_from_link(reply, call);
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }
@@ -125,6 +127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wz_session_core::wire_id::InterestId,
             wz_session_core::session_tables::PendingGetHandle,
         ),
+        #[cfg(wz_leaves_answers)] taken: &mut Option<registry::Reserved<Abi>>,
         keyexpr: &str,
     ) {
         #[cfg(wz_own_snapshot)]
@@ -137,10 +140,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_peer: link_peer_of(&held.0.faces, face),
             ..reply
         };
-        let call = held.0.hand().admit_token(get, face.at(), &reply);
+        let call = held.0.hand().admit_token(
+            get,
+            face.at(),
+            &reply,
+            #[cfg(wz_leaves_answers)]
+            taken,
+        );
         drop(held);
         if let Some(call) = call {
-            self.call_get(GetHand::Reply(&reply, call));
+            self.call_from_link(&reply, call);
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }

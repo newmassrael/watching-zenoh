@@ -2285,6 +2285,67 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
     });
 }
 
+/// A get whose callback runs longer than a step of the read may ends as its peers' Finals are read, each
+/// of which arrived in the frame of a reply or in one after it: nothing else comes of either peer, and no
+/// deadline is near. Turned red by a step that ends behind such a call with the rest of its frame unread
+/// and the face due only for new input (`Session::answers_ended`).
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_get_whose_calls_are_long_ends_as_its_last_final_is_read() {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let host = |n: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+    each_seed(|seed| {
+        for in_one in [[true, true], [true, false], [false, true], [false, false]] {
+            let case = format!("seed {seed:#x}, {in_one:?}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = super::listen::world_listening(&sim, |config| {
+                config.max_faces = 2;
+                config.lease_ms = 60_000;
+            });
+            let at: SocketAddr = endpoint
+                .strip_prefix("tcp/")
+                .and_then(|at| at.parse().ok())
+                .expect("the endpoint names its port");
+            let peers = [(3, 0xc1), (5, 0xc2)]
+                .map(|(n, zid)| sim.tcp_stand_in_dialling(host(n), at, zid, WhatAmI::Peer));
+            sim.turns_until("the faces", || listener.faces_up() == 2);
+            for peer in &peers {
+                peer.send(Command::Silence);
+            }
+            sim.turns_to_rest();
+
+            let mut opts = remote_get()
+                .with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+            opts.timeout_ms = 60_000;
+            let clock = sim.clock();
+            let inside: Inside = Arc::new(move || clock.advance_ms(20));
+            let (issued, leg) = ask_running(&listener, "demo/g/*", &opts, None, Some(inside));
+            assert_eq!(issued, Ok(2), "{case}");
+            sim.turns_to_rest();
+            for ((peer, in_one), key) in peers.iter().zip(in_one).zip(["demo/g/a", "demo/g/b"]) {
+                let rid = peer
+                    .seen(|s| s.request_ids.last().copied())
+                    .expect("the peer holds the query");
+                if in_one {
+                    peer.send(Command::ReplyAndEnd(rid, key));
+                } else {
+                    peer.send(Command::ReplyBatch(rid, key, 1));
+                    peer.send(Command::EndReplies(rid));
+                }
+            }
+            sim.turns_to_rest();
+            assert_eq!(leg.lock().unwrap().replies.len(), 2, "{case}");
+            assert!(ended(&leg), "{case}: every Final arrived");
+        }
+    });
+}
+
 /// A get asked of two peers that loses the link of one before that one's Final ends as the peers
 /// left to it have answered, long before its deadline, however the link goes: closed by the peer,
 /// its stream ended or reset, or silent for its lease. Where no other peer was asked, or the other

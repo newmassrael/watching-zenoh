@@ -1932,6 +1932,17 @@ pub trait EventSink {
         false
     }
 
+    /// Whether the host leaves an answer to a get unread now, having no place for it till the get may
+    /// be handed it: a message of at most `wire` bytes that begins with `head`
+    /// ([`crate::network_message::answered_by`]). Asked where [`Self::leaves_request`] is, of each
+    /// Response and each Declare made for an Interest, before it is read, counted or admitted, and of
+    /// one in fragments before its last; and a host that leaves one says so of [`Self::reads_on`].
+    /// Defaults to `false`.
+    fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        let _ = (head, wire);
+        false
+    }
+
     /// The records of the frame just walked have been handed, all of them or as many as the host
     /// took: a host that put off what follows each record of a run does it now. Called once a
     /// walk of a frame's records, after its last record and before what the walk answers is acted
@@ -3146,6 +3157,15 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
         }
         self.ended = false;
         true
+    }
+
+    // Asked with nothing of the record read, as of a Request (`Self::takes`); what is left of the frame
+    // is the most the record's bytes can be.
+    #[inline(always)]
+    fn leaves_answer(&mut self, ahead: &[u8]) -> bool {
+        let leaves = self.lends && self.may_stop && self.on_event.leaves_answer(ahead, ahead.len());
+        self.dispatched |= leaves;
+        leaves
     }
 
     // A record all the same: the frame that brought it is none of no records.
