@@ -319,9 +319,8 @@ fn a_dial_locators_own_tls_keys_stand_over_the_sessions() {
 /// A `tls/` endpoint that states a key its link does not read refuses the open, to dial and to listen
 /// on, with the code of a locator that cannot be read: the checks it states after such a key (the
 /// listener's name, its root, a certificate of the client's) would be made by nobody, and a check
-/// whose name is misspelt is one of nobody's too. zenoh-pico ends its reading of the config at the
-/// key and opens without a word (`vendor/zenoh-pico/src/protocol/config.c` @
-/// `if (found == false) {`). The CONTROLS: with no key of its own the dial opens by the session's
+/// whose name is misspelt is one of nobody's too. What zenoh-pico makes of such a config is the cell
+/// `z_open 0 scene-sealed-unread-key`. The CONTROLS: with no key of its own the dial opens by the session's
 /// keys, and each check stated alone is made. Turned red by an open that passes over the key.
 #[test]
 fn a_tls_endpoint_that_states_a_key_its_link_does_not_read_opens_nothing() {

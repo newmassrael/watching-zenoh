@@ -1360,7 +1360,7 @@ mod tests {
         }
 
         /// A listen stating a key and its identity is made of it, as a dial is. Turned red by a
-        /// listen locator whose key ends its reading.
+        /// listen locator whose key is one nothing reads.
         #[test]
         fn a_listens_key_and_identity_make_its_listeners_material() {
             let tls = session_tls(&config(&[(

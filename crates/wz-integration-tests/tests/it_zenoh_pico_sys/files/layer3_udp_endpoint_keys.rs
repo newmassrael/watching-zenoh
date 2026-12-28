@@ -4,9 +4,9 @@
 //! A UDP group endpoint read by wz's group reader and by zenoh-pico's endpoint reader on the same
 //! text. zenoh-pico reads a link's config through its key table
 //! (`vendor/zenoh-pico/src/protocol/config.c` @ `z_result_t _z_str_intmap_from_strn(`): a pair
-//! with no `=` refuses the endpoint, and a key read twice keeps its last value. A key the table does
-//! not name ends its reading, and wz's goes on past it, so zenoh-pico is asked the text without it
-//! (`endpoint_link_table::as_pico_is_asked`). Its metadata is read with no
+//! with no `=` refuses the endpoint, and a key read twice keeps its last value. zenoh-pico is
+//! asked the text without the keys the table does not name (cell `z_open 0 scene-unread-key`,
+//! `endpoint_link_table::as_pico_is_asked`). Its metadata is read with no
 //! keys, so only metadata with no `=` at all is refused
 //! (`vendor/zenoh-pico/src/link/endpoint.c` @ `return _Z_ERR_CONFIG_LOCATOR_INVALID;`). What
 //! zenoh-pico kept is written back by the same table, and wz's reader, the zenoh-pico preset's,

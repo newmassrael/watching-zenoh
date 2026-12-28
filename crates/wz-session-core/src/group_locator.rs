@@ -20,13 +20,12 @@
 //! endpoints, earlier.
 //!
 //! The spans are read by the preset's rule ([`PairRule`]): zenoh takes a key's first value and
-//! passes over a key it does not read; zenoh-pico takes the last and its reading ends at a key its
-//! link does not know. A scout's locator is read by the same reader ([`read_udp_endpoint`]).
+//! zenoh-pico the last, and by either a key no reader takes is passed over and told. A scout's locator is read by the same reader ([`read_udp_endpoint`]).
 //!
 //! `ttl`, `bind` and `dscp` are read in a build with `multicast-locator-keys` alone: zenoh-pico's
 //! multicast link reads `iface` and `join` and no other key
 //! (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `UDP_CONFIG_JOIN_KEY`), so a build of its
-//! preset carries none of the three. Read by zenoh-pico's rule each ends the reading as any key
+//! preset carries none of the three. Read by zenoh-pico's rule each is passed over as any key
 //! its link does not know; read by zenoh's, each is refused by name
 //! (`GroupLocatorError::KeyNotCarried`) rather than open a group without what it asked for.
 

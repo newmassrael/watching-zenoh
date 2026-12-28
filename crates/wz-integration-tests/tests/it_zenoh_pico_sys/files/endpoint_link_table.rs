@@ -13,10 +13,10 @@
 //! @ `z_result_t _z_listen_link(`), and by wz's reader of the link a `udp/` endpoint opens
 //! (`wz_session_core::group_locator::udp_link`) beside the reading that refuses a config pico's
 //! parser refuses (`wz_session_core::locator_grammar::read_link_config`). The answers agree row by row, but
-//! where wz goes past pico by a name: a unicast `udp/` endpoint to listen on, which pico's listen
-//! has no link for and a build with `udp-listen` opens; and a config with a key its link does not
-//! know, where pico's reading ends and wz's goes on, so pico is asked the row without it
-//! ([`as_pico_is_asked`]). What each link keeps of the text, pico's
+//! in the cells `z_open 0 scene-unread-key` and `z_open 0 scene-sealed-unread-key`, and where wz goes
+//! past pico by a name: a unicast `udp/` endpoint to listen on, which pico's listen
+//! has no link for and a build with `udp-listen` opens. Pico is asked a row without
+//! the keys those cells are of ([`as_pico_is_asked`]). What each link keeps of the text, pico's
 //! `_z_endpoint_to_string`, is the text wz's reading keeps.
 //!
 //! A `tls/` endpoint's config is read by pico's `tls/` link's own reading, which the library is
@@ -177,10 +177,8 @@ fn wz_link(endpoint: &str, side: OpenSide) -> Link {
 }
 
 /// The row zenoh-pico is asked in place of `endpoint`: the row without the empty pairs and the pairs
-/// of a key its link does not know, at the first of which its reading ends
-/// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`) and wz's does not, and a
-/// word with no `=` last, where pico's reading finds it: before another pair pico takes the two for
-/// one key.
+/// of a key its link does not know (cell `z_open 0 scene-unread-key`), and a word with no `=` last,
+/// where pico's reading finds it: before another pair pico takes the two for one key.
 pub(crate) fn as_pico_is_asked(endpoint: &str) -> String {
     let Some((head, config)) = endpoint.split_once('#') else {
         return endpoint.to_owned();
@@ -313,8 +311,9 @@ fn every_endpoint_opens_the_link_zenoh_pico_selects_for_it() {
 
 /// The text each row's link keeps is the text zenoh-pico keeps of the row it is asked
 /// ([`as_pico_is_asked`]): the locator and the keys its link knows, in the link's order, the metadata
-/// left out, and none where pico's parser refuses the row. The CONTROL is a row whose kept text is not its written
-/// one, and a group's `join` list, of which pico keeps the last value. Turned red by a reading that
+/// left out, and none where pico's parser refuses the row; behind a key a link does not know each
+/// keeps its own (cell `z_open 0 scene-unread-key`). The CONTROL is a row whose kept text is not its
+/// written one, and a group's `join` list, of which pico keeps the last value. Turned red by a reading that
 /// loses a key behind one the link does not know, or keeps a key's first value, the pairs in the
 /// order written, or the metadata.
 // wz-proves: locator-udp codec-parity partial
