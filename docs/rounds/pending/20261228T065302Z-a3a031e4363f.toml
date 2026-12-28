@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Whether a reply or an error reply states the default encoding, which no message carries, is asked once, by the writer that lays its body, instead of by each reader of its parts. The bytes a reply is sent as do not change. The writer of a put keeps the question where the put's parts are read: asked where the put is laid, it adds 32 bytes to the image whose program states no encoding, where the reader's question is worked out by the compiler.
+'''
+changes = '''
+- crates/wz-session-core/src/lent_response.rs: the writer of a reply's body leaves a default encoding out
+'''
+verification = '''
+- wz-session-core: 317 tests of the encodings and the writers on the tip
+- clippy of wz-session-core, all targets: exit 0
+- size of the C library against the merge base: the image with no allocator +0, the default image and the API image -16 bytes of flash each, no RAM
+'''
+carry = '''
+- the default encoding costs the default image and the API image 96 bytes still
+'''
