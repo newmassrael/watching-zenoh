@@ -446,6 +446,9 @@ pub struct ReplayPublisher<'a> {
     next_seq: u64,
     counts: Counts,
     engine: ReplayServingMachine<ServingBinding>,
+    /// How often a frame was asked whom it is owed to.
+    #[cfg(test)]
+    looks: core::cell::Cell<usize>,
 }
 
 /// Each answer of `answers`, a bit each.
@@ -524,6 +527,8 @@ impl<'a> ReplayPublisher<'a> {
             next_seq: 0,
             counts: Counts::default(),
             engine,
+            #[cfg(test)]
+            looks: core::cell::Cell::new(0),
         })
     }
 
@@ -604,6 +609,8 @@ impl<'a> ReplayPublisher<'a> {
     }
 
     fn owed_at(&self, place: usize) -> u64 {
+        #[cfg(test)]
+        self.looks.set(self.looks.get().saturating_add(1));
         self.u64_at(self.place_at(place).saturating_add(24))
     }
 
@@ -2412,6 +2419,46 @@ mod tests {
         assert!(cache.may_let_go(answer));
         cache.let_go(answer);
         assert_eq!((cache.due(), cache.phase()), (0, Phase::Idle));
+    }
+
+    /// A frame that is owed is found by a walk or two of the frames, whether one link is stopped in a
+    /// frame or ten, and who is due by less than one for each of them. Turned red by a walk for each
+    /// frame and each stopped link: the program's puts and the session's reader wait in turn for whoever
+    /// makes it, who has the cache.
+    #[test]
+    fn a_frame_owed_is_found_in_the_same_looks_whatever_links_are_stopped() {
+        for links in [1_u64, 10] {
+            let s = shape(32, 1, 4);
+            let mut bytes = storage_keeping(s, 40);
+            let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+            let answers: Vec<Answer> = (1..=links).map(|link| begin(&mut cache, link)).collect();
+            let mut out = [0u8; 4];
+            put(&mut cache, b"a", SendKind::Event);
+            for &answer in &answers {
+                cache.leave_answer(answer, true);
+                cache.answer_over(answer, false);
+                assert!(cache.next_owed(Owed::Link(answer), &mut out).is_some());
+            }
+            for _ in 0..40 {
+                put(&mut cache, b"b", SendKind::Event);
+            }
+            let places = cache.places();
+            assert!(places > 32, "CONTROL: the frame handed out left its ring");
+            cache.looks.set(0);
+            let to = Owed::Link(answers[0]);
+            let went = cache.next_owed(to, &mut out).unwrap();
+            assert!(went.again, "CONTROL");
+            let looks = cache.looks.take();
+            assert!(looks <= 2 * places, "{links} links: {looks} for {places}");
+            assert_eq!(cache.due(), 0, "each waits for its own link");
+            let looks = cache.looks.take();
+            assert!(looks <= 2 * places, "{links} links: {looks} for {places}");
+            cache.owed_went(to, &went, true);
+            cache.looks.set(0);
+            assert_eq!(cache.due(), answers[0].bit());
+            let looks = cache.looks.take();
+            assert!(looks <= 2 * places, "{links} links: {looks} for {places}");
+        }
     }
 
     /// A frame its link never took is counted as its kind is, one its caller gives up and each one
