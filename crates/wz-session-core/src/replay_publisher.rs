@@ -398,6 +398,9 @@ pub struct OfLink {
     /// themselves, and it is sent nothing it is owed before then. Apart from their frames, which later
     /// ones take the places of meanwhile.
     ahead: u32,
+    /// The sequence of the frame handed out for the link, while it is not told the end of
+    /// ([`ReplayPublisher::handed`]).
+    handed: u64,
 }
 
 /// The replay cache of one message, over the caller's storage.
@@ -433,8 +436,11 @@ pub struct ReplayPublisher<'a> {
     links: [OfLink; MOST_ANSWERS],
     /// Those whose run began and was handed nothing since ([`Self::run_begins`]).
     begins: u32,
-    /// Whose oldest frame was handed out and is not told the end of, as [`Owed`]'s bits.
+    /// Whose oldest frame was handed out and is not told the end of, as [`Owed`]'s bits. It stays the
+    /// oldest until then, so its sequence says which it is, wherever it lies: of each link in
+    /// [`OfLink::handed`], and of the one every link is owed here.
     handed: u64,
+    handed_to_all: u64,
     /// How many sends are recorded and not told the end of ([`Self::send_went`]).
     sending: u32,
     /// Nothing more is recorded, so nothing that is owed waits for an answer.
@@ -520,6 +526,7 @@ impl<'a> ReplayPublisher<'a> {
             links: [OfLink::default(); MOST_ANSWERS],
             begins: 0,
             handed: 0,
+            handed_to_all: 0,
             sending: 0,
             closing: false,
             kept_room,
@@ -790,17 +797,15 @@ impl<'a> ReplayPublisher<'a> {
     /// may be under way is the one whose callback closes it, and returns once it is closed.
     fn next_place(&self, to: u64) -> Option<usize> {
         let next = self.oldest_owed(to)?;
-        let goes = |answer: Answer| {
-            let of = self.links.get(answer.index());
-            to & u64::from(answer.bit()) != 0 && of.is_some_and(|of| of.ahead != 0)
-        };
-        let ahead = (!self.closing && each_answer(self.standing).any(goes))
-            || (0..self.places()).any(|place| {
-                self.handed_at(place) & ALL != 0
-                    && self.owed_at(place) & to == 0
-                    && self.place_seq(place) < self.place_seq(next)
-            });
+        let ahead = self.is_behind_a_send(to)
+            || (self.handed & ALL != 0 && self.handed_to_all < self.place_seq(next));
         (!ahead || self.handed & to != 0).then_some(next)
+    }
+
+    /// Whether a send that was under way as the answer of the link `to` says began is so still.
+    fn is_behind_a_send(&self, to: u64) -> bool {
+        let of = self.links.get(to.trailing_zeros() as usize);
+        !self.closing && u64::from(self.standing) & to != 0 && of.is_some_and(|of| of.ahead != 0)
     }
 
     /// Whose frame at `place` was handed out and is not told the end of: each has its oldest so.
@@ -810,7 +815,8 @@ impl<'a> ReplayPublisher<'a> {
         while left != 0 {
             let to = left & left.wrapping_neg();
             left &= !to;
-            if self.oldest_owed(to) == Some(place) {
+            let of = self.links.get(to.trailing_zeros() as usize);
+            if of.map_or(self.handed_to_all, |of| of.handed) == self.place_seq(place) {
                 handed |= to;
             }
         }
@@ -1023,6 +1029,7 @@ impl<'a> ReplayPublisher<'a> {
                 link,
                 from: self.begun,
                 ahead: self.sending,
+                handed: 0,
             });
             from = of_link.from;
             if let Some(of) = self.links.get_mut(answer.index()) {
@@ -1209,8 +1216,12 @@ impl<'a> ReplayPublisher<'a> {
         let frame = self.frame(place);
         let len = frame.len();
         room.get_mut(..len)?.copy_from_slice(frame);
-        let again = self.handed & to.bit() != 0;
+        let (again, seq) = (self.handed & to.bit() != 0, self.place_seq(place));
         self.handed |= to.bit();
+        match self.links.get_mut(to.bit().trailing_zeros() as usize) {
+            Some(of) => of.handed = seq,
+            None => self.handed_to_all = seq,
+        }
         // The bit of every link is past the answers'.
         self.begins &= !(to.bit() as u32);
         if to == Owed::All && !again {
@@ -1220,7 +1231,7 @@ impl<'a> ReplayPublisher<'a> {
             as_of: self.handed_as,
             len,
             again,
-            seq: self.place_seq(place),
+            seq,
             periodic: self.owed_at(place) & PERIODIC != 0,
         })
     }
@@ -1254,6 +1265,11 @@ impl<'a> ReplayPublisher<'a> {
             return 0;
         }
         let owed = self.owed_to_any();
+        // Behind a frame of every link's alone does it matter which frame a link is owed.
+        let next = |to: u64| match self.handed & ALL {
+            0 => !self.is_behind_a_send(to),
+            _ => self.next_place(to).is_some(),
+        };
         each_answer(self.standing)
             .filter(|&answer| {
                 let to = Owed::Link(answer);
@@ -1262,7 +1278,7 @@ impl<'a> ReplayPublisher<'a> {
                 } else {
                     (self.handed & to.bit() == 0 || self.begins & answer.bit() != 0)
                         && self.is_sent_to(to)
-                        && self.next_place(to.bit()).is_some()
+                        && (self.handed & to.bit() != 0 || next(to.bit()))
                 }
             })
             .fold(0, |due, answer| due | answer.bit())
