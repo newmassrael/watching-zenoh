@@ -7106,7 +7106,8 @@ id = "MAX_MEMBER_KEYEXPRS"
 kconfig = "WZ_LIMIT_MAX_MEMBER_KEYEXPRS"
 kind = "bound"
 driven = "remote"
-default = 16
+# Every id a declaration's `u16` names but zero, as one peer's of a link.
+default = 65535
 storage = "capacity"
 scope = "session"
 binding_heap = "build"
@@ -7119,11 +7120,12 @@ The key expressions one member of a multicast group may have declared to
 this session at a time, to name them by a short id of its own. Each member
 holds its own, and they are let go of when it leaves. One more is refused
 and counted, and a message that names it is dropped, as one naming an
-undeclared id is. The group's face reserves this many aliases for each of
-its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
-zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
-A session with that policy off holds one peer's for the whole group
-(MAX_PEER_KEYEXPR_ALIASES).
+undeclared id is. The default is every id the wire can name. The members
+share the rows of the group's face: those of one peer
+(MAX_PEER_KEYEXPR_ALIASES), or, in a session that keeps the members' keys
+apart, as zenoh's does and zenoh-pico's with the multicast-declarations
+policy on, no fewer than this many, and 16 where this is more than 1024,
+for each of its MAX_GROUP_MEMBERS members.
 '''
 
 [limit.pico]
@@ -7134,6 +7136,10 @@ reason = "zenoh-pico keeps the key expressions a peer of a group declared on its
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids a peer declared in a map of its face that grows with each declaration, and zenoh-pico keeps the resources each member of a group declared in a list of that peer with no count, dropped with the peer (`vendor/zenoh-pico/src/transport/peer.c` @ `_z_resource_slist_free(&src->_remote_resources);`)."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
+
+[limit.no_os]
+value = 16
+reason = "The member of a microcontroller's group is one node that declares a few keys, and each row of the table is memory the image reserves for every member whether it declares or not."
 
 [[limit]]
 id = "MAX_GOSSIP_NODES"

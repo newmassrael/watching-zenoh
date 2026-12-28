@@ -260,8 +260,10 @@ pub(super) const MAX_GROUP_MEMBERS: usize = limit(
     no_os_or(32, 1000),
 );
 pub(super) const MAX_SESSION_GROUPS: usize = limit(option_env!("WZ_LIMIT_MAX_SESSION_GROUPS"), 4);
-pub(super) const MAX_MEMBER_KEYEXPRS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"), 16);
+pub(super) const MAX_MEMBER_KEYEXPRS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"),
+    no_os_or(16, 65535),
+);
 pub(super) const MAX_GOSSIP_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_NODES"), 16);
 pub(super) const MAX_GOSSIP_LOCATORS: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_LOCATORS"), 4);
 pub(super) const MAX_SCOUT_INTERFACES: usize =
