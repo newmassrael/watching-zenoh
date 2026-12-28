@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An advanced subscriber lost the oldest history sample of a numbered publisher, with no miss told. Two gets bring the history of a publisher that is alive as the subscriber is declared: the one of every publisher's and the one its liveliness token asks. A first sample waited only while the former was out, and the former's end hands on what waits of the publishers that have no get of their own out. When that end fell between two answers of a publisher's own get, the next answer went on as the publisher's first, and the older ones held before it were dropped as late at the get's end. The first samples of a numbered publisher now wait for its own get too, as those of a timestamped one already did. zenoh and zenoh-pico have the same condition, and the difference is recorded in the parity document as a defect that is not followed. The fault is older than the thousand publishers a subscriber orders, and needs no second thread. Read beside it: a first sample the share had no room for was refused or passed by later ones in the same silence, and now goes on at once when it comes before all that waits.
+'''
+changes = '''
+- A first sample of a numbered publisher waits while a get of that publisher is out, and not only while the history get of every publisher is.
+- A first sample the subscriber's share has no room for goes on at once when it comes before all that waits of its publisher, whether the share evicts or refuses.
+- A beacon and a periodic job ask no further get of a publisher whose first samples wait for one after the history's end, so the wait ends.
+- The parity document states the difference from zenoh, zenoh-c and zenoh-pico.
+- A test reads every order in which the answers of two gets, their ends and a live sample may come, a get that ends with no answer among them.
+- A test compares a cache arena committed in parts with a whole one over twenty thousand takes and gives.
+'''
+verification = '''
+- The advanced tests of wz-ext-pubsub pass, 280 of them, with the engine host, the publisher host and the retention built in.
+- The one order that lost the older samples was seen to fail before the fix: only the live sample was handed on.
+- The two arenas laid the same blocks in the same places over twenty thousand steps in the build that commits rows late.
+- Clippy of wz-ext-pubsub in its default form is clean, and the static gates and the landing preflight pass.
+- Not run: the test of a full share against the code before the fix, the C ABI's advanced tests, the single-threaded and no_std forms, and the image sizes.
+'''
+carry = '''
+- A history of a depth of one still hands on a live sample at once, so an older sample its cache held is dropped with no miss told, as in both originals.
+'''

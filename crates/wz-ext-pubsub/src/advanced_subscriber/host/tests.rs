@@ -2315,6 +2315,104 @@ fn the_startup_get_holds_live_samples_until_the_history_is_in() {
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
 }
 
+/// What comes to a subscriber of a publisher whose history two gets bring.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Comes {
+    /// The sample of a number, of the get in a place.
+    Reply(usize, u32),
+    /// The end of the get in a place.
+    End(usize),
+    /// The live sample that follows the history.
+    Live,
+}
+
+/// Call `each` with every order the parts of `runs` may come in, each run's own order kept.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+fn every_order(runs: &mut [&[Comes]], so_far: &mut Vec<Comes>, each: &mut dyn FnMut(&[Comes])) {
+    let mut over = true;
+    for at in 0..runs.len() {
+        let run = runs[at];
+        if let Some((&next, rest)) = run.split_first() {
+            over = false;
+            runs[at] = rest;
+            so_far.push(next);
+            every_order(runs, so_far, each);
+            so_far.pop();
+            runs[at] = run;
+        }
+    }
+    if over {
+        each(so_far);
+    }
+}
+
+/// A publisher whose history two gets bring, the one of every publisher's and the one its token
+/// asked, is handed on whole and in order in whatever order their answers, their ends and a live
+/// sample come, and what is held for a get that ends with no answer, as one of a publisher with no
+/// cache or past its time does, goes on at its end. Turned red by a sample handed on as the
+/// publisher's first while a get of it is out, which drops every older one held or on its way with no
+/// miss told, or by one held past the last end.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[test]
+fn two_gets_of_one_history_hand_it_on_whole_in_every_order() {
+    use Comes::{End, Live, Reply};
+    let answers = |get: usize, answers: bool| {
+        let mut run: Vec<Comes> = (0..3)
+            .filter(|_| answers)
+            .map(|sn| Reply(get, sn))
+            .collect();
+        run.push(End(get));
+        run
+    };
+    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    let mut orders = 0;
+    for (all, own, recovers) in [
+        (true, true, false),
+        (true, true, true),
+        (true, false, false),
+        (true, false, true),
+        (false, true, false),
+        (false, true, true),
+        (false, false, false),
+        (false, false, true),
+    ] {
+        let (of_all, of_own) = (answers(0, all), answers(1, own));
+        let mut runs: [&[Comes]; 3] = [&of_all, &of_own, &[Live]];
+        every_order(&mut runs, &mut Vec::new(), &mut |order| {
+            orders += 1;
+            let script = Script::new(1);
+            let mut options = AdvancedSubscriberOptions::new()
+                .with_history(HistoryConfig::new().detect_late_publishers());
+            if recovers {
+                options = options.with_recovery(RecoveryConfig::new());
+            }
+            let (_subscriber, delivered, misses) = recording(&script, options);
+            script.token_callback(0)(LivelinessSample {
+                kind: LivelinessSampleKind::Put,
+                keyexpr: &token,
+                token_id: 1,
+            });
+            assert_eq!(script.get_count(), 2, "CONTROL: the publisher's own get");
+            for &comes in order {
+                match comes {
+                    Reply(get, sn) => script.reply(get, 0, &reply(sn, sn as u8)),
+                    End(get) => script.end_leg(get, 0),
+                    Live => script.callback(0)(&sample(3, 3).record()),
+                }
+            }
+            // A get the live sample asked, whose cache has no more to say.
+            for get in script.gets_out().collect::<Vec<_>>() {
+                script.end_leg(get, 0);
+            }
+            let whole: &[u8] = if all || own { &[0, 1, 2, 3] } else { &[3] };
+            assert_eq!(*delivered.lock().unwrap(), whole, "{order:?}");
+            assert!(misses.lock().unwrap().is_empty(), "{order:?}");
+        });
+    }
+    assert_eq!(orders, 2 * (630 + 30 + 30 + 6));
+}
+
 /// A publisher that appears after the subscriber joined has its cache recovered, through the
 /// liveliness subscription that replays the tokens already alive.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
