@@ -71,7 +71,9 @@
 //! zenoh `propagate_forget_simple_subscription/_queryable`) is a SEPARATE unit
 //! (R311y151). It reaches every face `told` names, whether or not an interest of the face is
 //! still live: ending an interest keeps what was declared to the face (see
-//! [`remove_interest`](FutureInterestStore::remove_interest)).
+//! [`remove_interest`](FutureInterestStore::remove_interest)), but for a face of a peer hat, which
+//! is told no more of what no interest of it asks for
+//! ([`end_interest`](FutureInterestStore::end_interest)).
 //!
 //! ## Persistent, and written only where it changes
 //!
@@ -411,8 +413,13 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         self.faces.get_mut_or_insert_with(face, || AskingFace::NEW)
     }
 
-    /// Drop the entry of a face left with no interest and nothing told.
+    /// Drop the entry of a face left with no interest and nothing told. A face of a peer hat keeps
+    /// its own until it goes: it may still hold what this store forgot in silence
+    /// ([`end_interest`](Self::end_interest)), so none of its ids is given again.
     fn drop_if_idle(&mut self, face: FaceId) {
+        if self.faces.get(&face).map(|entry| entry.origin) == Some(InterestOrigin::PeerHat) {
+            return;
+        }
         if !self.interests.declares(face) && !self.told.declares(face) {
             self.faces.remove(&face);
         }
@@ -644,6 +651,52 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
             self.drop_if_idle(face);
         }
         removed
+    }
+
+    /// End `face`'s FUTURE interest `interest_id` in subscribers or queryables: an inbound
+    /// `Interest(Final)`. Returns `true` if the face held one.
+    ///
+    /// A client's is [`remove_interest`](Self::remove_interest). A face of a peer hat is besides
+    /// told nothing more of what no interest it still holds asks for: that is forgotten here and
+    /// not retracted, and its withdrawal reaches the face no more, as upstream's peer hat forgets it
+    /// (`zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `.remove_simple_resource_interest(msg.id);`). Upstream's record of the tokens it declared
+    /// outlives the interest under either hat, so the end of an interest in tokens is
+    /// `remove_interest` for both.
+    pub fn end_interest(&mut self, keys: &mut KeyTree, face: FaceId, interest_id: u64) -> bool {
+        let Some(ended) = self.interests.remove_id(keys, face, interest_id) else {
+            return false;
+        };
+        if self.origin_of(face) == InterestOrigin::PeerHat {
+            let told = self.told.on(keys);
+            let unasked: Vec<String> = told
+                .keys_intersecting(&ended)
+                .into_iter()
+                .map(|(reply_ke, _)| reply_ke)
+                .filter(|reply_ke| told.only(face, reply_ke).is_some())
+                .filter(|reply_ke| !self.asks_for(keys, face, reply_ke))
+                .map(ToOwned::to_owned)
+                .collect();
+            for reply_ke in unasked {
+                self.told.remove_only(keys, face, &reply_ke);
+            }
+        }
+        self.drop_if_idle(face);
+        true
+    }
+
+    /// Whether an interest `face` holds asks for the reply `reply_ke`: an aggregate one for its
+    /// target alone, any other for every key it meets.
+    fn asks_for(&self, keys: &KeyTree, face: FaceId, reply_ke: &str) -> bool {
+        self.interests
+            .on(keys)
+            .keys_intersecting(reply_ke)
+            .into_iter()
+            .any(|(target, holders)| {
+                holders
+                    .declarations()
+                    .any(|(at, asked)| at == face && (!asked.aggregate || target == reply_ke))
+            })
     }
 
     /// A declaration for `withdrawn_ke` was WITHDRAWN (R311y151 undeclare-push) —
@@ -885,15 +938,18 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
         self.faces.len()
     }
 
-    /// Test-only: require the faces with an entry to be those with an interest or something told.
+    /// Test-only: require the faces with an entry to be those with an interest or something told, and
+    /// those of a peer hat that had one.
     #[cfg(test)]
     fn assert_faces(&self) {
         for face in self.interests.faces().chain(self.told.faces()) {
             assert!(self.faces.get(&face).is_some(), "{face:?} holds no entry");
         }
-        for (face, _) in self.faces.iter() {
+        for (face, entry) in self.faces.iter() {
             assert!(
-                self.interests.declares(*face) || self.told.declares(*face),
+                self.interests.declares(*face)
+                    || self.told.declares(*face)
+                    || entry.origin == InterestOrigin::PeerHat,
                 "{face:?} holds nothing beside its entry"
             );
         }
@@ -1343,6 +1399,71 @@ mod tests {
             [(face(1), "demo/a".to_owned(), 1_u64)],
             "the earlier row keeps its own id"
         );
+        s.assert_faces();
+    }
+
+    /// The end of an interest of a peer hat's face forgets what it alone asked for: that is
+    /// retracted no more, is told again to an interest that comes, and its id is given to nothing
+    /// else, while what another interest of the face asks for stays. A client's ends without any of
+    /// it (the CONTROL). Turned red by an `end_interest` that forgets for no face, for every one, or
+    /// whatever else the face asks for, or by an entry dropped with its ids (`drop_if_idle`).
+    #[test]
+    fn an_ended_interest_of_a_peer_hats_face_forgets_what_it_alone_asked_for() {
+        for peer in [true, false] {
+            let mut keys = KeyTree::new(keys());
+            let mut s = FutureSubStore::new(&mut keys);
+            let ask = |s: &mut FutureSubStore, keys: &mut KeyTree, id, target: &str| {
+                if peer {
+                    s.store_peer_hat_interest(keys, face(1), id, target.to_owned(), false);
+                } else {
+                    s.store_interest(keys, face(1), id, target.to_owned(), false);
+                }
+            };
+            let push = |s: &mut FutureSubStore, keys: &mut KeyTree, key: &str| -> Vec<u64> {
+                s.pushes_for_new(keys, key, Some(face(9)), |_, _, _, _| ())
+                    .into_iter()
+                    .map(|(_, _, id, ())| id)
+                    .collect()
+            };
+            let forget = |s: &mut FutureSubStore, keys: &mut KeyTree, key: &str| -> Vec<u64> {
+                s.forgets_for_withdrawn(keys, key, |_, _, _, _| false)
+                    .into_iter()
+                    .map(|(_, _, id)| id)
+                    .collect()
+            };
+            ask(&mut s, &mut keys, 7, "demo/**");
+            ask(&mut s, &mut keys, 8, "demo/b");
+            assert_eq!(push(&mut s, &mut keys, "demo/a"), [1]);
+            assert_eq!(push(&mut s, &mut keys, "demo/b"), [2]);
+            assert!(!s.end_interest(&mut keys, face(1), 5), "never asked");
+            assert!(s.end_interest(&mut keys, face(1), 7));
+            let retracted = forget(&mut s, &mut keys, "demo/a");
+            assert_eq!(retracted, if peer { vec![] } else { vec![1] });
+            assert_eq!(forget(&mut s, &mut keys, "demo/b"), [2], "still asked for");
+            assert!(s.end_interest(&mut keys, face(1), 8));
+            s.assert_faces();
+            ask(&mut s, &mut keys, 9, "demo/a");
+            let next = push(&mut s, &mut keys, "demo/a");
+            assert_eq!(next, if peer { [3] } else { [1] }, "peer: {peer}");
+        }
+    }
+
+    /// An aggregate interest asks for its own target alone, so what a peer hat's face was told of a
+    /// key the target meets goes with the interest that asked for the key, and the target's own
+    /// answer stays until the aggregate one ends. Turned red by an `asks_for` that reads an aggregate
+    /// interest as any other.
+    #[test]
+    fn an_aggregate_interest_left_keeps_its_own_target_alone() {
+        let mut keys = KeyTree::new(keys());
+        let mut s = FutureSubStore::new(&mut keys);
+        s.store_peer_hat_interest(&mut keys, face(1), 7, "demo/**".to_owned(), true);
+        s.store_peer_hat_interest(&mut keys, face(1), 8, "demo/a".to_owned(), false);
+        let told = s.pushes_for_new(&mut keys, "demo/a", Some(face(9)), |_, _, _, _| ());
+        assert_eq!(told.len(), 2, "each interest its own: {told:?}");
+        assert!(s.end_interest(&mut keys, face(1), 8));
+        let left = s.forgets_for_withdrawn(&mut keys, "demo/a", |_, _, _, _| false);
+        let left: Vec<_> = left.into_iter().map(|(_, key, _)| key).collect();
+        assert_eq!(left, ["demo/**"]);
         s.assert_faces();
     }
 
@@ -1897,7 +2018,11 @@ mod tests {
                         assert_eq!(got, want, "seed {seed} step {step}: withdraw {withdrawn}");
                     }
                     7 => {
-                        s.remove_interest(&mut keys, f, draw.below(4));
+                        if draw.below(2) == 0 {
+                            s.remove_interest(&mut keys, f, draw.below(4));
+                        } else {
+                            s.end_interest(&mut keys, f, draw.below(4));
+                        }
                     }
                     _ => {
                         if draw.below(4) == 0 {
