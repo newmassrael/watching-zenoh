@@ -13343,6 +13343,35 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8413": {
+      "decision_summary": "An open whose config lists a text that is no endpoint is refused\n\nA config that lists, among the endpoints to connect to or listen on, a text no try can make an endpoint\nof was opened on the others, and the program was never told that its config names a link the session\ndoes not have. zenoh-pico passes over it so: `vendor/zenoh-pico/src/net/session.c` @\n`peer->_state = _Z_PENDING_PEER_STATE_FAILED;`. wz does not follow that. z_open refuses such a config,\nwherever in either list the text stands and whatever else the lists hold, with the code zenoh-pico\nanswers where that text is the only one, the first such text's where there are several. The endpoint is\nnamed in the log of a build that writes one. An endpoint that reads and is not reached, a name that does\nnot resolve or a connection refused, still lets the open go on to the rest.\n\nWhat is refused is what the build cannot open: a scheme it knows nothing of, and one it has no link for,\nsince a default build has no place to say that it left such an endpoint out. A config read from a\ndocument judges a locator by the same reading as the open, so the two do not part.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/session.rs: ReadEndpoints keeps the first refused endpoint's code and judged_endpoints refuses the open by it; deleted bodies are walk_answer, PicoSessionHandle::open_refusal, listen_refused, the passed_over fields and the make_in parameter that fed them, the arm that answered an open left with nothing, and the group walk past refused locators.",
+        "crates/wz-capi-pico/src/config_members.rs: a document's connect and listen locators are judged by the open's own reading of each list.",
+        "crates/wz-capi-pico/src/device_requires.rs, crates/wz-capi-pico/src/endpoint.rs, crates/wz-capi-pico/src/session_state.rs and crates/wz-session-core/src/link_settings.rs: their text and the reasons they give follow the refusal.",
+        "crates/wz-capi-pico/src/config_policy.rs, crates/wz-capi-pico/src/link_settings.rs and crates/wz-capi-pico/src/tls_config.rs: their tests state the refusal; an endpoint refused among others was taken before.",
+        "crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs and deploy/capi-pico-differential/cells.toml: both libraries are asked in one test, and the cell scene-an-endpoint-that-is-no-address-among-others records the difference.",
+        "docs/design/session-listen-set.md: says which endpoint ends an open and which does not."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-integration-tests --test wz_integration_tests_it pico_open_failure_on_wz_capi -- --ignored: 5 passed, 0 failed.",
+        "cargo test -p wz-capi-pico --lib in the default form (session, endpoint, config, tls_config, device_requires): 159 passed, 0 failed, 3 ignored.",
+        "cargo test -p wz-capi-pico --lib in a form with config-document, config-policy, listen-set, session-groups and link-settings: 143 passed, 1 failed; the one is config_policy::tests::kept_documents::a_document_is_known_past_its_byte_order_mark, which failed in one of three earlier runs of the same tests also and reads a place the whole process shares.",
+        "cargo clippy -p wz-capi-pico --all-targets -D warnings in the default form: exit 0. Before the last merges of main, exit 0 also in the widest host form, in app-transport with config-drive, and for wz-integration-tests.",
+        "Fourteen static gates and four of tools/wz-verify: rc 0 each. land_preflight.py --tip: rc 0 onto origin/main 50e2669a7d80."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No mutation was run: that the tests turn red where an open goes on past a refused endpoint is not shown yet.",
+        "No image was measured for this change.",
+        "The os-zephyr and os-lwip forms failed at a line of the engine this change does not touch (Mutex::new over a kernel's lock) and were not asked again.",
+        "The failing kept_documents test shares its place in the process with the other tests of its module; giving each its own place is a separate change.",
+        "A key-wire form stated for a locator the config lists nowhere is still taken by z_open without a word.",
+        "A connect locator beside a group the session joins off its connect list is read and then opened as nothing, as before."
+      ]
     }
   },
   "inventory_entries": {
