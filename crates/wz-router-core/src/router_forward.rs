@@ -433,6 +433,7 @@ use crate::interceptor::{
     InterceptorChain, InterceptorConfig, InterceptorContext, InterceptorFlow, InterceptorVerdict,
     JudgedFacts,
 };
+use crate::interest_broker::{AskedNow, FaceAsk};
 use crate::key_tree::{AskedKey, HashedKey, KeyTree};
 #[cfg(feature = "routing-token-tables")]
 use crate::key_tree::{KeySet, TreeKey};
@@ -489,7 +490,7 @@ use wz_session_core::transport_profile::owned::{
 use wz_session_core::wire::PushOwnedVariant;
 use wz_session_core::wire::{PushOwned, RequestOwned, ResponseOwned, ResponseOwnedVariant};
 
-pub(crate) mod answer_once;
+mod answer_once;
 #[cfg(feature = "routing-interest-pending-gc")]
 mod brokered_interest;
 #[cfg(test)]
@@ -514,7 +515,7 @@ mod face_rates;
 mod face_table;
 #[cfg(test)]
 mod face_watch_tests;
-use answer_once::{AskedNow, InterestAsk, PutOffAnswers};
+use answer_once::PutOffAnswers;
 use face_runtime::FaceRuntime;
 use face_seats::{FaceSeat, LeftSeat};
 use face_table::{Face, FaceRowRef, FaceTable};
@@ -10043,7 +10044,7 @@ impl<
                 store.store_peer_hat_interest(keys, inbound, interest_id, t.to_owned(), aggregate);
             }
         }
-        let ask = InterestAsk {
+        let ask = FaceAsk {
             subscribers: body.su(),
             queryables: body.qu(),
             tokens: body.to(),

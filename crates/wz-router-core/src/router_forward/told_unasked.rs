@@ -12,7 +12,6 @@
 //! came up, so what it is told, when it is told the end of it, and what a gateway is asked for it
 //! are those of an interest in every key.
 
-use super::answer_once::{AskedNow, InterestAsk};
 use super::*;
 use crate::future_interest::FutureInterestStore;
 
@@ -80,7 +79,7 @@ where
             .ask_for_everything(face, origin);
         let everything = AskedNow {
             interest_id: INITIAL_INTEREST_ID,
-            ask: InterestAsk {
+            ask: FaceAsk {
                 subscribers: true,
                 queryables: true,
                 tokens: true,

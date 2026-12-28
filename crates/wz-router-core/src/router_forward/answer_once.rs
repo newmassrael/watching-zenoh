@@ -6,40 +6,19 @@
 //! interest of its id stands beside it or takes its place before any of it is sent. The same rule
 //! holds past the frame for an answer that waits for a gateway (`PendingCurrentInterests`).
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{RepeatedCurrentInterest, SessionPolicy};
 use wz_session_core::policy_binding::PolicyValue;
 
+use crate::interest_broker::AskedNow;
+
 /// Whether a node of `policy` answers once what is asked again under an id whose answer is not
 /// done. `false` whatever the snapshot in a build whose domain leaves `answer-once` out.
-pub(crate) fn answers_once(policy: &SessionPolicy) -> bool {
+pub(super) fn answers_once(policy: &SessionPolicy) -> bool {
     RepeatedCurrentInterest::DOMAIN.contains_index(RepeatedCurrentInterest::AnswerOnce as usize)
         && policy.repeated_current_interest() == RepeatedCurrentInterest::AnswerOnce
-}
-
-/// What an interest asks for: its kinds, whether its answers stand for all they match
-/// (as admitted: cleared where the dispatcher clears it), and its key, resolved when it was read;
-/// `None` asks for every key.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct InterestAsk {
-    pub(crate) subscribers: bool,
-    pub(crate) queryables: bool,
-    pub(crate) tokens: bool,
-    pub(crate) aggregate: bool,
-    pub(crate) target: Option<String>,
-}
-
-/// The CURRENT half of an interest a face sent, still to be answered.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AskedNow {
-    pub(crate) interest_id: u64,
-    pub(crate) ask: InterestAsk,
-    /// Whether the node keeps the interest for what is declared later: what it is told now is then
-    /// told under the ids the later ends name.
-    pub(crate) future: bool,
 }
 
 /// The answers the frame a face reads puts off to its end, in the order they were asked: none
@@ -103,11 +82,12 @@ impl PutOffAnswers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interest_broker::FaceAsk;
 
     fn asked(id: u64, target: &str, future: bool) -> AskedNow {
         AskedNow {
             interest_id: id,
-            ask: InterestAsk {
+            ask: FaceAsk {
                 subscribers: true,
                 queryables: false,
                 tokens: false,

@@ -134,7 +134,7 @@ impl<L: RouterLocks> InterestBroker<L> {
 /// broker re-emits upstream, or `None` when it names none of them (a KEYEXPRS-only interest has
 /// nothing a gateway could answer, and [`InterestKinds`] cannot represent the empty set on
 /// purpose).
-fn interest_kinds_of(ask: &InterestAsk) -> Option<InterestKinds> {
+fn interest_kinds_of(ask: &FaceAsk) -> Option<InterestKinds> {
     [
         (ask.subscribers, InterestKinds::SUBSCRIBERS),
         (ask.queryables, InterestKinds::QUERYABLES),
@@ -449,7 +449,7 @@ impl<
         &self,
         inbound: FaceId,
         src_interest_id: u64,
-        ask: &InterestAsk,
+        ask: &FaceAsk,
     ) -> usize {
         if !self.tables.routes_interest_north() {
             return 0;
@@ -528,7 +528,7 @@ impl<
 
     /// Hold a future interest of `face` if no store of the tables does, in place of what the face
     /// asked for under the same id before.
-    fn hold_beside_the_stores(&self, face: FaceId, id: u64, ask: &InterestAsk) {
+    fn hold_beside_the_stores(&self, face: FaceId, id: u64, ask: &FaceAsk) {
         let Some(kinds) = interest_kinds_of(ask) else {
             return;
         };

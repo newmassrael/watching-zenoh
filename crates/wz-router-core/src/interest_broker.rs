@@ -50,12 +50,34 @@
 //! them from the same clock the pending-QUERY sweep uses — so a unit test can
 //! advance virtual time and assert an entry is reaped AT, not before, its deadline.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::face::FaceId;
 use crate::hash::{LocalKeyMap, RemoteKeyHasher, RemoteKeyMap};
-use crate::router_forward::answer_once::AskedNow;
 use crate::tick::Tick;
+
+/// What an interest asks for: its kinds, whether its answers stand for all they match
+/// (as admitted: cleared where the dispatcher clears it), and its key, resolved when it was read;
+/// `None` asks for every key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaceAsk {
+    pub subscribers: bool,
+    pub queryables: bool,
+    pub tokens: bool,
+    pub aggregate: bool,
+    pub target: Option<String>,
+}
+
+/// The CURRENT half of an interest a face sent, still to be answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskedNow {
+    pub interest_id: u64,
+    pub ask: FaceAsk,
+    /// Whether the node keeps the interest for what is declared later: what it is told now is then
+    /// told under the ids the later ends name.
+    pub future: bool,
+}
 
 /// The DOWNSTREAM interest a set of propagated upstream interests unwinds to —
 /// zenoh's `CurrentInterest` (`dispatcher/interests.rs:45-49`), minus the `Arc`
@@ -155,7 +177,7 @@ impl PendingCurrentInterests {
 
     /// Note what `face` asked by the interest whose copies are out, for the next one of its id
     /// ([`Self::goes_on`]).
-    pub(crate) fn note(&mut self, face: FaceId, asked: &AskedNow) {
+    pub fn note(&mut self, face: FaceId, asked: &AskedNow) {
         if let Some(slot) = self.outstanding.get_mut(&(face, asked.interest_id)) {
             slot.asked = Some(asked.clone());
         }
@@ -164,7 +186,7 @@ impl PendingCurrentInterests {
     /// Whether the answer noted under the id of `asked` answers it too: it asks the same, and
     /// where it asks for what is declared later the noted one's copies ask for that as well. An
     /// answer of that id that does not is let go of ([`Self::let_go`]).
-    pub(crate) fn goes_on(&mut self, face: FaceId, asked: &AskedNow) -> bool {
+    pub fn goes_on(&mut self, face: FaceId, asked: &AskedNow) -> bool {
         let held = self.outstanding.get(&(face, asked.interest_id));
         let same = held
             .and_then(|slot| slot.asked.as_ref())
@@ -177,7 +199,7 @@ impl PendingCurrentInterests {
 
     /// Let go of the answer to the interest `id` of `face`: what its copies are answered reaches
     /// `face` no more, and nothing ends it there.
-    pub(crate) fn let_go(&mut self, face: FaceId, id: u64) {
+    pub fn let_go(&mut self, face: FaceId, id: u64) {
         if self.outstanding.remove(&(face, id)).is_some() {
             self.pending.retain(|_, entry| {
                 (entry.interest.src_face, entry.interest.src_interest_id) != (face, id)
@@ -344,7 +366,7 @@ mod tests {
     fn asked(id: u64, target: &str, future: bool) -> AskedNow {
         AskedNow {
             interest_id: id,
-            ask: crate::router_forward::answer_once::InterestAsk {
+            ask: FaceAsk {
                 subscribers: true,
                 queryables: false,
                 tokens: false,
