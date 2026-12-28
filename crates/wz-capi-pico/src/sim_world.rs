@@ -437,12 +437,22 @@ impl Node {
     /// ([`Self::from_place`]).
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        any(
+            all(
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            ),
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            )
+        )
     ))]
     pub(crate) fn into_place(self) -> *mut z_owned_session_t {
         core::mem::ManuallyDrop::new(self)
@@ -457,12 +467,22 @@ impl Node {
     /// `place` is what `into_place` gave up, taken back once for each time it was given up.
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "transfer-endpoint",
-        feature = "publication-fallback",
-        feature = "face-send-places",
-        feature = "link-peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        any(
+            all(
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            ),
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            )
+        )
     ))]
     pub(crate) unsafe fn from_place(place: *mut z_owned_session_t) -> Self {
         // SAFETY: as the caller promises.
