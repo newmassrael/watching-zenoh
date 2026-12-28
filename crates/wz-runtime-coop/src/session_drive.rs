@@ -220,6 +220,24 @@ pub struct TakeRest {
     more: Option<bool>,
 }
 
+impl TakeRest {
+    /// The unit held of the last take, the link's until it is let go of, and whether it was not read
+    /// at all: what a walk that ended at a record goes on by ([`Self::of`]).
+    pub const fn unit(&self) -> (Option<HeldUnit>, bool) {
+        (self.unit, self.unread)
+    }
+
+    /// What [`Self::unit`] was read of: a unit a record was left in, or one `unread`.
+    pub const fn of(unit: Option<HeldUnit>, unread: bool) -> Self {
+        Self {
+            unit,
+            record: unit.is_some() && !unread,
+            unread,
+            more: None,
+        }
+    }
+}
+
 /// A unit of a link's input its session holds ([`SessionDatagramLink::next_unit`]): where the link
 /// keeps its bytes until the session is done with it ([`SessionDatagramLink::unit_over`]).
 #[derive(Debug, Clone, Copy)]
@@ -1003,14 +1021,22 @@ pub trait LinkWaits: Send + Sync {
         0
     }
 
-    /// Whether the calling thread is inside a call this stack makes into the program, whose caller
-    /// holds what that call is made under: the session's lock, a face's place, the link's own
-    /// transmit half. A stack that cannot tell the thread of such a call answers `false`; with
-    /// `alone`, a build whose sessions one thread runs, the call is that thread's. The provided form
+    /// Whether the calling thread is inside a call this stack makes into the program for the session
+    /// whose links' calls `calls_at` counts, asked once that count holds one: whoever made the call
+    /// holds what it is made under, the session's lock, a face's place or the link's own transmit
+    /// half. A stack that cannot tell the thread of such a call answers `false`. The provided form
     /// calls no program.
-    fn calls_program_here(&self, alone: bool) -> bool {
-        let _ = alone;
+    #[cfg(feature = "app-link")]
+    fn calls_program_for(&self, calls_at: wz_session_core::app_link_table::CallsAt) -> bool {
+        let _ = calls_at;
         false
+    }
+
+    /// Run `write`, which writes the session's word beside the calls counted in it
+    /// ([`SessionLinks::lend_word`]), with none counted meanwhile. The provided form counts none.
+    #[cfg(feature = "app-link")]
+    fn between_calls(&self, write: &mut dyn FnMut()) {
+        write();
     }
 
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
@@ -1276,6 +1302,7 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).unit_over(unit, after)
     }
 
+    #[inline(always)]
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         (**self).unit_after(unit)
     }
@@ -1382,6 +1409,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).unit_over(unit, after)
     }
 
+    #[inline(always)]
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         (**self).unit_after(unit)
     }
@@ -1488,6 +1516,7 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).unit_over(unit, after)
     }
 
+    #[inline(always)]
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         (**self).unit_after(unit)
     }
@@ -3581,6 +3610,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Ok(())
     }
 
+    /// The session's word, in which the stack counts the calls into the program each link it opens
+    /// from now on makes ([`LinkWaits::calls_program_for`]). The default counts none, as a stack that
+    /// calls no program does.
+    ///
+    /// # Safety
+    /// `word` stays where it is, valid for reads and writes as an atomic, until the stack and every
+    /// link it opened are dropped.
+    #[cfg(feature = "app-link")]
+    unsafe fn lend_word(
+        &mut self,
+        word: core::ptr::NonNull<wz_session_core::app_link_table::LinkCallsWord>,
+    ) {
+        let _ = word;
+    }
+
     /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of
     /// the second of two stacks over the one place a session lends them. `Err` with the bytes the
     /// wake takes when the heap has no room for it. The default makes none.
@@ -5059,6 +5103,15 @@ impl<
         self.session.over(&mut self.transport, rest) && !self.waits_for_chain_buffer()
     }
 
+    /// Whether the walk of a take that left a record in `unit` ([`TakeEnd::Record`]), handed since, is
+    /// over with it, as its next take would find: `Ok` with whether the link holds input the next walk
+    /// reads with no wait, its own end among it ([`Self::over`]), and `Err` with what the walk that goes on takes, the rest of
+    /// the unit or the next one, which the link was asked for as a take asks it.
+    pub fn ends_with(&mut self, unit: HeldUnit) -> Result<bool, TakeRest> {
+        let more = self.session.ends_with(&mut self.transport, unit)?;
+        Ok(more && !self.waits_for_chain_buffer())
+    }
+
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
     pub fn due_ms(&mut self, now_ms: u64) -> Option<u64> {
         self.session.due_ms(&mut self.transport, now_ms)
@@ -5305,6 +5358,12 @@ impl<
         let actions = &self.actions().clone();
         let mut turn = transport.input_at(now_ms);
         let unit = match rest.unit.take() {
+            // Given behind the last one as a record in that was handed (`Self::ends_with`), and the
+            // sink asked whether it reads on, by the walk.
+            Some(unit) if rest.unread && turn.ready() => {
+                rest.unread = false;
+                unit
+            }
             Some(unit) => {
                 // Handed since and the sink asked whether it reads on, by the walk.
                 let left = core::mem::take(&mut rest.record);
@@ -5365,7 +5424,16 @@ impl<
             rest.record = true;
             return TakeEnd::Record;
         }
-        TakeEnd::Unit
+        // Read off the machine, as the dispatch of the unit reads it, so a unit that moved it is
+        // known wherever in it the message that did lay.
+        if wz_session_core::link_step::LinkStep::of(self.engine.get_current_state())
+            == wz_session_core::link_step::LinkStep::Open
+        {
+            TakeEnd::Unit
+        } else {
+            core::hint::cold_path();
+            TakeEnd::Last
+        }
     }
 
     /// Let go of the unit `rest` holds of the last take, and whether the link holds input the next
@@ -5385,6 +5453,25 @@ impl<
         let short =
             core::mem::take(&mut rest.unread) || Self::is_short(&mut transport.input_at(0), unit);
         self.link.unit_over(unit, AfterUnit::kept(short))
+    }
+
+    /// Let go of `unit`, read to its end, for the next one, as the take after it would
+    /// ([`Self::take_input_now`]): `Err` with what a walk goes on by, and `Ok` with whether the link
+    /// holds input yet where it has no unit to give.
+    fn ends_with<R: RxReassembly>(
+        &self,
+        transport: &mut UnicastTransport<R>,
+        unit: HeldUnit,
+    ) -> Result<bool, TakeRest> {
+        // The turn's instant is a dispatch's alone, and none is made.
+        let mut turn = transport.input_at(0);
+        if Self::is_short(&mut turn, unit) || !turn.ready() {
+            return Err(TakeRest::of(Some(unit), false));
+        }
+        match self.link.unit_after(unit) {
+            Ok(next) => Err(TakeRest::of(Some(next), true)),
+            Err(more) => Ok(more),
+        }
     }
 
     /// Whether the dispatch of `unit` stopped short of its end, to be read on from there.
@@ -6185,6 +6272,7 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.unit_over(unit, after)
     }
 
+    #[inline(always)]
     fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         self.0.unit_after(unit)
     }
@@ -8287,7 +8375,7 @@ mod wake_budget_tests {
         /// does.
         struct Whole {
             left: Cell<usize>,
-            keep_alive: Vec<u8>,
+            unit: Vec<u8>,
             /// The units held are handed to no receive now.
             shut: Cell<bool>,
             /// How often the link was asked whether it holds input.
@@ -8296,9 +8384,14 @@ mod wake_budget_tests {
 
         impl Whole {
             fn of(units: usize) -> Rc<Self> {
+                Self::of_unit(units, encode_keep_alive().to_vec())
+            }
+
+            /// Each unit held is `unit`.
+            fn of_unit(units: usize, unit: Vec<u8>) -> Rc<Self> {
                 Rc::new(Self {
                     left: Cell::new(units),
-                    keep_alive: encode_keep_alive().to_vec(),
+                    unit,
                     shut: Cell::new(false),
                     asked: Cell::new(0),
                 })
@@ -8311,7 +8404,7 @@ mod wake_budget_tests {
             fn next_unit(&self) -> Option<HeldUnit> {
                 // SAFETY: the bytes are the link's, never written.
                 (self.left.get() != 0 && !self.shut.get())
-                    .then(|| unsafe { HeldUnit::at(&self.keep_alive, 0) })
+                    .then(|| unsafe { HeldUnit::at(&self.unit, 0) })
             }
 
             fn holds_input(&self) -> bool {
@@ -8396,6 +8489,40 @@ mod wake_budget_tests {
             run(&mut pump)
         }
 
+        /// The unit that carries the peer's Close is the last of its run, the Close behind another
+        /// message of the unit too: the units behind it stay the link's. Turned red by a take that
+        /// ends as another unit's does where its session left its establishment
+        /// (`LinkSession::take_input_now`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_take_that_read_the_peers_close_is_the_last_of_its_run() {
+            use wz_session_core::handshake_encode::encode_close;
+            let close = encode_close(0, true).to_vec();
+            let mut behind = encode_keep_alive().to_vec();
+            behind.extend_from_slice(&close);
+            for unit in [close, behind] {
+                let link = Whole::of_unit(3, unit);
+                over(&link, |SessionPump { record, peer, .. }| {
+                    let mut sink = Asked {
+                        on: true,
+                        asks: Cell::new(0),
+                    };
+                    let mut read = FaceRead::over(PumpRx {
+                        session: &mut record.session,
+                        transport: &mut record.transport,
+                        peer,
+                        rest: TakeRest::default(),
+                    });
+                    read.walk(ReadInput::Resume, START_US / 1_000, &mut sink);
+                    assert_eq!((read.taken(), link.left.get()), (1, 2));
+                    assert!(
+                        !record.session.is_established(),
+                        "CONTROL: the unit closed it"
+                    );
+                });
+            }
+        }
+
         /// What a walk is told of the link past a take that brought nothing is what the link said as
         /// it let go of the unit before: the link is asked nothing more, and input behind the take
         /// is the next walk's. The answer stands for one end: a walk that takes nothing asks. Turned
@@ -8423,6 +8550,66 @@ mod wake_budget_tests {
                 assert_eq!(link.asked.get(), 0);
                 assert!(rx.over(), "asked, as no take told");
                 assert_eq!(link.asked.get(), 1);
+            });
+        }
+
+        /// The end of a unit whose record was handed asks the link for the unit behind it, which the
+        /// walk that goes on reads with nothing asked again, and is the walk's end where the link
+        /// gives none. Turned red by an end that lets go of the unit alone
+        /// (`LinkSession::ends_with`), and by a take that passes over a unit it did not read
+        /// (`LinkSession::take_input_now`).
+        #[test]
+        fn a_handed_record_that_ends_its_unit_leaves_the_walk_the_next_one() {
+            let link = Whole::of(2);
+            over(&link, |SessionPump { record, peer, .. }| {
+                let mut sink = Asked {
+                    on: true,
+                    asks: Cell::new(0),
+                };
+                let mut rest = TakeRest::default();
+                let now = START_US / 1_000;
+                let took = record.take_input_now(peer, now, &mut rest, &mut sink);
+                assert_eq!(took, TakeEnd::Unit);
+                let (Some(first), false) = rest.unit() else {
+                    panic!("CONTROL: the first unit is the walk's still");
+                };
+                let Err(mut rest) = record.ends_with(first) else {
+                    panic!("the link holds a unit behind the first");
+                };
+                assert!(matches!(rest.unit(), (Some(_), true)), "given, not read");
+                assert_eq!(link.left.get(), 1, "the first alone was let go of");
+                let took = record.take_input_now(peer, now, &mut rest, &mut sink);
+                assert_eq!(took, TakeEnd::Unit);
+                assert_eq!(link.left.get(), 1, "the unit given was read");
+                let (Some(second), false) = rest.unit() else {
+                    panic!("the second unit is read, and the walk's still");
+                };
+                assert!(matches!(record.ends_with(second), Ok(false)));
+                assert_eq!(link.left.get(), 0);
+                assert_eq!(link.asked.get(), 0, "told as a unit was let go of");
+            });
+        }
+
+        /// A link that gives no unit behind a handed record's own and says its session reads on, as one
+        /// that ended there says, ends the walk with a next one that waits for nothing. Turned red by
+        /// an end that says the link holds none (`LinkSession::ends_with`), whose session would hear
+        /// of its link's end at the next input alone.
+        #[test]
+        fn a_link_with_no_unit_behind_a_handed_record_has_its_session_read_on() {
+            let link = Whole::of(2);
+            over(&link, |SessionPump { record, peer, .. }| {
+                let mut sink = Asked {
+                    on: true,
+                    asks: Cell::new(0),
+                };
+                let mut rest = TakeRest::default();
+                let took = record.take_input_now(peer, START_US / 1_000, &mut rest, &mut sink);
+                assert_eq!(took, TakeEnd::Unit);
+                let (Some(unit), false) = rest.unit() else {
+                    panic!("CONTROL: the unit is the walk's still");
+                };
+                link.shut.set(true);
+                assert!(matches!(record.ends_with(unit), Ok(true)));
             });
         }
 

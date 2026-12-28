@@ -51,6 +51,11 @@ wz_cdylib_runtime::c_library_runtime!();
 #[path = "../../wz-capi-pico/src/result.rs"]
 pub mod result;
 
+// The version of the extension interface the doors are built against: the core's file, constants
+// only, which the view's `ext_interface` names.
+#[path = "../../wz-capi-pico/src/interface_version.rs"]
+mod interface_version;
+
 // The kinds those codes are the numbers of: the port's file, compiled here as the core names it
 // from the port, a type and its list with nothing to link.
 #[path = "../../wz-capi-port/src/result_kind.rs"]

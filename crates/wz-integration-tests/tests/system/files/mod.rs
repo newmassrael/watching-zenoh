@@ -40,6 +40,7 @@ mod pico_refused_makers_leave_null;
 mod pico_refused_values_twice_and_diff;
 mod pico_single_read_twice_and_diff;
 mod pico_string_array_alias_twice_and_diff;
+mod pico_untold_peer_twice_and_diff;
 mod pico_wall_time_twice_and_diff;
 mod r300_outbound_keyexpr_gate;
 mod raweth_framing_pico_layout;

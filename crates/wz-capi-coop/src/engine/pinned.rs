@@ -547,7 +547,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             walk,
             |entity, walk| {
                 #[cfg(wz_hands_news)]
-                let open = past_close || !self.closed.load(Ordering::Acquire);
+                let open = past_close || self.shut().is_none();
                 // Each arm reads its kind's record off the row once.
                 match entity.callback() {
                     Listener::Samples(row) => {

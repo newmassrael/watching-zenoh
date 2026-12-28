@@ -163,6 +163,28 @@ when = "The LT sends an InitSyn whose zenoh id is eight bytes of zero."
 then = "The implementation sends no InitAck, and no message of a session follows on the link: a Close at most."
 
 [[purpose]]
+id = "TP-INIT-13"
+asks = [
+    { of = "B-ENC-5", words = ["The role field of an Init", "is two bits: 0b00 router"] },
+]
+configuration = "CF-ROUTER-ONE"
+primitives = ["SESSION-OPEN"]
+with = "The implementation routes and listens on the locator the LT dials."
+when = "The LT sends an InitSyn of a client."
+then = "The role field of the InitAck is 0b00."
+
+[[purpose]]
+id = "TP-INIT-14"
+asks = [
+    { of = "B-ENC-5", words = ["The role field of an Init", "is two bits", "0b01 peer"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens, as a peer, on the locator the LT dials."
+when = "The LT sends an InitSyn of a client."
+then = "The role field of the InitAck is 0b01."
+
+[[purpose]]
 id = "TP-OPEN-1"
 asks = [
     { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },

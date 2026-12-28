@@ -71,7 +71,17 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 11
+#define ZEXT_INTERFACE_MINOR 12
+
+/* awaits of zext_after_answer_t, what zext_interface_after_answer waits for
+ * of a query; both but the first added in minor version 12. */
+/* the end of its answer, its final gone */
+#define ZEXT_AFTER_ANSWER_OVER 0u
+/* room to go on with its answer, once a reply to it was refused for want of
+ * it (ZEXT_ERR_TRANSPORT_TX_FAILED) */
+#define ZEXT_AFTER_ANSWER_ROOM 1u
+/* the end of its answer, left short: it is sent no final */
+#define ZEXT_AFTER_ANSWER_OVER_SHORT 2u
 
 /* ================================================ types */
 
@@ -144,8 +154,8 @@ typedef struct zext_runtime_facts_t {
 } zext_runtime_facts_t;
 
 /* What zext_interface_after_answer runs, in the caller's memory: the caller
- * sets run and context and zeroes the rest, which is the library's while it
- * waits. It has no struct_size, for no field is ever added: the library keeps
+ * sets run, context and awaits and zeroes the rest, which is the library's
+ * while it waits. It has no struct_size, for no field is ever added: the library keeps
  * a pointer to it where the caller laid it, and what needs more takes a struct
  * and a function of its own. 32 bytes on a 64-bit target, 20 on a 32-bit one.
  * Added in minor version 10. */
@@ -154,7 +164,7 @@ typedef struct zext_after_answer_t {
     void *context;
     void *reserved_next;     /* zero, then the library's */
     uint32_t reserved_waits; /* zero, then the library's */
-    uint32_t reserved;       /* zero */
+    uint32_t awaits;         /* ZEXT_AFTER_ANSWER_*; zero before minor 12 */
 } zext_after_answer_t;
 
 /* ================================================ functions */
@@ -262,11 +272,21 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * and run may free it then; query is read in the call alone. Added in minor
  * version 10.
  *
+ * Since minor version 12 after->awaits may name another end of the wait. Under
+ * ZEXT_AFTER_ANSWER_ROOM, asked once a reply to query was refused for want of
+ * room, run comes once the session looked at the query's link again and sent
+ * what it held for it: the caller makes that reply again, and asks again where
+ * it is refused. It comes too once the answer is over. ZEXT_ERR_ENTITY_UNKNOWN
+ * says that no room is told of any more: the answer is over, or its link took
+ * nothing for as long as a send waits for room. Under ZEXT_AFTER_ANSWER_OVER_SHORT the answer takes no
+ * reply from here and is sent no final, whether or not after is taken for it,
+ * so whoever asked waits out its get rather than take the answer for whole.
+ *
  * Z_OK when it is to run for query. Otherwise it never does, and what after
  * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;
  * ZEXT_ERR_GENERIC for a query no session answers; ZEXT_ERR_SESSION_CLOSED;
  * ZEXT_ERR_ENTITY_UNKNOWN for a query whose answer is over already; Z_EINVAL
- * where after waits for query already or its reserved is not zero;
+ * where after waits for query already or its awaits names nothing;
  * ZEXT_ERR_BUSY where 32 other queries of the session are waited for. */
 #if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_interface_after_answer(

@@ -1893,6 +1893,23 @@
 "wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 -default" = ""
 "wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 router" = ""
 
+# A client's doors called from inside its own transport's send (`tests::app_dial::`), in the builds
+# with the dial role's one face alone, whose send place each door takes first: with several threads
+# and on one.
+"wz-capi-coop:tests::app_dial:::1a6307ad" = "wz-capi-coop|hook|tests::app_dial::|"
+"wz-capi-coop:tests::app_dial:::1a6307ad -default" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad app-transport" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad declare" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad push" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad std" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad threads" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a" = "wz-capi-coop|hook|tests::app_dial::|"
+"wz-capi-coop:tests::app_dial:::d073b47a -default" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a app-transport" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a declare" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a push" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a std" = ""
+
 # A listener over the program's transport opened at the build's limits (`tests::app_listen::`,
 # compiled with `app-transport` and `listen`), and the program's links of the count the
 # session's lock takes, a stack the engine opens over (`form::tests::`). One build.
@@ -3784,6 +3801,17 @@
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1" = "wz-capi-coop|hook|tests::on_use_is_refused_in_a_build_of_the_forms_without_it|"
 "wz-capi-coop:tests::on_use_is_refused_in_a_build_of_the_forms_without_it:643275c1 key-wire-forms" = ""
 
+# The end of a session's own dial read on one thread beside the turn, on another, of the link that
+# waits for it, under every schedule of the two (`model`), on a session read from several threads
+# (`concurrent-reads`).
+"wz-capi-coop:tests::one_face:::3b0ed78c" = "wz-capi-coop|hook|tests::one_face::|"
+"wz-capi-coop:tests::one_face:::3b0ed78c concurrent-reads" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c link-admission" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c listen" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c model" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c query" = ""
+"wz-capi-coop:tests::one_face:::3b0ed78c queryable" = ""
+
 # A build that holds one group refuses a second before either is joined, and joins the one a
 # session names alone (`tests::one_group::`): the carrier's refusal a build without
 # `multicast-beside-unicast` makes, which only a build without the defaults reaches. Its features
@@ -4134,7 +4162,8 @@
 
 # The answers a link has no room for, in the send-lock form whose read waits for no link's room
 # (`reader-never-waits` with no `face-send-places`): a face's place is tried there, and a reply its
-# place lent nothing to is refused to its caller.
+# place lent nothing to is refused to its caller. `replay-cache` adds the program that goes on with
+# such an answer once its link was looked at again.
 "wz-capi-coop:tests::queryable:::15014106" = "wz-capi-coop|hook|tests::queryable::|"
 "wz-capi-coop:tests::queryable:::15014106 -default" = ""
 "wz-capi-coop:tests::queryable:::15014106 key-matching-listener" = ""
@@ -4143,6 +4172,7 @@
 "wz-capi-coop:tests::queryable:::15014106 query" = ""
 "wz-capi-coop:tests::queryable:::15014106 queryable" = ""
 "wz-capi-coop:tests::queryable:::15014106 reader-never-waits" = ""
+"wz-capi-coop:tests::queryable:::15014106 replay-cache" = ""
 "wz-capi-coop:tests::queryable:::15014106 std" = ""
 "wz-capi-coop:tests::queryable:::15014106 threads" = ""
 
