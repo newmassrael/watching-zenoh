@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! How many nodes one group's member table takes, and what a session does with the node past them:
+//! every node the table has a row for is heard, on a host as many as a group of any size there is
+//! has, and one more is said in the log by the limit it was past, and heard once a member leaves.
+//! And how many members' messages rejoin from fragments at once.
+
+use std::sync::Arc;
+
+use wz_session_core::frame_encode::{build_fragment_wire, encode_frame_with_push};
+use wz_session_core::multicast_join::encode_join;
+use wz_session_core::multicast_params::MulticastParams;
+use wz_session_core::push_build::build_push_literal;
+use wz_session_core::session_zid::SessionZid;
+use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
+
+use super::group_said::{hand_in_from, params, subscribe};
+use super::group_stack::{member_config, Network, Turns, GROUP};
+
+/// The seed of every world here: one session is stepped, and what it is handed is the test's.
+const SEED: u64 = 0x33_9a0b;
+
+/// The key every node puts on.
+const KEY: &str = "demo/members/a";
+
+/// Where node `node`'s datagrams come from.
+fn from(node: usize) -> String {
+    let [high, low] = u16::try_from(node)
+        .expect("a node of the test")
+        .to_be_bytes();
+    format!("udp/10.1.{high}.{low}:7447")
+}
+
+/// Node `node`'s beacon, which says its first frame is numbered 0, with a lease past the test.
+fn beacon(node: usize) -> Vec<u8> {
+    let number = u16::try_from(node)
+        .expect("a node of the test")
+        .to_be_bytes();
+    let params = MulticastParams {
+        zid: SessionZid::new(&[7, number[0], number[1], 7]).expect("four bytes"),
+        lease_ms: 10_000_000,
+        ..params(1)
+    };
+    encode_join(
+        &params,
+        &MulticastTxConduits::new(mask_from_res(params.seq_num_res)),
+    )
+}
+
+/// What node `node` puts: its number.
+fn number(node: usize) -> Vec<u8> {
+    node.to_be_bytes().to_vec()
+}
+
+/// Node `node`'s beacon and its put behind it, in one datagram.
+fn beacon_and_put(node: usize) -> Vec<u8> {
+    let push = build_push_literal(KEY, &number(node)).expect("a put");
+    let mut datagram = beacon(node);
+    datagram.extend_from_slice(&encode_frame_with_push(0, push, true));
+    datagram
+}
+
+/// The nodes of a group past the rows of a microcontroller's image are each heard where the session
+/// lies in the host's pages, as zenoh-pico, which lists a node as it comes, hears each. Turned red by
+/// a member table of an image's rows on a host.
+#[cfg(feature = "host-pages")]
+#[test]
+fn every_node_of_a_group_of_a_hundred_is_heard() {
+    let turns = Turns::new(SEED);
+    let network = Arc::new(Network::default());
+    let session = turns
+        .open(&network, 1, member_config(1, GROUP))
+        .expect("the member joins");
+    let heard = subscribe(&session, KEY);
+    for node in 0..100 {
+        hand_in_from(&network, 1, &from(node), &beacon_and_put(node));
+        turns.for_ms(20);
+    }
+    let heard = heard.lock().unwrap().clone();
+    let every: Vec<Vec<u8>> = (0..100).map(number).collect();
+    assert_eq!(heard.len(), every.len(), "nodes heard");
+    assert_eq!(heard, every);
+}
+
+/// The messages of several members, each cut into fragments that come between one another's, each
+/// rejoin, as zenoh-pico's member entries each hold a buffer of their own. Turned red by a group
+/// whose members share the buffers of one.
+#[test]
+fn the_fragments_of_several_members_rejoin_beside_one_another() {
+    const MEMBERS: usize = 8;
+    let turns = Turns::new(SEED);
+    let network = Arc::new(Network::default());
+    let session = turns
+        .open(&network, 1, member_config(1, GROUP))
+        .expect("the member joins");
+    let heard = subscribe(&session, KEY);
+    let halves: Vec<[Vec<u8>; 2]> = (0..MEMBERS)
+        .map(|node| {
+            let push = build_push_literal(KEY, &number(node)).expect("a put");
+            let frame = encode_frame_with_push(0, push, true);
+            // The frame's one record: what follows its header and its number, a byte each.
+            let record = &frame[2..];
+            let (first, last) = record.split_at(record.len() / 2);
+            [
+                build_fragment_wire(0, first, true, true, false, false, None),
+                build_fragment_wire(1, last, true, false, false, false, None),
+            ]
+        })
+        .collect();
+    for node in 0..MEMBERS {
+        hand_in_from(&network, 1, &from(node), &beacon(node));
+        turns.for_ms(20);
+    }
+    for half in 0..2 {
+        for (node, halves) in halves.iter().enumerate() {
+            hand_in_from(&network, 1, &from(node), &halves[half]);
+            turns.for_ms(20);
+        }
+    }
+    let every: Vec<Vec<u8>> = (0..MEMBERS).map(number).collect();
+    assert_eq!(*heard.lock().unwrap(), every);
+}

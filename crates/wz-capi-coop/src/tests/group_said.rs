@@ -86,6 +86,11 @@ pub(super) fn beacon(member: u8) -> Vec<u8> {
 /// Hand `datagram` to `to`'s session as its stack hands in what the group carries, from
 /// `from`'s address.
 pub(super) fn hand_in(network: &Network, to: u8, from: u8, datagram: &[u8]) {
+    hand_in_from(network, to, &source(from), datagram);
+}
+
+/// [`hand_in`] from the address `from`.
+pub(super) fn hand_in_from(network: &Network, to: u8, from: &str, datagram: &[u8]) {
     let (link, transport) = {
         let joined = network.joined.lock().unwrap();
         let to = joined
@@ -98,7 +103,7 @@ pub(super) fn hand_in(network: &Network, to: u8, from: u8, datagram: &[u8]) {
         (to.link, held.expect("its transport"))
     };
     transport
-        .received(link, datagram, Some(source(from).as_str()))
+        .received(link, datagram, Some(from))
         .expect("the stack takes the datagram");
 }
 

@@ -8365,6 +8365,14 @@ mod sample_verdict;
 // Each member is stepped by its read task or by the world's turns.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
+// The rows of a group's member table and the node past them.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    feature = "push"
+))]
+mod group_members;
 // A full group's stage, in both forms of the engine's calls.
 #[cfg(feature = "group")]
 mod group_congested;
