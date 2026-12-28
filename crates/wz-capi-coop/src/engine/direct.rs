@@ -12906,6 +12906,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return 0;
             }
             until_us = until_us.min(self.row_due_us(face));
+            // Another owner is in the call one behind waits for: its other faces are taken once that
+            // call is seen to stand (`OwnerPool::take_stuck`).
+            #[cfg(wz_leaves_answers)]
+            if face.words.owes.word().behind() {
+                let look_us = u64::from(super::owners::STALL_MS) * 1_000;
+                until_us = until_us.min(now_us.saturating_add(look_us));
+            }
             // A link that owes its stack a write is waited on for its room, and turned at every
             // wait's end: its input waits for that.
             #[cfg(all(feature = "quic", wz_runtime_link_owes))]

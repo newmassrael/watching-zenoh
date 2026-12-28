@@ -99,7 +99,7 @@ const OWNED_KEYS: usize = 16;
 
 /// How long the owners not in a turn wait at most while another owner is in one: a turn seen at
 /// three of these looks in a row is stuck, and its owner's other faces are taken.
-const STALL_MS: u32 = 10;
+pub(super) const STALL_MS: u32 = 10;
 
 /// How long an owner holding no face waits before it looks at the turns of the others again, as
 /// one holding faces looks at every wait: a turn that begins after it looked and sticks is seen at
