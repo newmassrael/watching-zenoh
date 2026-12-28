@@ -1061,11 +1061,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |
 | `crates/wz-router-core/src/router_engine.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/answer_once.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/brokered_interest.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/client_hat_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/declaration_ids.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/every_node.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_key_form.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_key_form_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/face_rates.rs` | S4 | |
@@ -1092,8 +1094,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/table_sharing_tests/benches/threads.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/tables.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/tables_cell.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/taken_keys.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/taken_keys_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/taken_over.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/taken_over_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/told_unasked.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/test_engine.rs` | excluded: test | The engine the router's own unit tests run it on, compiled only under `#[cfg(test)]` (`router_forward.rs:421-422`). |
 | `crates/wz-router-core/src/router_forward/test_session.rs` | excluded: test | The sessions the router's own unit tests hand it as faces, compiled only under `#[cfg(test)]` (`router_forward.rs:423-424`). |
 | `crates/wz-router-core/src/router_inbound.rs` | S4 | |
@@ -1247,7 +1252,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/advanced_subscriber.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/capacity_control.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/config.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/config/forwarder_tests.rs` | excluded: test | The config's tests that drive the router the engine runs, compiled only under `#[cfg(all(test, ...))]` (`config.rs:5413-5424`). |
+| `crates/wz-runtime-tokio/src/config/forwarder_tests.rs` | excluded: test | The config's tests that drive the router the engine runs, compiled only under `#[cfg(all(test, ...))]` (`config.rs:3860-3861`). |
 | `crates/wz-runtime-tokio/src/datagram_pacing.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/declare.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/emission_cost.rs` | S4 | |

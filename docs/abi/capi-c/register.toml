@@ -592,6 +592,19 @@ refusal the program can read, or a step taken later. The rule is one for every f
 session, so a program needs no list of the ones it may call.
 '''
 
+[[revision]]
+revision = 41
+major = 1
+records = ["limit-width-capi-c"]
+summary = '''
+A bound among the limits a configuration states (zext/limits) is a whole number up to 4294967294 or
+"unbounded", in a library of any word size: a larger number is refused as outside the limit's range
+when a session opens, and 4294967295 states "unbounded". A 64-bit library took any number up to its
+own word before; a 32-bit one answers as it did.
+A change of meaning, approved by the owner's delegate, 2026-12-28: A session keeps each limit in 32 bits, the width the build's own ranges already end at, so a number
+past it is refused where it is stated and never cut.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

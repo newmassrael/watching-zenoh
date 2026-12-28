@@ -58,25 +58,7 @@
     <data id="sized" sce:type="bytes[4096]" expr="'sized'"/>
   </datamodel>
   <xi:include href="../states/greeting.scxml"/>
-  <state id="opening">
-    <onentry>
-      <assign location="seq" expr="1"/>
-      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendOpenPeer"
-            sce:template-args="seq X_GROUP_LOCATOR"/>
-      <sce:start-timer timer="t_answer"/>
-    </onentry>
-    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq session"
-                target="declaring">
-      <sce:stop-timer timer="t_answer"/>
-    </transition>
-    <transition sce:receive="ut" target="resetting">
-      <sce:stop-timer timer="t_answer"/>
-      <sce:setverdict value="inconclusive" reason="'the open made no session'"/>
-    </transition>
-    <transition sce:timeout="t_answer" target="settling">
-      <sce:setverdict value="inconclusive" reason="'the open did not end'"/>
-    </transition>
-  </state>
+  <xi:include href="../states/opening_on_group.scxml"/>
   <state id="declaring">
     <onentry>
       <assign location="seq" expr="seq + 1"/>

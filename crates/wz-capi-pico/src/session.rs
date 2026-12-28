@@ -2709,12 +2709,12 @@ fn open_persistence(
             return Ok(OpenPersistence {
                 listen_timeout_ms: open_timeout(
                     cfg.get(Z_CONFIG_LISTEN_TIMEOUT_KEY),
-                    unstated.timeout_ms(listen_exit_on_failure),
+                    unstated.listen_timeout_ms(listen_exit_on_failure),
                 )?,
                 listen_exit_on_failure,
                 connect_timeout_ms: open_timeout(
                     cfg.get(Z_CONFIG_CONNECT_TIMEOUT_KEY),
-                    unstated.timeout_ms(connect_exit_on_failure),
+                    unstated.connect_timeout_ms(connect_exit_on_failure),
                 )?,
                 connect_exit_on_failure,
             });
@@ -2723,9 +2723,9 @@ fn open_persistence(
     #[cfg(not(feature = "unstable-api"))]
     let _ = cfg;
     Ok(OpenPersistence {
-        listen_timeout_ms: unstated.timeout_ms(unstated.listen_exit_on_failure),
+        listen_timeout_ms: unstated.listen_timeout_ms(unstated.listen_exit_on_failure),
         listen_exit_on_failure: unstated.listen_exit_on_failure,
-        connect_timeout_ms: unstated.timeout_ms(unstated.connect_exit_on_failure),
+        connect_timeout_ms: unstated.connect_timeout_ms(unstated.connect_exit_on_failure),
         connect_exit_on_failure: unstated.connect_exit_on_failure,
     })
 }
@@ -2737,9 +2737,14 @@ fn open_persistence(
 /// client's, on a node it did not reach (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
 /// `#define Z_CONFIG_CONNECT_TIMEOUT_DEFAULT "0"`, `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`).
 /// A peer or a router under `listen-in-background` starts with what it could open and goes on with the
-/// rest behind its open, so it requires neither.
+/// rest behind its open, so it requires neither. An open that leaves its dials to the session's first
+/// step (`link-activation`) has returned before one could fail it: no session requires them there, a
+/// client no more than a peer, and one started before the node it dials reaches it once it is there.
 struct UnstatedKeys {
-    behind: bool,
+    /// Whether the open goes on without a listener it could not open.
+    listen_behind: bool,
+    /// Whether the open goes on without a node it did not reach.
+    connect_behind: bool,
     listen_exit_on_failure: bool,
     connect_exit_on_failure: bool,
 }
@@ -2747,11 +2752,14 @@ struct UnstatedKeys {
 impl UnstatedKeys {
     fn of(whatami: WhatAmI, policy: &SessionPolicy) -> Self {
         let client = whatami == WhatAmI::Client;
-        let behind = !client && policy.listen_in_background();
+        let listen_behind = !client && policy.listen_in_background();
+        let connect_behind = listen_behind
+            || policy.link_activation() != wz_session_core::policy::LinkActivation::AtOpen;
         Self {
-            behind,
-            listen_exit_on_failure: !behind,
-            connect_exit_on_failure: client,
+            listen_behind,
+            connect_behind,
+            listen_exit_on_failure: !listen_behind,
+            connect_exit_on_failure: client && !connect_behind,
         }
     }
 
@@ -2761,12 +2769,20 @@ impl UnstatedKeys {
     /// `zenoh/src/net/runtime/orchestrator.rs` @
     /// `if let Err(e) = self.spawn_peer_connector(endpoint.clone()).await {`): tried once, it would
     /// never be opened. One the open fails on is tried once, or the open would never fail.
-    fn timeout_ms(&self, required: bool) -> i32 {
-        if self.behind && !required {
+    fn timeout_ms(behind: bool, required: bool) -> i32 {
+        if behind && !required {
             -1
         } else {
             0
         }
+    }
+
+    fn listen_timeout_ms(&self, required: bool) -> i32 {
+        Self::timeout_ms(self.listen_behind, required)
+    }
+
+    fn connect_timeout_ms(&self, required: bool) -> i32 {
+        Self::timeout_ms(self.connect_behind, required)
     }
 }
 
@@ -3332,6 +3348,65 @@ mod open_persistence_tests {
                     Ok(expected),
                     "{stated:?}"
                 );
+            }
+        }
+    }
+
+    /// A session whose open leaves its dials to its first step (`link-activation`) and that states no
+    /// connect key dials without end and requires no node, a client as a peer, its listen keys
+    /// meaning what they do under pico's policy. A stated key is read as stated: a time as that
+    /// time, and a node stated required is dialled once where no time is. The CONTROL is the open
+    /// that waits, whose client dials once and fails. Turned red by the connect keys read past the
+    /// policy (`UnstatedKeys`), or by a required node dialled without end.
+    #[cfg(feature = "config-policy")]
+    #[test]
+    fn a_session_whose_open_leaves_its_dials_dials_without_end_where_nothing_is_stated() {
+        use wz_session_core::policy::LinkActivation;
+
+        let nothing = ConfigState::default();
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            let waits = open_persistence(&nothing, whatami, &opening_policy())
+                .expect("nothing stated is read");
+            assert_eq!(waits.connect_timeout_ms, 0, "CONTROL: {whatami:?}");
+            assert_eq!(
+                waits.connect_exit_on_failure,
+                whatami == WhatAmI::Client,
+                "CONTROL: {whatami:?}"
+            );
+            for activation in [LinkActivation::AtFirstRun, LinkActivation::DialsAtFirstRun] {
+                let mut policy = opening_policy();
+                policy
+                    .select_link_activation(activation)
+                    .expect("the test build's domain holds every value");
+                let unstated = OpenPersistence {
+                    connect_timeout_ms: -1,
+                    connect_exit_on_failure: false,
+                    ..waits
+                };
+                let read = |cfg: &ConfigState| open_persistence(cfg, whatami, &policy);
+                assert_eq!(read(&nothing), Ok(unstated), "{whatami:?} {activation:?}");
+                #[cfg(feature = "unstable-api")]
+                {
+                    use crate::config::{
+                        Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
+                    };
+                    for (stated, connect_timeout_ms, connect_exit_on_failure) in [
+                        ((Z_CONFIG_CONNECT_TIMEOUT_KEY, "0"), 0, false),
+                        ((Z_CONFIG_CONNECT_TIMEOUT_KEY, "250"), 250, false),
+                        ((Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, "true"), 0, true),
+                        ((Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, "false"), -1, false),
+                    ] {
+                        assert_eq!(
+                            read(&config(&[stated])),
+                            Ok(OpenPersistence {
+                                connect_timeout_ms,
+                                connect_exit_on_failure,
+                                ..waits
+                            }),
+                            "{whatami:?} {activation:?} {stated:?}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -7071,6 +7146,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     if let Some(statement) = cfg.policies.document_e2e() {
         *e2e = Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
             statement,
+            crate::config_e2e::E2eClock::of(cfg),
         )?));
     }
     // The group the reading found is joined as the session's one transport, and a connect locator
@@ -8186,6 +8262,7 @@ unsafe fn assemble_stated<'a>(
         #[cfg(feature = "object-pool-region")]
             _region_claim: _,
     } = stated;
+    use wz_session_core::policy::LinkActivation;
     let policy = snapshots.policy();
     // Nothing of the open refuses from here: what follows states on the session what its tables are
     // made with.
@@ -8200,14 +8277,19 @@ unsafe fn assemble_stated<'a>(
     // stated on the session here, where the policy is at hand, and read off it by the open's step
     // that would open them (`open_session_links`): a build whose domain leaves the value out holds
     // neither. One the application drives is one before that step.
-    let at_first_run =
-        policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun;
-    if at_first_run {
+    let activation = policy.link_activation();
+    let at_first_run = activation == LinkActivation::AtFirstRun;
+    if activation != LinkActivation::AtOpen {
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         if *app_driven {
             prepared.driven_by_program();
         }
-        prepared.hold_links_to_first_step();
+        if at_first_run {
+            prepared.hold_links_to_first_step();
+        } else {
+            // The open's own step stands the ports and the groups, and leaves the dial.
+            opening.until = wz_capi_coop::OpenUntil::PortsStand;
+        }
     }
     // A prepared session's wait for its start, which then opens them as its open would have or
     // hands them on to the session's first step.

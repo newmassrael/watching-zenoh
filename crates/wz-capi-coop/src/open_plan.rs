@@ -654,8 +654,8 @@ fn opens_as_node(plan: &OpenPlan) -> bool {
 
 /// Whether `plan` opens a peer that can route for its clients, as upstream's does by its role
 /// alone. Not one of a policy whose value the router does not do
-/// (`SessionPolicy::kept_from_node`): one that answers no peer's Interest, say, which the router
-/// would answer.
+/// (`SessionPolicy::kept_from_node`): one whose entities name the links they are told on, say,
+/// which the router would tell every node of.
 #[cfg(feature = "router")]
 fn routes_for_clients(plan: &OpenPlan) -> bool {
     plan.role == WhatAmI::Peer
@@ -1142,9 +1142,9 @@ pub(crate) mod tests {
     /// remote south of it, as the document states it; a router's, which is a node from its open, and
     /// a client's, which is none, hand it none. Nor does a peer's whose links do for themselves what
     /// a node's leave to its router, or that states a value the router does not do: one whose
-    /// entities name their links, or that answers no peer's Interest, which no peer does in a build
-    /// without the answer. Turned red by a factory that leaves `CoopConfig::node_at_south` unset for
-    /// a peer, or by a rule that reads its role alone (`becomes_node`).
+    /// entities name their links. One that answers no peer's Interest becomes one, as the router
+    /// answers none either. Turned red by a factory that leaves `CoopConfig::node_at_south` unset
+    /// for a peer, or by a rule that reads its role alone (`becomes_node`).
     #[cfg(feature = "router")]
     #[test]
     fn a_peers_plan_hands_it_the_node_it_becomes() {
@@ -1162,7 +1162,7 @@ pub(crate) mod tests {
                 open.config.node_at_south.is_some()
             })
         };
-        assert_ne!(
+        assert_eq!(
             of(&|policy| {
                 let off = wz_session_core::policy::InterestAnswer::Off;
                 policy.select_interest_answer(off).is_ok()
@@ -1178,11 +1178,6 @@ pub(crate) mod tests {
             Some(true),
             "a peer whose entities name their links"
         );
-        if !wz_session_core::policy::SessionPolicy::of_original(Original::ZenohC).interest_answer()
-        {
-            assert!(at_south.is_none(), "no session of this build answers one");
-            return;
-        }
         let at_south = at_south.expect("and becomes one");
         assert_eq!(
             at_south.south,

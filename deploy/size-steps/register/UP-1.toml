@@ -1,0 +1,17 @@
+title = "the first link taken off a port reads its ports and its texts once"
+design = "docs/size/steps/turn-work.md"
+section = "14"
+status = "branch"
+branch = "st-lk-1228"
+change = "I100a2fe7a8f31682ddee690a70999c182aee2470"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# For the cell open/up-settle of one session in the build of one thread, lost by 66 L1 lines in the profile. Estimated: 16 to 25 lines
+# less, by a trace of 065e639af00 and not measured. It wins the cell with the steps of the prepare side alone. RAM +0.
+estimate = [0, 0]
+deletes = [
+    "the second walk of ports a session just held (Session::accept_links into Session::refuse_unplaced)",
+    "the room for a named host's addresses under an address listened on (TransportState::listen_row)",
+    "the searches of a locator's text apart from the core's (app_link::socket_of)",
+]

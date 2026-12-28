@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The octets of a batch of one Frame of the reliable channel, of the sequence number 2, that holds one
+  Push on a/b, whose Put has a byte-sequence extension of the id 0xa, which no message defines, with M
+  clear (header 0x4a). Its length is 4294967301, which is 5 in its low 32 bits: five bytes follow, and
+  then the payload `refused`. No codec writes a length its bytes do not have.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-template" name="send_push_ext_past_bound"
+       sce:type="bytes[1024]">
+  <sce:specific value="1c0025023d0003612f62814a858080801061736964650772656675736564"/>
+</scxml>

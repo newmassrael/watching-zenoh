@@ -67,10 +67,11 @@ fn joined(at: std::ops::Range<usize>) -> Vec<u8> {
 /// Which frames `bytes` hold, one behind the other, by the count each begins with, and what is left
 /// of a frame at their end: what a failure says of an answer.
 fn frames_in(bytes: &[u8]) -> (Vec<u64>, usize) {
-    let frames = bytes.chunks_exact(FRAME_BYTES);
-    let left = frames.remainder().len();
-    let counts = frames.map(|frame| u64::from_le_bytes(frame[..8].try_into().expect("8 bytes")));
-    (counts.collect(), left)
+    let (frames, left) = bytes.as_chunks::<FRAME_BYTES>();
+    let counts = frames
+        .iter()
+        .map(|frame| u64::from_le_bytes(frame[..8].try_into().expect("8 bytes")));
+    (counts.collect(), left.len())
 }
 
 /// What a get was handed.
@@ -565,6 +566,32 @@ mod held {
             let asked = waiting.asked.lock().unwrap();
             assert!(asked.done && asked.errors == 0 && asked.bytes == joined(0..FRAMES));
             drop(asked);
+            waiting.finish();
+        }
+    }
+
+    /// A link that has no room for longer than an answer waits for one still takes what was held once
+    /// it has: a held frame has no deadline of its own. The CONTROL is that none went meanwhile.
+    /// Turned red by a held frame given up at a send's deadline or at the answer's.
+    #[test]
+    fn frames_held_past_every_wait_of_a_send_go_out_once_there_is_room() {
+        /// Past the five seconds a held answer waits, and short of the asker's lease.
+        const FULL_MS: u64 = 6_000;
+        let _program = crate::programs::admit();
+        // SAFETY: as the test above.
+        unsafe {
+            let Some(waiting) = Waiting::new() else {
+                return;
+            };
+            let pair = &waiting.pair;
+            let came = waiting.live_frames();
+            pair.world.for_ms(FULL_MS);
+            assert_eq!(pair.phase(), ZEXT_REPLAY_SERVING_RELEASING, "CONTROL");
+            assert_eq!(waiting.live_frames(), came, "CONTROL: none went");
+            pair.trickle("what was held", || pair.phase() == ZEXT_REPLAY_SERVING_IDLE);
+            pair.world.for_ms(100);
+            assert_eq!(waiting.live_frames(), (0..HELD).collect::<Vec<_>>());
+            assert_eq!(waiting.given_up(), 0);
             waiting.finish();
         }
     }

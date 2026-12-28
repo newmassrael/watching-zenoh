@@ -9,11 +9,11 @@ use core::ffi::c_void;
 // The wait on a word: the futex on Linux and Android, libSystem's address wait on Apple's systems,
 // and on a host with neither a few pthread pairs that a word's address picks.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) use futex::{wait, wake_all, wake_one};
+pub(crate) use futex::{wait, wait_for, wake_all, wake_one};
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-pub(crate) use pairs::{wait, wake_all, wake_one};
+pub(crate) use pairs::{wait, wait_for, wake_all, wake_one};
 #[cfg(target_vendor = "apple")]
-pub(crate) use ulock::{wait, wake_all, wake_one};
+pub(crate) use ulock::{wait, wait_for, wake_all, wake_one};
 
 // Apple's own wait takes microseconds, so there only the tests read it.
 #[cfg(any(test, not(target_vendor = "apple")))]
@@ -46,33 +46,45 @@ mod futex {
     pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
         match deadline_ns {
             None => {
-                wait_on::<libc::timespec>(libc::SYS_futex, word, expected, None);
+                wait_on::<libc::timespec>(libc::SYS_futex, UNTIL, word, expected, None);
             }
-            Some(deadline) => wait_until(word, expected, deadline),
+            Some(deadline) => {
+                timed(UNTIL, word, expected, deadline);
+            }
         }
     }
 
-    /// A wait with a deadline, on a host whose `timespec` has a 64-bit `time_t`.
+    /// [`wait`] for at most `within_ns` of the monotonic clock from now, which the kernel counts:
+    /// no clock is read here. Whether that time ran out; it may end sooner, as [`wait`] may.
+    #[inline(never)]
+    pub(crate) fn wait_for(word: &AtomicU32, expected: u32, within_ns: u64) -> bool {
+        timed(FOR, word, expected, within_ns)
+    }
+
+    /// The wait whose time is a reading of `CLOCK_MONOTONIC` (`ANY`).
+    const UNTIL: libc::c_int = libc::FUTEX_WAIT_BITSET;
+    /// The wait whose time is an interval from the call, on the same clock.
+    const FOR: libc::c_int = libc::FUTEX_WAIT;
+
+    /// The wait `operation` with its time `time_ns`, on a host whose `timespec` has a 64-bit
+    /// `time_t`: whether the time ran out.
     #[cfg(not(all(
         target_pointer_width = "32",
         any(target_arch = "x86", target_arch = "arm")
     )))]
-    fn wait_until(word: &AtomicU32, expected: u32, deadline_ns: u64) {
-        wait_on(
-            libc::SYS_futex,
-            word,
-            expected,
-            Some(&super::timespec_of(deadline_ns)),
-        );
+    fn timed(operation: libc::c_int, word: &AtomicU32, expected: u32, time_ns: u64) -> bool {
+        let time = super::timespec_of(time_ns);
+        wait_on(libc::SYS_futex, operation, word, expected, Some(&time)) == -1
+            && errno() == libc::ETIMEDOUT
     }
 
     #[cfg(all(
         target_pointer_width = "32",
         any(target_arch = "x86", target_arch = "arm")
     ))]
-    use time64::wait_until;
+    use time64::timed;
 
-    /// A 32-bit x86 or Arm host, whose `timespec` has a 32-bit `time_t`: a deadline is handed
+    /// A 32-bit x86 or Arm host, whose `timespec` has a 32-bit `time_t`: a wait's time is handed
     /// to the call with 64-bit time (Linux 5.1 and later), and to the one with the 32-bit
     /// `timespec` on a kernel that has no such call.
     #[cfg(all(
@@ -95,44 +107,50 @@ mod futex {
             tv_nsec: i64,
         }
 
-        pub(super) fn wait_until(word: &AtomicU32, expected: u32, deadline_ns: u64) {
+        /// [`super::timed`] of a host with a 64-bit `time_t`.
+        pub(super) fn timed(
+            operation: libc::c_int,
+            word: &AtomicU32,
+            expected: u32,
+            time_ns: u64,
+        ) -> bool {
             if !WITHOUT.load(Ordering::Relaxed) {
-                let at = Timespec64 {
-                    tv_sec: i64::try_from(deadline_ns / 1_000_000_000).unwrap_or(i64::MAX),
-                    tv_nsec: (deadline_ns % 1_000_000_000) as i64,
+                let time = Timespec64 {
+                    tv_sec: i64::try_from(time_ns / 1_000_000_000).unwrap_or(i64::MAX),
+                    tv_nsec: (time_ns % 1_000_000_000) as i64,
                 };
-                if super::wait_on(SYS_FUTEX_TIME64, word, expected, Some(&at)) != -1
-                    || errno() != libc::ENOSYS
-                {
-                    return;
+                if super::wait_on(SYS_FUTEX_TIME64, operation, word, expected, Some(&time)) != -1 {
+                    return false;
+                }
+                let error = super::errno();
+                if error != libc::ENOSYS {
+                    return error == libc::ETIMEDOUT;
                 }
                 WITHOUT.store(true, Ordering::Relaxed);
             }
-            super::wait_on(
-                libc::SYS_futex,
-                word,
-                expected,
-                Some(&super::super::timespec_of(deadline_ns)),
-            );
-        }
-
-        #[cfg(target_os = "linux")]
-        fn errno() -> libc::c_int {
-            // SAFETY: the calling thread's `errno`, which lives as long as the thread.
-            unsafe { *libc::__errno_location() }
-        }
-
-        #[cfg(target_os = "android")]
-        fn errno() -> libc::c_int {
-            // SAFETY: as on Linux.
-            unsafe { *libc::__errno() }
+            let time = super::super::timespec_of(time_ns);
+            super::wait_on(libc::SYS_futex, operation, word, expected, Some(&time)) == -1
+                && super::errno() == libc::ETIMEDOUT
         }
     }
 
-    /// The wait call `number` on `word`, with the time `at` of the call's own `timespec` or
-    /// none: what the call answers, -1 with `errno` set when it failed.
+    #[cfg(target_os = "linux")]
+    fn errno() -> libc::c_int {
+        // SAFETY: the calling thread's `errno`, which lives as long as the thread.
+        unsafe { *libc::__errno_location() }
+    }
+
+    #[cfg(target_os = "android")]
+    fn errno() -> libc::c_int {
+        // SAFETY: as on Linux.
+        unsafe { *libc::__errno() }
+    }
+
+    /// The wait `operation` by the call `number` on `word`, with the time `at` of the call's own
+    /// `timespec` or none: what the call answers, -1 with `errno` set when it failed.
     fn wait_on<T>(
         number: libc::c_long,
+        operation: libc::c_int,
         word: &AtomicU32,
         expected: u32,
         at: Option<&T>,
@@ -145,7 +163,7 @@ mod futex {
             libc::syscall(
                 number,
                 word.as_ptr(),
-                libc::FUTEX_WAIT_BITSET | libc::FUTEX_PRIVATE_FLAG,
+                operation | libc::FUTEX_PRIVATE_FLAG,
                 expected,
                 at,
                 core::ptr::null::<u32>(),
@@ -204,6 +222,20 @@ mod ulock {
         let timeout_us = deadline_ns.map_or(0, |deadline| {
             super::timeout_us_of(deadline.saturating_sub(crate::monotonic_ns()))
         });
+        wait_on(word, expected, timeout_us);
+    }
+
+    /// As Linux's (`futex::wait_for`). A time past what the count holds ends sooner.
+    #[inline(never)]
+    pub(crate) fn wait_for(word: &AtomicU32, expected: u32, within_ns: u64) -> bool {
+        let timeout_us = super::timeout_us_of(within_ns);
+        wait_on(word, expected, timeout_us) == -libc::ETIMEDOUT
+            && u64::from(timeout_us) >= within_ns.div_ceil(1_000)
+    }
+
+    /// The system's wait on `word` while it reads `expected`, for `timeout_us` microseconds or, at
+    /// 0, with no end of its own: what the call answers, an error as its number below zero.
+    fn wait_on(word: &AtomicU32, expected: u32, timeout_us: u32) -> c_int {
         // SAFETY: the system reads the word as the 32-bit integer an `AtomicU32` is.
         unsafe {
             __ulock_wait(
@@ -211,7 +243,7 @@ mod ulock {
                 word.as_ptr().cast(),
                 u64::from(expected),
                 timeout_us,
-            );
+            )
         }
     }
 

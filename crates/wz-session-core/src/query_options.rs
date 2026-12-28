@@ -1312,9 +1312,9 @@ impl QueryAsk<'_> {
     pub fn to_owned_options(&self) -> QueryOptions {
         let parts = &self.parts;
         // No bytes under the zero encoding are no value ([`crate::query_parts::QueryParts::value`]).
-        let value = parts.value.filter(|(encoding, payload)| {
-            !payload.is_empty() || encoding.packed_id != 0 || encoding.schema.is_some()
-        });
+        let value = parts
+            .value
+            .filter(|(encoding, payload)| !payload.is_empty() || !encoding.is_default());
         let mut parameters = parts.parameters.to_vec();
         if parts.anyke {
             parameters.extend_from_slice(crate::selector_params::anyke_suffix(parts.parameters));
