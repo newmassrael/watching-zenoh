@@ -67,10 +67,13 @@ event-ring = []
 multi-thread = []
 time-base = []
 # The core's doors a transfer endpoint's binding to a session calls, imported by the view
-# (`src/core_view.rs`): `zext_put`'s destination and report (`publication-options`), the node a
-# sample came from (`link-peer`) and the transport events listener (`connectivity`). With
-# `transfer-endpoint` the binding's doors are compiled here, as the one library compiles them.
-publication-options = []
+# (`src/core_view.rs`): `zext_put`'s destination and the reports of the put and of each of its
+# links (`publication-fallback`), which a core fills where each face sends apart
+# (`face-send-places`), the node a sample came from (`link-peer`) and the transport events listener
+# (`connectivity`). With `transfer-endpoint` the binding's doors are compiled here, as the one
+# library compiles them.
+publication-fallback = []
+face-send-places = []
 link-peer = []
 connectivity = []
 # The doors, each the wz-capi-pico feature of that name, with what the doors' own rules need of
@@ -111,6 +114,11 @@ replay-cache = [
     "wz-app-frame/replay",
     "wz-session-core/replay-cache",
 ]
+
+# Why wz has a feature upstream does not, one line a feature.
+[package.metadata.wz.basis]
+publication-fallback = "use: A node that sends a large message in pieces learns of each piece whether its link was full or gone, so a receiver that pauses its reads is not given up."
+face-send-places = "use: A node sends pieces to several peers on several links, and each link says apart what became of its piece."
 
 [dependencies]
 # The rules of the additional features (frames, judges, the catalog, instance keys), linked by
