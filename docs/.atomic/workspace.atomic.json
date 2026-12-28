@@ -15055,6 +15055,125 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8489": {
+      "decision_summary": "Three tests ask what the code answers, and a build's tables leave the stack\n\nFour reds of main were read. One, the simulated world of the C library that never came to rest, had been mended on main before it was read: its leg is green there. The other three are faults of the tests, and no product code changes.\n\nA publisher whose settings state a retry was tested with puts of 4,000 bytes. The default batch is 2,048 bytes, so each put was a chain of fragments, and no link begins a chain for a put that may not wait for room: no put was ever heard. The test now puts half a batch.\n\nThe key store's test compared two fills of it for one count. Where a build commits the store's memory in parts as keys reach it, the last block of each part keeps the few bytes that are too short for a block of their own, and a store reached whole has no such ends, so the second fill holds more: 349,866 keys after 349,781. No place was lost. The test now holds the second fill to no fewer than the first, and the third to exactly the second's count.\n\nA build of no allocator keeps every row of a session inside its tables, 393,736 bytes in the test build. The tests made such tables as values, and two of them with the copies a move makes ran a test thread out of its stack. Nothing outside the tests makes tables so. A test now holds its tables by a pointer in every form, and in the build of no allocator they are made where they stay.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/publish_retry.rs: the test of a publisher told there was no room puts half a batch",
+        "crates/wz-capi-pico/src/keyexpr.rs: the key store's test fills it three times and compares the fills of a store reached whole",
+        "crates/wz-session-core/src/built_tables.rs: a test's tables are made on the heap, in place where the build has no allocator",
+        "crates/wz-session-core/src/session_tables/tests.rs, told/tests.rs, link_life.rs: the tests name their tables by that pointer"
+      ],
+      "verification_bullets": [
+        "Read on main 2e079c44358d first: the C library's world leg passes there, 4 tests; the retry leg, the key store's test and the session core's leg of no allocator fail there as they were told.",
+        "The publisher's leg with a retry passes, 9 tests, 28 with the key store's tests beside it.",
+        "The keyexpr tests of wz-capi-pico pass in the form that commits as it is reached, 48 tests. A probe read where the keys of two fills lay: 254 blocks of the first fill took 64 bytes instead of 48 and none of the second did, and both fills began at one place.",
+        "The two files of wz-capi-pico were run on a commit before the last; they are the same bytes on this tip, and only test code of wz-session-core changed after it.",
+        "The session core's tests of its tables, observers, links, state, subscribers and queries pass on this tip in five forms: default 359, no allocator 272, growable tables refused 351, every feature 937, and 290 of the tables in the form of lent sends.",
+        "Clippy with warnings refused is clean of wz-session-core and wz-capi-pico in their default forms.",
+        "No image was measured: no line outside the tests changes. Nothing was run on Windows."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8490": {
+      "decision_summary": "The lines that hold a group's bytes read what its rows hold now\n\nTwo tests of the bytes a session's group takes were red on main in the one form that reads them, and so were the same lines of the 32-bit target, which stopped that form from compiling. Two changes of the day before had moved the sizes and left the lines.\n\nA frame between two fragments of a member's message now ends the message, and each of a member's two buffers keeps the number of its last fragment to tell. The number is as wide as the widest ring the build may agree on. Where that is 64 bits each buffer takes 8 bytes more, 512 for the 32 members of a table on a host and 256 for the 16 of a target without a system. The field is needed: without it the two parts of a cut message were joined.\n\nA session's limits are held in 32 bits each and not in 64, so what a group is joined with takes 288 bytes less on a 64-bit target. On the 32-bit target it takes 8 bytes less, which fits the limits taken away before; that one was read and not bisected.",
+      "changes_bullets": [
+        "wz-capi-coop: the byte lines of a group's row, its member table and its parameters are the sizes measured in their forms, on the host and on the 32-bit target.",
+        "wz-capi-coop: engine/group.rs changes in its compile-time size checks alone, so no image moves."
+      ],
+      "verification_bullets": [
+        "the_rows_of_a_sessions_group_take_these_bytes and the_holders_of_a_sessions_group_take_these_bytes pass in the form of their legs, 2 tests run.",
+        "The member table grew at the commit that ends a message at a frame between, and the parameters shrank at the commit that keeps a limit in 32 bits: each was read at that commit and at the one before it.",
+        "wz-capi-coop with its groups alone compiles for thumbv7em-none-eabihf, where main does not.",
+        "Clippy with warnings denied passes in the default build of wz-capi-coop and in the form of the two tests."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "In a single-thread build without reader-never-waits, a read sends a KeepAlive ahead of the look at a link's lease and waits for its room, so a_link_whose_lease_ran_out_is_closed_waiting_for_nothing stays red there: the KeepAlive is to wait for no room."
+      ]
+    },
+    "Round 8491": {
+      "decision_summary": "Two tests ask what the last defect fixes made the code answer\n\nTwo reds of main were read, each on one form of its crate. Both are faults of the tests, and no product code changes.\n\nA session that lost its link refuses a write and answers none as sent: no peer is left to judge the write by. A test of a client of the simulated world still held the answer before that fix, a publisher's put its filter held back and answered as sent. It is built with `connectivity` alone, so no default run met it. The test now asks for the failed send whether or not anything opened the filter before the loss. zenoh-pico answers such a put as sent, with nobody told.\n\nA link the node refuses in its handshake is ended by this side where its peer reads no end of it, as over datagrams. A test of a dial refused for a second link still expected the machine to wait where it was. Its recorder names no kind of link, which is read as one whose peer reads no end, so the machine is closed at once. The test now expects that; the stream's half is held by the session core's own test of both.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/send_failure_world.rs: a publisher's put nothing opened answers the failed send once the link is lost, and the table's text says so",
+        "crates/wz-session-core/tests/it/files/handshake/session_fsm_driver_loop.rs: a link refused for a second one to its node leaves the machine closed"
+      ],
+      "verification_bullets": [
+        "Read on main bf3cf8b1f4a3 first: both tests fail there as they were told. The put's test fails in the feature set of the release profile with many threads too; the one-thread set does not build that module.",
+        "On this tip the handshake tests of wz-session-core pass in the leg's form, 293 tests, and the lost-link tests of wz-capi-pico pass in the leg's form, 8 tests, and in the release profile's feature set with many threads, 11 tests.",
+        "Clippy with warnings refused is clean of wz-session-core and wz-capi-pico in their default forms, and of wz-capi-pico in the leg's form.",
+        "No image was measured: no line outside the tests changes. Nothing was run on Windows."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8492": {
+      "decision_summary": "A client that declares publishers and writes at once loses none of its first values, where the listener's setting has declarations told at a pace. A publisher ends its not knowing by the end of the answer to its own Interest alone, and a listener that sends a client the end of its push has told it every subscriber before that end. What a client is told in answer to its aggregated Interests is held to what stands at one place, for subscribers and queryables alike.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/registry.rs: a filter that asked for an aggregated answer reads a peer by equality once that peer ended the answer to the filter's own Interest, and by intersection until then (declares_asked, FaceMarks). A querier's filter is read as a publisher's. The peer-wide rule, KeyRule::Aggregated, and its tests are gone.",
+        "crates/wz-capi-coop/src/engine/replay.rs: a client owed the end of the initial declarations is told every subscriber, asked for or not; those it asked nothing of take none of a paced turn, so its first query is answered no later for them, and count as progress of the replay.",
+        "crates/wz-session-core/src/pubsub.rs: each aggregated Interest's queryables are answered, changed and ended by an id of its own, not by 0.",
+        "settle_aggregates, in both, is the one place that tells a peer an aggregated declaration, its change and its end, and stops at the first message the link did not take. ask_declared, ask_retracted and ask_queryables are gone. A mark on the face, one bool for each peer, has it asked again where an entity went before the face was told it whole.",
+        "an answer that waited for room names no subscriber gone meanwhile (LinkAnswer::end); an aggregated Interest past the rows kept is answered under its own key by an id whose end is never told.",
+        "deploy/wz-config.toml: what a peer past MAX_INBOUND_SUB_INTERESTS hears, and what equals counts.",
+        "docs/upstream-parity.md: the rows of aggregate-filter-match say the rule for one filter."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, the form of the router's features with interest-answer and link-facts: 351 passed by name, first_values, link_interest, plain_put, final_first, registry and the replay's among them; default form 129; interest-answer, listen, push, query, queryable, std, threads 136; host-pages, interest-answer, listen, query, queryable 140",
+        "wz-session-core with declare-subscriber, declare-undeclare, declare-queryable: 572 passed",
+        "a_client_whose_link_takes_a_message_at_a_time_holds_what_stands_whatever_the_order: the orders of five steps of two entities that come and go, room for one write, and a late Interest, for subscribers of a client sent the end of the push and of one that was not, and for queryables; what the client holds is what stands, and no end comes of an id it does not hold",
+        "faults put in, each read red: no subscriber told unasked (4 tests); the rule read for the whole peer (2); a queryable answered by id 0 (3); a message told past one not taken (2); no mark of what is unsettled (1); an Interest past the rows answered by each entity (2); an unasked subscriber counted into a turn (1)",
+        "clippy with warnings as errors: wz-capi-coop in six forms, --all-features among them; wz-session-core in four",
+        "the static gates and wz-verify facade_forward_gate, prose_feature_gate, deterministic_test_layer_gate, fact_owner_gate exit 0; land_preflight --tip rc 0",
+        "the tests ran before the last merge of main, which touched neither crate, and before one comment was shortened",
+        "not shown: that the tests turn red where an answer names a subscriber gone as it waited, where an unasked subscriber is no progress, and where the queryables are read for each one that comes; a refusal of an aggregated declaration on a link that stands, which no link of a host makes; the size of the images",
+        "correction: the round of the long put behind the end of the declarations named joined_face among the tests that passed in its form, where none of that module ran; it ran afterwards on that round's code, 33 tests passed. Its clippy left out the forms without link-facts, two of which refused a field of the tests' scene"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a client of the library before this change reads a peer by its own older rule, so several publishers it declares at once may still lose values of the first 1 to 4 ms; the gap closes where the client is of this change",
+        "a listener that ends its push to a client tells it every subscriber, one declaration each beside the aggregated answers",
+        "the unasked subscribers of a paced replay leave a frame each: gathered in one, a lost frame would have to be told again whole, which a paced turn does not do",
+        "past MAX_INBOUND_SUB_INTERESTS an Interest's answer is never ended, so its publisher or querier sends on after the last listener went, and a later entity on a wider key opens nothing",
+        "aggregated tokens are answered by id 0 still",
+        "the end of an Interest leaves its aggregated declaration standing at the peer, as upstream does",
+        "a frame lost alone on a datagram link that stands has its rows told again, not the aggregated words it held",
+        "a declaration refused on a link that stands for another cause than room is held as told, for every peer as before: a build with no heap whose slot is too small, or a fragment budget spent"
+      ]
+    },
+    "Round 8493": {
+      "decision_summary": "Three reds of narrow builds are read; none is a defect of a product. A test's measure of the most room a payload block can have counted the pages of the arena committed so far, so in a build that commits its rows late a value one byte past it found room, rightly, and the tests that ask for a refusal failed: the measure now counts the whole area, committed or not. A test of a call that outlasts a lease turns a peer of the simulated world alone, by a helper that was built with other features than the test is. The third, the bytes of a group's holders, was already repaid on main.",
+      "changes_bullets": [
+        "The tests' measure of the payload arena's room counts its pages not committed yet.",
+        "The helper that turns a peer of the simulated world alone is built wherever the test of a walk's long call is."
+      ],
+      "verification_bullets": [
+        "The sample tests of the zenoh-pico C ABI pass in the build with every extension and late commits, 41 of them, two of which failed before.",
+        "The two tests of a refused clone pass in the default build too.",
+        "The engine's quiet read tests pass in the build with a UDP listener and queryables and no connectivity, 15 of them, and clippy of that build with its tests is clean, which did not compile before.",
+        "The two tests of a group's bytes pass on main as it is.",
+        "Clippy of the zenoh-pico C ABI is clean in its default form, and the static gates and the landing preflight pass.",
+        "Not run: the other tests of the build with every extension, and a run on Windows, whose library always commits late."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The build of the zenoh-pico C ABI with every extension is read whole by its own lane."
+      ]
     }
   },
   "inventory_entries": {

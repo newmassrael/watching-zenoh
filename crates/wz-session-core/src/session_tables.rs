@@ -936,12 +936,13 @@ pub trait PeerDeclarations {
         self.declares(plane, key)
     }
 
-    /// [`Self::declares`] for an entity's write filter, `aggregate` whether its Interest asked
-    /// its peers for an aggregated answer, as a zenoh-pico client's publisher and querier ask: the
-    /// same answer unless the session reads such a filter by another rule (the
-    /// `aggregate-filter-match` policy). One question for either filter, so each reader of a
-    /// verdict holds one read of the peers.
-    fn declares_asked(&self, plane: Plane, key: &str, _aggregate: bool) -> bool {
+    /// [`Self::declares`] for an entity's write filter, `aggregated` the faces whose peers ended their
+    /// answer to its Interest, where that asked them for an aggregated answer, as a zenoh-pico
+    /// client's publisher and querier ask: the same answer unless the session reads such a face by
+    /// another rule (the `aggregate-filter-match` policy). Until a peer ended its answer to this
+    /// filter, what it declared is no aggregate of it, whatever it answered another. One question for
+    /// either filter, so each reader of a verdict holds one read of the peers.
+    fn declares_asked(&self, plane: Plane, key: &str, _aggregated: Option<FaceMarks>) -> bool {
         self.declares(plane, key)
     }
 
@@ -3291,6 +3292,12 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     /// tells no face anything though a session's groups may be asked by its id.
     pub(crate) fn told_links(&self) -> Option<RowLinks> {
         self.asks_peers().then(|| self.links())
+    }
+
+    /// The faces whose peers ended their answer to its Interest, where that asked them for an
+    /// aggregated one ([`PeerDeclarations::declares_asked`]).
+    fn aggregated(&self) -> Option<FaceMarks> {
+        self.asks_aggregated().then(|| self.answered.get())
     }
 
     /// Whether its Interest asked the peers for an aggregated answer.
@@ -8232,7 +8239,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     // A listener on a key holds no write back, so it counts the peers by the
                     // rule of a matching status, which is not always where a write goes.
                     None if on_key => peers.matching_declares(row.plane, key),
-                    None => peers.declares_asked(row.plane, key, row.asks_aggregated()),
+                    None => peers.declares_asked(row.plane, key, row.aggregated()),
                 };
                 let answer = if verdict {
                     PeersAnswer::Open
@@ -8248,8 +8255,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Whether a peer of `peers` declared what meets the key of the write filter in `row`, for which
     /// the filter's key is told: where one opens the filter, by the answer the filter is judged by
     /// ([`Self::judge_filter`]), kept by its row for that; and where one that opens it not yet meets
-    /// the key all the same, as a peer's subscriber around the key does until the peer answers an
-    /// aggregated Interest on it (`KeyRule::Aggregated`). None where the filter's entity sends to
+    /// the key all the same, as a peer's subscriber around the key does once the peer answered the
+    /// filter's aggregated Interest ([`PeerDeclarations::declares_asked`]). None where the filter's entity sends to
     /// its own session alone.
     pub fn peers_meet(&self, row: DeclaredRow, peers: &impl PeerDeclarations) -> bool {
         row.handle()
@@ -8294,7 +8301,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The peer of the face at place `at` ended its answer to the Interest `interest`: whether that is a
     /// write filter's, which holds back from here on what the peer did not declare. What the peers
     /// answered each filter stands under `written`, the count the caller moves to for it, where it
-    /// names one.
+    /// names one, but for this one where it asked an aggregated answer: the peer's rows are read by
+    /// another rule for it from here on ([`PeerDeclarations::declares_asked`]).
     pub fn filter_answered(
         &self,
         interest: crate::wire_id::InterestId,
@@ -8309,7 +8317,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         });
         if let (true, Some(written)) = (answers, written) {
-            self.each_filter_from_first(|_, row| row.stands(written));
+            self.each_filter_from_first(|_, row| {
+                let reads_anew = row.asks_aggregated()
+                    && matches!(row.named, FilterName::Asks { id, .. } if id == interest);
+                if !reads_anew {
+                    row.stands(written);
+                }
+            });
         }
         answers
     }
@@ -9963,6 +9977,31 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// where the tables keep no queryable ([`RowCallbacks::QueryablePresence`]).
     pub fn queryables(&self) -> &OwnQueryables<F, P> {
         OwnQueryables::of(self)
+    }
+
+    /// What the one declaration that answers for the queryables on `key` says, told the peer whose
+    /// link is `to`: `None` where none it may be told of meets the key, and otherwise whether it is
+    /// complete, as one that is complete and includes the whole key makes it
+    /// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `other_ke.includes(self_ke)`).
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "interest-answer",
+        feature = "keyexpr-includes"
+    ))]
+    pub fn aggregated_queryable(&self, key: &str, to: FaceLink) -> Option<bool> {
+        let mut stands = None;
+        any_queryable::<F, P, _>(self.subscribers(), |queryable| {
+            if queryable.origin.allows_remote()
+                && queryable.links.admits(to)
+                && crate::keyexpr_match::keyexpr_intersects(queryable.pattern, key)
+            {
+                let complete = queryable.complete
+                    && crate::keyexpr_canon::keyexpr_includes_as_canon(queryable.pattern, key);
+                stands = Some(stands == Some(true) || complete);
+            }
+            stands == Some(true)
+        });
+        stands
     }
 
     /// The queryables to ask, with the key expressions the session declared beside them as its

@@ -1838,7 +1838,7 @@
               "x-zext-wire": "none"
             },
             "MAX_INBOUND_SUB_INTERESTS": {
-              "description": "The interests in this session's subscribers that one peer may have it remember, so that a subscriber declared later is announced to it: one per publisher the peer holds with a write filter.",
+              "description": "The interests in this session's subscribers, and a client's aggregated ones in its queryables, that one peer may have it remember, so that what is declared later is announced to it: one per publisher or querier the peer holds with a write filter.",
               "oneOf": [
                 {
                   "type": "integer",

@@ -6163,14 +6163,17 @@ read = "snapshot"
 # left out.
 wire = "none"
 help = '''
-The interests in this session's subscribers that one peer may have it
-remember, so that a subscriber declared later is announced to it: one per
-publisher the peer holds with a write filter. Past it, or past
-SESSION_MAX_INBOUND_SUB_INTERESTS, the log says so once and the peer is told
-of every subscriber by the subscriber's own key until its link is lost. A
-zenoh-pico client's publisher is opened only by a declaration on its own key,
-so past it such a publisher hears of a subscriber on that very key and of
-none on a wider one. The cooperative engine keeps 16 rows for every peer, and
+The interests in this session's subscribers, and a client's aggregated ones
+in its queryables, that one peer may have it remember, so that what is
+declared later is announced to it: one per publisher or querier the peer
+holds with a write filter. Past it, or past
+SESSION_MAX_INBOUND_SUB_INTERESTS, an interest is answered with what stands
+as it is asked, whose end it is not told, the log says so once and the peer
+is told of every later subscriber by the subscriber's own key until its link
+is lost. A zenoh-pico client's publisher is opened only by a declaration on
+its own key, so past it such a publisher hears of a later subscriber on that
+very key and of none on a wider one, and such a querier of a later queryable
+the same. The cooperative engine keeps 16 rows for every peer, and
 the rows past them are shared by its peers: address space a host reserves at
 the open and touches only as a peer asks. A build whose sessions lie in a
 static block or a heap's, or whose faces keep their rows in themselves, lays
@@ -11286,12 +11289,11 @@ aggregated answer, as the publisher and the querier of a zenoh-pico client ask.
 asks no aggregated answer counts them, so a peer that declares a wider key and
 answers no Interest opens it; an answer a router aggregated for another filter
 of the session whose key meets this one's opens it too. `equals`, as
-zenoh-pico reads a router's answer: of a peer that answers the session's
-Interests, only a declaration on the filter's own key, which is the key a
-router's aggregated answer names; a peer that answers no Interest aggregates
-nothing, so each declaration it pushes opens the filter where its key meets
-the filter's, where zenoh-pico's filter stays closed and holds every write
-back. A filter that asks no aggregated answer is counted the same under
+zenoh-pico reads a router's answer: of a peer that ended its answer to the
+filter's own Interest, only a declaration on the filter's own key, which is the
+key a router's aggregated answer names; until then, and always of a peer that
+answers no Interest, each declaration opens the filter where its key meets the
+filter's, where zenoh-pico's filter stays closed and holds every write back. A filter that asks no aggregated answer is counted the same under
 either value.
 '''
 
@@ -13321,7 +13323,9 @@ Which remotes a peer session pushes its declarations to as it meets them, the
 push the DeclareFinal of the initial interest ends. `any-role`, as zenoh-pico,
 pushes to every peer link it adds, whatever role the remote announced: a router
 and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
-meets as a north-bound peer. Which of the session's links the push goes to at
+meets as a north-bound peer. A client that is pushed to is told every
+subscriber and the end, and its Interests are answered beside them where the
+session answers any (interest-answer). Which of the session's links the push goes to at
 all is its initial-final-every-peer-link policy; a client session pushes to
 none under either value.
 A build without the zenoh-session-rules capability has only any-role.

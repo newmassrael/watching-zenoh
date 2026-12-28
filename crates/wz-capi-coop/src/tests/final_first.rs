@@ -70,6 +70,11 @@ struct Scene {
     alone: bool,
     /// Whether the caller of a message dropped for want of room is told.
     held_drop: HeldDrop,
+    /// The late peer is a client that asks for nothing, and how many subscribers more the session
+    /// declares once its first declaration was told, amid those of the link's coming up, its link
+    /// taking no more until it is given room: the client is told them ahead of the end all the same.
+    #[cfg(feature = "interest-answer")]
+    unasked: Option<usize>,
 }
 
 /// [`Scene`] of `subscribers` subscribers at the pace of the tests, beside a peer told whole.
@@ -79,6 +84,8 @@ fn scene(subscribers: usize) -> Scene {
         interval_ms: INTERVAL_MS,
         alone: false,
         held_drop: HeldDrop::WaitThenTell,
+        #[cfg(feature = "interest-answer")]
+        unasked: None,
     }
 }
 
@@ -114,10 +121,17 @@ impl<L: CoopLinks + 'static> Late<L> {
             interval_ms,
             alone,
             held_drop,
+            #[cfg(feature = "interest-answer")]
+            unasked,
         } = scene;
+        #[cfg(not(feature = "interest-answer"))]
+        let unasked = None::<usize>;
         let sim = Sim::new(seed);
         let peer = |at, zid| {
-            let peer = WhatAmI::Peer;
+            let peer = match unasked {
+                Some(_) if at == LATE_AT => WhatAmI::Client,
+                _ => WhatAmI::Peer,
+            };
             if scheme == "udp" {
                 sim.stand_in_announcing(at, zid, peer, CatchAll::Held)
             } else {
@@ -157,7 +171,11 @@ impl<L: CoopLinks + 'static> Late<L> {
                 reply_own(engine, query, row, &payload).expect("an answer taken, sent or held");
             }
         });
-        for n in 0..subscribers {
+        // A turn of the late client's between its first declaration and the end.
+        if unasked.is_some() {
+            declare(&engine, "demo/second", |_, _, _| {});
+        }
+        let subscribe = |engine: &Session<L, SetClock>, n: usize| {
             let _ = engine
                 .declare_entity_on_wire(
                     &format!("demo/s/{n}"),
@@ -169,7 +187,8 @@ impl<L: CoopLinks + 'static> Late<L> {
                     ),
                 )
                 .expect("a session with ids left declares");
-        }
+        };
+        (0..subscribers).for_each(|n| subscribe(&engine, n));
         sim.rest(&engine);
         engine
             .set_replay_pacing(ReplayPacing::new(1, interval_ms))
@@ -182,6 +201,10 @@ impl<L: CoopLinks + 'static> Late<L> {
             late.seen(|seen| seen.declares) == 1
         });
         assert_eq!(late.seen(|seen| seen.initial_finals.len()), 0, "CONTROL");
+        if let Some(unasked) = unasked {
+            sim.withhold_room(LATE_AT);
+            (subscribers..subscribers + unasked).for_each(|n| subscribe(&engine, n));
+        }
         Self {
             sim,
             told,
@@ -189,7 +212,7 @@ impl<L: CoopLinks + 'static> Late<L> {
             #[cfg(feature = "link-facts")]
             late_place: usize::from(!alone),
             engine,
-            declared: subscribers + 1,
+            declared: subscribers + 1 + unasked.map_or(0, |unasked| unasked + 1),
         }
     }
 
@@ -706,6 +729,56 @@ fn a_long_blocking_put_waits_for_a_peer_that_takes_the_declarations_slowly() {
             "CONTROL: seed {seed:#x}: {took_us}"
         );
         world.sim.rest(&world.engine);
+        world.judged();
+        let puts = [long];
+        assert!(world.heard(&puts, &puts), "seed {seed:#x}");
+    });
+}
+
+/// So it waits for a client told subscribers it asked nothing of, which take none of the turns the
+/// declarations are paced by (`Itself::Unasked`): each one its link takes is a declaration taken.
+/// The CONTROL is that the wait outlasts the put's own. Turned red by a wait that goes on from before
+/// the last of them taken (`Offer::took_any`), which ends the put amid them.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_long_blocking_put_waits_for_a_client_that_takes_what_it_asked_nothing_of_slowly() {
+    const TAKES_EVERY_US: u64 = 4 * INTERVAL_MS * 1_000;
+    const UNASKED: usize = 20;
+    each_seed(|seed| {
+        let scene = Scene {
+            unasked: Some(UNASKED),
+            ..scene(0)
+        };
+        let world = Late::over("tcp", seed, scene, |sim, config| {
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+                .expect("a build carrying interest-answer admits it on");
+            sim.open_ip_under(config, policy)
+        });
+        let started = world.sim.clock().now_us();
+        let writes = world.declared as u64;
+        for write in 1..=writes {
+            let at_us = started + write * TAKES_EVERY_US;
+            world.sim.room_for_one_write_at(LATE_AT, at_us);
+        }
+        world
+            .sim
+            .room_again_at(LATE_AT, started + (writes + 1) * TAKES_EVERY_US);
+        let long = payload(LONG);
+        let answer = world.put(&long, CongestionControl::Block);
+        assert_eq!(answer, Ok(0), "seed {seed:#x}");
+        let took_us = world.sim.clock().now_us() - started;
+        assert!(
+            took_us > CLOSE_WAIT_US,
+            "CONTROL: seed {seed:#x}: {took_us}"
+        );
+        world.sim.rest(&world.engine);
+        assert_eq!(
+            world.late.seen(|seen| seen.subscribers.len()),
+            UNASKED,
+            "CONTROL: seed {seed:#x}: each told"
+        );
         world.judged();
         let puts = [long];
         assert!(world.heard(&puts, &puts), "seed {seed:#x}");
