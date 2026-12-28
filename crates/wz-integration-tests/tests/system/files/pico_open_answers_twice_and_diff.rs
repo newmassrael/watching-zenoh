@@ -15,7 +15,9 @@ use wz_integration_tests::common::{
     wz_capi_pico_cdylib, zenoh_pico_library_dir, zenoh_pico_shared_library,
 };
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
-use wz_session_wire_fixtures::{craft_initack_wire_with_caps, T_MID_KEEP_ALIVE};
+use wz_session_wire_fixtures::{
+    craft_initack_wire_with_caps, craft_initack_wire_with_patch, T_MID_KEEP_ALIVE,
+};
 
 use super::one_dialled_peer::{answer, dial_of, printed, session_of};
 use super::pico_node_lists_twice_and_diff::compiled;
@@ -102,11 +104,12 @@ fn answered(program: &Path, reply: &[u8]) -> (String, Vec<u8>) {
     (said(program), after)
 }
 
-/// A client whose InitSyn is answered with an InitAck of a wider resolution than it offered, or
-/// with a message that is no InitAck, answers the same code on both libraries, whose open tells the
-/// two apart (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). What the peer then reads is each library's own:
-/// nothing from zenoh-pico, a Close that says INVALID from wz: cell `z_open 0 scene-refused-answer`.
+/// A client whose InitSyn is answered with an InitAck of a wider resolution than it offered, with
+/// one of a newer patch, or with a message that is no InitAck, answers the same code on both
+/// libraries, whose open tells the three apart (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`, and of the patch, `ret = _Z_ERR_GENERIC;`). What the
+/// peer then reads is each library's own: nothing from zenoh-pico, a Close from wz, GENERIC for the
+/// patch, an extension of the InitAck, and INVALID for the rest: cell `z_open 0 scene-refused-answer`.
 /// Turned red by a refused answer read as any failed open, or a session that ends its handshake
 /// with nothing told.
 // wz-proves: api-compat-pico wz->pico partial
@@ -119,10 +122,13 @@ fn a_refused_answer_names_its_cause_and_tells_the_peer() {
     // Both libraries offer 2 for the sequence numbers (the low two bits) and for the request ids
     // (the two above).
     let init_ack = |resolution| craft_initack_wire_with_caps(&[0xC0, 0x01], resolution, 1024);
-    for (case, reply, code) in [
-        ("sequence numbers", init_ack(0x0b), "open=-101\n"),
-        ("request ids", init_ack(0x0e), "open=-101\n"),
-        ("a KeepAlive", vec![T_MID_KEEP_ALIVE], "open=-117\n"),
+    // Both offer the patch 1.
+    let newer_patch = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
+    for (case, reply, code, reason) in [
+        ("sequence numbers", init_ack(0x0b), "open=-101\n", 0x02),
+        ("request ids", init_ack(0x0e), "open=-101\n", 0x02),
+        ("a newer patch", newer_patch, "open=-128\n", 0x00),
+        ("a KeepAlive", vec![T_MID_KEEP_ALIVE], "open=-117\n", 0x02),
     ] {
         let said = |program| (case, answered(program, &reply));
         let own = |after: &[u8]| (case, (code.to_owned(), after.to_vec()));
@@ -134,7 +140,7 @@ fn a_refused_answer_names_its_cause_and_tells_the_peer() {
             },
             Answer {
                 said: said(&on_wz),
-                own: own(&[2, 0, 0x03, 0x02]),
+                own: own(&[2, 0, 0x03, reason]),
             },
         );
     }

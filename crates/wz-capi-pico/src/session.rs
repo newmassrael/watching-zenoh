@@ -1110,12 +1110,6 @@ impl PicoSessionHandle {
             core::ptr::addr_of_mut!((*at).passed_over).write(passed_over);
         }
     }
-
-    /// Whether the session has been closed. A declaration or a get made after it is refused with
-    /// `_Z_ERR_SESSION_CLOSED`, and the closure the call consumed runs its `drop(context)`.
-    pub(crate) fn is_closed(&self) -> bool {
-        self.drive.is_closed()
-    }
 }
 
 /// Read the [`PicoSessionHandle`] behind a loaned session, or `None` if the pointer or its
@@ -1242,9 +1236,14 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     ),
 ) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
     let handle = session_of(zs)?;
-    if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
-        cold_path();
-        return Err(Z_ERR_SESSION_CLOSED);
+    match shut_code(engine_held(handle)) {
+        // The engine's refusal of a closed session answers such a door.
+        Some(Z_ERR_SESSION_CLOSED) if matches!(on_closed, OnClosed::Declare) => {}
+        Some(code) => {
+            cold_path();
+            return Err(code);
+        }
+        None => {}
     }
     let key = crate::keyexpr::key_of(keyexpr)?;
     if let Some(told) = told {
@@ -1264,6 +1263,32 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
             .entity_set(*set, || engine_held(handle).named_link_set(kind?, key));
     }
     Ok((handle, key))
+}
+
+/// The code a door answers where its session on `engine` takes nothing of the calling thread's
+/// ([`wz_capi_coop::Shut`]): `Z_ERR_SESSION_CLOSED` for a closed one, and
+/// `Z_ERR_TRANSPORT_TX_FAILED` on a thread inside a call the session's own transport makes into the
+/// program. `None` where the session takes what it is asked.
+#[inline(always)]
+pub(crate) fn shut_code(engine: &Engine) -> Option<ZResult> {
+    Some(match engine.shut()? {
+        wz_capi_coop::Shut::Closed => Z_ERR_SESSION_CLOSED,
+        wz_capi_coop::Shut::InCall => Z_ERR_TRANSPORT_TX_FAILED,
+    })
+}
+
+/// `code`, what the engine's refusal of a door reads as, or `Z_ERR_TRANSPORT_TX_FAILED` where the
+/// engine refused the door as closed because its thread is inside a call of the session's own
+/// transport ([`shut_code`]).
+// Each door that asks it is a feature's, which a small client leaves off.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) fn shut_or(engine: &Engine, code: ZResult) -> ZResult {
+    if engine.is_in_program_call() && code == Z_ERR_SESSION_CLOSED {
+        Z_ERR_TRANSPORT_TX_FAILED
+    } else {
+        code
+    }
 }
 
 /// The place a session's handle lies in: a span of the session's arena, lent while the engine
@@ -8979,7 +9004,8 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A message this end's step does not wait for is
 /// pico's unexpected one too, and an answer past the sizes offered is pico's own code for it
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), as one of a newer patch than was offered is its
+/// generic one (there, `ret = _Z_ERR_GENERIC;`).
 const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) -> ZResult {
     use wz_session_core::transport_refusal::HandshakeLoss;
     match how {
@@ -8989,6 +9015,7 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
         }
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
+        HandshakeLoss::PatchRefused => Z_ERR_GENERIC,
     }
 }
 
@@ -9308,9 +9335,10 @@ mod coop_open_refusal_tests {
     /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`); a message out of its step is pico's
     /// unexpected one, and an answer past the sizes offered pico's own
     /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). A dial nothing answered in time, and a
+    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), one of a newer patch its generic one (there,
+    /// `ret = _Z_ERR_GENERIC;`). A dial nothing answered in time, and a
     /// handshake this end closed for another reason, stay a failed open (the CONTROL). Turned red
-    /// by any of the five left to the failed open's arm, or a dial unanswered read as a handshake
+    /// by any of the six left to the failed open's arm, or a dial unanswered read as a handshake
     /// unanswered.
     #[test]
     fn a_handshakes_end_answers_as_picos_open_answers_it() {
@@ -9341,6 +9369,10 @@ mod coop_open_refusal_tests {
         assert_eq!(
             first(Refusal::HandshakeEnded(HandshakeLoss::SizesRefused)),
             crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION
+        );
+        assert_eq!(
+            first(Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)),
+            crate::result::Z_ERR_GENERIC
         );
         for control in [
             Refusal::NoAnswerInTime,
@@ -9608,6 +9640,16 @@ pub(crate) unsafe fn begin_closing(zs: *const z_loaned_session_t) {
     }
 }
 
+/// Whether the calling thread is inside a call the links of the session `zs` make into the program
+/// ([`wz_capi_coop::Shut::InCall`]): `false` for a null or vacant one.
+///
+/// # Safety
+/// As [`session_handle`].
+#[cfg(feature = "open-declared")]
+pub(crate) unsafe fn is_in_program_call(zs: *const z_loaned_session_t) -> bool {
+    session_handle(zs).is_some_and(|handle| engine_ref(handle).is_in_program_call())
+}
+
 /// State that the undeclarations of the session `zs` from here on are its close's, `begun`, or,
 /// with `false`, that the close stopped and left it open
 /// ([`wz_capi_coop::Session::begin_close_undeclarations`]): `zext_close`'s steps. Nothing for a
@@ -9659,8 +9701,9 @@ pub(crate) unsafe fn hold_close<'a>(
 
 /// The handle of the session `zs` a close is asked of: `Z_ERR_NULL` for a null or gravestone
 /// loan, `Z_ERR_SESSION_CLOSED` for a copy of a session kept past its drop, which finds its place
-/// vacant, and the refusal of a thread that is not the drive thread of a session the application
-/// drives, which is closed there alone, where its links are called.
+/// vacant, the refusal of a thread that is not the drive thread of a session the application
+/// drives, which is closed there alone, where its links are called, and
+/// `Z_ERR_TRANSPORT_TX_FAILED` inside such a call.
 ///
 /// # Safety
 /// As [`session_handle`].
@@ -9681,6 +9724,10 @@ unsafe fn closing_handle<'a>(
         .and_then(crate::drive_mode::DriveThread::refuses_call)
     {
         return Err(code);
+    }
+    // The close would wait for what the frames below this call hold.
+    if engine_ref(handle).is_in_program_call() {
+        return Err(Z_ERR_TRANSPORT_TX_FAILED);
     }
     Ok(handle)
 }
@@ -10015,10 +10062,14 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
 /// Run `call`, one of this arm's calls that drive `handle`'s session (`zp_read`, `zp_spin_once`,
 /// `zp_send_keep_alive`, `zp_send_join`): for a session the application drives, on its drive
 /// thread alone and never inside its step (`crate::drive_mode::drive_call`), the code of the
-/// refusal otherwise; for any other session, as it is.
+/// refusal otherwise; for any other session, as it is. Inside a call of the session's own transport
+/// none is made, whoever drives the session.
 #[cfg(not(feature = "multi-thread"))]
 #[inline(always)]
 fn driven<R>(handle: &PicoSessionHandle, call: impl FnOnce() -> R) -> Result<R, ZResult> {
+    if engine_ref(handle).is_in_program_call() {
+        return Err(crate::result::ZEXT_ERR_STEP_REENTERED);
+    }
     #[cfg(feature = "config-drive")]
     {
         crate::drive_mode::drive_call(handle.drive_thread.as_ref(), call)
@@ -10276,8 +10327,13 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
             let engine = engine_ref(handle);
             // Read by the one body every write's door reads the session's life in; a prepared
             // session holds no transport yet, which the next reading answers.
-            if crate::pubsub::life_refusal(engine) == Z_ERR_SESSION_CLOSED {
+            let refused = crate::pubsub::life_refusal(engine);
+            if refused == Z_ERR_SESSION_CLOSED {
                 return Z_ERR_SESSION_CLOSED;
+            }
+            #[cfg(feature = "app-transport")]
+            if refused == Z_ERR_TRANSPORT_TX_FAILED {
+                return refused;
             }
             // The step reads the transport off the links and groups it reaches, and asks the
             // session only where none took it (`wz_capi_coop::Session::batch_door`). A client's

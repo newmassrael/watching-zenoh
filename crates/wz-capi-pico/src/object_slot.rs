@@ -247,7 +247,7 @@ impl Lender {
             return None;
         }
         let base = crate::session::EngineHold::as_ref(engine)
-            .with_places(entity, crate::session_places::PicoPlaces::claim_object)?;
+            .claim_place(entity, crate::session_places::PicoPlaces::claim_object)?;
         let lender = Self {
             // SAFETY: the lender lies in a place of the engine's session's own, which its owner's
             // release gives back, or the engine's last holder retires before the engine goes.
@@ -321,16 +321,37 @@ unsafe fn give_back_lent(
         // SAFETY: the caller's: the count is live and nothing reads it after.
         unsafe { core::ptr::drop_in_place(open.as_ptr()) };
     }
+    #[cfg(feature = "app-transport")]
+    lender
+        .engine
+        .give_back_place((place.cast(), at.cast()), |places, (place, at)| {
+            // SAFETY: the bytes the lender was read out of stand in the place until it goes back,
+            // here, and its kind is plain data.
+            let kind = unsafe { core::ptr::addr_of!((*at.cast::<Lender>().as_ptr()).kind).read() };
+            give_back_to(places, (kind, place.cast(), at.cast()));
+        });
+    #[cfg(not(feature = "app-transport"))]
+    let _ = lender
+        .engine
+        .with_places((lender.kind, place, at), give_back_to);
+}
+
+/// Give `place`, lent for an entity of `kind` with its lender at `at`, back to `places`.
+fn give_back_to(
+    places: &mut crate::session_places::PicoPlaces,
+    (kind, place, at): (
+        wz_session_core::session_tables::EntityKind,
+        NonNull<u8>,
+        NonNull<Lender>,
+    ),
+) {
     #[cfg(feature = "advanced")]
-    let given = lender.engine.with_places(
-        (lender.kind, place, at),
-        crate::session_places::PicoPlaces::give_back_lent,
-    );
+    let given = places.give_back_lent((kind, place, at));
     #[cfg(not(feature = "advanced"))]
-    let given = lender.engine.with_places(
-        (lender.kind, place),
-        crate::session_places::PicoPlaces::give_back_object,
-    );
+    let given = {
+        let _ = at;
+        places.give_back_object((kind, place))
+    };
     debug_assert!(given, "a place goes back to the session that lent it");
 }
 
