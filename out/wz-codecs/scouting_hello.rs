@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8248aa4b42e123a352d919c5d1c9ea9cfed7c80712964cd37551bb8834309483
+// source-hash: bceefb0f74b91f4a549845d84dabe4dcda7239a244d70b302b90c316a424659e
 // source: scouting_hello.scxml
 // SCE-MAP: scouting_hello.scxml:27 :: _forge_body
 
@@ -10,7 +10,7 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x8248aa4b42e123a3;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xbceefb0f74b91f4a;
 
 use sce_forge_runtime::codec::{CodecError, SceCursor, SceReader, SceSink};
 // RFC §synth-5-B: `VecSink` and the heap-backed `encode_to_vec` facade
@@ -544,12 +544,12 @@ impl ScoutingHelloWire {
 
 
 /// The admission set `pico` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry refused, the reserved value read, the
+/// unknown mandatory entry refused, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_PICO: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: true,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };
@@ -566,12 +566,12 @@ pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_fo
 };
 
 /// The admission set `read-past` of the document (docs/adr/0199, D1): an
-/// unknown mandatory entry read past, the reserved value read, the
+/// unknown mandatory entry read past, the reserved value refused, the
 /// bytes a known body leaves unread read past.
 pub static ADMISSION_READ_PAST: ::sce_forge_runtime::codec::AdmissionSet = ::sce_forge_runtime::codec::AdmissionSet {
     refuse_unknown_mandatory: false,
     refuse_unknown: false,
-    refuse_reserved: false,
+    refuse_reserved: true,
     refuse_unread_body: false,
     bodies: &[],
 };
