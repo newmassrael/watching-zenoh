@@ -1,0 +1,17 @@
+summary = '''
+A program's own transport (`wz_capi_c_transport_new`) may call any function of the session whose link
+it is on from inside its `open`, `send`, `close` and `drained`, and none waits there for the call to
+return. One that would send, declare, ask or close is refused with `Z_EGENERIC`;
+`wz_capi_c_session_step` answers `WZ_CAPI_C_E_STEP_REENTERED`, or `Z_OK` having done nothing where the
+library drives the session and the step waits for nothing; and one that lets go of something leaves
+it to the session's next step. The session itself is not dropped from inside a call of its own
+transport. Such a call waited for the send below it, on the same thread, and never returned.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''
+A call made on the thread of the send it would wait for can only wait for ever, so the answer is a
+refusal the program can read, or a step taken later. The rule is one for every function of the
+session, so a program needs no list of the ones it may call.
+'''
+approved_by = "the owner, 2026-12-26"
