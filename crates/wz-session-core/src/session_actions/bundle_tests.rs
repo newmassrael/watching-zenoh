@@ -22436,7 +22436,7 @@ mod retraction_naming {
     fn a_pair_a_session_holds_back_is_two_messages_lost() {
         let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
         for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six", None), 2)] {
-            // An expiry that keeps the session tells the sender instead, and loses nothing.
+            // An expiry that keeps the session tells the sender of it.
             let mut params = params();
             params.tx_queue.expiry_keeps_session = false;
             let link = Arc::new(KeptLink::default());
