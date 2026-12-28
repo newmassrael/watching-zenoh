@@ -1734,9 +1734,11 @@ fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
 /// A session whose open returns before its link and whose first handshake loses any one of its four
 /// messages on the way dials again once that try's time is over, though no error told it of the
 /// loss, and holds its link, up at both ends: a client as a peer, over a stream and over datagrams,
-/// under each `link-activation` of a session the application drives, with no connect key stated. The CONTROL is the same session with nothing lost, which dials once. Turned
-/// red by a client's one try read into an open that no longer waits for it (`UnstatedKeys`), which
-/// ends the session as the try's time is over.
+/// under each `link-activation` of a session the application drives, with no connect key stated. The
+/// CONTROL is the same session with nothing lost, which dials once. Turned red by a client's one try
+/// read into an open that no longer waits for it (`UnstatedKeys`), which ends the session as the
+/// try's time is over, and by a retry the listener's next message ends where its OpenAck was lost
+/// (`UnicastLink::dial_behind`).
 #[cfg(feature = "config-policy")]
 #[test]
 fn a_session_whose_first_handshake_goes_unanswered_dials_again() {

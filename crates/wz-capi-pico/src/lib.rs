@@ -1047,7 +1047,6 @@ mod world_time;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]

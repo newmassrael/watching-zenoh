@@ -19654,6 +19654,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.faces.get(at).map(|place| place.life.phase())
     }
 
+    /// Whether the face at row `at` dials its endpoint on past every refusal
+    /// (`UnicastLink::dials_behind`). `None` for a row no face holds.
+    #[cfg(all(test, feature = "std", feature = "listen"))]
+    pub(crate) fn face_dials_behind(&self, at: usize) -> Option<bool> {
+        self.lock()
+            .0
+            .faces
+            .get(at)
+            .map(|place| place.life.dials_behind())
+    }
+
     /// How many subscribers the session core's table holds, each one row: what a test of a
     /// subscriber's ends reads. Read under the lock, uncounted as a take.
     #[cfg(all(test, feature = "std"))]

@@ -481,6 +481,65 @@ fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
     });
 }
 
+/// Each endpoint of an open that waits for no link is dialled on past a refusal, one dialled besides
+/// the first as that one: an open left to the first step, one that stands its ports, and one that
+/// returns with its dial begun. The CONTROL is the open that waits for its links. Turned red by a
+/// face dialled besides the dial role's that is not told so (`Session::seat_besides`).
+#[cfg(feature = "listen")]
+#[test]
+fn every_endpoint_of_an_open_that_waits_for_none_is_dialled_past_a_refusal() {
+    each_seed(|seed| {
+        for until in [
+            None,
+            Some(OpenUntil::PortsStand),
+            Some(OpenUntil::DialBegun),
+            Some(OpenUntil::LinkUp),
+        ] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let config = sim
+                .config()
+                .with(|config| CoopConfig {
+                    dial_set: crate::DialSet::Every,
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    persistence: OpenPersistence {
+                        connect: OpenRetry::For { ms: 200 },
+                        ..config.persistence
+                    },
+                    ..config
+                })
+                .dial(vec![
+                    format!("udp/{STAND_IN_AT}"),
+                    "udp/10.0.0.77:7447".to_owned(),
+                ]);
+            let engine = sim.assembled(config);
+            match until {
+                None => engine.hold_links_to_first_step(),
+                Some(until) => assert_eq!(engine.open_links_until(until), Ok(())),
+            }
+            if until == Some(OpenUntil::LinkUp) {
+                let first = engine.face_dials_behind(0);
+                assert_eq!(first, Some(false), "CONTROL: seed {seed:#x}");
+                SessionDrive::close(&*engine);
+                continue;
+            }
+            for _ in 0..200 {
+                if engine.face_dials_behind(1).is_some() {
+                    break;
+                }
+                SessionDrive::step_once(&*engine, 0).expect("the session is open");
+                sim.turn();
+            }
+            assert_eq!(
+                (engine.face_dials_behind(0), engine.face_dials_behind(1)),
+                (Some(true), Some(true)),
+                "seed {seed:#x}: {until:?}"
+            );
+            SessionDrive::close(&*engine);
+        }
+    });
+}
+
 /// A close before the first step ends a session that has no link: nothing is ever sent, and a step
 /// after it answers closed. A close with the handshake under way lets the dial go and sends no
 /// Close, as no link of it came up. Neither is a failed opening. The CONTROL is the close of the
