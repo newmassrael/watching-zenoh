@@ -270,18 +270,22 @@ fn a_peer_that_died_in_a_callback_is_let_go_and_one_that_spoke_is_not() {
     });
 }
 
-/// A peer that sends data alone, and nothing past what it sent while the callback of its first sample
-/// blocked for longer than its lease, is heard when that is read: its link stands for a lease from
-/// then. CONTROL: it is let go once that lease passed in silence. Turned red by a sample read behind
-/// a callback that is stamped by the clock read before it (`Session::step_on`,
-/// `InputTurn::read_at`).
+/// A peer whose only word is a sample that waited behind a callback longer than its lease, of
+/// another peer's sample taken in the same read, is heard when its own is read: its link stands for
+/// a lease from then. CONTROL: it is let go once that lease passed in silence. Turned red by a face
+/// read behind a callback at the clock read before it (`Session::step_on`).
 #[test]
 fn a_peer_heard_by_data_alone_behind_a_long_callback_keeps_its_link() {
     wz_host_sync::model::simulate(|| {
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let nodes = two_nodes(&sim);
-            let engine = open(&sim, dialling_both(&sim), LeaseBesideRead::On);
+            // The other peer is dialled first, so its sample is read before this one's.
+            let config = dialling_both(&sim).dial(vec![
+                format!("udp/{OTHER_AT}"),
+                format!("udp/{STAND_IN_AT}"),
+            ]);
+            let engine = open(&sim, config, LeaseBesideRead::On);
             assert_eq!(engine.faces_up(), 2);
             let calls = Arc::<AtomicUsize>::default();
             {
@@ -293,7 +297,7 @@ fn a_peer_heard_by_data_alone_behind_a_long_callback_keeps_its_link() {
                 });
             }
             sim.turns_to_rest();
-            nodes[0].push(KEY, b"1");
+            nodes[1].push(KEY, b"1");
             nodes[0].push(KEY, b"2");
             sim.turns_to_rest();
             nodes[0].freeze();
