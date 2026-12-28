@@ -606,10 +606,12 @@ impl<P: SeqsGrow> AnswerWaits<P> {
 
     /// Have the run of `node` come once more, at the next look for one, or once its link has room where
     /// it waits for that. Asked while its run is under way it comes after that one. Refused where the
-    /// node stands no more.
+    /// node stands no more, and where it does not say yet from which put on it keeps them
+    /// ([`AfterLink::pass_from`]): its program has nothing to ask of it then, so the asking was for the
+    /// node as it stood before, and a run begun now would pass no put over until it ended.
     pub fn run_again(&mut self, node: NonNull<AfterLink>) -> Result<(), AfterRefused> {
         let kept = (self.links().find(|kept| kept.is_of(node))).ok_or(AfterRefused::Over)?;
-        if kept.is(LAST) {
+        if kept.is(LAST) || kept.passes_from.load(Ordering::Relaxed) == 0 {
             return Err(AfterRefused::Over);
         }
         if !kept.is(WAITS) {
@@ -831,6 +833,31 @@ mod tests {
             judged(&waits);
             assert_eq!(waits.let_go(NonNull::from(&node)), Ok(None));
         }
+    }
+
+    /// A run asked for before the node says from which put on it keeps them is refused: it was asked of
+    /// the node as it stood for another link, and the number said meanwhile holds at once. Turned red by a
+    /// run begun with no number, beside which every put goes to the link its program keeps it for.
+    #[test]
+    fn a_node_that_says_no_number_yet_is_asked_for_no_run() {
+        let ran = Cell::new(0);
+        let node = node(&ran, Awaited::Over);
+        node.pass_from(0);
+        let mut waits = table();
+        let put = LeftPut::of(publisher(FILTER), 5).expect("a number");
+        assert_eq!(keep(&mut waits, &node, of(3, 7)), Ok(()));
+        let asked = waits.run_again(NonNull::from(&node));
+        let ran_early = run_one(&mut waits, &[], &[], |waits, _| {
+            node.pass_from(5);
+            assert_eq!(passed_by(waits, put), [3], "kept for the link");
+        });
+        assert_eq!((asked, ran_early), (Err(AfterRefused::Over), false));
+        node.pass_from(5);
+        assert_eq!(waits.run_again(NonNull::from(&node)), Ok(()));
+        assert!(run_one(&mut waits, &[], &[], |waits, _| {
+            assert_eq!(passed_by(waits, put), [3]);
+        }));
+        assert_eq!(waits.let_go(NonNull::from(&node)), Ok(None));
     }
 
     /// A node runs once as its answer ends and is told whether it went whole, once for each time it is

@@ -564,7 +564,7 @@ const _: () = {
 /// A null `query` names no answer, but the struct itself. With `ZEXT_AFTER_ANSWER_LINK` in `awaits` it
 /// asks for one more run, on this thread before the call returns or by whoever runs it now or once
 /// its link has room; its `publisher` is read for that. `Z_ERR_ENTITY_UNKNOWN` where it stands no
-/// more. With that one bit cleared, the rest of `awaits` left as it is, the struct is let go of: as the
+/// more, and where its `passes_from` is zero yet, which runs nothing. With that one bit cleared, the rest of `awaits` left as it is, the struct is let go of: as the
 /// call returns `Z_OK` the link is passed over no more for it, and the library touches it no more.
 /// Made by its own run, on that run's thread, that call takes no lock and calls nothing of the
 /// program's, and what the run puts after is put as outside a run. Made elsewhere it reads

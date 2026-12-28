@@ -378,7 +378,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * it takes no lock and calls nothing of the program's, and what run puts after
  * is put as outside a run; made elsewhere it reads publisher as well, and
  * answers ZEXT_ERR_BUSY while another thread runs it, which leaves it as it is.
- * Either call answers ZEXT_ERR_ENTITY_UNKNOWN where the struct stands no more.
+ * Either call answers ZEXT_ERR_ENTITY_UNKNOWN where the struct stands no more,
+ * and the first where its passes_from is zero yet, which runs nothing.
  * ZEXT_ERR_UNSUPPORTED, with link zero, refuses the link of a query no link
  * brought, and that of a session whose puts a router sends.
  *
