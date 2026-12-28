@@ -6219,11 +6219,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn may_hold_unread(&self) -> bool {
-        let unread = self.starved();
+        let starved = self.starved();
         #[cfg(feature = "udp-listen")]
-        let unread =
-            unread || (self.datagram().is_some() && self.datagram_socket().may_hold_unread());
-        unread
+        if self.datagram().is_some() {
+            return self.datagram_socket().may_hold_unread(starved);
+        }
+        starved
     }
 
     #[cfg(feature = "session-unicast-accept")]

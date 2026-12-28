@@ -5678,23 +5678,18 @@ impl<
     #[cold]
     #[inline(never)]
     pub fn hear_unread(&self, now_ms: u64) {
-        #[cfg(feature = "session-unicast-accept")]
-        let mut untold = false;
         wz_session_core::drive::hear_unread(self.actions(), now_ms, || {
             if let Some(unit) = self.link.next_unit() {
                 self.link.unit_over(unit, AfterUnit::Keep);
                 return true;
             }
-            #[cfg(feature = "session-unicast-accept")]
-            {
-                untold = self.link.may_hold_unread();
-            }
             false
         });
+        // Past the stamp of a peer heard above the lease has time left, and the link is not asked.
         #[cfg(feature = "session-unicast-accept")]
-        if untold {
-            wz_session_core::drive::put_off_lease(self.actions(), now_ms);
-        }
+        wz_session_core::drive::put_off_lease(self.actions(), now_ms, || {
+            self.link.may_hold_unread()
+        });
     }
 
     /// Whether a block-first message waits at the link for its room, which a due step of the
@@ -8846,7 +8841,11 @@ mod wake_budget_tests {
                                 .expect("an established session has a lease")
                         };
                     let mut at_ms = due(record.session.actions());
-                    wz_session_core::drive::put_off_lease(record.session.actions(), at_ms - 1);
+                    wz_session_core::drive::put_off_lease(
+                        record.session.actions(),
+                        at_ms - 1,
+                        || unreachable!("a lease with time left asks nothing"),
+                    );
                     assert_eq!(
                         due(record.session.actions()),
                         at_ms,
