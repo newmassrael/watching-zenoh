@@ -161,6 +161,8 @@ pub(crate) struct Script {
     legs: Mutex<usize>,
     /// Whether the engine refuses every get, as one whose table of them is full does.
     gets_refused: AtomicBool,
+    /// How many gets at once the engine has rows for, or none for as many as are asked.
+    get_rows: Mutex<Option<usize>>,
     /// Whether the engine tells its columns of room for a get it refused them.
     tells_room: AtomicBool,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
@@ -354,6 +356,11 @@ impl Script {
     /// Whether get `get` is over: its callback was let go of, which ended it.
     fn get_over(&self, get: usize) -> bool {
         self.gets.lock().unwrap()[get].callback.strong_count() == 0
+    }
+
+    /// The gets still out, in the order they were asked.
+    fn gets_out(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.get_count()).filter(|&get| !self.get_over(get))
     }
 
     /// Whether every get asked is over.
@@ -710,7 +717,10 @@ impl wz_capi_port::SessionApi for Script {
         let wz_capi_port::GetOf::Query(query) = &order.of else {
             return Err(Refusal::NotBuilt);
         };
-        if self.gets_refused.load(Ordering::SeqCst) {
+        let rows = *self.get_rows.lock().unwrap();
+        if self.gets_refused.load(Ordering::SeqCst)
+            || rows.is_some_and(|rows| self.gets_out().count() >= rows)
+        {
             return Err(Refusal::TableFull);
         }
         let keyexpr = order.keyexpr;
@@ -2176,45 +2186,35 @@ fn a_refused_source_job_leaves_the_subscriber_standing() {
     );
 }
 
-/// A source's job whose row a source of the other kind took stops at its next run: the row names
-/// its source no more. Turned red by a job that goes on asking for a row that holds no sequenced
-/// source.
+/// Every source of a full table has its job, whichever block its row lies in, a source past the
+/// table has none, and every job is stopped as the subscriber goes. Turned red by a job kept in the
+/// subscriber's own part alone, or one of a block's that the subscriber's end leaves running
+/// (`stop_source_jobs`).
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[cfg(any(
     feature = "periodic-jobs-per-source",
     not(feature = "periodic-jobs-at-declare")
 ))]
 #[test]
-fn a_source_job_whose_row_was_taken_stops_itself() {
+fn every_source_of_a_full_table_has_its_job_until_the_subscriber_goes() {
     let script = Script::new(1);
-    let (_subscriber, _delivered, _misses) =
+    let (subscriber, _delivered, _misses) =
         recording(&script, jobs_per_source(AdvancedContract::ZenohPico));
+    let rows = u32::try_from(wz_session_core::caps::MAX_ADVANCED_SOURCES).expect("a u32 of rows");
     let mut live = script.callback(0);
-    let rows = wz_session_core::caps::MAX_ADVANCED_SOURCES;
-    for eid in 0..rows {
-        let eid = u32::try_from(eid).expect("a row's index is a u32");
-        let [.., high, low] = eid.to_be_bytes();
-        let mut met = sample(0, 1);
-        met.source_info = Some(SourceInfo::new(&[0x01, high, low], eid, 0));
-        live(&met.record());
+    for eid in 0..=rows {
+        live(&of_publisher(eid, 0).record());
     }
-    assert_eq!(script.tickers.lock().unwrap().len(), rows);
-    // A timestamped sample takes the row met longest ago, the first source's.
-    let mut stamped = Sample::new_put("demo/data", vec![2]);
-    stamped.timestamp =
-        Some(wz_session_core::sample::TimestampHint::new(1, &[0x04]).expect("a 1-byte test zid"));
-    live(&stamped.record());
-    assert!(script.tick(0), "the run itself goes on");
-    assert_eq!(script.get_count(), 0, "and asks nothing");
-    assert_eq!(
-        script
-            .events()
-            .iter()
-            .filter(|e| *e == "stop ticker")
-            .count(),
-        1
-    );
-    assert!(!script.tick(0), "stopped, it runs no more");
+    let started = script.tickers.lock().unwrap().len();
+    assert_eq!(started, wz_session_core::caps::MAX_ADVANCED_SOURCES);
+    drop(live);
+    drop(subscriber);
+    let stopped = script
+        .events()
+        .iter()
+        .filter(|e| *e == "stop ticker")
+        .count();
+    assert_eq!(stopped, started);
 }
 
 /// A source the sweep lets go of has its job stopped with it. Turned red by the sweep leaving the
@@ -3148,6 +3148,171 @@ fn a_recovery_get_the_engine_refuses_gives_up_its_hole_at_once() {
     assert_eq!(script.get_count(), 0, "13 follows 12 with no hole");
 }
 
+/// The sample `sn` of the publisher `eid`.
+fn of_publisher(eid: u32, sn: u32) -> Sample {
+    let mut sample = Sample::new_put("demo/data", vec![0]);
+    sample.source_info = Some(SourceInfo::new(&[0x02], eid, sn));
+    sample
+}
+
+/// A recovering subscriber on an engine of `rows` rows for gets, with what was delivered, by
+/// publisher and number, and the holes told, by publisher and size.
+struct Many {
+    script: Arc<Script>,
+    _subscriber: EngineSubscriber<Arc<wz_capi_port::PortEngine>>,
+    delivered: Arc<Mutex<Vec<(u32, u32)>>>,
+    missed: Arc<Mutex<Vec<(u32, u32)>>>,
+}
+
+impl Many {
+    fn over(rows: usize) -> Self {
+        let script = Script::new(1);
+        *script.get_rows.lock().unwrap() = Some(rows);
+        script.tells_room.store(true, Ordering::SeqCst);
+        let (delivered, missed) = <(Arc<Mutex<Vec<_>>>, Arc<Mutex<Vec<_>>>)>::default();
+        let (d, m) = (Arc::clone(&delivered), Arc::clone(&missed));
+        let subscriber = EngineSubscriber::declare_with_miss_listener(
+            &engine(&script),
+            "demo/data",
+            AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
+            move |s: Delivery<'_>| {
+                s.with_view(|view| {
+                    let of = view.source_info.expect("the test's samples are numbered");
+                    d.lock().unwrap().push((of.eid(), of.sn()));
+                });
+            },
+            move |miss: Miss| m.lock().unwrap().push((miss.source().eid(), miss.nb())),
+        )
+        .expect("the subscriber declares on the scripted engine");
+        Self {
+            script,
+            _subscriber: subscriber,
+            delivered,
+            missed,
+        }
+    }
+
+    /// Walk the sample `sn` of each publisher in `publishers`.
+    fn send(&self, publishers: core::ops::Range<u32>, sn: u32) {
+        let mut live = self.script.callback(0);
+        for eid in publishers {
+            live(&of_publisher(eid, sn).record());
+        }
+    }
+
+    /// End every get out, each with sample 1 of its publisher where `answered` picks it, and tell
+    /// the subscriber of the room: whether any was out.
+    fn answer(&self, answered: impl Fn(u32) -> bool) -> bool {
+        let out: Vec<usize> = self.script.gets_out().collect();
+        for &get in &out {
+            let key = self.script.gets.lock().unwrap()[get].keyexpr.clone();
+            let mut chunks = key.rsplit('/').skip(1);
+            let eid = chunks.next().and_then(|eid| eid.parse().ok());
+            let eid: u32 = eid.expect("the publisher the get names");
+            if answered(eid) {
+                let mut reply = reply(1, 0);
+                if let InboundReplyBody::Put { source_info, .. } = &mut reply.body {
+                    *source_info = Some(SourceInfo::new(&[0x02], eid, 1));
+                }
+                self.script.reply(get, 0, &reply);
+            }
+            self.script.end_leg(get, 0);
+            tell_room(&self.script, false);
+        }
+        !out.is_empty()
+    }
+
+    /// The numbers delivered of the publisher `eid`, in order.
+    fn of(&self, eid: u32) -> Vec<u32> {
+        let delivered = self.delivered.lock().unwrap();
+        let of_it = delivered.iter().filter(|(of, _)| *of == eid);
+        of_it.map(|&(_, sn)| sn).collect()
+    }
+}
+
+/// Every publisher of a key that loses the same number has it recovered, or told as missed where no
+/// cache answers, once each and in its order, however many publishers they are and however few gets
+/// the engine has rows for: those refused are asked as rows come free. Turned red by a table whose
+/// publishers past its rows take the rows of others, a hold-back that gives the wait up while the
+/// gets are out, or a refused recovery given up at once.
+#[test]
+fn each_of_many_publishers_has_its_hole_recovered_or_told() {
+    for publishers in [17, 40, 300] {
+        let many = Many::over(24);
+        many.send(0..publishers, 0);
+        many.send(0..publishers, 2);
+        assert_eq!(
+            many.script.gets_out().count(),
+            usize::try_from(publishers.min(24)).expect("a small count"),
+            "CONTROL: the engine's rows are full"
+        );
+        // Every third publisher's cache has let its sample go.
+        let answered = |eid: u32| !eid.is_multiple_of(3);
+        while many.answer(answered) {}
+        for eid in 0..publishers {
+            let (numbers, holes): (&[u32], usize) = if answered(eid) {
+                (&[0, 1, 2], 0)
+            } else {
+                (&[0, 2], 1)
+            };
+            assert_eq!(many.of(eid), numbers, "{publishers} publishers, {eid}");
+            let missed = many.missed.lock().unwrap();
+            let told = missed.iter().filter(|&&of| of == (eid, 1)).count();
+            assert_eq!(told, holes, "{publishers} publishers, {eid}");
+        }
+        let holes = usize::try_from(publishers.div_ceil(3)).expect("a small count");
+        assert_eq!(many.missed.lock().unwrap().len(), holes);
+    }
+}
+
+/// While a publisher's recovery waits for a row, the samples of the others are delivered as they
+/// come, and its own later ones after the hole, in order. Turned red by a wait that stops the walk
+/// of what comes meanwhile.
+#[test]
+fn what_comes_while_a_recovery_waits_for_a_row_goes_on() {
+    let many = Many::over(1);
+    many.send(0..3, 0);
+    many.send(0..2, 2);
+    many.send(2..3, 1);
+    many.send(1..2, 3);
+    assert_eq!(many.of(2), [0, 1], "it has no hole");
+    assert_eq!(many.of(1), [0], "CONTROL: its recovery waits");
+    assert!(many.answer(|_| true));
+    assert!(many.answer(|_| true));
+    assert_eq!(many.of(0), [0, 1, 2]);
+    assert_eq!(many.of(1), [0, 1, 2, 3]);
+    assert!(many.missed.lock().unwrap().is_empty());
+}
+
+/// A recovery no row came for by the time its get would have ended is given up: its hole is told,
+/// what was held for it goes on, and no get is asked for it later. A word that none came in time
+/// does the same at once. Turned red by a recovery owed with no end, which holds a publisher's
+/// samples for good.
+#[test]
+fn a_recovery_no_row_came_for_in_time_is_told_as_missed() {
+    for told in [false, true] {
+        let many = Many::over(1);
+        many.send(0..3, 0);
+        many.send(0..2, 2);
+        let timeout = AdvancedSubscriberOptions::new().query_timeout;
+        let timeout = u64::from(super::recovery_query_timeout_ms(timeout));
+        many.script.now.fetch_add(timeout - 1, Ordering::SeqCst);
+        many.send(2..3, 1);
+        assert_eq!(many.of(1), [0], "CONTROL: it is not over yet");
+        if told {
+            tell_room(&many.script, true);
+        } else {
+            many.script.now.fetch_add(1, Ordering::SeqCst);
+            many.send(2..3, 2);
+        }
+        assert_eq!(many.of(1), [0, 2]);
+        assert_eq!(*many.missed.lock().unwrap(), [(1, 1)]);
+        assert!(many.answer(|_| true));
+        assert_eq!(many.script.get_count(), 1, "nothing is owed any more");
+        assert_eq!(many.of(0), [0, 1, 2], "the get out went its own way");
+    }
+}
+
 /// A late publisher's history get the engine refuses ends at once, which takes its source's mark
 /// back, so the publisher's next token asks again. Turned red by a refused get whose end runs no
 /// finish (`Finish::run`), which leaves the mark standing.
@@ -3472,7 +3637,7 @@ fn a_subscribers_get_is_asked_at_the_request_qos() {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
     let parameters = super::GetParameters::history(AdvancedContract::Zenoh, Some(4), None);
-    let parts = super::asked(shared, &parameters).parts;
+    let parts = super::asked(shared, &parameters, shared.timeout_ms).parts;
     assert_eq!(
         QosLevel::DEFAULT.congestion(),
         CongestionControl::Drop,
@@ -3498,7 +3663,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
         Some(4),
         Some(Duration::from_millis(1_500)),
     );
-    let parts = super::asked(shared, &parameters).parts;
+    let parts = super::asked(shared, &parameters, shared.timeout_ms).parts;
     let lent = (
         parts.parameters.as_ptr(),
         parts.parameters.len(),
@@ -3575,7 +3740,13 @@ fn every_get_is_asked_on_the_key_its_data_names() {
         super::GetOn::Source(&[0x02], 7),
         super::GetOn::Token("demo/data/@adv/pub/token"),
     ] {
-        super::ask(shared, on, &parameters, super::Finish::History);
+        super::ask(
+            shared,
+            on,
+            &parameters,
+            super::Finish::History,
+            shared.timeout_ms,
+        );
     }
     let asked: Vec<(String, String)> = script
         .gets
@@ -3628,6 +3799,7 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
         super::GetOn::History,
         &super::GetParameters::history(AdvancedContract::Zenoh, None, None),
         super::Finish::History,
+        shared.timeout_ms,
     );
 
     assert_eq!(script.get_count(), 0, "no get is asked of the engine");
@@ -4358,8 +4530,8 @@ fn a_local_put_inside_a_callback_is_walked_at_once_in_its_sources_order() {
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
-/// Walks made inside a walk, more than the subscriber has rows of sources, are each walked at once,
-/// in the order made, and none is lost: nothing bounds them but the program's own stack. Turned
+/// Walks made inside a walk, more than the subscriber's own part has rows of sources, are each
+/// walked at once, in the order made, and none is lost: nothing bounds them but the program's own stack. Turned
 /// red by a walk made inside a walk that is kept back in places of a bound, or counted lost past
 /// it.
 #[test]
@@ -4368,7 +4540,7 @@ fn walks_made_inside_a_walk_are_walked_at_once_however_many() {
     let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
-    let past = u8::try_from(2 * wz_session_core::caps::MAX_ADVANCED_SOURCES + 4).expect("a byte");
+    let past = 36u8;
     let (subscriber, delivered) = putting_from_its_callback(
         &script,
         &mut core,
@@ -4430,12 +4602,10 @@ impl Rng {
     }
 }
 
-/// The sources of the property runs: as many as the subscriber's table has rows for, so each
-/// keeps its row and its order for the run.
-const RUN_SOURCES: u8 = {
-    assert!(wz_session_core::caps::MAX_ADVANCED_SOURCES < 0x80);
-    wz_session_core::caps::MAX_ADVANCED_SOURCES as u8
-};
+/// The sources of the property runs: no more than the subscriber's own part has rows for, so each
+/// has its row and its order for the run whatever its lent span holds.
+const RUN_SOURCES: u8 = 16;
+const _: () = assert!(wz_session_core::caps::MAX_ADVANCED_SOURCES >= RUN_SOURCES as usize);
 
 /// The source `n` of the property runs.
 fn run_source(n: u8) -> EntityGlobalId {

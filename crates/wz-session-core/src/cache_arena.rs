@@ -12,6 +12,8 @@ use core::ptr::NonNull;
 use wz_heap::late_commit::LateRows;
 use wz_heap::tlsf::{Tlsf, GRANULE, LEAST_BLOCK};
 
+use crate::diag::Doublings;
+
 /// The allocator an arena of kept samples cuts its blocks with. The far keys', the payloads' and the
 /// TLS library's arenas are of the same form, so an image carries one body of it.
 pub type Blocks = Tlsf<2, 1>;
@@ -45,8 +47,7 @@ impl CacheLate {
 pub struct CacheTable {
     blocks: Blocks,
     /// The samples its caches lost for want of room.
-    #[cfg(feature = "log")]
-    lost: u32,
+    lost: Doublings,
     /// How far the column the arena ends is committed.
     #[cfg(wz_rows_late)]
     late: LateRows,
@@ -58,7 +59,7 @@ pub struct CacheTable {
 impl CacheTable {
     /// Whether the build's log is told of the samples an arena has no room for
     /// ([`Self::count_lost`]).
-    pub const TELLS: bool = cfg!(feature = "log");
+    pub const TELLS: bool = Doublings::TELLS;
 
     /// The arena over the span of `bytes` bytes at `span` ([`table_over`]).
     ///
@@ -96,8 +97,7 @@ impl CacheTable {
         };
         let table = Self {
             blocks,
-            #[cfg(feature = "log")]
-            lost: 0,
+            lost: Doublings::new(),
             #[cfg(wz_rows_late)]
             late: late.rows,
             #[cfg(wz_rows_late)]
@@ -191,18 +191,10 @@ impl CacheTable {
         free
     }
 
-    /// Count a sample a cache of the arena's lost for want of room, and answer how many were, itself
-    /// among them, where the log is to be told: at the first and at each doubling, so a program that
-    /// goes on past the room does not fill the log. `None` for any other, and always in a build
-    /// without the `log` feature.
+    /// Count a sample a cache of the arena's lost for want of room, and answer how many were where
+    /// the log is to be told ([`Doublings::count`]).
     pub fn count_lost(&mut self) -> Option<u32> {
-        #[cfg(feature = "log")]
-        {
-            self.lost = self.lost.saturating_add(1);
-            self.lost.is_power_of_two().then_some(self.lost)
-        }
-        #[cfg(not(feature = "log"))]
-        None
+        self.lost.count()
     }
 }
 
@@ -343,23 +335,6 @@ mod tests {
         assert!(unsafe { table_over(start, least - 1) }.is_none());
         // SAFETY: as above.
         assert!(unsafe { table_over(start, least) }.is_some());
-    }
-
-    /// The samples an arena's caches lose are told at the first and at each doubling, and never in a
-    /// build with no log. Turned red by a count that tells each loss, or none.
-    #[test]
-    fn the_samples_lost_are_told_at_each_doubling() {
-        let mut memory = [0u128; 64];
-        let start = NonNull::from(&mut memory).cast::<u8>();
-        // SAFETY: the span is the array, used by nothing else while the arena lives.
-        let mut table = unsafe { CacheTable::over(start, 1024) }.expect("an arena");
-        let told: std::vec::Vec<u32> = (0..9).filter_map(|_| table.count_lost()).collect();
-        let doubled: &[u32] = if CacheTable::TELLS {
-            &[1, 2, 4, 8]
-        } else {
-            &[]
-        };
-        assert_eq!(told, doubled);
     }
 
     /// An arena that ends a column committed in parts hands out what one committed whole does, to its
