@@ -9140,6 +9140,11 @@ mod tests {
             Ok(())
         }
 
+        #[cfg(wz_link_owes)]
+        fn fact_peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+            None
+        }
+
         fn fact_close_turn(&self, _now_us: u64) -> CloseTurn {
             CloseTurn::Ended
         }

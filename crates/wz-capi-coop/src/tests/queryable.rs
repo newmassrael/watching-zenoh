@@ -4786,6 +4786,256 @@ fn an_answer_owed_to_a_peer_that_reads_nothing_has_one_wait() {
     });
 }
 
+/// The key of the queries [`keeping_queries`] keeps, and how long is a reply its tests make to them.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    wz_plans,
+    wz_owes_answers,
+    wz_runtime_link_owes
+))]
+const KEPT: (&str, usize) = ("demo/late/a", 1000);
+
+/// A session whose own lease leaves a blocking message half a second, linked to a peer at each of
+/// `peers`, whose program keeps the query each asks, in their order, to answer it outside of the
+/// callback: the world, the peers, the session and the queries kept.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    wz_plans,
+    wz_owes_answers,
+    wz_runtime_link_owes
+))]
+fn keeping_queries(
+    seed: u64,
+    peers: &[std::net::SocketAddr],
+) -> (
+    Sim,
+    Vec<super::sim::StandIn>,
+    EngineHold<super::sim::IpEngine>,
+    Vec<QueryRow>,
+) {
+    let blocking = wz_session_core::sample::QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Block,
+        false,
+    );
+    let sim = Sim::new(seed);
+    let routers: Vec<_> = peers
+        .iter()
+        .zip(ROUTER_ZID..)
+        .map(|(&at, zid)| sim.tcp_stand_in(at, zid, CatchAll::None))
+        .collect();
+    let engine = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xf9),
+                whatami: wz_session_core::WhatAmI::Peer,
+                dial_set: crate::DialSet::Every,
+                lease_ms: 1_000,
+                keep_alive: wz_session_core::session_init_params::KeepAliveConf::new(2),
+                ..config
+            })
+            .dial(peers.iter().map(|at| format!("tcp/{at}"))),
+    );
+    sim.steps_until(&engine, 0, "each link to be up", || {
+        engine.faces_up() == peers.len()
+    });
+    let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+    let into = kept.clone();
+    declare(&engine, "demo/late/**", move |engine, _query, row| {
+        let row = engine.keep_query(row).expect("room to keep the query");
+        into.lock().unwrap().extend(row);
+    });
+    sim.rest(&engine);
+    for (at, router) in routers.iter().enumerate() {
+        router.send(Command::QueryOf(60, KEPT.0, blocking));
+        sim.steps_until(&engine, 0, "the query to be kept", || {
+            kept.lock().unwrap().len() > at
+        });
+    }
+    sim.rest(&engine);
+    let rows = kept.lock().unwrap().split_off(0);
+    (sim, routers, engine, rows)
+}
+
+/// Reply to the kept query `row` from outside of its callback: what the call answered, and the
+/// clock it took.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    wz_plans,
+    wz_owes_answers,
+    wz_runtime_link_owes
+))]
+fn late_reply(
+    sim: &Sim,
+    engine: &EngineHold<super::sim::IpEngine>,
+    row: QueryRow,
+) -> (Result<(), ReplyError>, u64) {
+    let from_us = sim.clock().now_us();
+    let answer = reply_kept(engine, row, KEPT.0, &[0x5a; KEPT.1]);
+    (answer, sim.clock().now_us() - from_us)
+}
+
+/// The replies a program makes outside of the callback wait for as long as their peer reads what its
+/// stack holds, however far apart the stack has room: two thousand of them reach a peer whose stack
+/// has room again at 1.3 s, none refused. The CONTROL is the longest call, twice what the session's
+/// lease leaves a message. Turned red by a reply's wait bounded by the lease, as a put's is
+/// (`Session::reply_left_us`).
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    wz_plans,
+    wz_owes_answers,
+    wz_runtime_link_owes
+))]
+#[test]
+fn late_replies_wait_for_as_long_as_their_peer_reads_a_full_stack() {
+    const REPLIES: usize = 2000;
+    each_seed(|seed| {
+        let (sim, routers, engine, rows) = keeping_queries(seed, &[STAND_IN_AT]);
+        sim.fill_stack_in_lumps_of(STAND_IN_AT, Some(15));
+        let mut longest_us = 0;
+        for made in 0..REPLIES {
+            let (answer, took_us) = late_reply(&sim, &engine, rows[0]);
+            assert_eq!(answer, Ok(()), "reply {made} after {took_us} us, {seed:#x}");
+            longest_us = longest_us.max(took_us);
+            // The thread that reads the links goes on beside the one that answers.
+            if made % 50 == 0 {
+                SessionDrive::step_once(&*engine, 0).expect("the session steps");
+            }
+        }
+        assert_eq!(engine.faces_up(), 1, "CONTROL: the link stands");
+        assert!(longest_us > 1_000_000, "CONTROL: {longest_us} us");
+        engine.release_query(rows[0]);
+        sim.steps_with_time(&engine, 10, "the answer's end", || {
+            heard_of(&routers[0], 60).2 > 0
+        });
+        assert_eq!(heard_of(&routers[0], 60), (REPLIES, 0, 1), "{seed:#x}");
+    });
+}
+
+/// A peer that reads nothing is waited for once: the first reply made outside of the callback that its
+/// link has no room for stands `wait_before_close` and is refused, and each one after it is refused
+/// as soon as a put is, whether or not the peer says still that it lives. Once the peer reads again
+/// each reply waits for it as before, from its first acknowledgement on. The CONTROLs are the KeepAlives that came meanwhile, and the
+/// peer's stack, whose room comes later than a put waits. Turned red by a wait that counts what comes
+/// of the peer as its progress, by one that forgets the peer stopped
+/// (`Session::stop_replies`), or by one that remembers it past what the peer reads.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    wz_plans,
+    wz_owes_answers,
+    wz_runtime_link_owes
+))]
+#[test]
+fn a_peer_that_reads_nothing_is_waited_for_once_by_late_replies() {
+    let wait_us = super::client_config().tx_queue.wait_before_close_us;
+    for signals in [false, true] {
+        each_seed(|seed| {
+            let (sim, routers, engine, rows) = keeping_queries(seed, &[STAND_IN_AT]);
+            sim.fill_stack_in_lumps_of(STAND_IN_AT, None);
+            routers[0].freeze();
+            if signals {
+                sim.signal_beside_the_stack();
+            }
+            let mut sent = 0;
+            let first_us = loop {
+                let (answer, took_us) = late_reply(&sim, &engine, rows[0]);
+                if answer.is_err() {
+                    assert_eq!(answer, Err(ReplyError::NoRoom));
+                    break took_us;
+                }
+                sent += 1;
+                assert!(sent < 1000, "CONTROL: the link fills");
+            };
+            assert!(
+                (wait_us..wait_us + 100_000).contains(&first_us),
+                "{first_us} us, {signals}, {seed:#x}"
+            );
+            for _ in 0..3 {
+                let (answer, took_us) = late_reply(&sim, &engine, rows[0]);
+                assert_eq!(answer, Err(ReplyError::NoRoom));
+                assert!(
+                    (400_000..600_000).contains(&took_us),
+                    "{took_us} us, {signals}, {seed:#x}"
+                );
+            }
+            assert_eq!(sim.signals_beside_the_stack() > 0, signals, "CONTROL");
+            sim.read_full_stack_at(Some(10));
+            routers[0].thaw();
+            // Nothing says that it reads until its stack is told of the first lump, past a short wait.
+            assert_eq!(
+                late_reply(&sim, &engine, rows[0]).0,
+                Err(ReplyError::NoRoom)
+            );
+            let mut longest_us = 0;
+            for made in 0..400 {
+                let (answer, took_us) = late_reply(&sim, &engine, rows[0]);
+                assert_eq!(answer, Ok(()), "reply {made} read again, {seed:#x}");
+                longest_us = longest_us.max(took_us);
+                sent += 1;
+            }
+            assert_eq!(engine.faces_up(), 1, "CONTROL: the link stands");
+            assert!(longest_us > 600_000, "CONTROL: {longest_us} us");
+            engine.release_query(rows[0]);
+            sim.steps_with_time(&engine, 10, "the answer's end", || {
+                heard_of(&routers[0], 60).2 > 0
+            });
+            // The replies refused to the program are told the peer by one error before the end.
+            assert_eq!(heard_of(&routers[0], 60), (sent, 1, 1), "{seed:#x}");
+        });
+    }
+}
+
+/// A reply that waits for a stopped peer holds back no other peer's: one made to another query while
+/// it waits is taken at once and reaches its peer. The CONTROL is the wait it is made in, which ends
+/// refused. Turned red by a wait that holds the session, or by the other link's place asked for the
+/// stopped one's count (`Session::acked_by`).
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    wz_plans,
+    wz_owes_answers,
+    wz_runtime_link_owes
+))]
+#[test]
+fn a_late_reply_that_waits_for_a_stopped_peer_holds_back_no_other() {
+    const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+        7447,
+    );
+    each_seed(|seed| {
+        let (sim, routers, engine, rows) = keeping_queries(seed, &[STAND_IN_AT, BESIDE_AT]);
+        sim.fill_stack_in_lumps_of(STAND_IN_AT, None);
+        routers[0].freeze();
+        let beside = std::rc::Rc::new(std::cell::Cell::new(None));
+        {
+            let (beside, clock) = (std::rc::Rc::clone(&beside), sim.clock());
+            let (session, row) = (EngineHold::downgrade(&engine), rows[1]);
+            sim.beside_withheld_room(move || {
+                let engine = session.upgrade().expect("the session, in a wait of it");
+                let from_us = clock.now_us();
+                let answer = reply_kept(&engine, row, KEPT.0, &[0x5a; KEPT.1]);
+                beside.set(Some((answer, clock.now_us() - from_us)));
+            });
+        }
+        let mut sent = 0;
+        while late_reply(&sim, &engine, rows[0]).0.is_ok() {
+            sent += 1;
+            assert!(sent < 1000, "CONTROL: the link fills");
+        }
+        assert_eq!(beside.get(), Some((Ok(()), 0)), "{seed:#x}");
+        engine.release_query(rows[1]);
+        sim.steps_until(&engine, 0, "the other answer's end", || {
+            heard_of(&routers[1], 60).2 > 0
+        });
+        assert_eq!(heard_of(&routers[1], 60), (1, 0, 1), "{seed:#x}");
+    });
+}
+
 /// A reply held above a link that takes no bytes, answered `Ok` as it was held, is let go of once its
 /// wait for room is spent under the policy that keeps the session: its query is then short of a reply
 /// its program was told went, so an Err says so before its Final once the link takes bytes again, for

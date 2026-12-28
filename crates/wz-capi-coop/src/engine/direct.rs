@@ -6221,6 +6221,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face.words.actions_placed.store(true, Ordering::Release);
         #[cfg(feature = "queryable")]
         face.words.generation.store(generation, Ordering::Relaxed);
+        #[cfg(wz_replies_wait)]
+        face.words.replies_stopped.store(0, Ordering::Relaxed);
         // The link holds the kernel the placing wrote in its own row, until it joins a face.
         #[cfg(wz_face_joins)]
         {
@@ -8109,6 +8111,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.owed_acked).write(AtomicU32::new(0));
             #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
             addr_of_mut!((*at).words.stopped_count).write(AtomicU32::new(0));
+            #[cfg(wz_replies_wait)]
+            addr_of_mut!((*at).words.replies_stopped).write(AtomicU32::new(0));
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).words.legs));
             #[cfg(wz_runtime_room_promises)]
@@ -8451,6 +8455,11 @@ impl<'a> KeptAsks<'a> {
     }
 }
 
+/// What a link whose stack counts nothing of its peer reads as having had acknowledged
+/// (`Session::acked_by`).
+#[cfg(wz_replies_wait)]
+const UNCOUNTED: u32 = 1;
+
 /// The engine a face row's words are of, named by no value: what `DirectWords` owes its types to
 /// in a form where none of its words names them.
 type WordsOf<L, C, Abi> = fn() -> (L, C, Abi);
@@ -8596,6 +8605,11 @@ pub(super) struct DirectWords<
     /// peer lives. Left as it is for the next link of the row, whose peer it may count heard once.
     #[cfg(all(wz_owes_answers, wz_runtime_link_owes))]
     stopped_count: AtomicU32,
+    /// What the peer of the row's link had acknowledged (`Session::acked_by`) as a reply of the
+    /// program's own thread found that it had made no progress for the link's whole wait
+    /// (`Session::reply_left_us`); zero for a link none found so.
+    #[cfg(wz_replies_wait)]
+    replies_stopped: AtomicU32,
     /// What wakes the reader of the row's link, which each link placed in the row is given
     /// (`Session::link_reader`): laid with the row, so no placing takes memory for it.
     #[cfg(any(wz_owners, feature = "udp-listen"))]
@@ -21028,9 +21042,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
+        #[cfg(not(wz_replies_wait))]
+        let wait = SendWait::of(false);
+        #[cfg(wz_replies_wait)]
+        let wait = match (legs, own) {
+            (PlanWrite::Answer { leg, .. }, Some(OwnMsg::Reply(_))) => SendWait::of_a_reply(leg.at),
+            _ => SendWait::of(false),
+        };
         self.until_room(
             0,
-            &SendWait::of(false),
+            &wait,
             ((), no_room),
             super::room_wait::EachPass::new(&mut pass),
             |(), _| (),
@@ -21396,7 +21417,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// by the write of a plan's legs (`Self::write_plan`) with no plan: under its row's send
     /// place, tried, and waited for only while another send holds it, by passes within a blocking
     /// message's wait. A pass whose link had no room lets the place go and waits with nothing
-    /// held, and the next pass writes the answer again; a writer that waits for no room
+    /// held, and the next pass writes the answer again, a reply of the program's own thread for as
+    /// long as its link's peer acknowledges what it was sent (`Self::reply_left_us`); a writer that waits for no room
     /// (`Self::waits_for_no_room`) gives it up there instead, as it gives up a plan's leg
     /// (`Self::write_leg_on`).
     #[cfg(all(wz_plans, feature = "queryable"))]
@@ -21437,6 +21459,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if wrote == LegWrite::NoRoom {
             no_room.insert(at);
+        }
+        // Of a link whose stack counts nothing of its peer, a reply it took is its progress.
+        #[cfg(wz_replies_wait)]
+        if face.words.replies_stopped.load(Ordering::Relaxed) == UNCOUNTED
+            && own.is_some_and(|own| own.is_reply_sent())
+        {
+            face.words.replies_stopped.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// What the peer of the link at place `at` has acknowledged of what it was sent
+    /// (`SessionDatagramLink::peer_counts`), never zero: [`UNCOUNTED`] where the link's stack counts
+    /// none of it. The link's send place is waited for, so nothing of the session is held.
+    #[cfg(wz_replies_wait)]
+    pub(super) fn acked_by(&self, at: usize) -> u32 {
+        let Some(Lend::Lent(held)) = self.direct.get(at).map(|face| hold_written(face, true))
+        else {
+            return UNCOUNTED;
+        };
+        held.link()
+            .and_then(|link| link.facts.fact_peer_counts())
+            .map_or(UNCOUNTED, |counts| counts.acked.max(UNCOUNTED))
+    }
+
+    /// Where the link at place `at` stopped for the replies of the program's own thread
+    /// (`DirectWords::replies_stopped`), zero where it did not.
+    #[cfg(wz_replies_wait)]
+    pub(super) fn replies_stopped(&self, at: usize) -> u32 {
+        self.direct
+            .get(at)
+            .map_or(0, |face| face.words.replies_stopped.load(Ordering::Relaxed))
+    }
+
+    /// The link at place `at` stopped, its peer having acknowledged `acked`
+    /// (`DirectWords::replies_stopped`).
+    #[cfg(wz_replies_wait)]
+    pub(super) fn stop_replies(&self, at: usize, acked: u32) {
+        if let Some(face) = self.direct.get(at) {
+            face.words.replies_stopped.store(acked, Ordering::Relaxed);
         }
     }
 
