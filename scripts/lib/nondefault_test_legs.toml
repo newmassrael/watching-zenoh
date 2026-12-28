@@ -7612,9 +7612,9 @@
 "wz-capi-pico:time_base:967b38c0 time-base" = ""
 
 # The settings of a `tls/` link's socket and batch are read beside its material (`link-settings`).
-"wz-capi-pico:tls_config::tests::a_socket_buffer_of_a_tls_locator:e9e2690a" = "wz-capi-pico|hook|tls_config::tests::a_socket_buffer_of_a_tls_locator|"
-"wz-capi-pico:tls_config::tests::a_socket_buffer_of_a_tls_locator:e9e2690a link-settings" = ""
-"wz-capi-pico:tls_config::tests::a_socket_buffer_of_a_tls_locator:e9e2690a tls-mbedtls" = ""
+"wz-capi-pico:tls_config::tests::a_socket_buffer_of_a_tls_locator:948e4ccf" = "wz-capi-pico|hook|tls_config::tests::a_socket_buffer_of_a_tls_locator|"
+"wz-capi-pico:tls_config::tests::a_socket_buffer_of_a_tls_locator:948e4ccf link-settings" = ""
+"wz-capi-pico:tls_config::tests::a_socket_buffer_of_a_tls_locator:948e4ccf tls-mbedtls" = ""
 
 # A `dtls/` endpoint's key (`link-dtls`): read as a `tls/` one's, refused when absent or
 # beside a certificate, and naming no file (`device-requires`).
