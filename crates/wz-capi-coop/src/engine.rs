@@ -4085,6 +4085,9 @@ pub(crate) struct Takes {
     /// (`DirectSink::declare_token`).
     #[cfg(feature = "liveliness")]
     pub(crate) token_rooms: core::sync::atomic::AtomicUsize,
+    /// The holds of the peers' declarations let go of as a read's (`Session::let_go_quiet`).
+    #[cfg(feature = "declare")]
+    pub(crate) quiet_ends: core::sync::atomic::AtomicUsize,
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
     /// (`direct`): a stream that never lets the read wait, made without a peer that sends one.
     pub(crate) input_held: core::sync::atomic::AtomicBool,
@@ -5183,6 +5186,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Let the lock go at the end of a hold that changed nothing of the state: the verdicts and the
     /// session's due stand as the hold before it left them, so neither is compared or written.
     #[cfg(any(
+        feature = "declare",
         feature = "link-facts",
         all(feature = "link-sets", feature = "liveliness"),
         wz_push_runs
@@ -20685,6 +20689,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn end_held(&self, held: LiveCore<'_, L, C, Abi>) {
         self.tell_matching(held.let_go_telling());
+    }
+
+    /// End `held`, the hold of a Declare: as a read's where it is `quiet`, no record under it having
+    /// moved what `Self::end_held` ends it by, and by that elsewhere.
+    #[cfg(feature = "declare")]
+    #[inline(always)]
+    fn end_declared<'a>(&'a self, held: LiveCore<'a, L, C, Abi>, quiet: bool) {
+        if quiet {
+            self.let_go_quiet(held.into_guard());
+        } else {
+            self.end_held(held);
+        }
+    }
+
+    /// Let go of `held`, a hold under which the peers' declarations moved nothing its end reads.
+    #[cfg(feature = "declare")]
+    #[inline(always)]
+    fn let_go_quiet(&self, held: CoreGuard<'_, L, C, Abi>) {
+        #[cfg(test)]
+        self.takes.quiet_ends.fetch_add(1, Ordering::Relaxed);
+        held.let_go_read();
     }
 
     /// See the build with gets: one without hands none out.

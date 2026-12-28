@@ -617,9 +617,11 @@ pub(crate) mod tests {
             };
             let expected: &[&str] = match purpose.configuration.as_str() {
                 "CF-ROUTER-ONE" | "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => &["T-ROLE-ROUTER"],
-                _ if case.id.starts_with("TP-INT-") => &["N-INTEREST"],
-                _ if purpose.selection.as_deref() == Some("T-QOS") => &["T-QOS"],
-                _ => &[],
+                _ => match purpose.selection.as_deref() {
+                    Some("N-INTEREST" | "N-INTEREST and N-TOKEN") => &["N-INTEREST"],
+                    Some("T-QOS") => &["T-QOS"],
+                    _ => &[],
+                },
             };
             assert_eq!(unmet, expected, "{case:?}");
             let fail_says = match case.id.as_str() {
