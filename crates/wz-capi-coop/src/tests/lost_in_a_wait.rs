@@ -1,25 +1,32 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A send that waits for its link's room as the link's peer leaves, by a Close whose sockets stay
-//! open and full, by the end of its stream or by its reset: the call returns then, and says that
-//! nothing of the message left. Its deadline is a live link's. Where the session's read runs beside
-//! the call it takes the link apart inside the wait; where the call is the session's one thread, the
-//! wait itself is what learns that the peer left. A get that was taken tells the rest by its callback.
+//! A send that waits for its link's room, and what the link's peer does in that wait. As the peer
+//! leaves, by a Close whose sockets stay open and full, by the end of its stream or by its reset,
+//! the call returns then, and says that nothing of the message left: its deadline is a live link's.
+//! Where the session's read runs beside the call it takes the link apart inside the wait; where the
+//! call is the session's one thread, the wait itself reads the link to learn that the peer left, and
+//! what it read of a peer that stays is the program's at the session's next steps. A get that was
+//! taken tells the rest by its callback.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{FanoutError, WireKey};
+use wz_capi_port::{FanoutError, ListenerAsk, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SendWithoutLink;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, leave_stream_beside, IpEngine, Leaves, Sim, StandIn, STAND_IN_AT};
+use super::sim::{
+    beside_the_next_withheld_room, each_seed, leave_stream_beside, room_again, turn_beside,
+    IpEngine, Leaves, Sim, StandIn, STAND_IN_AT,
+};
 use super::{CatchAll, Command, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -435,4 +442,101 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
     }
     let wrong = wrong.into_inner();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The key the peer sends the session's own subscriber.
+const IN: &str = "demo/in";
+
+/// How many samples the peer sends in one wait of a call, in as many looks of it.
+const SAMPLES: usize = 12;
+
+/// The samples the peer sends: small ones, and ones no receive buffer holds together.
+static SMALL: [[u8; 1]; SAMPLES] = numbered();
+static LARGE: [[u8; 8_000]; SAMPLES] = numbered();
+
+/// `SAMPLES` payloads, each led by its number.
+const fn numbered<const N: usize>() -> [[u8; N]; SAMPLES] {
+    let mut made = [[0; N]; SAMPLES];
+    let mut at = 0;
+    while at < SAMPLES {
+        made[at][0] = at as u8;
+        at += 1;
+    }
+    made
+}
+
+/// Inside a wait of a call for room, the peer sends the first of `left`, and the rest inside the
+/// next waits of the same call; the room is given back once they are sent.
+fn send_beside(router: Rc<StandIn>, left: &'static [&'static [u8]]) {
+    match left {
+        [first, rest @ ..] => {
+            router.send(Command::Push(IN, first));
+            turn_beside();
+            beside_the_next_withheld_room(move || send_beside(router, rest));
+        }
+        [] => room_again(STAND_IN_AT),
+    }
+}
+
+/// What the peer sends while a call waits for its link's room is the program's after the call:
+/// each sample whole, once and in its order, at steps that wait for nothing, however much of it the
+/// wait read and whether or not it outgrows what the link holds. Turned red by a wait that reads
+/// its link and tells its session of nothing held, and by one that reads past what it was handed.
+#[test]
+fn what_a_peer_sends_in_a_calls_wait_is_handed_over_after_it_whole_and_in_order() {
+    let small: Vec<&'static [u8]> = SMALL.iter().map(|one| one.as_slice()).collect();
+    let large: Vec<&'static [u8]> = LARGE.iter().map(|one| one.as_slice()).collect();
+    let bursts: [&'static [&'static [u8]]; 2] = [small.leak(), large.leak()];
+    for sent in bursts {
+        for call in [Call::Blocking, Call::Droppable] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let (router, engine) = session_of(&sim, Session::Client, SendWithoutLink::Refuse);
+                let router = Rc::new(router);
+                let received: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+                let into = Arc::clone(&received);
+                engine
+                    .declare_entity_on_wire(
+                        IN,
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                                into.lock().unwrap().push(sample.payload.to_vec());
+                            }),
+                        ),
+                    )
+                    .expect("the session declares the subscriber");
+                sim.rest(&engine);
+                sim.withhold_room(STAND_IN_AT);
+                let begun = Rc::new(Cell::new(false));
+                let (mark, beside) = (Rc::clone(&begun), Rc::clone(&router));
+                sim.beside_withheld_room(move || {
+                    mark.set(true);
+                    send_beside(beside, sent);
+                });
+                let (told, _) = (0..FILL)
+                    .map(|_| call.make(&engine))
+                    .find(|_| begun.get())
+                    .expect("CONTROL: a call waits for room");
+                assert_eq!(
+                    told,
+                    Told::Sent,
+                    "the room came back in the wait (seed {seed:#x})"
+                );
+                assert!(
+                    received.lock().unwrap().is_empty(),
+                    "no callback runs inside a call (seed {seed:#x})"
+                );
+                sim.rest(&engine);
+                let received = received.lock().unwrap();
+                assert!(
+                    received.iter().map(Vec::as_slice).eq(sent.iter().copied()),
+                    "{call:?} handed {:?} of {SAMPLES} (seed {seed:#x})",
+                    received.iter().map(|one| one.first()).collect::<Vec<_>>()
+                );
+            });
+        }
+    }
 }
