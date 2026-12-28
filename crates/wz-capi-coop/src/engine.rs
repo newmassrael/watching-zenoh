@@ -15016,8 +15016,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// Whether an operation passes over a face whose link ended under it, before its send or in
     /// it ([`face_took`]), which no read has let go of yet, as over a face that is not up, rather
-    /// than answer the link's refusal: every session but one that answers a write no link took
-    /// (`wz_session_core::policy::SendWithoutLink::refuses_unlinked`).
+    /// than answer the link's refusal: every session but a client that answers a write no link
+    /// took (`wz_session_core::policy::SendWithoutLink::refuses_unlinked`), as zenoh-pico's peer
+    /// answers its get whatever its sockets' writes came to
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`).
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool;
 
@@ -15062,7 +15065,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
 {
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool {
-        !self.engine.policy.send_without_link().refuses_unlinked()
+        self.engine.config.whatami != WhatAmI::Client
+            || !self.engine.policy.send_without_link().refuses_unlinked()
     }
 
     fn end_closed_facts(

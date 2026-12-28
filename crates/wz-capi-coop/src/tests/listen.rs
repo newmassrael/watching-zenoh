@@ -1792,10 +1792,12 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
 
 /// A datagram the stack refuses, for want of room or as too long, is lost alone on a `udp/` link
 /// of a session that listens on `udp/` too, whichever end sends it: a dialled link's own socket
-/// (the client's) and a port's share (the listener's). The link stands, and the next put is heard.
-/// The CONTROL is the put before the refusal, and that the refusal met a datagram. Turned red by a
-/// link socket that does not tell what its socket's refusal lost (`LinkSocket::lost_datagram`),
-/// whose link ends its writer there. Run under each seed of `SEEDS`.
+/// (the client's) and a port's share (the listener's). The put is answered dropped, and not its
+/// link lost: the link stands, and the next put is heard. The CONTROL is the put before the
+/// refusal, and that the refusal met a datagram. Turned red by a link socket that does not tell
+/// what its socket's refusal lost (`LinkSocket::lost_datagram`), whose link ends its writer there,
+/// or by a leg that reads every failure of a write as its link's end (`leg_failure_on`). Run under
+/// each seed of `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen"))]
 #[test]
 fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
@@ -1812,11 +1814,9 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
         let up = hearing(&listener, "demo/up/**");
         let down = hearing(&client, "demo/down/**");
         sim.turns_to_rest();
-        // A client is told its one link did not take the put; a listener, that no face did.
-        let untaken = Err(FanoutError::LinkLost);
-        for (from, sender, key, heard, answer) in [
-            (host(3), &client, "demo/up/x", &up, untaken),
-            (SESSION_HOST, &listener, "demo/down/x", &down, Ok(0)),
+        for (from, sender, key, heard) in [
+            (host(3), &client, "demo/up/x", &up),
+            (SESSION_HOST, &listener, "demo/down/x", &down),
         ] {
             put(sender, key, b"before");
             for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
@@ -1831,7 +1831,7 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
                     !sim.owes_a_refusal(from),
                     "CONTROL: the put met the refusal"
                 );
-                assert_eq!(told, answer, "{key}: {loss:?}");
+                assert_eq!(told, Err(FanoutError::HeldConduit), "{key}: {loss:?}");
                 put(sender, key, b"after");
             }
             sim.turns_until("the puts to be heard", || heard.lock().unwrap().len() == 3);

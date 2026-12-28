@@ -1478,10 +1478,11 @@ fn failed_writes(
 /// one is asked nothing the caller was told failed: zenoh-pico answers a liveliness subscriber's
 /// failed Interest so and lets go of the subscriber (`vendor/zenoh-pico/src/net/liveliness.c` @
 /// `res = _Z_ERR_TRANSPORT_TX_FAILED;`), and keeps for its reconnect what was sent alone
-/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_cache_declaration(zn, n_msg);`). The
-/// CONTROLS are the same writes of a client under `accept` and of a peer, which answer as sent
-/// and keep both interests. Turned red by a failure read off the link's gate, which stays open
-/// here, by one that is swallowed, by one answered outside a client under `refuse`, or by a
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_cache_declaration(zn, n_msg);`). A peer under
+/// `refuse` answers the put and the window's so, and its interests as sent, both kept. The
+/// CONTROL is the same writes of a client under `accept`, which answer as sent and keep both
+/// interests. Turned red by a failure read off the link's gate, which stays open here, by one that
+/// is swallowed, by a peer's interest answered as a client's (`LossAnswer::ToClient`), or by a
 /// refused interest its replay keeps (`SessionLinkActions::record_and_send`).
 #[cfg(all(
     feature = "codec-push",
@@ -1503,16 +1504,16 @@ fn a_client_answers_each_write_its_link_failed() {
     } else {
         vec![]
     };
-    for (whatami, value) in [
-        (WhatAmI::Client, SendWithoutLink::Accept),
-        (WhatAmI::Peer, SendWithoutLink::Refuse),
-    ] {
-        assert_eq!(
-            failed_writes(whatami, value),
-            ([Ok(()); 5], kept.clone()),
-            "CONTROL: {whatami:?} under {value:?}"
-        );
-    }
+    assert_eq!(
+        failed_writes(WhatAmI::Client, SendWithoutLink::Accept),
+        ([Ok(()); 5], kept.clone()),
+        "CONTROL: a client under accept"
+    );
+    assert_eq!(
+        failed_writes(WhatAmI::Peer, SendWithoutLink::Refuse),
+        ([failed, failed, failed, Ok(()), Ok(())], kept),
+        "a peer's put and window, and its interests"
+    );
 }
 
 /// A reply whose link failed what was written is refused to its queryable whatever the session
@@ -1592,7 +1593,18 @@ fn a_reply_its_link_failed_is_told_whatever_the_session_answers_of_a_put() {
 ))]
 #[test]
 fn lost_messages_the_link_did_not_carry_are_counted_for_its_life() {
-    let (actions, link) = bundle();
+    let link = Arc::new(CountingLink::default());
+    let mut params = params();
+    params
+        .policy
+        .select_send_without_link(crate::policy::SendWithoutLink::Accept)
+        .expect("a test build's domain holds both values");
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        sink_of(&link),
+        params,
+        StillClock,
+    )
+    .expect("the heap has room");
     actions.open_without_handshake();
     assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
     assert_eq!(

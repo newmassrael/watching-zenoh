@@ -13254,6 +13254,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match told {
             LossAnswer::Untold => Ok(()),
             LossAnswer::ByPolicy => self.answer_loss(lost),
+            LossAnswer::ToClient => {
+                self.answer_loss(lost && self.params.whatami == crate::WhatAmI::Client)
+            }
             LossAnswer::Always if lost => Err(SendWireError::TransportUnavailable),
             LossAnswer::Always => Ok(()),
         }
@@ -14151,7 +14154,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let crate::network_message::NetworkMessage::Response(response) = msg {
             #[cfg(feature = "session-extshm")]
             let transaction = self.open_shm_tx(msg, reliable, priority);
-            let told = crate::transport_tx::LossAnswer::ByPolicy;
+            let told = crate::transport_tx::LossAnswer::ToClient;
             let ended = self.dispatch_response_at(DispatchStage::PROBE, response, reliable, told);
             #[cfg(feature = "session-extshm")]
             if let (Ok(Dispatched::Sent), Some(transaction)) = (&ended, transaction) {
@@ -15055,7 +15058,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "codec-response")]
             crate::network_message::NetworkMessage::Response(response) => {
                 let _ = express;
-                let told = crate::transport_tx::LossAnswer::ByPolicy;
+                let told = crate::transport_tx::LossAnswer::ToClient;
                 self.dispatch_response(*response, reliable, told)
             }
             #[cfg(feature = "codec-response-final")]
