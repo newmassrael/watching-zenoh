@@ -12999,6 +12999,23 @@
         "What the steps after this one save on Windows is worked out in the design and not measured.",
         "The ship image, which is the Windows library, grew by 140 bytes: take_far +100 and lay_far +52, where the allocator's second take and its raised end are laid in line."
       ]
+    },
+    "Round 8397": {
+      "decision_summary": "The search tests::group::searches::a_group_put_beside_one_that_keeps_its_slot_again_reads_no_slot_half_written was red with NoRoom at the same schedule of each run. The engine refuses a put made inside the program transport's own call, and a transport that was given no reader of the calling thread takes a call of any thread as the asking one's. The simulated stacks of wz-capi-coop's tests gave none, so a put beside a call of another thread was refused, by the schedule. Each of them now names the thread by wz_capi_coop::calling_thread, the reader the C and Rust doors give. No product door makes a transport without one in a build that has threads: the only one without is zenoh-pico's single-threaded arm.",
+      "changes_bullets": [
+        "the program transports of wz-capi-coop's group, host_app, router_group and publish_fallback tests are made with a reader of the calling thread"
+      ],
+      "verification_bullets": [
+        "the search passes over every schedule in the form that was red, with the features model and threads among them",
+        "the 135 tests of the modules group, host_app, router_group and publish_fallback pass",
+        "clippy with -D warnings passes with every feature of the crate"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a Block put of a group that holds its datagrams, made while an all-or-none put was promised the room, is answered Expired with no time gone"
+      ]
     }
   },
   "inventory_entries": {
