@@ -398,7 +398,7 @@ pub(crate) unsafe fn put_published(
     key_expr: *const z_loaned_keyexpr_t,
     payload: *mut z_moved_bytes_t,
     options: *mut z_put_options_t,
-    statement: Result<PublishOptions<'static>, ZResult>,
+    statement: Result<PublishOptions<'_>, ZResult>,
 ) -> Result<Result<usize, wz_capi_port::FanoutError>, ZResult> {
     guard_val(Err(Z_EINVAL), || {
         // The payload is taken FIRST and unconditionally: zenoh-c specifies it as
