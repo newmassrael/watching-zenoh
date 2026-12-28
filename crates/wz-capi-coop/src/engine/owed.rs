@@ -191,7 +191,7 @@ const LEFT: Option<MarkWord> = if caps::REJOINS_PAST_A_STORE || cfg!(wz_holds_ch
 /// past the link's wait for room (`OwedAnswers::mark_late`). Apart from `OWES`: it keeps no Request
 /// undispatched, stops no read and holds no send back, and its wait has no end but the link's.
 #[cfg(wz_owes_answers)]
-const LATE: usize = 1 << (9 + LONG.is_some() as u32);
+const LATE: usize = 1 << (9 + LEFT.is_some() as u32);
 /// The bit of a face's mark set while a queryable's program waits for the face's room to go on with
 /// its answer (`Session::ask_room`). No bit in a build no program asks it in.
 #[cfg(wz_owes_answers)]
@@ -207,7 +207,7 @@ pub(super) const ROOM: usize = if cfg!(feature = "replay-cache") {
 const PUTS: usize = ROOM << 1;
 /// Where the bit past the debts' lies ([`AMID`]).
 #[cfg(wz_owes_answers)]
-const AMID_SHIFT: u32 = 9 + LEFT.is_some() as u32 + 2 * cfg!(feature = "replay-cache") as u32;
+const AMID_SHIFT: u32 = 10 + LEFT.is_some() as u32 + 2 * cfg!(feature = "replay-cache") as u32;
 #[cfg(all(wz_holds_chains, not(wz_owes_answers)))]
 const AMID_SHIFT: u32 = 9;
 /// The bit of a face's mark set while its link owes its peer the end of the declarations it is
