@@ -22,7 +22,7 @@ use wz_runtime_coop::session_drive::{AnySet, LinkWaits, WaitOn};
 use super::super::leader_seat::LentSet;
 use super::super::owners::{Owned, OwnedRun, RowOwner, MOST_OWNERS};
 use super::super::{lock, ClockSource, CoopLinks, EngineCallbacks, Session};
-use super::{PathTask, PathTasks, MOST_PATH_TASKS};
+use super::{PathTask, PathTaskTable, MOST_PATH_TASKS};
 use crate::atomic::Ordering;
 use wz_platform::os;
 
@@ -46,13 +46,21 @@ pub(super) struct ReadHeld {
     pub(super) set: Option<Arc<AnySet>>,
 }
 
-impl PathTasks {
+impl PathTaskTable {
     /// The receive task of the path `path`, where it asks one.
     fn read_of(&self, path: u8) -> Option<usize> {
         self.tasks
             .get(..self.reads)?
             .iter()
             .position(|task| task.path == path)
+    }
+
+    /// Whether the row `at` stands at a path that asks a receive task, which has its face
+    /// (`Session::give_path`).
+    #[cfg(feature = "task-attributes")]
+    pub(in super::super) fn reads_row(&self, at: usize) -> bool {
+        self.of_row(at)
+            .is_some_and(|path| self.read_of(path).is_some())
     }
 
     /// Whether the calling thread runs a task of the session's paths that calls the program: a

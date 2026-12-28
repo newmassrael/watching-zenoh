@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-ROUTE-3", words = ["A router declares to a face the subscribers", "of its other faces ... by B-INT-2", "and never a face's own declarations back to it."] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a subscriber on b/*, and lt1 one on b/x."
+when = "lt1 sends an Interest of mode current and future for the subscribers that match b/**."
+then = "lt1 reads the declaration of a subscriber on b/* with the id of its Interest, and none of one on b/x, before the final declaration of that id."

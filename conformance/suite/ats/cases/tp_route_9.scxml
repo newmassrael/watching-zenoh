@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-9 (purposes/network.toml): a router tells a face what its other faces declare and undeclare
+  TP-ROUTE-9 (purposes/network): a router tells a face what its other faces declare and undeclare
   after the Interest the face sent.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

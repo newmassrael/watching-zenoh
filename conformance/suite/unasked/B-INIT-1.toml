@@ -1,0 +1,4 @@
+[[unasked]]
+text = "(bits 3 and 2 reserved)"
+because = "unwritten"
+why = "No case judges the bits in an Init it reads, or sets them in one it sends."

@@ -1,0 +1,13 @@
+asks = [
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+    { of = "B-FRAG-1", words = ["Fragment: ... M (bit 6, more fragments follow)", "Then the sequence number as a variable-length integer", "and the fragment's bytes ... the end of the batch."] },
+    { of = "B-ENC-1", words = ["A variable-length integer ... every byte but the last."] },
+    { of = "B-ENC-3", words = ["A byte sequence ... that many bytes"] },
+    { of = "B-PUT-1", words = ["Put: header flags", "and the payload as <u8;z32>."] },
+    { of = "B-ENC-7", words = ["Fragment 0x06"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b of 3000 bytes as three Fragments of the reliable channel, the last with M clear."
+then = "The UT indicates one sample whose payload is the 3000 bytes."

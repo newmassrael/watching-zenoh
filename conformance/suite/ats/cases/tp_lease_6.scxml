@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-LEASE-6 (purposes/transport.toml): a message begins the lease of a link anew.
+  TP-LEASE-6 (purposes/transport): a message begins the lease of a link anew.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

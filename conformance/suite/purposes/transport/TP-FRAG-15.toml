@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-SN-3", words = ["Each session ... counts in another", "or one after the other."] },
+    { of = "B-FRAG-3", words = ["On any other session it takes no account of either marker."] },
+]
+configuration = "CF-UC-TWO-DIAL"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has opened a peer session that listens and has declared a subscriber on a/b, and lt1 has established a session with it whose InitSyn states no patch."
+when = "lt1 sends the first of the two Fragments of a Push on a/b and a Close; once the implementation has ended the link, lt2 establishes a session in the same way and sends another Push on a/b in two Fragments, of the same channel and the same first sequence number."
+then = "The UT indicates the sample of the Push of lt2, whole, and none before it."

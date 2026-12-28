@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-PUT-3", words = ["A Put or a Del ... gave no timestamp."] },
+    { of = "B-PUT-1", words = ["Put: header flags T (bit 5, a timestamp follows)", "Then, when T is set, ... no length before the two;"] },
+    { of = "B-DEL-1", words = ["Del: header flags T (bit 5, a timestamp follows, as in B-PUT-1)", "Then the timestamp when T is set"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "PUBLISHER-DECLARE", "TIMESTAMP-NEW", "PUBLISHER-PUT", "PUBLISHER-DELETE"]
+with = "A session is established, the UT has declared an advanced publisher on a/b and made a timestamp, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts through the publisher with the timestamp, then deletes with it."
+then = "The Put, and then the Del, that the LT reads carries the timestamp the UT gave, not one the advanced publisher made."

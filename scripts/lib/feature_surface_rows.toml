@@ -181,7 +181,6 @@
 "axis_reachable wz-runtime-coop group" = ""
 "axis_reachable wz-runtime-coop growing-chains" = ""
 "axis_reachable wz-runtime-coop held-sessions" = ""
-"axis_reachable wz-runtime-coop key-wire-forms" = ""
 "axis_reachable wz-runtime-coop lifetime-counts" = ""
 
 # `link-expiry` joins with its OFF_AXIS row: its sites are methods
@@ -1235,7 +1234,6 @@
 # inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop growing-chains" = ""
 "off_axis wz-runtime-coop held-sessions" = ""
-"off_axis wz-runtime-coop key-wire-forms" = ""
 
 # `lifetime-counts` joins: each link's transport counters and losses (`faces::LinkTotals`,
 # `MessageCount::stats`) and the supervisor's totals of its links, kept past each link it lets go

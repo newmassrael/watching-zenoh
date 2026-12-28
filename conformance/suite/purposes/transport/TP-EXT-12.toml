@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established, and the UT has got a/* with the consolidation monotonic and indicated the reply of a first Response on a/b."
+when = "The LT sends a Response on a/c with an extension of an id the base does not define with M set, a byte sequence, and in the next Frame a Response on a/d without one."
+then = "The UT indicates no reply on a/c: that on a/d, or none where the implementation ended the session."

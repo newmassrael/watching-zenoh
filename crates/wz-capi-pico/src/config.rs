@@ -1581,7 +1581,7 @@ impl ConfigState {
         } = self;
         let asks = policies.document_asks_at_open(transport.is_some());
         #[cfg(feature = "session-groups")]
-        let asks = asks | crate::session_groups::door_states_a_row(self);
+        let asks = asks | crate::session_groups::states_a_row_of_its_own(self);
         #[cfg(feature = "entity-link-table")]
         let asks = asks | !link_sets.is_empty();
         #[cfg(feature = "key-set-closed")]
@@ -1634,13 +1634,25 @@ impl ConfigState {
                 return code;
             }
         }
-        // A document's listen addresses and their entries give way together to the one value,
-        // as zenoh-pico's insert replaces the key's value.
-        #[cfg(feature = "listen-set")]
+        // A document's listen list gives way whole to the one value, its addresses with their
+        // entries and the groups it names beside them, as zenoh-pico's insert replaces the key's
+        // value.
+        #[cfg(any(
+            feature = "listen-set",
+            all(feature = "config-document", feature = "session-groups")
+        ))]
         if key == Z_CONFIG_LISTEN_KEY {
+            #[cfg(feature = "listen-set")]
             let code = self.entries.insert_each(core::iter::once((key, value)));
+            #[cfg(not(feature = "listen-set"))]
+            let code = self.entries.insert(key, value);
             if code == Z_OK {
-                self.listen_shares = Default::default();
+                #[cfg(feature = "listen-set")]
+                {
+                    self.listen_shares = Default::default();
+                }
+                #[cfg(feature = "session-groups")]
+                self.list_groups(Default::default());
             }
             return code;
         }

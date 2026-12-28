@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-8 (purposes/transport.toml): an implementation that has channels of priorities offers
+  TP-INIT-8 (purposes/transport): an implementation that has channels of priorities offers
   them in its InitSyn.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

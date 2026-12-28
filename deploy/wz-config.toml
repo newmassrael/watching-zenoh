@@ -9615,9 +9615,11 @@ and the flush or the stop of a batch window whose link failed what it held,
 where no other link or group took it. `refuse`, as zenoh-pico's client does,
 answers that the transport did not send it, and hands the session's own
 subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
-a get so answered reached nobody. A peer answers as a client does where a
-link it sent on, or waited on, failed and no other took the message; one that
-had no link when the call was made answers it sent under either value.
+a get so answered reached nobody. A peer answers a put, a delete and a step
+of a window as a client does where a link it sent on, or waited on, failed
+and no other took the message; one that had no link when the call was made
+answers it sent under either value. A peer's get is answered as sent whatever
+one link's write came to, as zenoh-pico's peer answers it.
 '''
 
 [policy.original_default]
@@ -10796,11 +10798,12 @@ is the message its step awaits carrying what the step does not take.
 `ignore` drops the message before anything is taken from it and the step goes
 on waiting, under the deadline it already had: nothing a peer sends extends an
 establishment. The message the step awaits, refused for what it carries (that
-OpenSyn, or an InitAck past what the InitSyn offered), ends the attempt under
-`ignore` too over a link that brings each message once (a stream), where its
-peer sends no other. Under `ignore` an Init or Open that reaches an established
-session is dropped as well, and is not counted as a sign of the peer's life for
-the lease, nor does it change anything the session negotiated.
+OpenSyn, an InitAck past what the InitSyn offered, or an Init whose stated
+batch size no Open fits in), ends the attempt under `ignore` too over a link
+that brings each message once (a stream), where its peer sends no other. Under
+`ignore` an Init or Open that reaches an established session is dropped as well,
+and is not counted as a sign of the peer's life for the lease, nor does it change
+anything the session negotiated.
 `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step
 this node last answered (an InitSyn after the InitAck went out, an InitAck
 after the OpenSyn went out) is sent that answer again, the very bytes first
@@ -13257,7 +13260,9 @@ that do not come up then close the session, a step, a read or a run of the
 program's answering what the open would have, and the time the config gives its
 connection counts from the first step. A session never stepped, as one whose
 task is withdrawn before it runs, has no link, and its close has none to end.
-What the program declared meanwhile goes out in each link's first replay.
+What the program declared meanwhile goes out in each link's first replay. A
+write made meanwhile is answered as on a session with no link where the session
+dials, and as on one whose listener waits for a peer where it only listens.
 '''
 
 [policy.original_default]
