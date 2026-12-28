@@ -674,6 +674,17 @@ pub mod event_log;
     feature = "transfer-endpoint"
 ))]
 pub mod ext_interface;
+// The version of that interface, compiled into the library of the doors too.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
+))]
+mod interface_version;
 // The node's supervisor, driven from C: wz doors (`zext.h`) of the unstable surface
 // (the supervision deadline of the observation plane).
 mod door;

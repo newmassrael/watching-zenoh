@@ -1,0 +1,9 @@
+summary = '''
+A replay publisher's answer that is longer than its link takes at once is sent whole: it goes on
+past the query's callback each time the session has room again, where it was cut at the first reply
+refused and its final sent behind the part that went. An answer that cannot be finished ends with an
+error reply before its final, or, where none can be sent, with no final. A library of the additional
+features built apart asks this of the core through zext_interface_after_answer, whose
+zext_after_answer_t says what it waits for in awaits, bytes that were reserved.
+'''
+change = "addition"
