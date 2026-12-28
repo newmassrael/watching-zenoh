@@ -5773,8 +5773,9 @@ mod tests {
             let (block, held) = pools
                 .take_payload(bytes, 0)
                 .expect("the system has them now");
-            // SAFETY: the block is this test's, of `held` bytes.
-            unsafe { block.as_ptr().write_bytes(1, held) };
+            let head = wz_capi_port::payload::HEAD;
+            // SAFETY: the block is this test's, of `held` bytes, the arena's words in its head.
+            unsafe { block.as_ptr().add(head).write_bytes(1, held - head) };
             let taken = pools.payload_report();
             assert_eq!(taken.committed, laid.committed + committed());
             assert!(taken.committed < taken.bytes);
