@@ -14191,6 +14191,52 @@
         "in a build with threads that the program drives alone, with no read running, no KeepAlive goes out in that wait",
         "300 subscribers are judged by their time, 100 at three times the interval, as the build's table holds 100"
       ]
+    },
+    "Round 8450": {
+      "decision_summary": "A member of a group on a host names as many keys by an id as it declares\n\nA session kept at most 16 of the key ids one member of a group declared. The seventeenth declaration was refused, and every message that named its key by that id was dropped, where zenoh-pico lists each key a member declares. Of 100 ids one member declared, puts by 16 were heard.\n\nOn a host the bound is now every id the wire can name, as it is for the peer of a link. The members share the rows of the group's face, which the open already reserves for one peer's ids and which are written only as a key is declared, so the open reserves no more than before. A target without a system keeps 16.",
+      "changes_bullets": [
+        "MAX_MEMBER_KEYEXPRS is 65535 on a host and 16 on a target without a system.",
+        "wz-session-core: a build whose bound is every id counts no member's keys, so a declaration there reads no row but its own.",
+        "wz-session-core: KEPT_MEMBER_KEYEXPRS, the rows a group's face is held to for each member where one peer's bound is not more, stays 16.",
+        "wz-capi-coop: the plan of a group's face reserves by that number, so a session that states a low bound of a peer's keys reserves what it did."
+      ],
+      "verification_bullets": [
+        "Seen red first: of 100 ids a member declared, puts by 16 were heard.",
+        "wz-capi-coop in the host's pages: 388 tests of its groups, its arena and its rows pass, the hundred ids among them, in a session that keeps the members' keys apart and in one that does not. Without the host's pages 135 tests of its groups pass, and the six of the members' keys pass without the default features.",
+        "wz-session-core with every feature: 426 tests of its members, its aliases and its registry pass.",
+        "Memory right after the open of a session joined to one group: 15 pages of its arena are resident and 288302 KiB of addresses reserved, both as before this change.",
+        "Clippy with warnings denied passes in the default build of wz-session-core and wz-capi-coop, and in wz-session-core with every feature."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The members of one group share 65535 rows, so one that declares very many ids can leave the others none; the log tells of each kind of refusal as before.",
+        "The departure of a member reads the group's keys once for each key it had declared, so it takes the square of their number; it was not measured."
+      ]
+    },
+    "Round 8451": {
+      "decision_summary": "A get of several peers whose link to one had no room for the request was asked of the others alone and ended by the drop of its closure, as one answered whole, so its program read a part of the answer as all of it. The leg of the full link was taken back in the hold that settles the issue, and only a link that had ended marked the get as cut short. The settle now carries what the first link that did not take the request left the get, and its closure is told once, after the replies and before the drop, Link full, or Link lost where the link ended as the request was sent. A get no link took is refused by its call alone, as before; one its deadline ends is told the deadline; a session whose policy tells no cut is told nothing.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables/get_row.rs, get_end.rs, reply_sink.rs: a fate for a get a peer of which was not asked, kept as the first cut, and its error reply",
+        "crates/wz-capi-coop/src/engine.rs: each leg of a get a link did not take notes why, and the settle of the issue ends the get by the first",
+        "crates/wz-capi-coop/src/tests/unasked.rs: a get, a querier's and a liveliness get of two peers, one full, both full, and one ended",
+        "crates/wz-capi-port/include/zext/routing.h, deploy/wz-config.toml, docs/upstream-parity.md: the third text and which one is told",
+        "docs/abi/pending: a change of meaning for each of the two C families"
+      ],
+      "verification_bullets": [
+        "the new engine tests in three forms, each face its own send place, one thread in place, and threads in place: 3 of 3 each",
+        "the same with the note of a refused leg taken out, one thread in place: 2 of the 3 fail",
+        "the session core's tables and reply tests: 344 of 344; the group's asked tests: 14 of 14",
+        "the listening, get and snapshot tests in the form of threads in place: 90 of 90",
+        "clippy of wz-session-core and wz-capi-coop, all targets, default form: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a session in the router's role whose own dispatch passes over a full face tells its get nothing of it"
+      ]
     }
   },
   "inventory_entries": {

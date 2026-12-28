@@ -3223,6 +3223,20 @@ written is refused with nothing said to whoever asked, as before.
 A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rules: an existing public contract is put right (2026-12-26 12:02, «배포 안내 없이 항상 올바르게 개선해»), and no defect of the reference is copied (2026-12-24). The delegate's judgement: a get that ends by its final is one answered whole, and a part of an answer ended so was not that.
 '''
 
+[[revision]]
+revision = 175
+major = 1
+records = ["get-tells-link-full"]
+summary = '''
+A get, a querier's and a liveliness get too, that asks some of its peers and leaves one out, whose link
+has no room for the request to the end of the send's wait or refuses it, calls its reply closure once
+more, after its last reply and before the drop, with an error reply: `Link full`, of the form of
+`Timeout` and `Link lost`. Before, the closure was dropped alone, as after a whole answer. Of more
+than one cause one is told: the deadline's where it ended the get, else the first. A get no link took is as it was: its call answers -100 and
+its closure is told nothing. The session policy `get-tells-cut-short` stated `off` tells none.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rules: no defect of the reference is copied (2026-12-24), and an existing public contract is put right (2026-12-26). The delegate's judgement: get-tells-cut-short tells a get that a peer's answer is not whole, and a peer a full link kept from being asked is the same silence.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
