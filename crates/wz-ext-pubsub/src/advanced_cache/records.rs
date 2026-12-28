@@ -670,6 +670,12 @@ impl Chain {
         self.first
     }
 
+    /// The chain's last record.
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) fn last(&self) -> Option<NonZeroU32> {
+        self.last
+    }
+
     /// The record after `id` in its chain, in the arena whose blocks start at `area`.
     pub(crate) fn next(area: NonNull<u8>, id: NonZeroU32) -> Option<NonZeroU32> {
         // SAFETY: a record of the arena, whose link its chain's holder alone writes.

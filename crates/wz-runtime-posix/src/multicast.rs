@@ -4424,8 +4424,9 @@ mod tests {
         }
 
         /// The receive half made apart from a group answers by the group's one carrier: a send the
-        /// group's socket refuses for good ends the half's link too, for the reader that steps it,
-        /// though the joined socket failed nothing. The CONTROL is the half before that send.
+        /// group's socket refuses for good, having ended, ends the half's link too, for the reader that
+        /// steps it, though the joined socket failed nothing. The CONTROLS are the half before that
+        /// send, and after one the host refused for its destination, which loses the datagram alone.
         /// Turned red by a half that keeps a carrier of its own (`HostGroupTransport::halves`
         /// not sharing it).
         #[test]
@@ -4442,6 +4443,13 @@ mod tests {
             assert!(half.carrier_up() && !half.failed(), "CONTROL: the half carries");
             group.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
             group.send_to_group(b"refused");
+            assert!(
+                group.carrier_up() && half.carrier_up() && !half.failed(),
+                "CONTROL: a datagram lost alone ends neither"
+            );
+            group.group = to;
+            crate::datagram_loss::end_socket(group.write.as_ref().expect("a send socket"));
+            group.send_to_group(b"ended");
             assert!(!group.carrier_up(), "the send ends the group's link");
             assert!(
                 half.failed() && !half.carrier_up(),

@@ -410,9 +410,56 @@ macro_rules! diag_debug {
     };
 }
 
+/// A count of what a bound turned out too small for, told to the log at the first and at each
+/// doubling, so a program that goes on past the bound does not fill the log. All zeroes count
+/// nothing, and a build without the `log` feature keeps no count.
+#[derive(Debug, Default)]
+pub struct Doublings {
+    #[cfg(feature = "log")]
+    count: u32,
+}
+
+impl Doublings {
+    /// Whether the build's log is told of any.
+    pub const TELLS: bool = cfg!(feature = "log");
+
+    /// Nothing counted.
+    pub const fn new() -> Self {
+        Self {
+            #[cfg(feature = "log")]
+            count: 0,
+        }
+    }
+
+    /// Count one more, and answer how many were, itself among them, where the log is to be told.
+    pub fn count(&mut self) -> Option<u32> {
+        #[cfg(feature = "log")]
+        {
+            self.count = self.count.saturating_add(1);
+            self.count.is_power_of_two().then_some(self.count)
+        }
+        #[cfg(not(feature = "log"))]
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
+
+    /// A count is told at the first and at each doubling, and never in a build with no log. Turned
+    /// red by a count that tells of each, or of none.
+    #[test]
+    fn a_count_is_told_at_each_doubling() {
+        let mut count = super::Doublings::new();
+        let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| count.count()).collect();
+        let doubled: &[u32] = if super::Doublings::TELLS {
+            &[1, 2, 4, 8]
+        } else {
+            &[]
+        };
+        assert_eq!(told, doubled);
+    }
 
     /// Counts the times it is formatted, so a test can tell whether a diagnostic formatted it.
     struct Counted<'a>(&'a Cell<u32>);

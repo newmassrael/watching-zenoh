@@ -17552,6 +17552,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "router")]
         let gated = gated || face.words.gated.load(Ordering::Acquire);
+        // The lease this step may judge is the peer's silence: what waits here unread, for the read
+        // after this one or for a buffer of the links' pool, is none. A link whose read stops for
+        // room is left to its lease: its peer takes nothing, and two sessions that stop each other's
+        // read have no other end.
+        if matches!(input, ReadInput::Due) && !served.stopped {
+            if let Some(pump) = pump_of(slot) {
+                pump.hear_unread(pass.now_ms);
+            }
+        }
         // A served link reads nothing, so a stack that learns its room only as it is polled (lwIP's)
         // is polled by the link's own wait for room alone (`StreamFlow::service_within`).
         let input = match (gated, served.stopped, input) {
