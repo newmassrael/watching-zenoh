@@ -563,6 +563,8 @@ faults! {
     UndeclaresOther,
     /// It undeclares an entity with the key expression of another.
     UndeclaresOtherKey,
+    /// It sends a peer the undeclaration of what it declared to it for an Interest that is over.
+    UndeclaresToPeer,
     /// It undeclares an entity and does not say so.
     UndeclaresUnsaid,
     /// It undeclares an entity it had not declared to its peer.
@@ -3309,7 +3311,9 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
     };
     let codecs = case.test_case.codecs;
     let adapter: Box<dyn SystemAdapter> = match prepared.entry().configuration.as_str() {
-        "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => Box::new(Router::above(implementation)),
+        "CF-ROUTER-TWO" | "CF-ROUTER-THREE" | "CF-ROUTER-PEER" => {
+            Box::new(Router::above(implementation))
+        }
         "CF-UC-TWO-DIAL" => Box::new(Pair::above(implementation)),
         "CF-UC-FOUR-DIAL" => Box::new(Router::peer_above(implementation)),
         "CF-MC-GROUP" => {

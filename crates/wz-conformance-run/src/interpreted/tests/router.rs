@@ -34,6 +34,10 @@ const KEEPS_EVERY: Instant = 2_500_000;
 struct Face {
     /// Its client ended the establishment.
     open: bool,
+    /// What it holds of the session is a peer's, and not a client's.
+    is_peer: bool,
+    /// The kind and the id of each declaration of another face it told this one of.
+    told: Vec<(u8, u8)>,
     /// The id and the key expression of each subscriber.
     subscribed: Vec<(u8, String)>,
     /// The id and the key expression of each queryable, and the info it declared it with.
@@ -228,8 +232,13 @@ impl Router {
             INIT_SYN if self.writer.fault == Fault::Silent => {}
             INIT_SYN => {
                 let client: [&[u8; 8]; 4] = [b"client-1", b"client-2", b"client-3", b"client-4"];
-                assert_eq!(message[1..3], [9, 0x72], "a client's");
-                assert_eq!(message[3..11], client[from][..]);
+                assert_eq!(message[1], 9);
+                match message[2] {
+                    0x72 => assert_eq!(message[3..11], client[from][..]),
+                    0x71 => assert_eq!(message[3..11], b"a-peer-1"[..]),
+                    other => panic!("{other} is the role of no lower tester here"),
+                }
+                self.faces[from].is_peer = message[2] == 0x71;
                 self.writer.peer_takes = usize::from(u16::from_le_bytes([SIZES[1], SIZES[2]]));
                 let ack: [&[u8]; 5] = [
                     &[0x61, 9, 0x30 | self.role],
@@ -266,6 +275,7 @@ impl Router {
     fn routes(&mut self, from: usize, message: &[u8], now: Instant) {
         const DECLARE: u8 = 0x1e;
         const INTEREST: u8 = 0x79;
+        const INTEREST_FINAL: u8 = 0x19;
         const PUSH: u8 = 0x3d;
         const REQUEST: u8 = 0x3c;
         const REQUEST_TO: u8 = REQUEST | EXTENDED;
@@ -315,6 +325,18 @@ impl Router {
                 }
                 self.writer.link = LINKS[from];
                 self.writer.frames(now, &[0x3e, message[1], 0x1a]);
+            }
+            INTEREST_FINAL => {
+                assert_eq!(message.len(), 2, "the Interest alone");
+                let face = &mut self.faces[from];
+                if fault != Fault::KeepsInterest {
+                    face.asked.retain(|(id, ..)| *id != message[1]);
+                }
+                // No case has more than one Interest that brought its peer a declaration.
+                if face.is_peer && ![Fault::KeepsInterest, Fault::UndeclaresToPeer].contains(&fault)
+                {
+                    face.told.clear();
+                }
             }
             PUSH => {
                 let (key, body) = whole(&message[1..]);
@@ -410,6 +432,9 @@ impl Router {
     /// `key`, with the queryable info `info` where it says anything.
     fn declares(&mut self, to: usize, now: Instant, head: &[u8], key: &str, info: u64) {
         self.writer.link = LINKS[to];
+        self.faces[to]
+            .told
+            .push((head[head.len() - 2], head[head.len() - 1]));
         let (flags, key) = self.writer.names(now, key);
         let info = match self.writer.fault {
             _ if info == 0 => 0,
@@ -456,8 +481,13 @@ impl Router {
                         Some(_) => self.declares(to, now, &[0x1e, kind, *id], key, *info),
                     }
                 }
-                for (id, key, _) in before.iter().filter(|of| !after.contains(of)) {
-                    if leaves || asks(key).is_none() {
+                for (id, ..) in before.iter().filter(|of| !after.contains(of)) {
+                    let told = &mut self.faces[to].told;
+                    let Some(at) = told.iter().position(|of| *of == (kind, *id)) else {
+                        continue;
+                    };
+                    told.remove(at);
+                    if leaves {
                         continue;
                     }
                     let id = id + u8::from(fault == Fault::UndeclaresOther);
