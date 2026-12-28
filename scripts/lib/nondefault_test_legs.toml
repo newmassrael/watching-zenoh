@@ -5057,13 +5057,10 @@
 "wz-capi-coop:tests::unasked:::32102a5e queryable" = ""
 "wz-capi-coop:tests::unasked:::32102a5e std" = ""
 
-# The same beside a read task, the faces under the session's send lock, with what each link counts of
-# the puts it dropped (`transport-stats`).
+# The same beside a read task, the faces under the session's send lock.
 "wz-capi-coop:tests::unasked:::954c16eb" = "wz-capi-coop|hook|tests::unasked::|"
 "wz-capi-coop:tests::unasked:::954c16eb -default" = ""
-"wz-capi-coop:tests::unasked:::954c16eb app-transport" = ""
 "wz-capi-coop:tests::unasked:::954c16eb connectivity" = ""
-"wz-capi-coop:tests::unasked:::954c16eb link-facts" = ""
 "wz-capi-coop:tests::unasked:::954c16eb listen" = ""
 "wz-capi-coop:tests::unasked:::954c16eb liveliness" = ""
 "wz-capi-coop:tests::unasked:::954c16eb liveliness-get" = ""
@@ -5073,15 +5070,18 @@
 "wz-capi-coop:tests::unasked:::954c16eb queryable" = ""
 "wz-capi-coop:tests::unasked:::954c16eb std" = ""
 "wz-capi-coop:tests::unasked:::954c16eb threads" = ""
-"wz-capi-coop:tests::unasked:::954c16eb transport-stats" = ""
 
-# The same where each face has a send place of its own.
+# The same where each face has a send place of its own, with what each link counts of the puts it
+# dropped (`transport-stats`).
 "wz-capi-coop:tests::unasked:::ffc859e8" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::ffc859e8 app-transport" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 link-facts" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 listen" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 liveliness" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 liveliness-get" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 query" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 transport-stats" = ""
 
 # The walk that looks its node up over the simulated network's scouting group, its node's
 # answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node
