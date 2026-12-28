@@ -3052,6 +3052,11 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
 }
 
 /// How many replies and Errs and Finals of the query `rid` the router heard.
+#[cfg(any(
+    wz_owes_answers,
+    feature = "replay-cache",
+    all(feature = "push", feature = "query-replies-with-final")
+))]
 pub(super) fn heard_of(router: &super::sim::StandIn, rid: u32) -> (usize, usize, usize) {
     router.seen(|s| {
         let of = |kind: &'static str| {
