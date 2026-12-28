@@ -1932,6 +1932,16 @@ bool wz_capi_c_internal_time_base_check(
  * WZ_CAPI_C_E_NOT_DRIVE_THREAD. A write made while no link is up is
  * refused and counted (writes_not_sent).
  *
+ * INSIDE A CALL. The program's open, send, close and drained may call the
+ * transport's functions, and any function of the session whose link they
+ * are called for: none of those waits there for the call to return. One
+ * that would send, declare, ask or close is refused with Z_EGENERIC, a
+ * step with WZ_CAPI_C_E_STEP_REENTERED (or, of a session the library
+ * drives, one of timeout_ms 0 with nothing to do answers Z_OK, having done
+ * nothing), and one that lets go of something leaves it to the session's
+ * next step. The session itself is not dropped from inside a call of its
+ * own transport.
+ *
  * THE STRUCTS. Each carries its size first: struct_size is the
  * program's sizeof. A struct the program hands is read no further than
  * its size, and one the library fills is written no further; a member a

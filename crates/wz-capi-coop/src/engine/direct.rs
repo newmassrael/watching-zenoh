@@ -1380,7 +1380,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn hand_kept(&mut self) {
         let engine = self.engine;
         let (at, link) = (self.row.at(), self.row.words.gate.link());
-        while !engine.closed.load(Ordering::Acquire) && !self.owes_room() {
+        while engine.shut().is_none() && !self.owes_room() {
             let Some(lent) = engine.requests_kept.lend_first(at, link) else {
                 // Cleared before the store is asked again: one another read of the face kept
                 // meanwhile is handed here, or sets the bit after this.
@@ -1421,7 +1421,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn take_session(&mut self) -> Option<LiveCore<'a, L, C, Abi>> {
         #[cfg(feature = "threads")]
         if let Some(held) = self.take_held() {
-            if self.engine.closed.load(Ordering::Acquire) {
+            if self.engine.shut().is_some() {
                 return None;
             }
             return self.for_own_link(Some(super::LiveCore::of(held)));
@@ -2485,7 +2485,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     ) {
         #[cfg(test)]
         self.engine.takes.record_hands[RecordKind::Push as usize].fetch_add(1, Ordering::Relaxed);
-        if self.engine.closed.load(Ordering::Acquire) {
+        if self.engine.shut().is_some() {
             return;
         }
         if let Some(held) = self.for_own_link(Some(super::LiveCore::of(held))) {
@@ -3050,7 +3050,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // one by one (`Session::live`) and the datagram let go with the closed session's link.
     #[cfg(any(feature = "group", feature = "queryable", feature = "interest-answer"))]
     fn takes_another(&mut self) -> bool {
-        if self.engine.closed.load(Ordering::Acquire) {
+        if self.engine.shut().is_some() {
             cold_path();
             return false;
         }
@@ -3190,7 +3190,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             cold_path();
             return false;
         }
-        !self.engine.closed.load(Ordering::Acquire)
+        self.engine.shut().is_none()
     }
 
     // The wait reaches the group's receive half alone, which no face shares: the session's lock
@@ -10537,7 +10537,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn open_first(&self) {
-        if self.is_closing() || self.closed.load(Ordering::Acquire) {
+        if self.is_closing() || self.shut().is_some() {
             return;
         }
         self.links_held.store(held::OPENING, Ordering::Release);
@@ -11099,10 +11099,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         .map(|_| ())
     }
 
+    /// Whether a pass may gather its wait: not once the session closed. What the program left to the
+    /// session from inside a call of its links' (`super::let_go_later`) is done first, found by the
+    /// one read of the session's word a pass makes there.
+    #[inline(always)]
+    fn may_wait(&self) -> bool {
+        #[cfg(feature = "app-transport")]
+        {
+            let word = self.standing.0.load(Ordering::Acquire);
+            word == 0 || self.may_wait_at(word)
+        }
+        #[cfg(not(feature = "app-transport"))]
+        {
+            self.shut().is_none()
+        }
+    }
+
+    /// [`Self::may_wait`] of a session whose word is `word`, not 0.
+    #[cfg(feature = "app-transport")]
+    #[cold]
+    #[inline(never)]
+    fn may_wait_at(&self, word: u32) -> bool {
+        if self.shut().is_some() {
+            return false;
+        }
+        if super::StandingWord::left(word) {
+            self.do_left();
+        }
+        self.shut().is_none()
+    }
+
     /// Why a read reads nothing: the session is closed, or another read of it is under way, the one
     /// this read was made inside among them.
     fn reads_nothing(&self) -> StepRefused {
-        if self.closed.load(Ordering::Acquire) {
+        if self.shut().is_some() {
             StepRefused::Closed
         } else {
             StepRefused::ReadUnderWay
@@ -11776,9 +11806,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Owned::held_by`); a path's task alone is handed it.
         #[cfg(not(feature = "link-tasks"))]
         let _ = on;
-        if !reader.as_ref().is_some_and(|task| task.gives_faces(run))
-            || self.closed.load(Ordering::Acquire)
-        {
+        if !reader.as_ref().is_some_and(|task| task.gives_faces(run)) || self.shut().is_some() {
             return false;
         }
         let given = self.reached(|of| self.pool().give(of, run, at));
@@ -11842,9 +11870,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let reader = super::lock(&self.reader);
         let run = self.run_now();
-        if !reader.as_ref().is_some_and(|task| task.gives_faces(run))
-            || self.closed.load(Ordering::Acquire)
-        {
+        if !reader.as_ref().is_some_and(|task| task.gives_faces(run)) || self.shut().is_some() {
             return false;
         }
         self.owners.owe(calls);
@@ -12151,7 +12177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let mut gone = LentSet::new();
-        if self.run_over(Some(run)) || self.closed.load(Ordering::Acquire) {
+        if self.run_over(Some(run)) || self.shut().is_some() {
             return super::owners::Pass {
                 gone,
                 wait_ms: None,
@@ -12293,7 +12319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The slot is let go of before a row goes back, so the seat finds it free.
             claims.clear();
             // Closed in the turn, or beside it, the face's slot was found held here.
-            if self.closed.load(Ordering::Acquire) {
+            if self.shut().is_some() {
                 #[cfg(feature = "driven-reader")]
                 self.tell_driver_of_the_close();
                 self.let_go_after_the_close();
@@ -12440,7 +12466,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owners)]
     fn let_go_after_the_close(&self) {
         crate::atomic::fence(Ordering::SeqCst);
-        if !self.closed.released(Ordering::Acquire) {
+        if !self.standing.released() {
             return;
         }
         #[cfg(feature = "driven-reader")]
@@ -12455,7 +12481,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the row is closed once it is given back (`Self::let_go_after_the_close`).
     #[cfg(wz_owners)]
     fn owned_past_the_close(&self, at: usize) -> bool {
-        self.closed.released(Ordering::Acquire) && self.owners.owner_of(at).is_some()
+        self.standing.released() && self.owners.owner_of(at).is_some()
     }
 
     /// The earliest due of `face`'s row, as a wait over the faces reads it (`Self::face_entries`):
@@ -12936,7 +12962,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most_us: u64,
     ) -> Result<Option<u64>, SessionClosed> {
         use wz_runtime_coop::faces::{put_face_entries, wait_bound};
-        if self.closed.load(Ordering::Acquire) {
+        if !self.may_wait() {
             return Err(SessionClosed);
         }
         let rows = &mut own.room;
@@ -13161,7 +13187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own.waits.set(SessionWaits::DIALS_NAMED, false);
         // The pass's reading, made with nothing of the session held, as zenoh-pico's read task
         // reads its peers with no look at their leases. A session closed meanwhile turns no row.
-        if self.closed.load(Ordering::Acquire) {
+        if self.shut().is_some() {
             return ControlFlow::Break(Err(SessionClosed));
         }
         let ready: &ReadyRows = ready;
@@ -13294,7 +13320,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pass = match pass {
             Some(pass) => pass,
             None => {
-                if self.closed.load(Ordering::Acquire) {
+                if self.shut().is_some() {
                     return Err(SessionClosed);
                 }
                 made = self.pass_at(self.due.now_us(), false, false).with(ready);
@@ -13818,7 +13844,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// this read's last let-go before its reading of the close, as the close's fence orders its
     /// mark before its tries (`Self::let_go_link`): of a read and a close, one finds the other.
     ///
-    /// A close under way (`CloseMark::closes`) still waits for the rows' links, with nothing of the
+    /// A close under way (`Standing::closes`) still waits for the rows' links, with nothing of the
     /// session held: the rows are left to it, and one found so as the read let go of its slot is
     /// looked at again, since the close, released meanwhile, may have found that slot held. A read
     /// an executor's driver makes lets go of nothing here: its turns read the peers out with no wait
@@ -13835,8 +13861,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_leaders)]
         crate::atomic::fence(Ordering::SeqCst);
-        if !self.closed.load(Ordering::Acquire) {
-            return read;
+        match self.shut() {
+            None => return read,
+            // A read of no turn, made inside a call of the links': the rows stay as they are.
+            Some(super::Shut::InCall) => return Err(SessionClosed),
+            Some(super::Shut::Closed) => {}
         }
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
@@ -13863,7 +13892,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "threads"))]
         self.let_go_links(&mut wait);
         #[cfg(feature = "threads")]
-        while !self.closed.closes(Ordering::Acquire) && !self.let_go_links(&mut wait) {
+        while !self.standing.closes() && !self.let_go_links(&mut wait) {
             crate::atomic::fence(Ordering::SeqCst);
         }
     }
@@ -13957,7 +13986,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = wait;
         // Read before the places are taken too, so a close under way finds none of them held here.
         #[cfg(wz_close_waits_place)]
-        if self.closed.closes(Ordering::Acquire) {
+        if self.standing.closes() {
             return false;
         }
         #[cfg(wz_close_waits_place)]
@@ -13992,7 +14021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = &mut held.0;
         // Read under the lock, which the close takes between its mark and its first look at a link.
         #[cfg(feature = "threads")]
-        if self.closed.closes(Ordering::Acquire) {
+        if self.standing.closes() {
             return false;
         }
         // A close that told the link its end between the take of the place and the lock left it here.
@@ -14073,7 +14102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let beside = false;
             let mut clock = CloseClock::default();
             let whole = loop {
-                let now_us = if self.closed.expired() {
+                let now_us = if self.standing.expired() {
                     u64::MAX
                 } else {
                     clock.now_us()
@@ -14179,8 +14208,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A turn that reads the peer out ends the link's stream, so it is made once the Close is
             // written; the places are let go of before it, as it may wait.
             #[cfg(all(wz_close_waits_place, any(feature = "listen", feature = "group")))]
-            if !self.closed.closes(Ordering::Acquire) && self.places_to_close(face, wait).is_none()
-            {
+            if !self.standing.closes() && self.places_to_close(face, wait).is_none() {
                 continue;
             }
             if !keeps(&held.0) {
@@ -14320,7 +14348,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face the router does not read now is passed over as a lent one is.
         #[cfg(feature = "router")]
         let lent = self.gated_rows(lent);
-        if self.closed.load(Ordering::Acquire) {
+        if !self.may_wait() {
             return None;
         }
         // The one reading of a pass that does not wait: what is due by it, and what the pass's
@@ -14635,7 +14663,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.group_step(face, slot, walk, now_us);
             let looks = now_us >= face.words.read.due.life_us()
                 || slot.rx().group().is_some_and(|pump| pump.brings())
-                || self.closed.load(Ordering::Acquire);
+                || self.shut().is_some();
             if !looks {
                 break;
             }
@@ -14950,7 +14978,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let mut reached = 0usize;
         for (_, row) in self.direct.group_rows() {
-            if self.closed.load(Ordering::Acquire) {
+            if self.shut().is_some() {
                 break;
             }
             #[cfg(test)]
@@ -15156,7 +15184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn read_owed(&self, now_us: u64) -> bool {
         #[cfg(feature = "threads")]
         {
-            self.closed.load(Ordering::Acquire)
+            self.shut().is_some()
                 || self
                     .due
                     .due_us(self.epoch_us)
@@ -16198,7 +16226,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(links),
             );
         }
-        if self.closed.load(Ordering::Acquire) {
+        if self.shut().is_some() {
             return (u32::MAX, None);
         }
         let now_us = read.now_us;
@@ -19074,7 +19102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session is never waited on.
     #[cfg(wz_transmit_hold)]
     pub(super) fn keep_transmit(&self, most_ms: u32) -> Result<(), TransmitHoldRefused> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.shut().is_some() {
             return Err(TransmitHoldRefused::Closed);
         }
         let me = wz_platform::os::current_word();
@@ -19118,7 +19146,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn let_go_transmit(&self) -> Result<(), TransmitHoldRefused> {
         let me = wz_platform::os::current_word();
         match self.transmit_holder.load(Ordering::Acquire) {
-            0 if self.closed.load(Ordering::Acquire) => Err(TransmitHoldRefused::Closed),
+            0 if self.shut().is_some() => Err(TransmitHoldRefused::Closed),
             0 => Err(TransmitHoldRefused::NoneHeld),
             holder if holder != me => Err(TransmitHoldRefused::OtherThread),
             _ => {
@@ -19280,6 +19308,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn begin_plan(&self) -> Option<Planning<'_, L, C, Abi>> {
         #[cfg(test)]
         self.takes.plans_begun.fetch_add(1, Ordering::Relaxed);
+        // Every slot may be taken by the operations below this one.
+        if self.is_in_program_call() {
+            return None;
+        }
         let slot = self.plans.take(OnFull::Block(None), || 0)?;
         let held = PlanHeld(self.live()?);
         Some(Planning {
@@ -20412,6 +20444,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(feature = "push"))]
         let _ = (at, droppable);
+        // A put refused inside a call of its own link's is told so (`Self::on_dial_unheld`).
+        self.place_for_door(row).map_err(|_| true)
+    }
+
+    /// The send place of the face whose row is `row`, waited for by a door of the program's:
+    /// `Ok(None)` while it holds no link, and `Err` where another send holds it and this thread is
+    /// inside a call the session's links make into the program (`Session::shut`), whose frames below
+    /// may be that send. Asked only where the door would wait.
+    #[cfg(any(wz_dial_alone, wz_face_writes))]
+    #[inline(always)]
+    pub(super) fn place_for_door<'f>(
+        &self,
+        row: &'f DirectFace<L, C, Abi>,
+    ) -> Result<Option<DirectSend<'f, L, C, Abi>>, super::Shut> {
+        #[cfg(feature = "app-transport")]
+        match row.site.try_hold_send() {
+            Lend::Lent(send) => return Ok(Some(send)),
+            Lend::Empty => return Ok(None),
+            Lend::Held if self.is_in_program_call() => return Err(super::Shut::InCall),
+            Lend::Held => {}
+        }
         Ok(row.site.hold_send())
     }
 
@@ -20431,6 +20484,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             match row.site.try_hold_send() {
                 Lend::Lent(send) => return Ok(Some(send)),
                 Lend::Empty => return Ok(None),
+                // The send that holds it is below on this thread: room changes nothing.
+                Lend::Held if self.is_in_program_call() => return Err(true),
                 Lend::Held => {}
             }
             match self.behind_held_place(row, at) {
@@ -20549,7 +20604,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn lost_group(&self, row: &DirectFace<L, C, Abi>) -> Option<GroupsSent> {
-        (row.words.gate.0.link_went() && !self.closed.load(Ordering::Acquire))
+        (row.words.gate.0.link_went() && self.shut().is_none())
             .then(|| GroupsSent::row(Err(FanoutError::LinkLost), false))
     }
 
@@ -20563,7 +20618,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_leg_held(&self, group: &GroupTxOf<L, C>, at: usize, put: &GroupPut<'_>) -> GroupsSent {
         #[cfg(test)]
         self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-        if self.closed.load(Ordering::Acquire) {
+        if self.shut().is_some() {
             return GroupsSent::NONE;
         }
         let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
@@ -20658,7 +20713,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let goes_on = match held.as_mut() {
                 None => on.call(at, self.no_group_part(row)),
                 Some(held) => {
-                    let closed = self.closed.load(Ordering::Acquire);
+                    let closed = self.shut().is_some();
                     let part = held.tx().and_then(|tx| tx.group()).filter(|_| !closed);
                     on.call(at, part.ok_or(Ok(LegRoom::Absent)))
                 }
@@ -20927,7 +20982,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_dial_alone)]
     #[inline(never)]
     fn hold_dial(&self) -> Option<DialHeld<'_, L, C, Abi>> {
-        let mut send = self.direct.dial().site.hold_send();
+        let mut send = self.place_for_door(self.direct.dial()).ok()?;
         // Found here, once, so an operation's body reads the wire and walks no hold.
         let wire = send
             .as_mut()
@@ -21050,10 +21105,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // no room had decided it.
                 Ok(None) if !first_pass => {
                     let sent = send(FaceTx { wire: None });
-                    self.lost_in_wait(&wait);
+                    self.lost_in_wait(wait);
                     return sent;
                 }
                 Ok(None) => return Ok(0),
+                Err(_) if self.is_in_program_call() => return Err(FanoutError::NoRoom),
                 Err(told) => return dropped.take().map_or(Ok(0), |dropped| dropped(told)),
             };
             let _put = PutOnRow::enter(&face.words.put_holds);
@@ -21089,13 +21145,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// chain goes on within it fragment by fragment, nothing kept for the sender to come back for.
     /// A sender that waits for no room (`Self::waits_for_no_room`) asks once (`RoomAsk::Tries`),
     /// and a refusal is its caller's to settle. A place that holds no link is handed to `put` as
-    /// one whose link has no wire, which decides the put and sends it nowhere.
+    /// one whose link has no wire, which decides the put and sends it nowhere. The place is taken by
+    /// the caller (`Self::place_for_door`), which answers for one not to be waited for.
     #[cfg(all(feature = "push", wz_one_link))]
     #[inline(always)]
-    pub(super) fn on_dial<U>(&self, put: impl FnOnce(LinkTxOf<'_, C, L>) -> U) -> (U, bool) {
+    pub(super) fn on_dial<U>(
+        &self,
+        mut held: Option<DirectSend<'_, L, C, Abi>>,
+        put: impl FnOnce(LinkTxOf<'_, C, L>) -> U,
+    ) -> (U, bool) {
         use wz_session_core::session_actions::RoomAsk;
 
-        let mut held = self.direct.dial().site.hold_send();
         let tx = FaceTx {
             wire: held
                 .as_mut()
@@ -22151,7 +22211,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             |_| Ok(0),
         );
         #[cfg(wz_one_link)]
-        let _ = self.on_dial(leg);
+        if let Ok(held) = self.place_for_door(self.direct.dial()) {
+            let _ = self.on_dial(held, leg);
+        }
         (legs.get(), reached.get())
     }
 
@@ -22791,7 +22853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             super::sleep_us(look_us);
             left_us = left_us.saturating_sub(look_us);
             if left_us == 0 {
-                self.closed.expire();
+                self.raise(Standing::EXPIRED);
             }
         }
     }
@@ -22809,7 +22871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     #[inline]
     pub(super) fn hand_over_close(&self) {
-        if self.closed.released(Ordering::Acquire) {
+        if self.standing.released() {
             cold_path();
             #[cfg(feature = "driven-reader")]
             if self.driven_read_armed() {
@@ -22853,11 +22915,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if seat.is_none() {
             // Nothing rings the wake as another reader stands up.
             owed(look_us);
-        } else if self.closed.closes(Ordering::Acquire) {
+        } else if self.standing.closes() {
             owed(wake.map_or(look_us, |_| NO_STEP_BOUND_US));
         } else {
             #[cfg(any(feature = "listen", feature = "group"))]
-            let now_us = if self.closed.expired() {
+            let now_us = if self.standing.expired() {
                 u64::MAX
             } else {
                 now_us

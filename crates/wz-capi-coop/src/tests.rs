@@ -214,16 +214,22 @@ pub(crate) fn tls_material_ending(
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
-/// held as its form holds them. Used by the group's tests and the listener's over the program's
-/// transport, so built only with one of them.
+/// held as its form holds them. Used by the group's tests, the listener's and the publishing client's
+/// over the program's transport, so built only with one of them.
 /// They draw from a source of `E`: the host's, or the seed's of a simulation.
-#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "group", feature = "listen", feature = "push")
+))]
 pub(crate) type AppLinks<E = host::Entropy> =
     crate::app_link::AppLinks<crate::LinkCount, crate::app_link::AppSockets, E>;
 
 /// The links over `transport`, counted as the engine's sessions count a link's parts and held as
 /// its form holds them, drawing from a source of `E`.
-#[cfg(all(feature = "app-transport", any(feature = "group", feature = "listen")))]
+#[cfg(all(
+    feature = "app-transport",
+    any(feature = "group", feature = "listen", feature = "push")
+))]
 pub(crate) fn app_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
     transport: wz_session_core::app_transport::SessionTransport,
 ) -> AppLinks<E> {
@@ -6626,15 +6632,17 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
         "the ABI's places are rows of the arena"
     );
 
-    let (counts, lent) =
+    let counts_and_lent =
         placed.with_places((), |places, ()| (places.counts, places.lent.capacity()));
+    let (counts, lent) = counts_and_lent.expect("no call of the links' is out");
     assert_eq!(counts, [1, publishers]);
     assert_eq!(lent, publishers);
 
-    let (own, at) = placed.with_places((), |places, ()| {
+    let at = placed.with_places((), |places, ()| {
         let place = places.lent.claim().expect("a publisher's place");
         (places.session, place.raw().0.cast_const())
     });
+    let (own, at) = at.expect("no call of the links' is out");
     assert_eq!(own.len(), 40);
     assert!(placed.arena_holds(own.cast::<u8>().as_ptr().cast_const()));
     assert!(placed.arena_holds(at), "the place lies in the arena");
@@ -6654,7 +6662,11 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
 fn the_abis_places_reached_under_their_sessions_lock_fail_instead_of_waiting() {
     let router = Router::start(CatchAll::None);
     let engine = open_over::<PlacedCallbacks>(&router);
-    engine.under_the_lock(|| engine.with_places((), |places, ()| places.counts));
+    engine.under_the_lock(|| {
+        engine
+            .with_places((), |places, ()| places.counts)
+            .expect("no call of the links' is out")
+    });
 }
 
 /// What the drops of [`OrderedPlaces`] and of the watcher of the faces in
@@ -7987,6 +7999,9 @@ mod admission_heap;
     feature = "liveliness"
 ))]
 mod advanced;
+// The doors of a client over the program's transport, called from inside its own send.
+#[cfg(all(feature = "app-transport", feature = "push", feature = "declare"))]
+mod app_dial;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
 // What a step's report says of the input the program handed in and no step read yet.
