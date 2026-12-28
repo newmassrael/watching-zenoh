@@ -8958,7 +8958,7 @@ struct DueInputs {
 }
 
 /// What a test does between two let-goes under one hold (`Session::let_goes_written`).
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", feature = "declare"))]
 pub(crate) enum BetweenLetGoes {
     /// Nothing.
     Nothing,
@@ -8974,7 +8974,7 @@ pub(crate) enum BetweenLetGoes {
     PartMoved(usize),
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", feature = "declare"))]
 impl BetweenLetGoes {
     /// How many parts of the let-go's memos this build reads (`Self::PartMoved`).
     pub(crate) fn parts() -> usize {
@@ -8984,14 +8984,14 @@ impl BetweenLetGoes {
 
 /// The memos a hold's let-go compares the session with (`EngineHalf::verdicts_at`,
 /// `EngineHalf::due_at`), as a test moves one part of them.
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", feature = "declare"))]
 struct LetGoInputs {
     verdicts: VerdictInputs,
     #[cfg(any(feature = "listen", feature = "group"))]
     due: DueInputs,
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", feature = "declare"))]
 impl LetGoInputs {
     /// Each part of the inputs this build reads, moved alone: what a test moves in the memo one at
     /// a time, so a part the comparison leaves out is found (`Session::let_goes_written`).
@@ -17471,7 +17471,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             port_rows,
             #[cfg(wz_leaders)]
             claim_room,
-            #[cfg(wz_engine_tables)]
+            #[cfg(wz_rows_handed)]
             engine_rows,
             room,
             #[cfg(feature = "connectivity")]
@@ -19530,7 +19530,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the verdicts and the due (`CoreGuard::letting_go`): `1` where it did, `0` where it found
     /// what they are read off as the first left it. The key arena is marked held again after each,
     /// as a take marks it.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(test, feature = "std", feature = "declare"))]
     pub(crate) fn let_goes_written(&self, between: BetweenLetGoes) -> usize {
         let mut core = self.lock();
         core.letting_go(false);
@@ -19608,14 +19608,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How often the faces' tables were handed out to a write since the open
     /// (`MatchingRead::written`): what a test of the bookkeeping a received sample owes counts,
     /// and one of what a peer's declaration moves. Read under the lock, uncounted as a take.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(test, feature = "std", feature = "declare"))]
     pub(crate) fn faces_written(&self) -> u64 {
         self.lock().0.matching.written()
     }
 
     /// How often the write filters' verdicts were judged and written since the open
     /// (`Declarations::write_verdicts_at`). Read under the lock, uncounted as a take.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(test, feature = "std", feature = "declare"))]
     pub(crate) fn verdict_writes(&self) -> usize {
         self.lock().0.engine.verdict_writes.get()
     }

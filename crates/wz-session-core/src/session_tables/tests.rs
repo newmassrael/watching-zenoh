@@ -129,7 +129,7 @@ fn an_owners_standing_gets_are_counted_apart_from_its_ended_ones() {
 #[cfg(feature = "storage-profile")]
 fn rows_held<P: Storage>(tables: &mut SessionTables<Calls, P>) -> usize {
     let lend = tables.held_lend();
-    tables.held.lend(lend).len()
+    tables.held.lend(lend, &tables.keys).len()
 }
 
 /// The keys and payloads the standing get `get` holds back, in order, read where they lie.
@@ -143,7 +143,7 @@ fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
     };
     let lend = tables.held_lend();
     let mut held = Vec::new();
-    tables.held.lend(lend).each_of(&chain, |row| {
+    tables.held.lend(lend, &tables.keys).each_of(&chain, |row| {
         let reply = row.record(super::request_of(get));
         let mut payload = Vec::new();
         reply
@@ -419,7 +419,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     fn give_held_back(&mut self, lent: crate::reply_hold::HeldLentChain<P>) {
         let held = self.held_lend();
-        self.held.lend(held).give_chain_back(lent);
+        self.held.lend(held, &self.keys).give_chain_back(lent);
     }
 
     /// The one exit of a hold taken with its row whatever the session rules
@@ -2008,12 +2008,19 @@ fn a_message_of_no_plan_has_its_one_row_found_by_a_walk_to_the_second() {
             .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
             .unwrap();
     }
+    // A build with no wildcard matches `a/*` as the text it is: its row hears neither key, and the
+    // second of `a/b` is the row after.
+    let (wild, second, both) = if cfg!(feature = "keyexpr-wildcard-single") {
+        (Some(2), 4, std::vec![2, 4, 5])
+    } else {
+        (None, 5, std::vec![4, 5])
+    };
     for (key, one, walked, pinned) in [
         // The rows walked: every one and the table's end, or as many as the second one's place.
         ("y", Some(3), 6, std::vec![]),
-        ("a/c", Some(2), 6, std::vec![]),
+        ("a/c", wild, 6, std::vec![]),
         ("none", None, 6, std::vec![]),
-        ("a/b", None, 4, std::vec![2, 4, 5]),
+        ("a/b", None, second, both),
     ] {
         let mut fan = PinnedFanOut::new(key, None).through(PEER_LINK);
         let before = plans::WALKED.with(|count| count.get());
@@ -5409,7 +5416,7 @@ fn a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names() {
 #[test]
 fn a_retired_get_hands_back_every_row_it_held() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
-    let keys: Vec<std::string::String> = (0..caps::MAX_PENDING_REPLIES)
+    let keys: Vec<std::string::String> = (0..crate::reply_hold::HELD_ROWS)
         .map(|n| std::format!("k/{n}"))
         .collect();
     let mut tables = keys_open(of_build::<Calls>());
@@ -5484,7 +5491,7 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     fn held(tables: &mut LatchedTables) -> usize {
         let lend = tables.held_lend();
-        tables.held.lend(lend).len()
+        tables.held.lend(lend, &tables.keys).len()
     }
     let mut tables = keys_open(latched_tables());
     let mut begin = |n| {
@@ -5590,7 +5597,7 @@ fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     fn held(tables: &mut LatchedTables) -> usize {
         let lend = tables.held_lend();
-        tables.held.lend(lend).len()
+        tables.held.lend(lend, &tables.keys).len()
     }
     fn begin(tables: &mut LatchedTables, n: u32) -> PendingGetHandle {
         let get = tables

@@ -685,6 +685,10 @@ enum Command {
     /// each with the payload `.2`, as a get on a wildcard is answered by a key of each.
     #[cfg(feature = "query")]
     AnswerOnKeys(&'static str, &'static [&'static str], &'static [u8]),
+    /// Hold a queryable on the key `.0` that answers each query with the replies `.1`, each a key,
+    /// the ticks past the router's first stamp it is stamped at, and a payload.
+    #[cfg(all(feature = "push", feature = "query"))]
+    AnswerOnKeysStamped(&'static str, &'static [(String, u64, &'static [u8])]),
     /// Answer no query from now on, as a peer gone quiet: a frame that carries one is dropped.
     #[cfg(feature = "query")]
     Silence,
@@ -2915,6 +2919,36 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                             None,
                                             (&stamp).into(),
                                         ));
+                                    }
+                                },
+                            ),
+                        )
+                    })
+                    .expect("the router's queryable");
+                self.seen.lock().unwrap().settled = true;
+            }
+            #[cfg(all(feature = "push", feature = "query"))]
+            Command::AnswerOnKeysStamped(key, replies) => {
+                let first = router_stamp(self.zid);
+                self.observer
+                    .borrow_mut()
+                    .with_app(|app| {
+                        app.queryables.register_sink(
+                            key,
+                            Locality::Any,
+                            false,
+                            BoxedQuerySink::new(
+                                move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                                    for (answered, later, value) in replies {
+                                        let mut stamp = first.clone();
+                                        stamp.time += later;
+                                        out.send(AnswerParts::keyed_stamped(
+                                            answered,
+                                            value,
+                                            None,
+                                            (&stamp).into(),
+                                        ))
+                                        .expect("the stand-in sends each reply");
                                     }
                                 },
                             ),
