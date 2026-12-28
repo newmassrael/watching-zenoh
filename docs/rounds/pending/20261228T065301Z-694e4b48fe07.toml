@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of a session's replay to a new link, and those of a jump of the reliable channel, no longer wait on the host's clock. They ran a router on a thread of its own over the host's sockets, stepped the session for a span of real time, and read an absence as nothing having come by its end; one of them had 300 ms of real time to open its second link, and failed on a loaded machine. The sessions and the routers now run in the simulated world of this crate's tests, under each of its seeds: a turn of a paced replay comes when the test moves the clock to it, what the peer was told is read once the world rests, and the two puts that wait for no turn are held to no time passed at all. Every name is kept. One test's comment said that a retraction made while a paced replay goes on leaves at once; it leaves in a turn, and the test now says what it reads.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/replay.rs: the replay's tests run in the simulated world
+- crates/wz-capi-coop/src/tests/gap_after_sync.rs: the reliable gap's tests run in it too
+'''
+verification = '''
+- wz-capi-coop, the tests of both modules on the tip: 18 in the default form, 29 with every plane, 20 with no thread and one link, 32 with the admission retry and the set of nodes
+- a put named by a declaration its link was not told: the tests of such a put failed, and the one of each way of its own
+- a peer's final told to no session: the test of a jump after it failed
+- a replay with no burst, a change told a link still owed its first lap, a final sent whatever the peer's role: each test that names it failed
+- clippy of wz-capi-coop, all targets: exit 0 in three forms; with every plane it stops at a type in src/tests/held_puts.rs, which this change does not touch
+'''
+carry = '''
+- the test of a query kept across a redial was seen green alone: no mutant of its subject was run
+'''
