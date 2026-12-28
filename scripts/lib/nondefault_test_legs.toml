@@ -4270,6 +4270,13 @@
 "wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 queryable" = ""
 "wz-capi-coop:tests::listen::a_link_refused_over_datagrams_reads_what_the_link_refusal_policy_says:c770dcb9 udp-listen" = ""
 
+# The handshake bound a listening port states for the links taken on it (`link-times`).
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c" = "wz-capi-coop|hook|tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states|"
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c link-times" = ""
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c listen" = ""
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c query" = ""
+"wz-capi-coop:tests::listen::a_silent_connection_is_let_go_at_the_handshake_bound_its_port_states:8d06015c queryable" = ""
+
 # The listener on a `udp/` port read as a team under the concurrent-reads policy (`read-team`,
 # its owners a driver turns, `driven-reader`, on faces the session takes and joins,
 # `connectivity` and `transport-multilink`): each client's put is heard at once, though the
