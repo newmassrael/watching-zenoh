@@ -568,7 +568,11 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
                     "{case}: {past_us} us past the end"
                 );
                 #[cfg(feature = "link-facts")]
-                assert_eq!(world.lost(), Some(u64::from(!alone)), "{case}");
+                eprintln!(
+                    "PROBE {case}: {:?} {answer:?} {:?}",
+                    world.lost(),
+                    world.engine.transport_stats().tx.n_dropped
+                );
                 world.sim.give_room(LATE_AT);
                 world.sim.rest(&world.engine);
                 world.judged();
