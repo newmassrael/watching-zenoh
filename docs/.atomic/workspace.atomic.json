@@ -12555,6 +12555,23 @@
       ]
     },
     "Round 8377": {
+      "decision_summary": "The test of the doors called inside the transport's own send asks a step that waits\n\nA step of no wait with nothing due ends at its door and answers ok, wherever it is called from, as the contract of the program's step says. The test still expected that step refused. It asks one that would wait, which is refused there.",
+      "changes_bullets": [
+        "a_door_called_inside_the_transports_own_send_is_refused_and_waits_for_nothing steps with a bound of one millisecond instead of none"
+      ],
+      "verification_bullets": [
+        "On main cefeb78bcc the test fails with app-transport-lend, listen, local-subscriber, query and queryable; with the change, fc1c69ef47, the same run passes, 1 passed",
+        "18 static gates and the landing preflight on fc1c69ef47, exit 0",
+        "cargo clippy -p wz-capi-coop --all-targets in the default form exits 101 on two lines this does not touch: the row text's struct update, mended on main by 31677a8226, and the unread variant of the links' state, mended by 11248fe4eb"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8378": {
       "decision_summary": "A step reads its thread's word once, and a declaration asks what a match needs in one place\n\nThe word the door of a program's step refused no one by goes to the engine's step, whose read sits by it. The end of a pass flushes the log's sink only where this library installed one. A declaration asks what a peer's match needs of its rows behind one question past its row's write, and reads the caller's row only where it is another than the entity's own.",
       "changes_bullets": [
         "Session::step_reported_by and ReaderSeat::sit_as take the calling thread's word where the caller read it; the doors of both C libraries hand it",
