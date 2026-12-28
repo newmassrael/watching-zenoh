@@ -584,6 +584,13 @@ pub enum RxAdmit {
     Stale,
 }
 
+/// The number admitted last on a channel before `sn`, which its gate found `missing` numbers past
+/// the next ([`RxAdmit`]), on the ring of `mask`.
+#[cfg(feature = "reassembly")]
+pub(crate) fn last_before(mask: Sn, sn: Sn, missing: u32) -> Sn {
+    decrement(mask, sn.wrapping_sub(from_wire(u64::from(missing))))
+}
+
 /// Whether a forward gap on the reliable channel ends the link under `mode`
 /// (the `reliable-gap-reconnect` policy). `peer_declarations_final` is whether
 /// the peer's initial declarations are settled: their end has arrived, or, under

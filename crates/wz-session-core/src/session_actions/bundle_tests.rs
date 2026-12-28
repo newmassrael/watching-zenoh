@@ -6794,11 +6794,10 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// A droppable chain its link cuts once its first fragment left does not cost the peer the
-    /// next chain, with a frame between the two: the peer's receive judges whether a fragment
-    /// follows the partial message it holds against the last `Frame` or `Fragment` its channel's
-    /// gate admitted, as zenoh-pico does, so the next chain's first fragment follows the frame and
-    /// its start marker ends the partial message. Turned red by a receive that judges a fragment
-    /// against the last fragment it read alone, which drops the next chain with the partial one.
+    /// next chain, with a frame between the two: the frame ends the partial message the peer holds,
+    /// so the next chain's first fragment starts its message in an empty buffer. Turned red by a
+    /// receive that drops the fragment it finds the partial message ended at, which drops the next
+    /// chain with the partial one.
     #[cfg(feature = "session-unicast")]
     #[test]
     fn a_cut_chain_leaves_its_peer_the_next_chain_whole() {
@@ -6997,6 +6996,52 @@ mod chain_cut_without_a_stop_fragment {
             assert!(
                 values_read(&peer, &mut engine, &sent) == [alloc::vec![0xa5; long]],
                 "the next chain's value alone, said {said} and read at {reads}"
+            );
+        }
+    }
+
+    /// A frame a link's peer sends between two fragments of its message on their channel ends the
+    /// message: the parts are not joined across it, whether the markers are read or not, and the
+    /// frame's message and the next chain are read whole, no buffer kept. The numbers run on
+    /// without a gap, so nothing but the frame ends it. Turned red by a fragment judged against the
+    /// last number of its channel alone, as zenoh-pico judges it, which reads a value of two parts.
+    #[cfg(all(
+        feature = "session-unicast",
+        feature = "reassembly",
+        feature = "rx-push"
+    ))]
+    #[test]
+    fn a_frame_between_two_fragments_ends_a_links_message() {
+        use crate::extpatch::{CURRENT_PATCH, NO_PATCH};
+
+        // No network message begins with this byte, so a part read alone is no message.
+        const PARTED: u8 = 0x41;
+        for reads in [NO_PATCH, CURRENT_PATCH] {
+            let link = CuttingLink::new(usize::MAX, usize::MAX);
+            let actions = session_at(&link, CURRENT_PATCH);
+            // One batch of payload: the message's head makes it two fragments.
+            let long = chain_len(&actions) / 2;
+            put_filled(&actions, PARTED, long, Priority::DEFAULT);
+            put_filled(&actions, 0x3c, 1, Priority::DEFAULT);
+            put_filled(&actions, 0xa5, long, Priority::DEFAULT);
+            let mut units = link.sent.lock().expect("the sends").clone();
+            let numbers = |units: &[Vec<u8>]| units.iter().map(|unit| unit[1]).collect::<Vec<_>>();
+            assert_eq!(
+                numbers(&units),
+                [0, 1, 2, 3, 4],
+                "CONTROL: a chain of two, a frame, a chain of two"
+            );
+            units.swap(1, 2);
+            for (unit, number) in units.iter_mut().zip(0..) {
+                unit[1] = number;
+            }
+
+            let (peer, mut engine) = open_peer(&actions);
+            peer.kernel_peer().read_chains_at(reads);
+            assert!(
+                values_read(&peer, &mut engine, &units)
+                    == [alloc::vec![0x3c; 1], alloc::vec![0xa5; long]],
+                "the frame's value and the next chain's, read at {reads}"
             );
         }
     }
