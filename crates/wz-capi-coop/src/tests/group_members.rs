@@ -83,7 +83,7 @@ fn every_node_of_a_group_of_a_hundred_is_heard() {
     assert_eq!(heard, every);
 }
 
-/// The messages of several members, each cut into fragments that come between one another's, each
+/// The messages of several members, each cut into fragments that come between one another's, all
 /// rejoin, as zenoh-pico's member entries each hold a buffer of their own. Turned red by a group
 /// whose members share the buffers of one.
 #[test]
@@ -103,7 +103,7 @@ fn the_fragments_of_several_members_rejoin_beside_one_another() {
             let record = &frame[2..];
             let (first, last) = record.split_at(record.len() / 2);
             [
-                build_fragment_wire(0, first, true, true, false, false, None),
+                build_fragment_wire(0, first, true, true, true, false, None),
                 build_fragment_wire(1, last, true, false, false, false, None),
             ]
         })
