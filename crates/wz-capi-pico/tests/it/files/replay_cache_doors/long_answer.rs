@@ -1234,8 +1234,12 @@ mod held {
                 heard: Default::default(),
             };
             let cache = zext_replay_publisher_loan(own.cache);
-            let recorded = zext_replay_publisher_record(cache, 0, 1, [1; FRAME].as_ptr(), FRAME);
-            assert_eq!(recorded, Z_OK);
+            // More of an answer than a link keeps that takes nothing.
+            for _ in 0..2 {
+                let bytes = [1; FRAME];
+                let recorded = zext_replay_publisher_record(cache, 0, 1, bytes.as_ptr(), FRAME);
+                assert_eq!(recorded, Z_OK);
+            }
             assert_eq!(peer.serve_as(SUFFIX, LONG_SEGMENTS, FRAME), Z_OK);
             let mut live = std::mem::zeroed();
             let context = std::ptr::from_ref(&own).cast_mut().cast();
