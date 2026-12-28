@@ -342,6 +342,8 @@ faults! {
     NumbersPastLast,
     /// It numbers what it sends of all priorities as one channel.
     NumbersPrioritiesTogether,
+    /// It numbers its Requests from 300 on, whatever ids the session has.
+    NumbersRequestsWide,
     /// Its InitSyn offers channels of priorities in a mandatory extension.
     OffersMandatory,
     /// Its InitSyn does not offer channels of priorities.
@@ -400,8 +402,6 @@ faults! {
     RepeatsRequestId,
     /// It numbers its Requests past the largest id of 8 bits where the session has those.
     RequestsPastShort,
-    /// It numbers its Requests from 300 on, whatever ids the session has.
-    NumbersRequestsWide,
     /// It sends a Push back on the face it came from.
     RoutesBack,
     /// It sends on to the first of the faces that match, and to no other.
