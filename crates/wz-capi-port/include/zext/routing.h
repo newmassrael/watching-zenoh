@@ -276,16 +276,18 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * A CUT ANSWER. A get, z_get's and a liveliness get's too, that ends before
  * every node it was to ask ended its answer calls the reply closure once
  * more, after the last reply and before ended and the drop, with an error
- * reply (z_reply_is_ok is false) whose payload is one of three fixed texts
+ * reply (z_reply_is_ok is false) whose payload is one of four fixed texts
  * under the encoding zenoh/string:
  *   "Timeout"    its deadline passed, as zenoh tells it;
  *   "Link lost"  a link it was asked on, or whose room it waited for, ended,
  *                by a failure or by the peer's close;
  *   "Link full"  a node it was to ask was not, while others were: its link
  *                had no room for the request to the end of the send's wait, or
- *                refused it.
+ *                refused it;
+ *   "Reply lost" a reply came while the closure ran for another, and the
+ *                session had no room to keep it till that call returned.
  * One is told: "Timeout" where the deadline ended the get, else the first of
- * the other two that came. A z_close made after the get ended changes nothing
+ * the other three that came. A z_close made after the get ended changes nothing
  * of it. Not told: a get with no node to ask as it was made, whose
  * closure is dropped alone; a get the call answers an error for, which that
  * code tells; and a get the program ended itself, by z_close, its querier's

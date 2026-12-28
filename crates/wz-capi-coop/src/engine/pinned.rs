@@ -715,6 +715,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Hand what waited for a call of a get that is over ([`Self::get_call_ended`]): the replies that
+    /// came meanwhile, those of one get in one call, till none waits, then the ends left to follow
+    /// them. A walk and no call within a call, so replies that keep coming take no more stack.
+    #[cfg(feature = "query")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn hand_what_waited(&self) {
+        while let Some(waited) = self
+            .unreleased()
+            .and_then(|mut core| tables_mut(&mut core.0.app).take_waiting())
+        {
+            let rid = wz_session_core::session_tables::request_of(waited.handle);
+            let left = GetLeft::new(self, Some(GetCall::<Abi>::new(waited.call)));
+            self.deliveries.within(|| {
+                if let Some(call) = &left.call {
+                    // SAFETY: the tables stand and keep their rows apart from themselves
+                    // (`ROWS_STAY_APART`), and the rows of the chain are lent to this walk alone.
+                    unsafe { waited.held.each(|reply| call.hand(&reply.record(rid))) };
+                }
+            });
+            // SAFETY: as above, and no row of the chain is read after.
+            unsafe { waited.held.give_back() };
+            // What came meanwhile is this walk's next.
+            if let Some(end) = left.made().map(GetCall::end) {
+                if !matches!(end, CallEnd::Again) {
+                    self.get_call_ended(end);
+                }
+            }
+        }
+        self.end_left_gets();
+    }
+
     /// Hand `sample` to the subscriber `row`, the record of the row `entity` a call was begun on,
     /// with no lock held. A side row is walked through the column its route names, unless
     /// undeclared since, and a row whose callbacks share a machine through that machine. A plain
