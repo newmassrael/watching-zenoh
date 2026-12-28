@@ -58,13 +58,6 @@ pub enum LinkReason {
     NoPeer,
 }
 
-/// Whether a publish the engine accepted had nothing there to take it: `own`, how many of the
-/// session's own subscribers it was handed to, is none, and every link its report names was gone
-/// (`gone`, asked of each; none named, none was there). What each C ABI reads its writes' reports by.
-pub fn reached_nothing(own: usize, mut gone: impl Iterator<Item = bool>) -> bool {
-    own == 0 && gone.all(|gone| gone)
-}
-
 /// A report of what became of each send of one operation, link by link.
 ///
 /// The engine notes one entry for each face or group a send was decided for: a face by its link's
@@ -183,26 +176,6 @@ mod tests {
     use std::vec::Vec;
 
     type Entry = (Option<LinkSlot>, Option<SessionZid>, LinkOutcome);
-
-    /// A publish reached nothing where its report names no link, or only links that were gone, and
-    /// no subscriber of the session's own was handed it. Turned red by a report of no link read as
-    /// a link, or a link that was there passed over for one that was not.
-    #[test]
-    fn a_publish_reached_nothing_where_no_link_was_there_and_no_subscriber() {
-        for (own, gone, nothing) in [
-            (0, &[][..], true),
-            (0, &[true], true),
-            (0, &[true, false], false),
-            (0, &[false], false),
-            (1, &[], false),
-        ] {
-            assert_eq!(
-                reached_nothing(own, gone.iter().copied()),
-                nothing,
-                "{own} {gone:?}"
-            );
-        }
-    }
 
     /// A report of two entries, as a caller's array of two would be, and the notes past them.
     #[derive(Debug, Default)]

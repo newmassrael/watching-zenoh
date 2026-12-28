@@ -272,12 +272,18 @@ mod port {
     /// the key goes on each, and a link past these is counted alone.
     const LINKS_NAMED: usize = 4;
 
-    /// What a put reported `outcome` came to ([`Outcome::of_put`]), `no_room` where a link it was
-    /// made for was up and had no room for it: the code of a refused put tells no lack of room from
-    /// no link, which the reports of its links do.
-    pub(super) const fn came_of(outcome: zext_send_outcome_t, no_room: bool) -> Outcome {
+    /// What a put reported `outcome` came to ([`Outcome::of_put`]), `linked` where its links'
+    /// report names one that was there and `no_room` where it names one with no room for it: the
+    /// code of a refused put tells no lack of room from no link, nor that of one taken whether a
+    /// link was there or a subscriber of the session's own alone.
+    pub(super) const fn came_of(
+        outcome: zext_send_outcome_t,
+        linked: bool,
+        no_room: bool,
+    ) -> Outcome {
         Outcome::of_put(
             matches!(outcome, ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK),
+            linked,
             no_room || outcome == ZEXT_SEND_DROPPED,
         )
     }
@@ -342,7 +348,12 @@ mod port {
                 .iter()
                 .take(links.count)
                 .any(|link| link.outcome == ZEXT_SEND_DROPPED);
-        came_of(report.outcome, no_room)
+        let linked = links.past_capacity > 0
+            || named
+                .iter()
+                .take(links.count)
+                .any(|link| link.outcome != ZEXT_SEND_NO_ROUTE);
+        came_of(report.outcome, linked, no_room)
     }
 }
 

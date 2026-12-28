@@ -536,9 +536,9 @@ fn a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once() {
 }
 
 /// What came of a put, as the session's fan-out answered it and its links' report says: a put the
-/// session took is sent where a link was there for it or a subscriber of the session's own was
-/// handed it, one that found no room on a link that is up is put later, and any other refusal is
-/// unreachable, as a put taken with nothing there is. Turned red by a congestion drop read as sent
+/// session took is sent where a link was there for it, one that found no room on a link that is
+/// up is put later, and any other refusal is unreachable, as a put taken with no link there is,
+/// subscribers of the session's own handed it or not: a binding hears none of its own session's. Turned red by a congestion drop read as sent
 /// (the zenoh-c door answers both `Z_OK`), so a piece lost to congestion is never put again, by a
 /// link found gone counted as there, or by one past those told apart left out.
 #[test]
@@ -556,7 +556,7 @@ fn a_put_is_settled_by_what_the_fan_out_answered() {
     let of = |noted: &[LinkOutcome], own| outcome_of(Ok(own), &links(noted));
     use LinkOutcome::{NoRoute, Sent};
     assert_eq!(of(&[], 0), Outcome::Unreachable);
-    assert_eq!(of(&[], 2), Outcome::Sent, "its own took it");
+    assert_eq!(of(&[], 2), Outcome::Unreachable, "its own took it alone");
     assert_eq!(of(&[Sent], 0), Outcome::Sent);
     assert_eq!(of(&[NoRoute], 0), Outcome::Unreachable);
     assert_eq!(of(&[NoRoute, Sent], 0), Outcome::Sent);

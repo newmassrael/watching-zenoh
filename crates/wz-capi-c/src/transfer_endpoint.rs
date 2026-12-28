@@ -92,7 +92,7 @@ mod port {
     use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
     use wz_capi_port::SessionApi;
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
-    use wz_session_core::link_report::{reached_nothing, LinkOutcome, LinkReport};
+    use wz_session_core::link_report::{LinkOutcome, LinkReport};
     use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::publish_options::PublishOptions;
 
@@ -212,22 +212,15 @@ mod port {
     pub(super) struct PutLinks {
         /// How many sends were noted.
         noted: AtomicU32,
-        /// The sends not found gone, a bit for each of the first [`PutLinks::KEPT`].
+        /// The sends not found gone, a bit for each of the first 32.
         there: AtomicU32,
     }
 
     impl PutLinks {
-        /// The sends told apart. One past them counts as made for a link that was there.
-        const KEPT: u32 = u32::BITS;
-
-        /// Whether the put had nothing there to take it, `own` of the session's subscribers having
-        /// been handed it.
-        fn reached_nothing(&self, own: usize) -> bool {
-            let there = self.there.load(Ordering::Relaxed);
-            let noted = self.noted.load(Ordering::Relaxed);
-            let gone =
-                |at| there & 1u32.checked_shl(at).unwrap_or(u32::MAX) == 0 && at < Self::KEPT;
-            reached_nothing(own, (0..noted).map(gone))
+        /// Whether a link was there for the put: a send past those told apart counts as one's.
+        fn linked(&self) -> bool {
+            self.there.load(Ordering::Relaxed) != 0
+                || self.noted.load(Ordering::Relaxed) > u32::BITS
         }
     }
 
@@ -259,12 +252,11 @@ mod port {
     }
 
     /// What came of a put the session's fan-out answered `sent` of ([`Outcome::of_put`]), made for
-    /// `links`: taken where the session took it and something was there to, short of room where a
-    /// link that is up had none, whether the put was dropped, waited its time out, was not let wait
-    /// or spent its retry.
+    /// `links`: short of room where a link that is up had none, whether the put was dropped, waited
+    /// its time out, was not let wait or spent its retry.
     pub(super) fn outcome_of(sent: Result<usize, FanoutError>, links: &PutLinks) -> Outcome {
         let (took, no_room) = match sent {
-            Ok(own) => (!links.reached_nothing(own), false),
+            Ok(_) => (true, false),
             Err(
                 FanoutError::HeldConduit
                 | FanoutError::RetrySpent
@@ -279,7 +271,7 @@ mod port {
                 | FanoutError::LinkLost,
             ) => (false, false),
         };
-        Outcome::of_put(took, no_room)
+        Outcome::of_put(took, links.linked(), no_room)
     }
 
     /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it: a put
