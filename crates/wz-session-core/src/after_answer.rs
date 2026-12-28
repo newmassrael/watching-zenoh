@@ -920,9 +920,10 @@ mod tests {
             assert!(stands.end_run().is_some());
             stands
         };
-        assert!(!Stands::NONE.went_nowhere(true), "CONTROL");
-        assert!(Stands::NONE.went_nowhere(false), "no link is up");
-        assert!(!Stands::NONE.lost(|_| true), "it stood on none");
+        let new = || Stands::NONE;
+        assert!(!new().went_nowhere(true), "CONTROL");
+        assert!(new().went_nowhere(false), "no link is up");
+        assert!(!new().lost(|_| true), "it stood on none");
         assert!(!waits(false).lost(|_| false), "CONTROL: its link stands");
 
         let mut stands = Stands::NONE;
