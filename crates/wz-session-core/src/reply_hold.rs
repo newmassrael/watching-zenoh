@@ -2322,7 +2322,7 @@ mod tests {
         let mut held_first = 0;
         for round in 0..2 {
             let mut get = HeldChain::default();
-            let mut held = 0;
+            let (mut held, mut ended) = (0, None);
             for n in 0..caps::MAX_PENDING_REPLIES {
                 let key = std::format!("k/{n}");
                 let reply = stated(&key, ReplyKind::Put, &bytes, Some(1));
@@ -2330,6 +2330,7 @@ mod tests {
                     Consolidated::Held => held += 1,
                     refused => {
                         assert!(matches!(refused, Consolidated::Refused(_)), "{refused:?}");
+                        ended = Some(refused);
                         break;
                     }
                 }
@@ -2341,7 +2342,9 @@ mod tests {
                 let before = space.counts().used;
                 assert!(
                     before <= KEPT_APART - share && before > KEPT_APART - share - 2 * bytes.len(),
-                    "CONTROL: {before} bytes held, as many as may be"
+                    "CONTROL: {before} bytes held by {held} replies, as many as may be, then {ended:?}: \
+                     {:?}",
+                    space.counts()
                 );
                 // The allocator's own lists and a block at the end are none of the keys'.
                 let room = share - share / 16;
