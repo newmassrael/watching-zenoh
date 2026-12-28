@@ -1823,6 +1823,7 @@ const fn pools_of(pools: &PeerPoolRows<Count>) -> PeerPoolRows {
         remote_decls: pools.remote_decls.get(),
         shared_decls: pools.shared_decls.get(),
         interests: pools.interests.get(),
+        shared_interests: pools.shared_interests.get(),
     }
 }
 
@@ -2316,6 +2317,7 @@ impl SessionRows {
             remote_decls: Count::NONE,
             shared_decls: Count::NONE,
             interests: Count::NONE,
+            shared_interests: Count::NONE,
         },
         #[cfg(wz_owes_answers)]
         kept_bytes: Count::NONE,
@@ -2786,26 +2788,31 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// What an open of this plan leaves waiting of the block it takes, where the memory commits its
     /// pages in parts: the rows after the arena, which their owner walks, where `rows` says some
-    /// wait, the slots the peers share beside those kept for each, and the memory of the session's
+    /// wait, the slots the peers share past those kept for each, and the memory of the session's
     /// advanced caches past what the first of them writes. `None` where nothing does.
     #[cfg(wz_rows_late)]
     pub(crate) fn waits(&self, rows: bool) -> Option<crate::image::TailWaits> {
         #[cfg(wz_face_spans)]
-        let pools = {
-            let (stride, room, kept) = pools_of(&self.session.peer_pools).beside_slots();
+        let (apart, pools) = {
+            let rows = pools_of(&self.session.peer_pools);
             let (at, bytes) = self.session.pools_at();
             debug_assert!(at.is_body(), "no pool lies among the rows the open writes");
-            (ROWS_BESIDE && SHARES_ROWS && kept < room).then(|| crate::image::SlotsDown {
-                end: (self.head as usize)
-                    .saturating_add(at.offset())
-                    .saturating_add(bytes),
-                stride,
-                room,
-                kept,
-            })
+            let start = (self.head as usize).saturating_add(at.offset());
+            let waits = |at, (stride, room, kept)| {
+                (ROWS_BESIDE && SHARES_ROWS && kept < room).then_some(crate::image::WaitingSlots {
+                    at,
+                    stride,
+                    room,
+                    kept,
+                })
+            };
+            (
+                waits(start, rows.apart_slots()),
+                waits(start.saturating_add(bytes), rows.beside_slots()),
+            )
         };
         #[cfg(not(wz_face_spans))]
-        let pools = None;
+        let (apart, pools) = (None, None);
         let (at, bytes, kept) = self.places.cache;
         let (bytes, kept) = (bytes.get(), kept.get());
         // A page past those is one that can wait.
@@ -2820,8 +2827,13 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
                 kept,
             }
         });
-        (rows || pools.is_some() || cache.is_some())
-            .then_some(crate::image::TailWaits { pools, cache })
+        (rows || apart.is_some() || pools.is_some() || cache.is_some()).then_some(
+            crate::image::TailWaits {
+                apart,
+                pools,
+                cache,
+            },
+        )
     }
 
     /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
@@ -3315,6 +3327,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             remote_decls: self.held(pools.remote_decls),
             shared_decls: self.held(pools.shared_decls),
             interests: self.held(pools.interests),
+            shared_interests: self.held(pools.shared_interests),
         };
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a region of the dial role's face alone does.
@@ -4694,13 +4707,31 @@ const fn pool_rows(
     ));
     let (remote_decls, shared_decls) = tried!(decl_rows(
         faces,
-        rows_of_a_peer(tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
-            DECL_LIMITS.face,
-            limits.max_remote_decls()
-        ))),
+        rows_of_a_peer(
+            tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
+                DECL_LIMITS.face,
+                limits.max_remote_decls()
+            )),
+            caps::INLINE_REMOTE_DECLS,
+        ),
         tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
             DECL_LIMITS.session,
             limits.session_max_remote_decls(),
+        )),
+    ));
+    let (interests, shared_interests) = tried!(kept_and_shared(
+        1,
+        faces,
+        rows_of_a_peer(
+            tried!(limit_rows::<{ caps::MAX_INBOUND_SUB_INTERESTS }>(
+                INTEREST_LIMITS.face,
+                limits.max_inbound_sub_interests(),
+            )),
+            caps::INLINE_SUB_INTERESTS,
+        ),
+        tried!(limit_rows::<{ caps::SESSION_MAX_INBOUND_SUB_INTERESTS }>(
+            INTEREST_LIMITS.session,
+            limits.session_max_inbound_sub_interests(),
         )),
     ));
     Ok(PeerPoolRows {
@@ -4708,17 +4739,8 @@ const fn pool_rows(
         shared_aliases,
         remote_decls,
         shared_decls,
-        interests: tried!(kind_rows(
-            faces,
-            tried!(limit_rows::<{ caps::MAX_INBOUND_SUB_INTERESTS }>(
-                INTEREST_LIMITS.face,
-                limits.max_inbound_sub_interests(),
-            )),
-            tried!(limit_rows::<{ caps::SESSION_MAX_INBOUND_SUB_INTERESTS }>(
-                INTEREST_LIMITS.session,
-                limits.session_max_inbound_sub_interests(),
-            )),
-        )),
+        interests,
+        shared_interests,
     })
 }
 
@@ -4774,15 +4796,15 @@ pub(crate) const fn faces_aliases(faces: usize, groups: usize, face: usize) -> u
     }
 }
 
-/// The rows of one kind a session's block lays out by the bound of one peer's declarations, `face`
-/// as the open resolved it: all of them where the block is the host's pages, of which an untouched
-/// row is an address, and no more than a table that lies in its face holds where each byte of the
+/// The rows of one kind a session's block lays out by the bound of one peer, `face` as the open
+/// resolved it: all of them where the block is the host's pages, of which an untouched row is an
+/// address, and no more than the `inline` a table that lies in its face holds where each byte of the
 /// block is memory from the open on (a static block, a heap's).
-const fn rows_of_a_peer(face: (ArenaLimit, usize)) -> (ArenaLimit, usize) {
+const fn rows_of_a_peer(face: (ArenaLimit, usize), inline: usize) -> (ArenaLimit, usize) {
     if cfg!(feature = "host-pages") {
         face
     } else {
-        (face.0, fewer(face.1, caps::INLINE_REMOTE_DECLS))
+        (face.0, fewer(face.1, inline))
     }
 }
 
@@ -4814,26 +4836,37 @@ pub(crate) const fn kind_rows(
 /// How many faces' bounds of one kind the faces of a session share at most past the rows kept for
 /// each: a session of many faces reserves no more past the kept rows than one of a few, and one
 /// that raises a face's bound raises what its faces share with it.
-const SHARED_DECL_FACES: usize = 4;
+const SHARED_FACES: usize = 4;
 
-/// The rows of what the peers of a session of `faces` faces declare: those kept of each kind,
-/// [`OWN_ROWS`] a face or the bound of one where that is less, and those any face takes past them,
-/// first come first served. A face alone may then hold its bound of a kind, and the faces of a
-/// session of any number [`SHARED_DECL_FACES`] such bounds past what each was kept, which no other
-/// takes; no kind holds more than the session's limit, nor the pool more rows than it names.
-/// Refused as [`kind_rows`] is, and past the rows the one pool of the three kinds holds.
+/// The rows of what the peers of a session of `faces` faces declare, the three kinds of them in one
+/// pool ([`kept_and_shared`]).
 pub(crate) const fn decl_rows(
     faces: usize,
     face: (ArenaLimit, usize),
     session: (ArenaLimit, usize),
 ) -> Result<(usize, usize), ArenaRefused> {
-    let own = if face.1 < OWN_ROWS { face.1 } else { OWN_ROWS };
-    let kept = tried!(kind_rows(faces, (face.0, own), session));
-    let every_kind = PeerPoolRows {
-        remote_decls: kept,
+    let of_one = PeerPoolRows {
+        remote_decls: 1,
         ..NO_POOL_ROWS
-    }
-    .decl_rows();
+    };
+    kept_and_shared(of_one.decl_rows(), faces, face, session)
+}
+
+/// The rows of a pool of `kinds` kinds of what the peers of a session of `faces` faces write: those
+/// kept of each kind, [`OWN_ROWS`] a face or the bound of one where that is less, and those any face
+/// takes past them, first come first served. A face alone may then hold its bound of a kind, and
+/// the faces of a session of any number [`SHARED_FACES`] such bounds past what each was kept, which
+/// no other takes; no kind holds more than the session's limit, nor the pool more rows than it
+/// names. Refused as [`kind_rows`] is, and past the rows the one pool of the kinds holds.
+pub(crate) const fn kept_and_shared(
+    kinds: usize,
+    faces: usize,
+    face: (ArenaLimit, usize),
+    session: (ArenaLimit, usize),
+) -> Result<(usize, usize), ArenaRefused> {
+    let own = fewer(face.1, OWN_ROWS);
+    let kept = tried!(kind_rows(faces, (face.0, own), session));
+    let every_kind = kept.saturating_mul(kinds);
     tried!(rows_within(
         every_kind,
         faces,
@@ -4841,7 +4874,7 @@ pub(crate) const fn decl_rows(
         (session.0, usize::MAX)
     ));
     let past = face.1.saturating_sub(own).saturating_mul(faces);
-    let bounds = face.1.saturating_mul(SHARED_DECL_FACES);
+    let bounds = face.1.saturating_mul(SHARED_FACES);
     let under_session = session.1.saturating_sub(kept);
     let in_pool = MAX_POOL_ROWS.saturating_sub(every_kind);
     Ok((
@@ -5699,6 +5732,7 @@ const NO_POOL_ROWS: PeerPoolRows = PeerPoolRows {
     remote_decls: 0,
     shared_decls: 0,
     interests: 0,
+    shared_interests: 0,
 };
 
 /// Where a session's arena is reserved from.

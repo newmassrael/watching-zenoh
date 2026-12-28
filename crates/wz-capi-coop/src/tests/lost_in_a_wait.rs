@@ -229,6 +229,14 @@ fn told_as_the_peer_leaves(
         .expect("CONTROL: a call waits for room");
     let left_at = left_at.get().expect("the peer left in that call");
     let after_us = sim.clock().now_us().saturating_sub(left_at);
+    // A session its program reads finds its link's end by the next read; one read beside the call
+    // found it there.
+    #[cfg(wz_in_place)]
+    if told == Told::Sent {
+        sim.reads_until(&engine, "the program's read to find the link's end", || {
+            engine.faces_up() == 0
+        });
+    }
     (
         told,
         after_us,

@@ -14372,6 +14372,114 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8458": {
+      "decision_summary": "- the calls of one get's callback come one at a time: a reply let through while one runs waits whole, behind those that wait already, and the thread whose call ended hands them, one get's in one call, then the end that was left to follow; no thread waits and no other get stands\n- what waits is kept with what consolidation holds back, before it in the get's chain; one byte of a row says which it is, so no row is larger\n- a reply with no room left to wait is let go of and the get told once, \"Reply lost\", by the rule the other words keep: \"Timeout\" where the deadline ended it, else what cut it first\n- an engine whose callbacks run on one thread is as before: the wait is compiled out by its latch\n- a second answer made inside a get's own callback now follows that call and is no longer made inside it",
+      "changes_bullets": [
+        "Two links' replies to one get, read by two threads at once, called the get's callback on both at the same time."
+      ],
+      "verification_bullets": [
+        "393 tests of wz-session-core's session tables, reply hold, reply sink and row callback, with query-reply",
+        "409 tests of wz-capi-coop in the form with listen, liveliness, liveliness-get, query, queryable, local-queryable, local-subscriber and replay-cache; one more is red there, a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is, as it was before this change",
+        "answers of 100,000 bytes and of 8 MiB given while the get's callback ran are handed after it, whole",
+        "two threads answering one get, in every schedule the model checker searches, with its other searches, 59 in all",
+        "both new tests of wz-capi-coop shown red on the code before",
+        "cargo clippy -D warnings of wz-session-core and wz-capi-coop in their default forms",
+        "not run when this was written: the sizes of the images, clippy of the other forms, the scene that found it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8459": {
+      "decision_summary": "A get its program closed answers the close as zenoh-pico does",
+      "changes_bullets": [
+        "A peer answered a get cut by its own program's close as unheard",
+        "A callback told of nothing leaves the call to say the get was cut",
+        "A get and a liveliness get of a closed session have rows with pico",
+        "A full link's snapshot is asked over a stream and of its own link",
+        "A one-thread session reads its link's end before the test asks"
+      ],
+      "verification_bullets": [
+        "85 and 115 tests of the get forms and 62 of the one-thread form",
+        "The own-queryable test is red with the answer from before the fix",
+        "The program on both pico libraries prints the same five lines",
+        "Clippy of the engine in four forms and of the integration tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A close on another thread inside a get is compared on wz alone"
+      ]
+    },
+    "Round 8460": {
+      "decision_summary": "A test of the coop engine kept the place of its late peer's face in every build, and read it only where the links' facts are built: the builds of its tests without them stopped at the unread field. The field is there now where it is read. With it, the header says how a program sends a write that may not be dropped again to the peers it missed, which it left to the caller before: the report names their nodes, and a write with those nodes as its targets goes to them alone, under a policy that is off by default. The words of the ABI's revision 176 are corrected to say so too.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/final_first.rs: the late face's place is a field of the builds with link-facts alone",
+        "crates/wz-capi-port/include/zext/publication.h: ZEXT_SEND_PARTIAL names the way to the nodes that missed the write",
+        "docs/abi/pending/correct-rev-176-send-again.toml: the same words for a reader of revision 176; no signature, value or layout changes"
+      ],
+      "verification_bullets": [
+        "clippy of wz-capi-coop in the form interest-answer,listen,push,query,queryable,std,threads, which stopped at the field, and in the default form; final_first over two links with link-facts passed",
+        "the landing preflight of the tip answered 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8461": {
+      "decision_summary": "One wide subscriber opens every publisher of a client that has many\n\nA listening peer whose interest-answer policy is on kept at most 16 subscriber\nInterests of a client. A client asks one for each publisher, and past the 16th the\nlistener told it every subscriber under the subscriber's own key. zenoh-pico's\nwrite filter asks an aggregated Interest, and an aggregated Interest is met by a\ndeclaration on its own key alone (`vendor/zenoh-pico/src/session/interest.c` @\n`bool is_matching = _z_session_interest_is_aggregate(_Z_RC_IN_VAL(intr))`). So one\nsubscriber on a key that takes in 40 publishers opened 16 of them, first or later,\nand the puts of the other 24 stayed at home with a success. This client's filter\nfollows the same rule by default. Subscribers one to a publisher hid it.\n\nA session whose block is the host's pages now keeps up to 4096 Interests of a peer\nand 65535 of all, each told in the Interest's own key when the first subscriber\nthat meets it comes and the last one goes. Sixteen rows are kept for each face, so\nno client that asks many takes another's. The rows past them are shared, are\naddress space alone until a peer reaches them, and are committed in chunks where\nthe host commits at first use. A static block, a heap's block and an MCU image keep\nthe 16 they had, and the fixed tables of the other storage policies theirs.\n\nA declaration is matched only against the Interests it may still tell: an\naggregated one that was told is passed by until its last subscriber goes.\n\nPast the bound the listener still tells every subscriber under the subscriber's own\nkey, and the log now says so once for each link, with the limits it was past. An\nInterest that is owed its answer waits for a row where the shared rows are out, as\nit did where the peer's own bound was reached.",
+      "changes_bullets": [
+        "deploy/wz-config.toml and what is generated of it: MAX_INBOUND_SUB_INTERESTS 4096 and SESSION_MAX_INBOUND_SUB_INTERESTS 65535 on a host, 16 and 16016 without an operating system.",
+        "crates/wz-session-core/src/peer_tables.rs, row_pool.rs, slot_map.rs: the interests' pool keeps rows for each face and shares the rest; crates/wz-capi-coop/src/arena.rs, image.rs: its size, and its rows that wait for their commit.",
+        "crates/wz-session-core/src/pubsub.rs: a told aggregated Interest is passed by; dropped.rs and crates/wz-capi-coop/src/engine/direct.rs: the warning of an Interest without a row.",
+        "crates/wz-capi-coop/src/tests/link_interest.rs: the client stand-in's filter is matched as zenoh-pico's is, over 16, 17, 40, 300 and 1000 publishers; two legs of scripts/lib/nondefault_test_legs.toml run it over the host's pages."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --lib --features host-pages,interest-answer,listen,query,queryable link_interest: 17 passed, 0 failed, on the tree merged with main.",
+        "That run holds one wide subscriber or one to each publisher, before and after 17, 40, 300 and 1000 publishers of a zenoh-pico client stand-in: all open, all shut by the end, all open again, and open while the wider or the narrower of two is left. This client is run with 17, 40 and 100, the most its session holds.",
+        "The fault stands in the same run as a control: a listener told to keep 16 opens 16 of 17 and of 20 under one wide subscriber, and says it once in the log.",
+        "A client that asks 201 of a session that holds 200 leaves a second client its 16.",
+        "Walked for 1000 publishers and 100 subscribers: the first declaration is matched against 1000 keys and the other 99 against none (100000 before the told ones were passed by); each still passes over the peer's 1000 rows.",
+        "cargo test -p wz-session-core --lib --all-features interest: 116 passed, 0 failed, on the merged tree.",
+        "Before that merge: tests::arena with host-pages and commit-rows 136 passed; late_rows with commit-rows, host-pages, memory-rows and interest-answer 6 passed; link_interest in the send-lock form 16 passed; 0 failed in each.",
+        "cargo clippy --all-targets -- -D warnings of wz-capi-coop, wz-session-core and wz-capi-c in their default forms: exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Past 4096 Interests of a peer, or on a build that keeps 16, a wide subscriber still opens only the publishers whose Interests are kept; the log says it.",
+        "With interest-answer off, a listener answers no Interest and a zenoh-pico client's publishers stay shut to one wide subscriber: the policy's default, as upstream's, not moved here.",
+        "This client's publishers are bounded by its session at 100 by default, so 300 of them were not run.",
+        "A real zenoh-pico client over a link against this listener was not run in this landing.",
+        "crates/wz-capi-coop/src/image.rs walks the pools laid beside each other as if each were alone, so where rows are committed late their bytes waiting may be counted off more than once; found by reading, not measured."
+      ]
+    },
+    "Round 8462": {
+      "decision_summary": "The test of an Interest no row holds states the bound it is refused past\n\nThe test of a peer whose Interest finds no row filled the side with as many\nInterests as the build's MAX_INBOUND_SUB_INTERESTS and took the next one to be\nrefused. A table that grows refuses nothing while no quota is stated, so in a\nbuild whose tables grow every Interest was kept, the one past the bound too, and\nthe test failed. A build with fixed tables passed it, and that is the form the\nchange that brought it was run in. A session states its quota at its open, so\nonly the test was wrong.\n\nThe test now states the quota, the rows a table of the fixed policy holds, and\nasks one Interest past it. No code of the library changed.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables/tests.rs: a_peer_with_an_interest_no_row_holds_is_told_every_subscriber states the quota of its side (INLINE_SUB_INTERESTS) before it asks."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --lib with the features of the leg wz-session-core:tests:::6836c700 and the filter interest: 75 passed, 0 failed; the same with the filter peer_tables: 42 passed.",
+        "cargo test -p wz-session-core --lib --all-features interest: 116 passed, 0 failed.",
+        "cargo clippy -p wz-session-core --all-targets -- -D warnings: exit 0.",
+        "The 1,000 x 100 walk count of the round before (wide-sub-past-the-bound) was that of a test that had not run when it was submitted; it first ran at this commit, in the form of 6836c700, and the count held as written."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The form wz-session-core.5b4328153251, which was red, was not run by its name here; the leg 6836c700, red with it, was."
+      ]
     }
   },
   "inventory_entries": {

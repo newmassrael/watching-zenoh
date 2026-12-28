@@ -577,8 +577,8 @@ struct InterestSide<P: Storage = Profile> {
     /// The keyexpr a row holds is what an AGGREGATE declaration is made under, and what a
     /// subscription declared later is matched against for the interest's FUTURE half.
     ///
-    /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's rows
-    /// (`Storage::Pooled`): on the lent policy each row lies in a pool every face of the session
+    /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's interests
+    /// (`Storage::Interests`): on the lent policy each row lies in a pool every face of the session
     /// shares (`INTEREST_SHAPE`), so a face holds the interests its peer asked and not the most it
     /// could.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -613,10 +613,9 @@ struct InterestSide<P: Storage = Profile> {
     _policy: core::marker::PhantomData<P>,
 }
 
-/// The rows of a side's interests, in the policy's sequence of a peer's rows.
+/// The rows of a side's interests, in the policy's sequence of them.
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-type InterestTable<P> =
-    <P as Storage>::Pooled<InboundSubInterest<P>, { caps::MAX_INBOUND_SUB_INTERESTS }>;
+type InterestTable<P> = <P as Storage>::Interests<InboundSubInterest<P>>;
 
 /// A side's interest rows lent its keys, to write ([`PeerSeq::lend`]).
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -865,6 +864,17 @@ enum Unkept {
     Full,
 }
 
+#[cfg(all(
+    test,
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+std::thread_local! {
+    /// How many times this thread held a subscriber's key against a kept Interest's.
+    pub(crate) static MATCHED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// R311y530 — one remembered inbound SUBSCRIBER `Interest`.
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 struct InboundSubInterest<P: Storage = Profile> {
@@ -949,6 +959,8 @@ impl<P: Storage> InboundSubInterest<P> {
     /// Whether the row's FUTURE half asks for a subscriber on `key`, by itself or aggregated.
     #[cfg(feature = "declare-undeclare")]
     fn asks_for(&self, key: &str) -> bool {
+        #[cfg(test)]
+        MATCHED.set(MATCHED.get().saturating_add(1));
         self.keeps_future() && subscription_matches_interest(key, Some(&*self.keyexpr))
     }
 
@@ -5276,12 +5288,11 @@ impl<P: Storage> InterestSide<P> {
         })
     }
 
-    /// Whether the side holds as many rows as its quota admits: an Interest read now could keep
-    /// nothing of what it is owed.
+    /// Whether the side holds as many rows as its quota admits, or finds none more where its peers'
+    /// rows lie: an Interest read now could keep nothing of what it is owed.
     fn full(&self, keys: &P::Keys) -> bool {
-        !self
-            .quota
-            .admits_in::<P>(self.rows_ref(keys).len().saturating_add(1))
+        let rows = self.rows_ref(keys);
+        !self.quota.admits_in::<P>(rows.len().saturating_add(1)) || !rows.has_room()
     }
 
     /// Hand `answer` the first Interest a row keeps owed (`Self::owe`), with the entity id from
@@ -5747,12 +5758,13 @@ impl<P: Storage> SubscriberPeer<P> {
         let mut plain = self.interests.tells_every;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.asks_for(key) {
+            // An aggregate its peer holds says nothing more, whatever the key: not matched against it.
+            if (row.aggregate && row.announced) || !row.asks_for(key) {
                 continue;
             }
             if !row.aggregate {
                 plain = true;
-            } else if !row.announced && aggregate(row.aggregate_decl_id, &row.keyexpr) {
+            } else if aggregate(row.aggregate_decl_id, &row.keyexpr) {
                 row.announced = true;
             }
         }
@@ -5776,15 +5788,13 @@ impl<P: Storage> SubscriberPeer<P> {
         let mut plain = self.interests.tells_every;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.asks_for(key) {
+            // Nor has one its peer holds nothing of an end to tell.
+            if (row.aggregate && !row.announced) || !row.asks_for(key) {
                 continue;
             }
             if !row.aggregate {
                 plain = true;
-            } else if row.announced
-                && !any_matches(subs, Some(&*row.keyexpr), face)
-                && gone(row.aggregate_decl_id)
-            {
+            } else if !any_matches(subs, Some(&*row.keyexpr), face) && gone(row.aggregate_decl_id) {
                 row.announced = false;
             }
         }
@@ -11126,7 +11136,7 @@ mod fixed_backing_interest_tests {
     fn a_future_interest_the_full_table_cannot_hold_is_counted() {
         let mut reg = registry_with(0);
         let written = Recorder::default();
-        for id in 0..caps::MAX_INBOUND_SUB_INTERESTS as u64 {
+        for id in 0..caps::INLINE_SUB_INTERESTS as u64 {
             ask(&mut reg, id, (false, false, true), &written);
         }
         assert_eq!(reg.interest_refusals().future_interests, 0);
@@ -11146,7 +11156,7 @@ mod fixed_backing_interest_tests {
     fn an_aggregate_current_interest_without_its_row_is_refused_not_answered_empty() {
         let mut reg = registry_with(1);
         let written = Recorder::default();
-        for id in 0..caps::MAX_INBOUND_SUB_INTERESTS as u64 {
+        for id in 0..caps::INLINE_SUB_INTERESTS as u64 {
             ask(&mut reg, id, (false, false, true), &written);
         }
         assert!(written.take().is_empty());
@@ -11684,8 +11694,8 @@ mod match_memo_position_tests {
 }
 
 /// The announcements a heap table writes: every row of its interests is read where the table's
-/// moves are reconciled, so a heap table holding more rows than `MAX_INBOUND_SUB_INTERESTS`
-/// announces to every one of them, where a list of the build's fixed policy would stop at that
+/// moves are reconciled, so a heap table holding more rows than a table of the fixed policy
+/// (`INLINE_SUB_INTERESTS`) announces to every one of them, where a list of the build's fixed policy would stop at that
 /// many without counting the rest.
 ///
 /// Only a build whose interest tables may grow past that count has the case: a fixed build, and
@@ -11713,7 +11723,7 @@ mod heap_table_interest_answer_tests {
     }
 
     /// One interest more than a table of the fixed policy holds.
-    const INTERESTS: u64 = caps::MAX_INBOUND_SUB_INTERESTS as u64 + 1;
+    const INTERESTS: u64 = caps::INLINE_SUB_INTERESTS as u64 + 1;
 
     /// Ask `reg` the match-all interest `interest_id` of these flags, its answer written into
     /// `answers`.

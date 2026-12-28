@@ -5589,6 +5589,160 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     assert_eq!(held(&mut tables), 0, "every row the gets held is free");
 }
 
+/// A reply let through while a call of its get runs waits for that call's end, which answers that
+/// more is owed, and is then taken with those that came after it, in their order, in one call; a
+/// get ended meanwhile is left to the taker, and handed its end after them. The CONTROL is the first
+/// reply, handed at once. Turned red by an admission that begins a second call beside the running one
+/// (`SessionTables::admit_reply`), by one that passes a reply those waiting stand before, and by a
+/// take that ends a get whose replies still wait (`SessionTables::left_to_its_call`).
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_reply_beside_a_running_call_waits_for_its_end() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let mut tables = keys_open(latched_tables());
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                deadline: u64::MAX,
+            },
+            latched(1),
+        )
+        .unwrap()
+        .handle;
+    assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+    let admit = |tables: &mut LatchedTables, key: &str| {
+        tables.admit_reply(
+            get,
+            GetKind::Query,
+            ASKED_AT,
+            &ReplyRef::new(0, key, ReplyKind::Put, b"1"),
+        )
+    };
+    let ReplyAdmitted::Passed(Some(first)) = admit(&mut tables, "k/0") else {
+        panic!("CONTROL: no call runs, so the reply is handed at once");
+    };
+    assert!(tables.take_waiting().is_none(), "nothing waits");
+    for key in ["k/1", "k/2"] {
+        assert!(matches!(admit(&mut tables, key), ReplyAdmitted::Held));
+    }
+    assert!(
+        tables.take_waiting().is_none(),
+        "the call they wait for still runs"
+    );
+    // SAFETY: as in [`ended`].
+    let first = unsafe { first.finish() };
+    assert_eq!(
+        first,
+        crate::row_callback::Finish::Again,
+        "the end is told that more came"
+    );
+    assert!(
+        matches!(admit(&mut tables, "k/3"), ReplyAdmitted::Held),
+        "behind those that wait"
+    );
+    assert!(tables.time_out_get(get));
+    let claim = tables.take_ended_gets().expect("the get ended");
+    assert!(
+        tables
+            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .is_none(),
+        "its replies are handed before its end"
+    );
+    let waited = tables.take_waiting().expect("three replies wait");
+    assert_eq!(waited.handle, get);
+    let mut keys = Vec::new();
+    // SAFETY: the tables are not reached while the rows are read, nor the rows after.
+    unsafe {
+        waited.held.each(|row| {
+            keys.push(std::string::String::from(
+                row.record(request_of(get)).keyexpr,
+            ))
+        });
+        waited.held.give_back();
+    }
+    assert_eq!(keys, ["k/1", "k/2", "k/3"]);
+    assert!(tables.take_waiting().is_none(), "none is taken twice");
+    let _ = ended(waited.call);
+    let left = tables.take_left_gets().expect("its end was left");
+    let taken = tables
+        .take_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
+        .expect("nothing is before its end now");
+    assert!(taken.callback.is_some());
+    assert_eq!(taken.end, GetFate::TimedOut);
+}
+
+/// A reply with no room to wait for its get's running call is let go of, and the get is told so by
+/// one error once its Finals came, a link lost after it telling nothing more; one its deadline ended
+/// is told of that alone. Turned red by a loss that marks nothing (`SessionTables::admit_reply`), by
+/// a later cut told in its place, or by a deadline that does not take its place.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    #[derive(Clone, Copy)]
+    enum Ends {
+        Answered,
+        LinkLost,
+        TimedOut,
+    }
+    let told = |ends| {
+        let mut tables = keys_open(latched_tables());
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    deadline: u64::MAX,
+                },
+                latched(1),
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
+        let running = tables.begin_reply(get).expect("a call of the get");
+        let reply = ReplyRef::new(0, "k", ReplyKind::Put, b"1");
+        for _ in 0..crate::reply_hold::HELD_ROWS {
+            assert!(matches!(
+                tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply),
+                ReplyAdmitted::Held
+            ));
+        }
+        assert!(matches!(
+            tables.admit_reply(get, GetKind::Query, ASKED_AT, &reply),
+            ReplyAdmitted::Dropped
+        ));
+        match ends {
+            Ends::Answered => {
+                assert_eq!(tables.answer_leg(get, ASKED_AT), Some(LegEnded::Over));
+            }
+            Ends::LinkLost => {
+                tables.lose_face_legs(ASKED_AT);
+            }
+            Ends::TimedOut => assert!(tables.time_out_get(get)),
+        }
+        let _ = ended(running);
+        let waited = tables.take_waiting().expect("the replies that had room");
+        // SAFETY: no row is read.
+        unsafe { waited.held.give_back() };
+        let _ = ended(waited.call);
+        let claim = tables.take_ended_gets().expect("the get ended");
+        let taken = tables
+            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .expect("no call of it runs");
+        taken
+            .cut_reply(request_of(get))
+            .map(|reply| reply.payload.to_vec())
+    };
+    let lost = crate::session_tables::get_row::MAY_TELL_CUT.then(|| b"Reply lost".to_vec());
+    assert_eq!(told(Ends::Answered), lost);
+    assert_eq!(told(Ends::LinkLost), lost);
+    assert_eq!(told(Ends::TimedOut), Some(b"Timeout".to_vec()));
+}
+
 /// A get of a claim a call of which runs is not taken but left to that call: its row stands, what it
 /// held with it, the call's end answers that it is owed more, and a take of what was left then
 /// hands its callback back, what it held lent whole and its timeout told. The lent rows stay out of
@@ -10146,7 +10300,15 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
         );
         declared
     };
-    let bound = u64::try_from(crate::caps::MAX_INBOUND_SUB_INTERESTS).unwrap();
+    // Stated, as a table that grows holds what no quota bounds.
+    let bound = crate::caps::INLINE_SUB_INTERESTS;
+    peer.limit_interests_to(
+        crate::limits::MaxInboundSubInterestsHeld::select(crate::limit_binding::Quota::at_most(
+            bound,
+        ))
+        .expect("the build admits what a fixed table holds"),
+    );
+    let bound = u64::try_from(bound).unwrap();
     for id in 0..bound {
         assert_eq!(ask(&mut peer, id, true), (true, true), "CONTROL: {id}");
     }
@@ -10160,6 +10322,90 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     assert!(told(&mut peer), "told every subscriber");
     peer.forget_interests(&keys);
     assert!(!told(&mut peer), "the next peer of the place asked nothing");
+}
+
+/// A declaration that comes or goes is held against the key of each aggregated Interest its peer is
+/// still to be told something of, and of no other: a thousand publishers ask, and the first of a
+/// hundred subscribers on every key is held against each of theirs, the others against none; the end
+/// of one that others stand beside is held against each and told to none, and the end of the last is
+/// told to each. The CONTROL is a peer told nothing yet. Turned red by a walk that matches the key of
+/// an Interest whose peer holds its declaration already.
+#[cfg(all(
+    feature = "alloc",
+    not(feature = "bounded-heapless"),
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare",
+    feature = "keyexpr-wildcard-double"
+))]
+#[test]
+fn a_declaration_is_held_against_the_interests_it_may_tell_alone() {
+    use crate::pubsub::{SubInterestAsk, SubscriberPeer, MATCHED};
+    const PUBLISHERS: usize = if crate::caps::MAX_INBOUND_SUB_INTERESTS < 1000 {
+        crate::caps::MAX_INBOUND_SUB_INTERESTS
+    } else {
+        1000
+    };
+    const SUBSCRIBERS: usize = if crate::caps::MAX_SUBSCRIPTIONS < 100 {
+        crate::caps::MAX_SUBSCRIPTIONS
+    } else {
+        100
+    };
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    for id in 0..PUBLISHERS {
+        peer.answer_subscriber_interest(
+            &keys,
+            &mut tables,
+            SubInterestAsk {
+                interest_id: id as u64,
+                pattern: Some(&std::format!("fleet/{id}")),
+                aggregate: true,
+                current: false,
+                future: true,
+            },
+            &crate::declare_reply_sink::Unanswered,
+        );
+    }
+    let mut declared = Vec::new();
+    for at in 0..SUBSCRIBERS {
+        MATCHED.set(0);
+        let mut told = 0;
+        peer.ask_declared(&keys, "fleet/**", &mut |_, _| {
+            told += 1;
+            true
+        });
+        let each = if at == 0 { PUBLISHERS } else { 0 };
+        assert_eq!((MATCHED.get(), told), (each, each), "subscriber {at}");
+        declared.push(
+            tables
+                .declare_subscriber(
+                    "fleet/**",
+                    Locality::Any,
+                    KeyForm::default(),
+                    Counted::default(),
+                )
+                .unwrap()
+                .handle,
+        );
+    }
+    let last = declared.len() - 1;
+    for (at, handle) in declared.into_iter().enumerate() {
+        assert!(tables.undeclare_subscriber(handle).is_some());
+        MATCHED.set(0);
+        let mut told = 0;
+        peer.ask_retracted(&keys, &tables, "fleet/**", &mut |_| {
+            told += 1;
+            true
+        });
+        let ended = if at == last { PUBLISHERS } else { 0 };
+        assert_eq!(
+            (MATCHED.get(), told),
+            (PUBLISHERS, ended),
+            "the end of subscriber {at}"
+        );
+    }
 }
 
 /// Tables told to keep no peer's Interest (the `interest-future` policy off) answer a subscriber

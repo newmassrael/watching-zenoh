@@ -785,6 +785,58 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
     });
 }
 
+/// A get for the session alone whose program closes the session before its own queryables are asked
+/// is refused as closed, its callback dropped once inside the call, and asks none of them: the close
+/// tells the callback nothing, so a call answered `Ok` would say that nobody answers the key. In a
+/// client and in a peer, which passes over a link that ended. The CONTROL is the same get with no
+/// close, which the queryable answers. Turned red by an answer that reads what the session does of
+/// an ended link and not whether its rows stand still (`Session::unreleased`).
+#[test]
+fn a_get_whose_program_closes_the_session_before_its_own_leg_is_refused_as_closed() {
+    use wz_session_core::WhatAmI;
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            for (closes, answer) in [(false, Ok(1)), (true, Err(Refusal::Closed))] {
+                let case = format!("seed {seed:#x}, {whatami:?}, closes {closes}");
+                let sim = Sim::new(seed);
+                let router = sim.stand_in(CatchAll::None);
+                let config = sim.config().with(|config| CoopConfig { whatami, ..config });
+                let engine = sim.open_delivering_on(SESSION_HOST, config);
+                settle(&sim, &router, &engine, Command::Silence);
+                let asked = Arc::new(AtomicUsize::new(0));
+                let count = asked.clone();
+                declare(
+                    &engine,
+                    "demo/lq/**",
+                    Locality::Any,
+                    move |engine, query, row| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        reply_own(engine, query, row, b"own")
+                            .expect("a reply on the query's own key");
+                    },
+                );
+                sim.rest(&engine);
+                if closes {
+                    let session = EngineHold::downgrade(&engine);
+                    engine.takes.mid_issue.set(Box::new(move || {
+                        let engine = session.upgrade().expect("the test holds the session");
+                        wz_capi_port::SessionDrive::close(&*engine);
+                    }));
+                }
+                let own = get_for(Locality::SessionLocal);
+                let (issued, told) = super::get::ask_told(&engine, "demo/lq/a", &own, None);
+                assert_eq!(issued, answer, "{case}");
+                assert!(told.dropped(), "{case}: dropped once inside the call");
+                assert_eq!(
+                    asked.load(Ordering::SeqCst),
+                    usize::from(!closes),
+                    "{case}: its queryable"
+                );
+            }
+        }
+    });
+}
+
 /// A close ends a get that a query kept by the session's own queryable holds open: its callback is
 /// let go of by the time the close returns, a reply to the kept query after it reaches nobody, and
 /// the program's letting go of the query ends nothing more. The CONTROL is the get, open as the
@@ -1774,6 +1826,82 @@ fn a_reply_admitted_inside_a_full_rooms_call_reaches_its_get() {
     });
 }
 
+/// Answers that come while the callback of their get runs are kept whole, however long, and handed
+/// once it returns, in their order and with no call inside another: the program answers a kept query
+/// from inside the get's callback with 100,000 bytes and then with 8 MiB. The CONTROL is the first
+/// answer, whose call is the one that runs. Turned red by a call made inside the running one
+/// (`SessionTables::admit_reply`), and by a hold whose rows bound what a reply that waits brings.
+#[cfg(feature = "threads")]
+#[test]
+fn long_answers_to_a_get_whose_callback_runs_follow_it_whole() {
+    use std::sync::atomic::AtomicBool;
+    const LENGTHS: [usize; 2] = [100_000, 8 << 20];
+    // A build sized for a small target keeps shorter ones.
+    if wz_session_core::caps::KEY_ARENA_BYTES < 16 << 20 {
+        return;
+    }
+    let long: [&'static [u8]; 2] =
+        LENGTHS.map(|len| &*Box::leak(vec![b'l'; len].into_boxed_slice()));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(&sim, &router, &engine, Command::Silence);
+        let kept = keeping(&engine, "demo/lq/**", None);
+        let session = EngineHold::downgrade(&engine);
+        let inside = AtomicBool::new(false);
+        let (query, overlapped) = (kept.clone(), Arc::new(AtomicBool::new(false)));
+        let (issued, seen) = {
+            let overlapped = overlapped.clone();
+            ask_seen(
+                &engine,
+                "demo/lq/a",
+                &get_for(Locality::SessionLocal),
+                move |reply| {
+                    if inside.swap(true, Ordering::SeqCst) {
+                        overlapped.store(true, Ordering::SeqCst);
+                    }
+                    if reply.payload.to_vec() == b"first" {
+                        let engine = session.upgrade().expect("the session is open");
+                        let held = query.lock().unwrap().expect("the query is kept");
+                        for payload in long {
+                            engine
+                                .reply_query(
+                                    held,
+                                    "demo/lq/a",
+                                    &(&AnswerParts::keyed("demo/lq/a", payload)).into(),
+                                    wz_session_core::query_sink::ReplyFrom::default(),
+                                )
+                                .expect("the reply is taken");
+                        }
+                    }
+                    inside.store(false, Ordering::SeqCst);
+                },
+            )
+        };
+        assert_eq!(issued, Ok(1));
+        let held = kept.lock().unwrap().expect("the query is kept");
+        engine
+            .reply_query(
+                held,
+                "demo/lq/a",
+                &(&AnswerParts::keyed("demo/lq/a", b"first")).into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
+            )
+            .expect("CONTROL: the first reply is taken");
+        assert!(!overlapped.load(Ordering::SeqCst), "no call inside another");
+        let lengths: Vec<_> = seen
+            .replies()
+            .iter()
+            .map(|(_, value)| value.len())
+            .collect();
+        assert_eq!(lengths, [5, LENGTHS[0], LENGTHS[1]]);
+        engine.release_query(held);
+        assert_eq!(seen.dropped(), 1, "the get ends, told nothing more");
+        assert_eq!(seen.replies().len(), 3);
+    });
+}
+
 /// What one thread ends while another thread's call of a callback runs, every schedule of the two
 /// run by the model checker: a wait nothing ends is a deadlock, which the checker reports with the
 /// schedule that led there.
@@ -1976,6 +2104,72 @@ mod searches {
             "CONTROL: the get came first in some schedules and the cancel in others"
         );
     }
+    /// Two threads answer the one query a queryable of the session keeps at once, every schedule of
+    /// the two: the get's callback is called for one answer after the other, never for both at once,
+    /// each once, whichever came first, and is let go of with the kept query. The CONTROL is the
+    /// count of schedules in which each came first. Turned red by a call begun beside the running
+    /// one (`SessionTables::admit_reply`), and by a reply that waited for one handed by nobody
+    /// (`Session::hand_what_waited`).
+    #[test]
+    fn two_threads_answers_to_one_get_are_handed_one_after_the_other() {
+        let firsts: [Arc<AtomicUsize>; 2] = Default::default();
+        let came = firsts.clone();
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            settle(sim, &router, &engine, Command::Silence);
+            let kept = keeping(&engine, "demo/lq/**", None);
+            let inside = Arc::new(AtomicBool::new(false));
+            let overlapped = Arc::new(AtomicBool::new(false));
+            let (issued, seen) = {
+                let (inside, overlapped) = (inside.clone(), overlapped.clone());
+                ask_seen(
+                    &engine,
+                    "demo/lq/a",
+                    &get_for(Locality::SessionLocal),
+                    move |_reply| {
+                        if inside.swap(true, Ordering::SeqCst) {
+                            overlapped.store(true, Ordering::SeqCst);
+                        }
+                        switch_point();
+                        inside.store(false, Ordering::SeqCst);
+                    },
+                )
+            };
+            assert_eq!(issued, Ok(1));
+            let held = kept.lock().unwrap().take().expect("the query is kept");
+            let session: &IpEngine = &engine;
+            let answer = move |payload: &'static [u8]| {
+                session.reply_query(
+                    held,
+                    "demo/lq/a",
+                    &(&AnswerParts::keyed("demo/lq/a", payload)).into(),
+                    wz_session_core::query_sink::ReplyFrom::default(),
+                )
+            };
+            scope(|threads| {
+                let other = threads.spawn(move || answer(b"other"));
+                answer(b"own").expect("the reply is taken");
+                other.join().expect("the reply is taken");
+            });
+            assert!(!overlapped.load(Ordering::SeqCst), "one call at a time");
+            let handed: Vec<_> = seen.replies().into_iter().map(|(_, value)| value).collect();
+            let own_first = handed == [b"own".to_vec(), b"other".to_vec()];
+            assert!(
+                own_first || handed == [b"other".to_vec(), b"own".to_vec()],
+                "each once: {handed:?}"
+            );
+            came[usize::from(own_first)].fetch_add(1, Ordering::SeqCst);
+            assert_eq!(seen.dropped(), 0, "the kept query holds the get open");
+            engine.release_query(held);
+            assert_eq!(seen.dropped(), 1, "and lets it go");
+        });
+        assert!(
+            firsts.iter().all(|came| came.load(Ordering::SeqCst) > 0),
+            "CONTROL: each came first in some schedule"
+        );
+    }
+
     /// A reply's call runs on one thread while another's step passes its get's deadline, every
     /// schedule of the two: the end is left to that call, whose thread hands the get its timeout once
     /// it returned and lets the row go. Each call is made by the one hand-out of the session's rows.

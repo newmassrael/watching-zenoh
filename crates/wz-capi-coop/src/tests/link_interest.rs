@@ -20,6 +20,7 @@ use std::sync::Arc;
 use wz_capi_port::EntityRow;
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::interest_build::InterestKinds;
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 #[cfg(feature = "interest-answer")]
@@ -31,6 +32,8 @@ use wz_session_core::sink::SampleRef;
 ))]
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
+#[cfg(feature = "interest-answer")]
+use wz_session_core::{caps, limit_binding::Quota};
 
 #[cfg(feature = "interest-answer")]
 use super::sim::IpEngine;
@@ -51,7 +54,7 @@ pub(super) const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
 
 /// The host a client session of the engine itself dials from, beside the stand-in's.
-#[cfg(all(feature = "interest-answer", feature = "queryable"))]
+#[cfg(feature = "interest-answer")]
 const CLIENT_HOST_COOP: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
 
 /// The id zenoh-pico's client gives the first key it declares, in its own space.
@@ -89,6 +92,16 @@ fn a_client_dials_the_listener(
     policy: SessionPolicy,
     declare: impl FnOnce(&HandedSession),
 ) -> (HandedSession, StandIn, Arc<AtomicUsize>) {
+    a_client_dials_the_listener_of(sim, policy, SessionLimits::defaults(), declare)
+}
+
+/// [`a_client_dials_the_listener`], the listener opened under `limits`.
+fn a_client_dials_the_listener_of(
+    sim: &Sim,
+    policy: SessionPolicy,
+    limits: SessionLimits,
+    declare: impl FnOnce(&HandedSession),
+) -> (HandedSession, StandIn, Arc<AtomicUsize>) {
     let listener = sim.open_handed_under(
         SESSION_HOST,
         client_config()
@@ -96,9 +109,14 @@ fn a_client_dials_the_listener(
                 whatami: WhatAmI::Peer,
                 zid: config_zid(0xa1),
                 initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                max_faces: limits
+                    .max_faces()
+                    .most()
+                    .map_or(config.max_faces, |most| config.max_faces.min(most)),
                 ..config
             })
-            .listen(vec![format!("tcp/{LISTENER_AT}")]),
+            .listen(vec![format!("tcp/{LISTENER_AT}")])
+            .under(limits),
         policy,
     );
     let heard = Arc::new(AtomicUsize::new(0));
@@ -396,29 +414,49 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
     });
 }
 
-/// A coop client's publishers, more than a coop listener keeps Interests of, against that listener's
-/// subscribers, one to each publisher and declared before or after them: every write filter opens,
-/// is shut again by the subscribers' ends, each told with its declaration once more ahead of it, and
-/// opens for the ones that come after. Turned red as
-/// `every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has` is, and by a client
-/// that counts a declaration of an id it holds as another one.
+/// A coop client's publishers, as many as its session holds at most, against a coop listener's
+/// subscribers, one to each publisher or one for them all, declared before or after them: every
+/// write filter opens, is shut again by the subscribers' ends, and opens for the ones that come
+/// after. So does each of one more publisher than a listener told to keep fewer Interests keeps,
+/// where each has a subscriber on its own key, whose end is told with its declaration once more ahead
+/// of it. Turned red as `every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has` is,
+/// and by a client that counts a declaration of an id it holds as another one.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
     use wz_capi_port::FilterPlane;
     use wz_session_core::declare_form::InterestAsk;
     each_seed(|seed| {
-        for publishers in [PUBLISHERS[1], PUBLISHERS[2]] {
+        let most = (caps::MAX_PUBLISHERS as u64).min(PUBLISHERS[3]);
+        let every_kept = [PUBLISHERS[1], PUBLISHERS[2], most];
+        let cases = every_kept
+            .into_iter()
+            .chain([KEPT])
+            .filter(|many| *many <= MOST_KEPT)
+            .flat_map(|publishers| [(publishers, false, false), (publishers, true, false)])
+            .chain([(KEPT + 1, false, true)]);
+        for (publishers, wide, past) in cases {
+            if !wide && publishers > SUBSCRIBERS {
+                continue;
+            }
+            let Some(limits) = (if past {
+                keeping_few()
+            } else {
+                Some(SessionLimits::defaults())
+            }) else {
+                continue;
+            };
             for first in [false, true] {
                 let case = format!(
-                    "seed {seed:#x}: {publishers} publishers, the subscribers first {first}"
+                    "seed {seed:#x}: {publishers} publishers, the subscribers first {first}, one \
+                     for all {wide}, past the rows {past}"
                 );
                 let sim = Sim::new(seed);
                 let mut rows = Vec::new();
                 let (listener, _stand_in, _heard) =
-                    a_client_dials_the_listener(&sim, answering(), |listener| {
+                    a_client_dials_the_listener_of(&sim, answering(), limits, |listener| {
                         if first {
-                            rows = hears_each(listener, publishers, false);
+                            rows = hears_each(listener, publishers, wide);
                         }
                     });
                 let client = sim.open_handed(
@@ -458,7 +496,7 @@ fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
                 sim.turns_to_rest();
                 if !first {
                     assert_eq!(open(), 0, "CONTROL: {case}");
-                    rows = hears_each(&listener, publishers, false);
+                    rows = hears_each(&listener, publishers, wide);
                     sim.turns_to_rest();
                 }
                 assert_eq!(open(), filters.len(), "{case}");
@@ -467,7 +505,7 @@ fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
                 }
                 sim.turns_to_rest();
                 assert_eq!(open(), 0, "{case}: the subscribers gone");
-                hears_each(&listener, publishers, false);
+                hears_each(&listener, publishers, wide);
                 sim.turns_to_rest();
                 assert_eq!(open(), filters.len(), "{case}: the subscribers come again");
             }
@@ -875,15 +913,36 @@ fn an_interests_end_retires_what_the_face_keeps() {
     });
 }
 
-/// How many publishers a client declares: as many as a listener keeps Interests of a peer, one
+/// How many publishers a client declares: as many as a listener keeps rows of for each peer, one
 /// past them, and many.
 #[cfg(feature = "interest-answer")]
-const PUBLISHERS: [u64; 4] = [
-    wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS as u64,
-    wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS as u64 + 1,
-    40,
-    300,
-];
+const PUBLISHERS: [u64; 4] = [KEPT, KEPT + 1, 40, 300];
+
+/// The Interests of a peer a listener keeps rows of whatever its other peers ask, and the most one
+/// opened under [`keeping_few`] keeps.
+#[cfg(feature = "interest-answer")]
+const KEPT: u64 = wz_session_core::row_pool::OWN_ROWS as u64;
+
+/// The most Interests of one peer a listener that states nothing keeps, where no other peer asks: the
+/// build's bound where its block is the host's pages, and else what a face's own table holds.
+#[cfg(feature = "interest-answer")]
+const MOST_KEPT: u64 = if cfg!(feature = "host-pages") && wz_session_core::peer_tables::SHARES_ROWS
+{
+    caps::MAX_INBOUND_SUB_INTERESTS as u64
+} else {
+    caps::INLINE_SUB_INTERESTS as u64
+};
+
+/// The limits of a listener that keeps [`KEPT`] Interests of a peer: `None` in a build whose
+/// limits no session lowers.
+#[cfg(feature = "interest-answer")]
+fn keeping_few() -> Option<SessionLimits> {
+    let mut limits = SessionLimits::defaults();
+    limits
+        .select_max_inbound_sub_interests(Quota::at_most(KEPT as usize))
+        .ok()?;
+    Some(limits)
+}
 
 /// The most subscribers a test declares one to a publisher: more publishers are heard by one on
 /// all their keys.
@@ -938,16 +997,16 @@ fn held_by(client: &StandIn) -> std::collections::BTreeMap<u64, String> {
     })
 }
 
-/// The publishers of `publishers` whose write filter is open over what `client` holds.
+/// The publishers of `publishers` whose write filter is open over what `client` holds: an
+/// aggregated Interest of zenoh-pico's is met by a declaration on its own key and by none on a key
+/// that takes it in (`vendor/zenoh-pico/src/session/interest.c` @
+/// `bool is_matching = _z_session_interest_is_aggregate(_Z_RC_IN_VAL(intr))`).
 #[cfg(feature = "interest-answer")]
 fn open_filters(client: &StandIn, publishers: u64) -> Vec<u64> {
     let held = held_by(client);
+    let keys: std::collections::BTreeSet<&str> = held.values().map(String::as_str).collect();
     (0..publishers)
-        .filter(|at| {
-            held.values().any(|key| {
-                wz_session_core::keyexpr_match::keyexpr_intersects(key, publisher_key(*at))
-            })
-        })
+        .filter(|at| keys.contains(publisher_key(*at)))
         .collect()
 }
 
@@ -963,18 +1022,19 @@ fn hears_each(listener: &IpEngine, publishers: u64, wide: bool) -> Vec<EntityRow
         .collect()
 }
 
-/// Every publisher of a client is told of the subscriber that hears it, however many it has and
-/// whichever of the two came first: its filter is open over what the client holds by id. It stays
-/// open while one of two subscribers is left, is shut by the end of both, each retraction of a
-/// declaration the client was told, and opens again for the ones that come after. The CONTROL is a
-/// client before any subscriber: every filter shut. Turned red by a subscriber told
-/// only where an Interest the listener keeps asks for it, by the answers of the Interests it keeps no
-/// row of all under one id, or by a retraction kept from a client that was told the declaration.
+/// Every publisher of a client is told of the subscriber that hears it, however many it has, one
+/// subscriber hears them all or each its own, and whichever of the two came first: its filter is open
+/// over what the client holds by id. It stays open while either of two subscribers is left, the
+/// wider or the narrower, is shut by the end of both, each retraction of a declaration the client was
+/// told, and opens again for the ones that come after. The CONTROL is a client before any
+/// subscriber: every filter shut. Turned red by a listener that keeps fewer Interests of a peer than
+/// it asks, which a subscriber on a wider key then opens no filter of, or by a retraction kept from
+/// a client that was told the declaration.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has() {
     each_seed(|seed| {
-        for publishers in PUBLISHERS {
+        for publishers in PUBLISHERS.into_iter().filter(|many| *many <= MOST_KEPT) {
             for wide in [false, true] {
                 if !wide && publishers > SUBSCRIBERS {
                     continue;
@@ -1029,9 +1089,169 @@ fn every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has() {
                         every,
                         "{case}: the subscribers come again"
                     );
+                    let other = subscribe(&listener, "fleet/**");
+                    sim.turns_to_rest();
+                    listener.undeclare_entity(other);
+                    sim.turns_to_rest();
+                    assert_eq!(
+                        open_filters(&client, publishers),
+                        every,
+                        "{case}: the wider one gone"
+                    );
                 }
             }
         }
+    });
+}
+
+/// A thousand publishers of one client are each heard by one subscriber on all their keys, which
+/// came before them or after, shut by its end and opened by the next. Turned red by a bound of the
+/// Interests kept of a peer below what a client of many publishers asks.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_thousand_publishers_of_a_client_hear_of_one_subscriber() {
+    const MANY: u64 = 1000;
+    if MOST_KEPT < MANY {
+        // The build keeps fewer of a peer.
+        return;
+    }
+    let every: Vec<u64> = (0..MANY).collect();
+    for first in [false, true] {
+        let sim = Sim::new(0x5eed_1000);
+        let mut rows = Vec::new();
+        let (listener, client, _heard) =
+            a_client_dials_the_listener(&sim, answering(), |listener| {
+                if first {
+                    rows = hears_each(listener, MANY, true);
+                }
+            });
+        the_publishers_ask(&sim, &client, MANY);
+        if !first {
+            rows = hears_each(&listener, MANY, true);
+            sim.turns_to_rest();
+        }
+        assert_eq!(open_filters(&client, MANY), every, "first {first}");
+        for row in rows {
+            listener.undeclare_entity(row);
+        }
+        sim.turns_to_rest();
+        assert_eq!(open_filters(&client, MANY), [0_u64; 0], "first {first}");
+        hears_each(&listener, MANY, true);
+        sim.turns_to_rest();
+        assert_eq!(open_filters(&client, MANY), every, "first {first}: again");
+    }
+}
+
+/// The warnings of an Interest no row was found for that this thread wrote since it last asked,
+/// checked to name the limits it was past.
+#[cfg(all(feature = "interest-answer", feature = "query"))]
+fn told_of_unkept() -> usize {
+    let told: Vec<String> = super::warnings::take()
+        .into_iter()
+        .filter(|line| line.contains("kept no row of an Interest"))
+        .collect();
+    for line in &told {
+        for named in [
+            "link to ",
+            "(MAX_INBOUND_SUB_INTERESTS)",
+            "(SESSION_MAX_INBOUND_SUB_INTERESTS)",
+            "told every subscriber",
+        ] {
+            assert!(line.contains(named), "{line}");
+        }
+    }
+    told.len()
+}
+
+/// A client with one publisher more than its listener is told to keep the Interests of is told of a
+/// subscriber on all their keys under each key kept and under the subscriber's own, which opens no
+/// filter of zenoh-pico's on another key: the publisher left over hears of it by no declaration of
+/// its key, and the log says so once however many Interests more it asks. The CONTROLs are the
+/// client whose Interests are all kept, of which the log says nothing, and a subscriber on the left
+/// publisher's own key, which opens its filter. Turned red by a log that says nothing of the first,
+/// or says each.
+#[cfg(all(feature = "interest-answer", feature = "query"))]
+#[test]
+fn a_listener_that_keeps_fewer_interests_than_asked_says_so_once() {
+    let Some(limits) = keeping_few() else {
+        // The build's bound is every session's.
+        return;
+    };
+    let said = usize::from(wz_session_core::dropped::DroppedLog::WRITES);
+    super::warnings::keep();
+    each_seed(|seed| {
+        for (publishers, unkept) in [(KEPT, 0), (KEPT + 1, said), (KEPT + 4, said)] {
+            for first in [false, true] {
+                let case = format!("seed {seed:#x}: {publishers} publishers, first {first}");
+                let sim = Sim::new(seed);
+                let (listener, client, _heard) =
+                    a_client_dials_the_listener_of(&sim, answering(), limits, |listener| {
+                        if first {
+                            hears_each(listener, publishers, true);
+                        }
+                    });
+                assert_eq!(told_of_unkept(), 0, "CONTROL: {case}");
+                the_publishers_ask(&sim, &client, publishers);
+                assert_eq!(told_of_unkept(), unkept, "{case}");
+                if !first {
+                    hears_each(&listener, publishers, true);
+                    sim.turns_to_rest();
+                }
+                let kept: Vec<u64> = (0..KEPT).collect();
+                assert_eq!(open_filters(&client, publishers), kept, "{case}");
+                let last = publishers - 1;
+                subscribe(&listener, publisher_key(last));
+                sim.turns_to_rest();
+                assert!(
+                    open_filters(&client, publishers).contains(&last),
+                    "CONTROL: {case}: on its own key"
+                );
+                assert_eq!(told_of_unkept(), 0, "{case}: no more is said");
+            }
+        }
+    });
+}
+
+/// A client that asks more Interests than the session has rows for leaves every other client the
+/// rows kept for it: each publisher of the second hears of one subscriber on all their keys, though
+/// the first took every row the peers share, some of whose publishers are left without one. Turned
+/// red by a pool whose rows past those kept for each peer are any peer's to the last.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_client_that_asks_many_leaves_the_others_the_rows_they_are_kept() {
+    const SESSION: u64 = 200;
+    const MANY: u64 = SESSION + 1;
+    let mut limits = SessionLimits::defaults();
+    if !wz_session_core::peer_tables::SHARES_ROWS
+        || MOST_KEPT < MANY
+        || limits
+            .select_session_max_inbound_sub_interests(Quota::at_most(SESSION as usize))
+            // The rows kept for each face are less than the session's, so some are left to share.
+            .and_then(|()| limits.select_max_faces(Quota::at_most(4)))
+            .is_err()
+    {
+        // Each face keeps its rows itself, or the build keeps few of a peer.
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, many, _heard) =
+            a_client_dials_the_listener_of(&sim, answering(), limits, |_| {});
+        let few = sim.tcp_stand_in_dialling(PEER_HOST, LISTENER_AT, 0xc3, WhatAmI::Client);
+        sim.turns_until("the listener to hold the second face", || {
+            listener.faces_up() == 2
+        });
+        the_publishers_ask(&sim, &many, MANY);
+        the_publishers_ask(&sim, &few, KEPT);
+        hears_each(&listener, MANY, true);
+        sim.turns_to_rest();
+        let every: Vec<u64> = (0..KEPT).collect();
+        assert_eq!(open_filters(&few, KEPT), every, "seed {seed:#x}");
+        let open = open_filters(&many, MANY).len() as u64;
+        assert!(
+            (KEPT + 1..=SESSION - KEPT).contains(&open),
+            "CONTROL: seed {seed:#x}: {open} of the first's"
+        );
     });
 }
 
@@ -1044,14 +1264,17 @@ fn every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has() {
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_client_that_asks_more_than_is_kept_is_told_every_subscriber() {
-    const KEPT: u64 = wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS as u64;
+    let Some(limits) = keeping_few() else {
+        // The build's bound is every session's.
+        return;
+    };
     each_seed(|seed| {
         for (publishers, every) in [(KEPT, false), (KEPT + 1, true)] {
             let case = format!("seed {seed:#x}: {publishers} publishers");
             let sim = Sim::new(seed);
             let mut before = None;
             let (listener, client, _heard) =
-                a_client_dials_the_listener(&sim, answering(), |listener| {
+                a_client_dials_the_listener_of(&sim, answering(), limits, |listener| {
                     before = Some(subscribe(listener, "other/before"));
                 });
             the_publishers_ask(&sim, &client, publishers);

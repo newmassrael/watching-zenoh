@@ -7907,6 +7907,7 @@ fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
         | GetFate::Answered
         | GetFate::Lost
         | GetFate::Unasked
+        | GetFate::Short
         | GetFate::Refused => wz_capi_port::GetOutcome::Answered,
     }
 }
@@ -11003,12 +11004,14 @@ fn window_open(step: BatchStep) -> Option<bool> {
 }
 
 /// What a get answers when its session closes while its legs are issued: the legs issued so far,
-/// which the close has ended, or, before the first, the close itself in a session that refuses a
-/// request its link's end cut off. One that passes over such a link (`passes_ended`) took the get:
-/// its callback alone tells what became of it.
+/// which the close has ended, or, before the first, the close itself, unless the get's callback
+/// tells what became of it (`told`). It does in a session that passes over an ended link
+/// (`Ending::passes_ended_links`), whose get stands past the link's end that closed the session
+/// (`Session::unreleased`). The program's own close lets the callback go untold, so there the
+/// call alone says that the get was cut short.
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
-fn issued_so_far(issued: usize, passes_ended: bool) -> Result<usize, Declined> {
-    if issued == 0 && !passes_ended {
+fn issued_so_far(issued: usize, told: bool) -> Result<usize, Declined> {
+    if issued == 0 && !told {
         Err(Declined::Closed)
     } else {
         Ok(issued)
@@ -18873,12 +18876,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The rows the session's peers hold of the pool of the keys they name by id, where the faces
-    /// keep none themselves.
+    /// What the session's peers hold of the pools they share, where the faces keep no row of theirs
+    /// themselves.
     #[cfg(all(test, wz_rows_late, feature = "memory-rows", feature = "push", unix))]
-    pub(crate) fn peer_aliases_held(&self) -> Option<usize> {
+    pub(crate) fn peer_pools_held(&self) -> Option<wz_session_core::peer_tables::PeerPoolCounts> {
         let keys = self.lock_called().0.keys;
-        wz_session_core::peer_tables::peer_pool_counts(keys).map(|pools| pools.aliases.used)
+        wz_session_core::peer_tables::peer_pool_counts(keys)
     }
 
     /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:
@@ -21063,7 +21066,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// End every standing get as one whose deadline passed and hand the ends out on this thread, as a
     /// thread that keeps the session's time does beside one that reads.
-    #[cfg(all(test, feature = "query"))]
+    #[cfg(all(test, feature = "std", feature = "query"))]
     pub(crate) fn time_out_every_get(&self) {
         let mut held = self.live().expect("an open session");
         tables_mut(&mut held.0.app).time_out_gets(u64::MAX);
@@ -22225,10 +22228,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// here is a delivery, as every callback is: a cancel it makes of its own get waits for nothing.
     #[cfg(feature = "query")]
     fn get_call_ended(&self, end: CallEnd) {
-        // The get ended while the call ran: what its end owes was left to follow the call.
+        // What came for the get while the call ran, replies and its end, was left to follow it.
         if matches!(end, CallEnd::Again) {
             core::hint::cold_path();
-            return self.end_left_gets();
+            return self.hand_what_waited();
         }
         let leaves = matches!(end, CallEnd::LetGo(_));
         let over = || {
@@ -24471,8 +24474,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // still owes the get goes back there, and the get ends refused where the call answers the
             // close, so its callback says nothing more, or cut short of its peers.
             if closed {
-                let answer = issued_so_far(issued, send.passes_ended.get());
-                if let Some(mut guard) = self.unreleased() {
+                let held = self.unreleased();
+                let answer = issued_so_far(issued, held.is_some() && send.passes_ended.get());
+                if let Some(mut guard) = held {
                     #[cfg(any(feature = "group", feature = "local-queryable", wz_issue_waits))]
                     let mut back = given_back;
                     #[cfg(not(any(
@@ -24514,7 +24518,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     shm,
                     ended,
                 ) else {
-                    break 'legs issued_so_far(issued, send.passes_ended.get());
+                    let told = send.passes_ended.get() && self.unreleased().is_some();
+                    break 'legs issued_so_far(issued, told);
                 };
                 issued = issued.saturating_add(usize::from(asked));
             }

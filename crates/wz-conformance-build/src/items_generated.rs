@@ -337,7 +337,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_INBOUND_SUB_INTERESTS",
         "WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS",
-        16,
+        4096,
     ),
     (
         "MAX_INBOUND_KEY_INTERESTS",
@@ -469,7 +469,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "SESSION_MAX_INBOUND_SUB_INTERESTS",
         "WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS",
-        16016,
+        65535,
     ),
     (
         "QUERIER_MAX_PENDING_QUERIES",
@@ -704,6 +704,7 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_HELD_REPLIES", 18),
     ("WZ_LIMIT_HELD_QUERIES", 18),
     ("WZ_LIMIT_HELD_PAYLOAD_BYTES", 137024),
+    ("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS", 16),
     ("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES", 16),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
     ("WZ_LIMIT_MAX_PENDING_REPLIES", 8),
@@ -716,6 +717,7 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_MEMBER_KEYEXPRS", 16),
     ("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES", 16016),
     ("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS", 17040),
+    ("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS", 16016),
 ];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
