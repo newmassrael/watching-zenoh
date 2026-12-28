@@ -63,10 +63,7 @@ unsafe fn config(burst: Option<usize>) -> z_owned_config_t {
             c"on".as_ptr(),
         );
         assert_eq!(paced, Z_OK);
-        let limits = CString::new(format!(
-            "DECLARATION_SYNC_BURST_MESSAGES={burst},DECLARATION_SYNC_INTERVAL_MS=10"
-        ))
-        .unwrap();
+        let limits = CString::new(format!("DECLARATION_SYNC_BURST_MESSAGES={burst}")).unwrap();
         let limited = zp_config_insert(
             z_config_loan_mut(&mut cfg),
             wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
