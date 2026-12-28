@@ -961,6 +961,12 @@ fn a_token_an_interests_answer_named_is_retracted_though_its_turn_never_came() {
             let named = told().contains(&id);
             let stands = key != KEYS[0] && key != KEYS[3];
             assert!(named || !stands, "{key} stands, and its peer is told of it");
+            let first = peer.seen(|s| s.tokens_told.iter().find(|(_, told)| *told == id).copied());
+            assert_ne!(
+                first,
+                Some((Some(ASKED), id)),
+                "{key}: declared to the peer before an answer names it"
+            );
             assert_eq!(
                 retracted.contains(&id),
                 named && !stands,

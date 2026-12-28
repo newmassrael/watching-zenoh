@@ -1989,6 +1989,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // session's lock.
             #[cfg(all(feature = "interest-answer", wz_place_waits))]
             RecordKind::Interest => return self.answer_link_interest(record),
+            #[cfg(all(feature = "interest-answer", not(wz_place_waits)))]
+            RecordKind::Interest => self.tell_before_answer(record),
             // A build without queryables drops a peer's Request unread, the session not taken:
             // nothing of the session answers it, as zenoh-pico's without them drops a query
             // (`vendor/zenoh-pico/src/session/rx.c` @
@@ -2278,10 +2280,41 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(all(feature = "interest-answer", wz_place_waits))]
     #[inline(never)]
     fn answer_link_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
-        #[cfg(feature = "threads")]
-        self.let_go();
+        self.tell_before_answer(record);
         self.answer_under_place(Some(record));
         false
+    }
+
+    /// Tell the face's peer all it is owed of the declarations before `asked`, its Interest, is
+    /// answered (`Replays::owe_at_once`), written as the read writes what a face is left owing
+    /// (`Session::serve_debts`). What its link had no room for, or another send's hold kept from it,
+    /// is written before the answer goes on (`Session::step_link_answer`). An Interest with no
+    /// CURRENT half has no answer. The hold the step is made under is let go of first, as the write
+    /// takes the face's place before the session.
+    #[cfg(feature = "interest-answer")]
+    #[inline(never)]
+    fn tell_before_answer(&mut self, asked: &InPlaceRecord<'_, '_>) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        if !asked.interest().is_some_and(|asked| asked.c()) {
+            return;
+        }
+        let (engine, at) = (self.engine, self.records.face.at());
+        let owes = engine.live().is_some_and(|mut held| {
+            let core = &mut held.0;
+            let owes = core.owe_at_once(at);
+            if owes {
+                // Its read is due for it now, whatever turn it waited for.
+                let _ = engine.note_owing(core);
+            }
+            owes
+        });
+        if owes {
+            #[cfg(wz_plans)]
+            let _ = engine.write_told_of(at, false, None);
+            #[cfg(not(wz_plans))]
+            engine.write_told_at(at);
+        }
     }
 
     /// Write what a peer's Interests are answered with under the holds every send on the face
@@ -17412,7 +17445,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write the face at place `at` alone what it is owed of the declarations, as
     /// `Self::write_told` writes every face.
-    #[cfg(all(feature = "gossip", not(wz_plans), not(wz_told_at_once)))]
+    #[cfg(all(
+        any(feature = "gossip", feature = "interest-answer"),
+        not(wz_plans),
+        not(wz_told_at_once)
+    ))]
     pub(super) fn write_told_at(&self, at: usize) {
         let _ = self.live_on_link(|core, tx| {
             let reach = super::replay::Reach::Held { tx, waits: false };
@@ -17911,6 +17948,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         };
+        // Kept owed while the peer is still to be told what it is owed of the declarations
+        // (`DirectSink::tell_before_answer`), which the face's read writes before it comes back here.
+        let sink = sink.filter(|_| !held.0.owes_at_once(face.at()));
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         // Put off out of line where the session answers an id once while its answer is owed; one
         // no row could keep owed is answered as it is read, by the step every session makes.
