@@ -167,14 +167,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             } else {
                 crate::reply_hold::HeldChain::default()
             };
-            self.held.lend(held_lend).lend_chain(&mut chain)
+            self.held.lend(held_lend, &self.keys).lend_chain(&mut chain)
         };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
         let callback = match Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
-            self.held.lend(held_lend),
+            self.held.lend(held_lend, &self.keys),
             |callback| ender.mark(callback, end),
         )? {
             Removal::Taken(GetRow { callback, .. }) => Some(callback),

@@ -32,11 +32,21 @@ pub(crate) struct Leaked<T>(NonNull<T>);
     not(feature = "engine-host")
 ))]
 impl<T> Leaked<T> {
-    /// `value`, moved to the heap.
-    pub(crate) fn new(value: T) -> Self {
-        Self(NonNull::from(alloc::boxed::Box::leak(
-            alloc::boxed::Box::new(value),
-        )))
+    /// The value `make` makes in zeroed memory of the heap, where it stays: a long value passes
+    /// through no stack, and what `make` leaves as it lies takes no page of the host's.
+    ///
+    /// # Safety
+    /// Once `make` returned, the place it was handed holds a `T`.
+    pub(crate) unsafe fn zeroed(make: impl FnOnce(NonNull<T>)) -> Self {
+        const { assert!(core::mem::size_of::<T>() != 0, "a value of some bytes") };
+        let laid = core::alloc::Layout::new::<T>();
+        // SAFETY: the layout is not of no bytes.
+        let at = unsafe { alloc::alloc::alloc_zeroed(laid) }.cast::<T>();
+        let Some(at) = NonNull::new(at) else {
+            alloc::alloc::handle_alloc_error(laid)
+        };
+        make(at);
+        Self(at)
     }
 
     /// Where the value lies, for as long as this lives.
@@ -53,7 +63,8 @@ impl<T> Leaked<T> {
 ))]
 impl<T> Drop for Leaked<T> {
     fn drop(&mut self) {
-        // SAFETY: the value `Self::new` leaked, given back once, here.
+        // SAFETY: the value `Self::zeroed` made, in a block of the heap's laid for it, given back
+        // once, here.
         drop(unsafe { alloc::boxed::Box::from_raw(self.0.as_ptr()) });
     }
 }
@@ -123,6 +134,13 @@ impl Held {
         unsafe { self.table.as_mut() }
     }
 
+    /// `bytes` bytes of the arena on a granule, its taker's for as long as the arena stands and gone
+    /// with it: none where it has no block free that long.
+    pub(crate) fn take_room(&mut self, bytes: usize) -> Option<NonNull<u8>> {
+        let (id, _) = take(self.table(), bytes)?;
+        Some(at(self.area, id).cast())
+    }
+
     /// The number `order` reads off the record `id`.
     // Out of line: every walk of a chain by its keys reads them through this one body.
     #[inline(never)]
@@ -150,6 +168,9 @@ impl Held {
     /// The record of `chain` held under `key`, read in `order`: a walk of the chain alone, which
     /// stops at the first key past it.
     pub(crate) fn chain_find(&self, chain: &Chain, order: Order, key: u64) -> Option<NonZeroU32> {
+        if self.is_past(chain, order, key) {
+            return None;
+        }
         let mut next = chain.first();
         while let Some(id) = next {
             let held = self.key_at(id, order);
@@ -162,6 +183,14 @@ impl Held {
             next = self.next_at(id);
         }
         None
+    }
+
+    /// Whether `key`, read in `order`, comes after every record of `chain`, as a source's samples
+    /// mostly do: known without a walk of the chain.
+    fn is_past(&self, chain: &Chain, order: Order, key: u64) -> bool {
+        chain
+            .last()
+            .is_some_and(|last| order.follows(self.key_at(last, order), key))
     }
 
     /// Hold `sample` in `chain`, after every record of the chain whose key read in `order` is
@@ -183,7 +212,11 @@ impl Held {
             return false;
         }
         let key = self.key_at(id, order);
-        let (mut before, mut next) = (None, chain.first());
+        let (mut before, mut next) = if self.is_past(chain, order, key) {
+            (chain.last(), None)
+        } else {
+            (None, chain.first())
+        };
         while let Some(held) = next {
             if order.follows(key, self.key_at(held, order)) {
                 break;
