@@ -1187,11 +1187,6 @@ impl<'a> ReplayPublisher<'a> {
         self.holding && self.owed_to_any() & ALL != 0 && self.is_sent_to(Owed::All)
     }
 
-    /// The frame handed out last for `to` is not gone on with: the next is handed out as a new one.
-    pub fn hands_out_anew(&mut self, to: Owed) {
-        self.handed &= !to.bit();
-    }
-
     /// The answers of `answer`'s link that stand, itself among them.
     fn beside(&self, answer: Answer) -> u32 {
         let link = self.links.get(answer.index()).map_or(0, |of| of.link);
@@ -1210,21 +1205,22 @@ impl<'a> ReplayPublisher<'a> {
     /// ([`Self::owed_went`]) the same one is handed out, and is not given up for another but where the
     /// storage has room for no frame else. `None` where nothing is owed, or waits for an answer.
     pub fn next_owed(&mut self, to: Owed, room: &mut [u8]) -> Option<OwedFrame> {
-        if self.handed & to.bit() != 0 {
-            let oldest = self.oldest_owed(to.bit());
-            // Asked for by who was handed the last one: given up meanwhile, it goes no more.
-            if oldest.is_none_or(|place| self.handed_at(place) & to.bit() == 0) {
-                self.hands_out_anew(to);
-            }
-        }
         if !self.is_sent_to(to) {
             return None;
         }
-        let place = self.next_place(to.bit())?;
+        let next = self.next_place(to.bit());
+        let again = self.handed & to.bit() != 0;
+        if again && next.is_none_or(|place| self.handed_at(place) & to.bit() == 0) {
+            // Asked for by who was handed the last one: given up meanwhile, it goes no more, and what is
+            // sent next is what would be with none handed out.
+            self.handed &= !to.bit();
+            return self.next_owed(to, room);
+        }
+        let place = next?;
         let frame = self.frame(place);
         let len = frame.len();
         room.get_mut(..len)?.copy_from_slice(frame);
-        let (again, seq) = (self.handed & to.bit() != 0, self.place_seq(place));
+        let seq = self.place_seq(place);
         self.handed |= to.bit();
         match self.links.get_mut(to.bit().trailing_zeros() as usize) {
             Some(of) => of.handed = seq,
@@ -1320,7 +1316,7 @@ impl<'a> ReplayPublisher<'a> {
         ] {
             *set &= !answer.bit();
         }
-        self.hands_out_anew(Owed::Link(answer));
+        self.handed &= !u64::from(answer.bit());
         if let Some(of) = self.links.get_mut(answer.index()) {
             *of = OfLink::default();
         }
@@ -2457,6 +2453,39 @@ mod tests {
             cache.let_go(one);
             assert_eq!(drain(&mut cache, Owed::Link(later)), [b"e2", b"e3"]);
         }
+    }
+
+    /// A frame handed out for a link behind one that was given up, whose sender puts nothing more in its
+    /// run, is that link's next whatever answer of it begins meanwhile: handed out again it goes first,
+    /// and what the later answer is owed behind it.
+    #[test]
+    fn a_frame_its_sender_leaves_for_the_next_run_is_not_overtaken() {
+        let s = shape(2, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
+        let mut out = [0u8; 4];
+        let one = begin(&mut cache, 7);
+        for frame in [b"e1", b"e2"] {
+            put(&mut cache, frame, SendKind::Event);
+        }
+        cache.next_owed(Owed::Link(one), &mut out).unwrap();
+        put(&mut cache, b"e3", SendKind::Event);
+        assert_eq!(cache.counts().deferred_overwritten, 1, "\"e1\" given up");
+        let left = cache.next_owed(Owed::Link(one), &mut out).unwrap();
+        assert_eq!((&out[..left.len], left.again), (&b"e2"[..], false));
+        let later = begin(&mut cache, 7);
+        cache.leave_answer(one, true);
+        cache.answer_over(one, false);
+        assert_eq!((cache.owed_to(one), cache.owed_to(later)), (1, 1));
+        assert!(cache.next_owed(Owed::Link(later), &mut out).is_none());
+        cache.run_begins(one);
+        assert_eq!(cache.due() & one.bit(), one.bit());
+        let left = cache.next_owed(Owed::Link(one), &mut out).unwrap();
+        assert_eq!((&out[..left.len], left.again), (&b"e2"[..], true));
+        cache.owed_went(Owed::Link(one), &left, true);
+        assert!(cache.may_let_go(one));
+        cache.let_go(one);
+        assert_eq!(drain(&mut cache, Owed::Link(later)), [b"e3"]);
     }
 
     /// The same of a frame every link is sent: one whose answer began since hears it by itself, and what

@@ -1055,10 +1055,8 @@ impl Shared {
             };
             let waited = lane.waits.take();
             if waited.is_some() && !next.again {
-                // The frame the link has a part of is gone: a run that puts nothing gives that up.
-                if let Some(cache) = locked(&self.cache).as_mut() {
-                    cache.hands_out_anew(to);
-                }
+                // The frame the link has a part of is gone: a run that puts nothing gives that up. This one
+                // stays handed out for the run asked for, ahead of what an answer that begins now is owed.
                 let _ = lane.call(&self.publisher);
                 return false;
             }
