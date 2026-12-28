@@ -8216,8 +8216,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// What says that a face's peer told all it holds of what write filter `row` counts: the end of its
     /// answer to the row's own Interest, or, for a publisher's that asks none as an aggregate asks for
-    /// it, to an aggregate's whose key includes the row's; and the end of its initial declarations for a
-    /// filter nothing asks the peer for.
+    /// it, to an aggregate's whose key includes the row's; and the end of its initial declarations,
+    /// which alone tells a filter nothing asks the peer for.
     pub fn told_all(&self, row: &WriteFilterRow<P::Key>) -> ToldAll {
         if row.asks_peers() {
             return ToldAll::Answered(row.answered.get());

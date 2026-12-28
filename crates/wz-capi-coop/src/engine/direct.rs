@@ -118,8 +118,8 @@ use wz_runtime_coop::faces::SiteSend;
 #[cfg(wz_runtime_link_owes)]
 use wz_runtime_coop::faces::WriteMark;
 use wz_runtime_coop::faces::{
-    FaceSite, LentLink, LinkEnd, PeerSite, PlacedLink, ReadFacts, ReadTurn, SendParts, SiteWire,
-    WireParts,
+    EndpointRole, FaceSite, LentLink, LinkEnd, MadeOn, PeerSite, PlacedLink, ReadFacts, ReadTurn,
+    SendParts, SiteWire, WireParts,
 };
 use wz_runtime_coop::link_cells::FaceParts;
 use wz_runtime_coop::pump_rows::PumpRows;
@@ -2032,6 +2032,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // session's lock.
             #[cfg(all(feature = "interest-answer", wz_place_waits))]
             RecordKind::Interest => return self.answer_link_interest(record),
+            #[cfg(all(feature = "interest-answer", not(wz_place_waits)))]
+            RecordKind::Interest => self.tell_before_answer(record),
             // A build without queryables drops a peer's Request unread, the session not taken:
             // nothing of the session answers it, as zenoh-pico's without them drops a query
             // (`vendor/zenoh-pico/src/session/rx.c` @
@@ -2321,10 +2323,41 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(all(feature = "interest-answer", wz_place_waits))]
     #[inline(never)]
     fn answer_link_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
-        #[cfg(feature = "threads")]
-        self.let_go();
+        self.tell_before_answer(record);
         self.answer_under_place(Some(record));
         false
+    }
+
+    /// Tell the face's peer all it is owed of the declarations before `asked`, its Interest, is
+    /// answered (`Replays::owe_at_once`), written as the read writes what a face is left owing
+    /// (`Session::serve_debts`). What its link had no room for, or another send's hold kept from it,
+    /// is written before the answer goes on (`Session::step_link_answer`). An Interest with no
+    /// CURRENT half has no answer. The hold the step is made under is let go of first, as the write
+    /// takes the face's place before the session.
+    #[cfg(feature = "interest-answer")]
+    #[inline(never)]
+    fn tell_before_answer(&mut self, asked: &InPlaceRecord<'_, '_>) {
+        #[cfg(feature = "threads")]
+        self.let_go();
+        if !asked.interest().is_some_and(|asked| asked.c()) {
+            return;
+        }
+        let (engine, at) = (self.engine, self.records.face.at());
+        let owes = engine.live().is_some_and(|mut held| {
+            let core = &mut held.0;
+            let owes = core.owe_at_once(at);
+            if owes {
+                // Its read is due for it now, whatever turn it waited for.
+                let _ = engine.note_owing(core);
+            }
+            owes
+        });
+        if owes {
+            #[cfg(wz_plans)]
+            let _ = engine.write_told_of(at, false, None);
+            #[cfg(not(wz_plans))]
+            engine.write_told_at(at);
+        }
     }
 
     /// Write what a peer's Interests are answered with under the holds every send on the face
@@ -9513,7 +9546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // bring up: each member comes up as it is heard.
         #[cfg(feature = "group")]
         if self.is_group() {
-            state.engine.link_came_up = true;
+            state.engine.links_so_far = super::LinksSoFar::CameUp;
             return;
         }
         #[cfg(feature = "link-admission")]
@@ -9649,7 +9682,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let transport = &state.engine.transport;
         // The node the dial is made for, as its link's handshake is told it (`Session::made_on`).
         let node = state.engine.found_node();
-        transport.life_times(transport.endpoints.dial_text(row), node.as_ref())
+        transport.life_times(
+            transport.endpoints.on(EndpointRole::Dial, row),
+            node.as_ref(),
+        )
     }
 
     #[cfg(feature = "connectivity")]
@@ -15359,15 +15395,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.direct.hold_group(at_place);
             self.arm_life(face, 0);
             // The group's row goes to the tasks of the path its endpoint belongs to, as a link's
-            // does. The endpoint is read from the group's plan, the session's one copy of its
-            // text.
+            // does.
             #[cfg(feature = "link-tasks")]
-            self.paths.place(
-                at_place,
-                groups_of(&core.faces)
-                    .plan(at)
-                    .map(|plan| plan.locator().endpoint()),
-            );
+            self.paths.place(at_place, Some(EndpointAt::Group(at)));
             drop(locked);
             held.end();
         }
@@ -17744,7 +17774,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Write the face at place `at` alone what it is owed of the declarations, as
     /// `Self::write_told` writes every face.
-    #[cfg(all(feature = "gossip", not(wz_plans), not(wz_told_at_once)))]
+    #[cfg(all(
+        any(feature = "gossip", feature = "interest-answer"),
+        not(wz_plans),
+        not(wz_told_at_once)
+    ))]
     pub(super) fn write_told_at(&self, at: usize) {
         let _ = self.live_on_link(|core, tx| {
             let reach = super::replay::Reach::Held { tx, waits: false };
@@ -18303,6 +18337,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             }
         };
+        // Kept owed while the peer is still to be told what it is owed of the declarations
+        // (`DirectSink::tell_before_answer`), which the face's read writes before it comes back here.
+        let sink = sink.filter(|_| !held.0.owes_at_once(face.at()));
         let keeps = held.0.engine.asks_faces() && answer.holds_client_south();
         // Put off out of line where the session answers an id once while its answer is owed; one
         // no row could keep owed is answered as it is read, by the step every session makes.
@@ -18898,7 +18935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The text of the endpoint the link `made` for the face at `at` was dialled to or taken on, read
+    /// The endpoint the link `made` for the face at `at` was dialled to or taken on, its text read
     /// where the session keeps it, and the node it was dialled for, whose zid its InitAck must
     /// carry (`DialNamed::dialled_for`; `found` is the lookup's). The endpoint is the one the
     /// life's row names unless the dial named one apart: the life stands at the dial that made the
@@ -18909,23 +18946,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         texts: &'s wz_runtime_coop::faces::EndpointTexts<crate::StatePolicy>,
         (at, made): (usize, MadeLink),
         found: Option<wz_runtime_coop::faces::NodeZid>,
-    ) -> (Option<&'s str>, Option<wz_runtime_coop::faces::NodeZid>) {
+    ) -> (Option<MadeOn<'s>>, Option<wz_runtime_coop::faces::NodeZid>) {
         match made {
             MadeLink::Dialled => match faces.face(at) {
                 Some(place) => {
                     let row = place.life.endpoint_row();
                     match place.dial.as_ref() {
                         Some(dial) => (
-                            Some(dial.endpoint_text(row, texts)),
+                            Some(dial.reaches(row, texts)),
                             dial.name().dialled_for(found),
                         ),
-                        None => (Some(texts.dial_text(row)), found),
+                        None => (Some(texts.on(EndpointRole::Dial, row)), found),
                     }
                 }
                 None => (None, None),
             },
             #[cfg(feature = "listen")]
-            MadeLink::Taken(port) => (port.map(|row| texts.listen_text(row)), None),
+            MadeLink::Taken(port) => (port.map(|row| texts.on(EndpointRole::Listen, row)), None),
         }
     }
 
@@ -18977,7 +19014,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (face.at(), made),
                 None,
             )
-            .0,
+            .0
+            .map(|on| on.at),
         );
         // The one value of the link's parameters, written in the kernel's place of the row, which
         // the room's last session left holding nothing, the endpoint's statements written over it
@@ -19367,6 +19405,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.end_with_links();
                 return Err(SessionClosed);
             }
+            core.settle_ports_alone();
         }
     }
 

@@ -5343,7 +5343,7 @@ mod node_shared_key_ids {
     /// found by scouting or named by gossip is dialled on, is read as its key: the link of a
     /// face dialled apart from the config is given its key ids as it is made, before the router
     /// holds the face. Turned red by a link made on that path with no key ids
-    /// (`LinkMaking::tell_made` not told a form for it, `TransportState::key_form_of`), or a
+    /// (`LinkMaking::tell_made` not told a form for it, `SessionKeyIds::form_of`), or a
     /// router that registers the face before its link is made (`FaceRuntime::new` reads none):
     /// the node hears the mark alone.
     #[test]

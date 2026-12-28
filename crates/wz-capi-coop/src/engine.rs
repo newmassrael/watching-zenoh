@@ -2212,20 +2212,24 @@ pub(crate) fn group_policy_notice(
     )
 }
 
-/// The layer an endpoint's statement is judged against at the open: the group the config joins
-/// by `endpoint`, or else the session's links, which a node's statement is judged against too
+/// The layer an endpoint's statement is judged against at the open: the group in the row `at` names,
+/// or else the session's links, which a node's statement is judged against too
 /// (`None`). A member table that does not grow holds its rows and no more, so they are the cap of a
 /// group that states none or a larger one.
 #[cfg(feature = "link-settings")]
 fn outer_layer_of(
     config: &CoopConfig,
     groups: &[GroupJoin<&str>],
-    endpoint: Option<&str>,
+    at: Option<EndpointAt>,
 ) -> wz_session_core::link_settings::OuterLayer {
     use wz_session_core::link_settings::OuterLayer;
     use wz_session_core::table_growth::TableGrowth;
     let rows = (!<crate::PeerGrowth as TableGrowth>::GROWS).then_some(caps::MAX_GROUP_MEMBERS);
-    match endpoint.and_then(|endpoint| groups.iter().find(|group| group.endpoint == endpoint)) {
+    let group = match at {
+        Some(EndpointAt::Group(row)) => groups.get(row),
+        _ => None,
+    };
+    match group {
         Some(group) => OuterLayer {
             sn_resolution: group.profile.seq_num_res,
             batch_size: group.profile.batch_size,
@@ -2263,7 +2267,7 @@ pub enum PathTaskRefused {
 /// Whether a session whose policy is `policy` runs every task the paths of `statements` ask.
 #[cfg(feature = "link-settings")]
 fn admit_path_tasks(
-    statements: &wz_session_core::link_settings::LinkStatements,
+    statements: &wz_session_core::link_settings::RowStatements,
     policy: &SessionPolicy,
 ) -> Result<(), PathTaskRefused> {
     #[cfg(not(feature = "link-dispatch"))]
@@ -2311,20 +2315,29 @@ fn admit_path_tasks(
 mod path_task_admission {
     use super::{admit_path_tasks, PathTaskRefused, SessionPolicy};
     use alloc::format;
+    use alloc::string::String;
+    use alloc::vec::Vec;
     use core::num::NonZeroUsize;
-    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks, RowStatements};
+    use wz_session_core::transport_refusal::EndpointAt;
 
-    /// `count` paths of one endpoint each, every one asking `tasks`.
-    fn paths(count: usize, tasks: PathTasks) -> LinkStatements {
+    /// `count` paths of one dialled endpoint each, every one asking `tasks`.
+    fn paths(count: usize, tasks: PathTasks) -> RowStatements {
+        let members: Vec<String> = (0..count)
+            .map(|n| format!("tcp/127.0.0.1:{}", 7_000 + n))
+            .collect();
         let mut statements = LinkStatements::new();
-        for n in 0..count {
+        for (n, member) in members.iter().enumerate() {
             let name = format!("p{n}");
-            let member = format!("tcp/127.0.0.1:{}", 7_000 + n);
             statements
                 .state_path(&name, &[member.as_str()], LinkSettings::default(), tasks)
                 .expect("a path of one endpoint");
         }
-        statements
+        let rows = members
+            .iter()
+            .enumerate()
+            .map(|(row, member)| (EndpointAt::Dial(row), member.as_str()));
+        statements.bind(rows).expect("the heap has room")
     }
 
     /// The tasks of a path read apart by a task of its own.
@@ -2589,8 +2602,7 @@ pub(crate) fn admit_config(
     groups: &[GroupJoin<&str>],
     #[cfg(feature = "link-settings")] policy: &SessionPolicy,
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))] key_ids: &OpenKeyIds,
-    #[cfg(feature = "link-settings")]
-    link_settings: &wz_session_core::link_settings::LinkStatements,
+    #[cfg(feature = "link-settings")] link_settings: &wz_session_core::link_settings::RowStatements,
 ) -> Result<(), OpenError> {
     admit_sn_widths(config, groups)?;
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
@@ -2601,7 +2613,7 @@ pub(crate) fn admit_config(
     }
     #[cfg(feature = "link-settings")]
     link_settings
-        .admit_under(|endpoint| outer_layer_of(config, groups, endpoint))
+        .admit_under(|at| outer_layer_of(config, groups, at))
         .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
     #[cfg(feature = "link-settings")]
     admit_path_tasks(link_settings, policy).map_err(OpenError::PathTasks)?;
@@ -2903,14 +2915,17 @@ impl OpenKeyIds {
 
     /// The forms of the session's links under `policy`'s key-wire form: `shared`, for the
     /// session or an endpoint, needs a dictionary, and an endpoint is stated once. The dictionary
-    /// is then held to the session's `MAX_SHARED_KEY_IDS` in `limits`.
+    /// is then held to the session's `MAX_SHARED_KEY_IDS` in `limits`. Each form is bound to where
+    /// the config lists its endpoint in `endpoints`.
     #[cfg(feature = "key-wire-forms")]
     fn admit(
         &self,
         policy: &SessionPolicy,
         limits: &SessionLimits,
+        endpoints: &OpenEndpoints<'_>,
     ) -> Result<LinkKeyForms, OpenError> {
-        let forms = self.at_open.forms_under(policy).map_err(|refused| {
+        let forms = self.at_open.forms_under(policy, endpoints.rows());
+        let forms = forms.map_err(|refused| {
             OpenError::KeyWireForm(match refused {
                 KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
                 KeyIdsRefused::OnUseNotCarried => KeyWireFormRefused::NotInBuild,
@@ -3256,7 +3271,7 @@ pub struct Session<
     /// The receive tasks of the session's paths, each the owner of the faces whose links stand at
     /// its path's endpoints (`path_tasks`).
     #[cfg(feature = "link-tasks")]
-    paths: path_tasks::PathTasks,
+    paths: path_tasks::PathTaskTable,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
     /// queue were its own would take before a droppable message found no room on it.
@@ -8923,15 +8938,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// close reads to close the row's life (`Session::close_row`), so a read that closes a row
     /// before the close does finds it set, and a loss it reads is no loss of the peer's.
     released: bool,
-    /// Whether a link of the session came up once. The transport of a session that is not a
-    /// client stands from then until the close, with no link in it, as zenoh-pico's peer keeps
-    /// its unicast transport past the last peer it drops, which it clears only at its close
-    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-    /// `return _zp_unicast_failed_result(ztu, executor);`, reached by its client alone).
-    /// A client's transport is its link's, which it loses with the link
-    /// (`Session::has_transport`), and its write filters' verdicts stand as its last link left
-    /// them (`Declarations::publish_verdicts`).
-    link_came_up: bool,
+    /// What the session's links came to so far, read for whether it holds a transport
+    /// ([`transport_under`]).
+    links_so_far: LinksSoFar,
     /// The publishers gated on each link by their history (`link-history-gate`), a table beside
     /// the write filters' that names each by its filter.
     #[cfg(feature = "link-history-gate")]
@@ -10638,9 +10647,35 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
     delivers_own(plane_of(plane), policy) && count_local
 }
 
+/// What a session's links came to since its open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum LinksSoFar {
+    /// None came up.
+    NoneUp = 0,
+    /// None came up and none is waited for: the session has no endpoint to dial, and holds a port
+    /// it listens on, or will once its links are begun, their open ends, or it is listened on again.
+    /// No peer reached such a session, whether or not its port listens yet, so its writes are
+    /// answered alike on either side of that moment: it holds the transport of one that listens.
+    #[cfg(feature = "listen")]
+    PortsAlone = 1,
+    /// One came up once. The transport of a session that is not a client stands from then until
+    /// the close, with no link in it, as zenoh-pico's peer keeps its unicast transport past the last
+    /// peer it drops, which it clears only at its close
+    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `return _zp_unicast_failed_result(ztu, executor);`, reached by its client alone). A client's
+    /// transport is its link's, which it loses with the link (`Session::has_transport`).
+    CameUp = 2,
+}
+
+// SAFETY: the type is one byte, zero is its `NoneUp`, the state of a session just made, and it
+// holds nothing to give back.
+unsafe impl wz_session_core::bounded::ZeroEmpty for LinksSoFar {}
+
 /// Whether the session `state` is the take of holds a transport (`Session::has_transport`): a
 /// peer's stands past its last link or group once one came up, a client's is its link's, and a
-/// group joined is one while it is up. The faces are read by the count of those that stand (`FacesStanding`), which
+/// group joined is one while it is up; one that only listens holds its own before its port listens
+/// ([`LinksSoFar::PortsAlone`]). The faces are read by the count of those that stand (`FacesStanding`), which
 /// each move of a face's facts keeps, so no reader walks them.
 // Out of line where ports or groups are read for it, which each take that asks carried whole; the
 // count of the faces alone is less than a call.
@@ -10649,8 +10684,11 @@ fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> 
 fn transport_under<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> bool {
-    if state.engine.link_came_up && state.engine.config.whatami != WhatAmI::Client {
-        return true;
+    match state.engine.links_so_far {
+        LinksSoFar::CameUp if state.engine.config.whatami != WhatAmI::Client => return true,
+        #[cfg(feature = "listen")]
+        LinksSoFar::PortsAlone => return true,
+        _ => {}
     }
     let standing = state.engine.standing.count();
     #[cfg(feature = "group")]
@@ -10676,7 +10714,7 @@ fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
 fn links_lost<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> bool {
-    state.engine.link_came_up && refuses_unlinked(state)
+    state.engine.links_so_far == LinksSoFar::CameUp && refuses_unlinked(state)
 }
 
 /// Whether the session delivers to its own entities of `plane`'s kind: its subscribers and its
@@ -12896,6 +12934,12 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     #[cfg(feature = "listen-in-background")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal>;
 
+    /// Take from a session that waits on its ports alone ([`LinksSoFar::PortsAlone`]) and was left
+    /// with none, each let go of, the transport it held for them: asked once every port of a walk was
+    /// judged, as a port let go of before the next is opened leaves that one ahead.
+    #[cfg(feature = "listen")]
+    fn settle_ports_alone(&mut self);
+
     /// How a port refused after the open returned is retried: listened on again behind at the
     /// pace of the open's persistence under the session's `listen-in-background` policy
     /// (`PortRetry::Behind`); otherwise let go of and the session judged with nothing ahead,
@@ -13013,6 +13057,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 self.port_refused(refused, retry)?;
             }
+            self.settle_ports_alone();
             Ok(())
         }
         #[cfg(not(feature = "listen"))]
@@ -13087,11 +13132,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let transport = &self.engine.transport;
         let endpoints = &transport.endpoints;
         let connect = &mut self.engine.config.persistence.connect;
-        let first = connect.first_open((0..endpoints.dials()).map(|row| {
-            transport
-                .link_settings_for(endpoints.dial_text(row), None)
-                .first_open_ms()
-        }));
+        let first = connect.first_open(
+            (0..endpoints.dials()).map(|row| transport.dial_settings(row).first_open_ms()),
+        );
         *connect = first.retry;
         if let Some(place) = self.faces.get_mut(0) {
             place.life.open_for(first.retry);
@@ -13153,9 +13196,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if let Err(refused) = listened {
                 self.port_refused(refused, PortRetry::Behind { now_us })?;
+                self.settle_ports_alone();
             }
         }
         Ok(())
+    }
+
+    #[cfg(feature = "listen")]
+    fn settle_ports_alone(&mut self) {
+        if self.engine.links_so_far == LinksSoFar::PortsAlone
+            && !self.engine.transport.links.listens()
+        {
+            self.engine.links_so_far = LinksSoFar::NoneUp;
+        }
     }
 
     #[cfg(feature = "listen")]
@@ -15675,7 +15728,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
         self.engine.transport.links.establish();
-        self.engine.link_came_up = true;
+        self.engine.links_so_far = LinksSoFar::CameUp;
         // The count of the faces' changes its coming up made is the link's alone: a link that
         // comes up later at the same place moves the count on, so the row this link is told by
         // names its facts and no other link's. Truncated to a word, it names another link only
@@ -16803,6 +16856,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_err(OpenError::RuntimeVariable)?;
         #[cfg(feature = "fragment-pacing")]
         admit_fragment_pacing::<L>(policy, limits)?;
+        // What the config states of its links, each bound to where the config lists its endpoint:
+        // nothing reads a statement by its endpoint's text from here on, as a row's text may leave a
+        // part of the endpoint out.
+        #[cfg(feature = "link-settings")]
+        let mut statements = match link_settings {
+            Some(stated) => stated
+                .bind(endpoints.rows())
+                .map_err(|_| OpenError::HeapRefused)?,
+            None => wz_session_core::link_settings::RowStatements::new(),
+        };
         // Every refusal of the config that costs nothing, asked before anything is taken.
         admit_config(
             config,
@@ -16812,17 +16875,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
             &key_ids,
             #[cfg(feature = "link-settings")]
-            link_settings,
+            &statements,
         )?;
         #[cfg(feature = "key-wire-forms")]
-        let key_forms = key_ids.admit(policy, limits)?;
+        let key_forms = key_ids.admit(policy, limits, endpoints)?;
         #[cfg(not(feature = "key-wire-forms"))]
         key_ids.admit(policy)?;
         // Made after every refusal that costs nothing, where the open may still refuse the heap's
         // answer.
         #[cfg(feature = "link-tasks")]
-        let paths = path_tasks::PathTasks::of(
-            link_settings,
+        let paths = path_tasks::PathTaskTable::of(
+            &statements,
             #[cfg(feature = "link-dispatch")]
             limits,
         )
@@ -16974,7 +17037,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 member_keys,
                 #[cfg(all(feature = "group", feature = "link-settings"))]
-                statements: link_settings,
+                statements: &statements,
             },
         );
         // The session's watch of its time base's word, made of the hold the timed links hand
@@ -17051,7 +17114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "key-wire-forms")]
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
-            addr_of_mut!((*transport).link_settings).write(core::mem::take(link_settings));
+            addr_of_mut!((*transport).link_settings).write(core::mem::take(&mut statements));
             #[cfg(any(
                 feature = "transport-qos",
                 feature = "transport-lowlatency",
@@ -17361,6 +17424,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // is the dial of until the lookup writes the node's (`direct`'s `lookup_turn`).
             unsafe { (*at).engine.transport.endpoints.dials() }.max(usize::from(config.looks_up())),
         );
+        // A session with a port and nothing to dial waits for no link of its own making.
+        #[cfg(feature = "listen")]
+        let listens_alone = dial_life.2 == 0
+            // SAFETY: as the endpoints to dial's.
+            && unsafe { (*at).engine.transport.endpoints.listens() } != 0;
         #[cfg(any(feature = "listen", feature = "group"))]
         let due = direct::SessionDue::new(
             // SAFETY: the prepare wrote the clock at its place, which nothing writes again.
@@ -17509,7 +17577,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left_empty(addr_of_mut!((*at).engine.released));
             left_empty(addr_of_mut!((*at).engine.lives));
             left_empty(addr_of_mut!((*at).engine.standing));
-            left_empty(addr_of_mut!((*at).engine.link_came_up));
+            left_empty(addr_of_mut!((*at).engine.links_so_far));
+            #[cfg(feature = "listen")]
+            if listens_alone {
+                addr_of_mut!((*at).engine.links_so_far).write(LinksSoFar::PortsAlone);
+            }
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::new());
             #[cfg(feature = "lease-beside-read")]
@@ -17670,7 +17742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "open-plan")]
                             aggregation: _,
                         released: _,
-                        link_came_up: _,
+                        links_so_far: _,
                         #[cfg(feature = "link-history-gate")]
                             history_gates: _,
                         #[cfg(wz_reached_faces)]
@@ -25437,6 +25509,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.reader_run.load(Ordering::Acquire) >> RUN_SHIFT
     }
 
+    /// Whether a task of the run `run` begins or turns on: the run is current and the session open.
+    /// The run alone does not say the second: the end of the links and a close with no read task to
+    /// stop leave it where it was.
+    #[cfg(feature = "threads")]
+    fn runs_in(&self, run: usize) -> bool {
+        self.run_now() == run && self.shut().is_none()
+    }
+
     /// Move the engine's run of read tasks to `run`, no task running in it: a test reaches a run
     /// as many runs on as a row's mark tells apart (`owners::RUN_MARKS`) at once.
     #[cfg(all(
@@ -25929,7 +26009,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             run
         };
         let ran = match self.hold() {
-            Some(engine) if self.run_now() == run => {
+            Some(engine) if self.runs_in(run) => {
                 ReaderBody {
                     engine,
                     run,

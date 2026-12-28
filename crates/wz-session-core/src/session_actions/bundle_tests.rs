@@ -8673,7 +8673,7 @@ mod staged_replies {
     use crate::query_sink::ReplyError;
     #[cfg(feature = "query-reply-err")]
     use crate::reply_stage::ErrParts;
-    #[cfg(any(feature = "pubsub-encoding", feature = "session-extshm"))]
+    #[cfg(feature = "pubsub-encoding")]
     use crate::reply_stage::PartsBody;
     use crate::reply_stage::{AnswerParts, PartsKind, ReplyParts};
     use crate::response_sink::ResponseSink as _;

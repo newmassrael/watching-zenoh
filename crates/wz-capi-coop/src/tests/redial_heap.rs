@@ -1009,7 +1009,7 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
 /// An open whose paths' tasks the heap has no room for is refused as the heap's, whichever path's
 /// lane it was, with nothing dialled and every byte it took given back. The CONTROL is the open
 /// the heap refuses nothing, which goes on to its dial. Turned red by an open that answers
-/// another refusal for `PathTasks::of`'s, or that keeps what it took before it.
+/// another refusal for `PathTaskTable::of`'s, or that keeps what it took before it.
 #[cfg(all(feature = "link-dispatch", wz_owners))]
 #[test]
 fn an_open_the_heap_refuses_a_paths_lane_takes_nothing_and_dials_nothing() {
