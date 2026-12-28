@@ -13225,6 +13225,25 @@
         "A build of the shipped features without threads finds a peer that left in a call's wait only when the wait is spent, where the stream holds nothing to tell it by; the wait reading ahead of the call closes it.",
         "A send that some links took and others lost is answered as sent; telling the two apart (ZEXT_SEND_PARTIAL) comes out of the same fold."
       ]
+    },
+    "Round 8407": {
+      "decision_summary": "A transfer endpoint puts its protocol's messages on the keys the program gave it, through the program's session. Where that session delivers its puts to its own subscribers, the program's own subscriber on such a key was handed what the endpoint sent to other nodes, and so was the endpoint itself.\n\nWhat an endpoint sends is for other nodes. Its put now states a remote destination in both libraries, as a program states it for a put of its own, so no subscriber of its session hears it. What the program puts itself is delivered as before.",
+      "changes_bullets": [
+        "wz-capi-pico: the endpoint's put states Z_LOCALITY_REMOTE, in a build whose put options carry a destination (locality-options-sub)",
+        "wz-capi-c: the endpoint's put states ZC_LOCALITY_REMOTE",
+        "a leg runs the pico binding's tests with the session's own delivery on"
+      ],
+      "verification_bullets": [
+        "wz-capi-c, the bound endpoint's tests: 18 green, among them what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears, which was red while the destination was stated where the put's own options overrode it",
+        "wz-capi-pico with locality-options-sub, the same tests: 35 green",
+        "clippy of wz-capi-c green in the endpoint's form and its default form, of wz-capi-pico in the form of the leg; the landing preflight answers 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A pico build that delivers a session's puts to itself and has no destination in its put options still hands the session's own subscribers what the endpoint puts; the outcome is judged by the links there too."
+      ]
     }
   },
   "inventory_entries": {
