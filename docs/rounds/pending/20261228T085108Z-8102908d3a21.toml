@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A slow reader's owed answer is no longer cut while its peer reads
+'''
+changes = '''
+- An answer the session's reader owes a link waits wait_before_close (5 s, or what the link or the program states) for the link's room; the lease bounds it no more. A send that waits inside its call keeps its bound (blocking_wait_us)
+- The cut came of two facts together: a stack that filled takes no byte until a part of what it holds went (the test world is set to 262,144 bytes held and room again after 87,381 read), and the owed wait was cut to what a lease of 1 s leaves (500 ms), so it passed between two rooms of a link whose peer read all along
+- StreamSocket::acked_by_peer: how many bytes the peer's stack acknowledged, a count that wraps. A wait that ends asks it once more, and begins again where it moved since the wait began. It is asked as a wait begins and as it ends, never by a send
+- What tells it: tcpi_bytes_acked of TCP_INFO on Linux and Android (kernel 4.1 on); BytesOut less BytesInFlight of SIO_TCP_INFO on Windows (10 version 1703 on), one body for x64 and x86; a TLS channel asks the connection under it
+- What cannot tell it (an older system, a failed call, macOS, lwIP, Zephyr, Unix-domain and vsock sockets, WebSocket, QUIC, a program's transport) answers none, and its wait counts from the last bytes the link took alone: 5 s with none taken is a peer that reads nothing
+- The bytes the stack holds were not used as the measure: they rise with each KeepAlive of ours it still takes
+'''
+verification = '''
+- Test world, before the fix: an answer behind a full stack read at 100,000 B/s let go of 6 replies, and a peer that read nothing was cut after 350 ms. After it: whole at 100,000 and at 10,000 B/s, and one wait of 5 s for the peer that reads nothing
+- Test world, a debt that waits holds back nothing else: the peer beside is asked and answered and hears of the session within 1 s all along, a blocking put returns within 1 s, and the link stands. A later query of the SAME peer is kept until the debt is settled, as before, so up to 5 s now where it was 0.5 s
+- Real sockets on Linux: what a peer acknowledged is short of what was written while it reads nothing, and comes to every byte once it read them, 1 of 1
+- wz-capi-coop tests::queryable 75 of 75 (key-matching-listener, listen, push, query, queryable, reader-never-waits, replay-cache, std, threads, group), before main was merged; default clippy of wz-capi-coop, wz-runtime-coop, wz-runtime-posix and wz-session-core after it
+- A peer that reads nothing hears its error and Final after wait_before_close (5 s) and not after 500 ms: a rule that expects 500 ms is to be moved. A peer that runs on and counts its lease ends the link itself first where it hears nothing of the session for that lease
+- Not run: the real socket test on Windows (x64 follows this landing; x86 is the same source and is not run), the erased-socket tests of wz-runtime-coop, clippy of any other form, the size verdict, the pico library's own tests on this tip
+'''
+carry = '''
+- An answer is still cut where the peer acknowledges nothing for longer than wait_before_close (5 s). Longest measured times with no byte acknowledged: LAN (MSS 1,448) 2.59 s at 10,000 B/s, 0.88 s at 30,000, 0.28 s at 100,000; another path (MSS 1,228) 6.64 s at 10,000 B/s; loopback with a send buffer of 262,144 12.4 s at 10,000, 6.2 s at 20,000, 4.1 s at 30,000, 2.1 s at 100,000. The door to widen it is wait_before_close
+- A reply made outside a callback waits inside its call and is still refused at what the lease leaves (0.5 s under a lease of 1 s) though its peer reads: next in this lane. A blocking put, a declaration and a query keep that bound: they answer their caller, and a longer one is the owner's to decide
+- A replay cache whose serve was refused still takes puts under replay-reply-shape = segmented, against its document: a small tip after that
+- Windows: the count is read from fields whose behaviour with a shut window no test has run yet; the test is written and runs there next
+'''
