@@ -2299,6 +2299,15 @@
 "wz-capi-coop:tests::close_told:::029c0ae0 query" = ""
 "wz-capi-coop:tests::close_told:::029c0ae0 queryable" = ""
 
+# The same, on a session over a time base the program moves: a close's wait for the holder of a send
+# place ends as that time passes.
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570" = "wz-capi-coop|hook|tests::close_told::a_close_waits_for_a_holder|"
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 listen" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 model" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 query" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
+
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68" = "wz-capi-coop|hook|tests::closure_drops::searches::a_start_inside_a_callback|"

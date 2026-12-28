@@ -629,6 +629,9 @@ struct NetState {
     /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
     /// does not read it.
     wakes: BTreeMap<usize, bool>,
+    /// What the thread asleep on a wake alone is woken by, by the wake's handle.
+    #[cfg(wz_close_waits_place)]
+    bells: BTreeMap<usize, Arc<Bell>>,
     /// Whether the stack makes readiness sets (`LinkWaits::ready_set`), which a session's read
     /// gives its faces to a pool's owners over: set for a session the world reads as a team
     /// (`Sim::hand_team`).
@@ -2281,6 +2284,42 @@ impl LinkWaits for SimWaits {
         room
     }
 
+    // The host's wait on one wake alone, which turns no world: the calling thread sleeps until the
+    // wake is woken or the host's time ran out, under a search as well.
+    #[cfg(wz_close_waits_place)]
+    fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
+        let WaitOn::Wake(id) = wake else {
+            return true;
+        };
+        let bell = uncounted(|| {
+            let mut state = self.net.state();
+            if state.wakes.get_mut(&id).is_none_or(core::mem::take) {
+                return None;
+            }
+            let bell = Arc::new(Bell::default());
+            state.bells.insert(id, Arc::clone(&bell));
+            Some(bell)
+        });
+        let Some(bell) = bell else {
+            return true;
+        };
+        let rung = bell.rung.lock();
+        let ran_out = if *rung {
+            drop(rung);
+            false
+        } else {
+            let within_ms = u64::from(wz_runtime_coop::session_drive::wait_ms(within_us));
+            bell.changed.wait_timeout_ms(rung, within_ms).1
+        };
+        uncounted(move || {
+            let mut state = self.net.state();
+            state.bells.remove(&id);
+            drop(bell);
+            let woken = state.wakes.get_mut(&id).is_some_and(core::mem::take);
+            woken || !ran_out
+        })
+    }
+
     // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
     // wait's is.
     fn wake(&self) -> Option<StackWake> {
@@ -2429,8 +2468,40 @@ impl Wake for SimWake {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
+        #[cfg(wz_close_waits_place)]
+        let bell = {
+            let mut state = self.net.state();
+            if let Some(woken) = state.wakes.get_mut(&self.id) {
+                *woken = true;
+            }
+            state.bells.get(&self.id).cloned()
+        };
+        #[cfg(wz_close_waits_place)]
+        if let Some(bell) = bell {
+            *bell.rung.lock() = true;
+            bell.changed.notify_all();
+        }
+        #[cfg(not(wz_close_waits_place))]
         if let Some(woken) = self.net.state().wakes.get_mut(&self.id) {
             *woken = true;
+        }
+    }
+}
+
+/// What a thread asleep on a wake alone (`LinkWaits::wait_wake`) is woken by, made for its wait: a
+/// wake nobody sleeps on so rings none.
+#[cfg(wz_close_waits_place)]
+struct Bell {
+    rung: wz_host_sync::Mutex<bool>,
+    changed: wz_host_sync::Condvar,
+}
+
+#[cfg(wz_close_waits_place)]
+impl Default for Bell {
+    fn default() -> Self {
+        Self {
+            rung: wz_host_sync::Mutex::new(false),
+            changed: wz_host_sync::Condvar::new(),
         }
     }
 }
@@ -6178,7 +6249,19 @@ impl Sim {
         feature = "threads",
         feature = "model",
         feature = "time-base",
-        any(feature = "link-tasks", feature = "lease-beside-read")
+        any(
+            feature = "link-tasks",
+            feature = "lease-beside-read",
+            all(
+                feature = "listen",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                wz_face_places,
+                wz_close_waits_place,
+                debug_assertions
+            )
+        )
     ))]
     pub(super) fn program_time(&self) -> wz_node_time::time_base::TimeBaseHold {
         use wz_node_time::time_base::{ProgramTime, TimeBaseHold, TimeBaseStorage};

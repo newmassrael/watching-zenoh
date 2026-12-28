@@ -80,6 +80,38 @@ fn a_waiter_wakes_on_the_notification_and_sees_the_write() {
     });
 }
 
+/// The system ends a wait for an interval nothing notifies and says its time ran out, and ends one a
+/// thread notifies long before its time and says it did not. Turned red, as a hang, by a wait given
+/// its interval as a reading of the clock, and by one that answers either as the other.
+#[test]
+fn a_wait_for_an_interval_says_whether_its_time_ran_out() {
+    let told = Mutex::new((false, false));
+    let changed = Condvar::new();
+    let mut held = told.lock();
+    loop {
+        let (again, timed_out) = changed.wait_timeout_ms(held, 1);
+        held = again;
+        if timed_out {
+            break;
+        }
+    }
+    drop(held);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            until("the waiter waits", || told.lock().1);
+            told.lock().0 = true;
+            changed.notify_all();
+        });
+        let mut held = told.lock();
+        held.1 = true;
+        while !held.0 {
+            let (again, timed_out) = changed.wait_timeout_ms(held, u64::MAX);
+            assert!(!timed_out, "the notification ends the wait");
+            held = again;
+        }
+    });
+}
+
 /// One notification ends every timed wait on a condition variable, and the waits after it are timed
 /// again. Turned red, as a hang, by a notification that ends the wait of one timed waiter alone, a
 /// wake that does not reach a timed sleep (Windows' waiter whose timer it does not set due), or a

@@ -8,8 +8,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use timespec::timespec_of;
-use waits_on_pairs::{wait, wake_one};
-#[cfg(target_vendor = "apple")]
+use waits_on_pairs::{wait, wait_for, wake_one};
 use wz_host_sync::monotonic_ns;
 
 #[path = "../../../src/unix/timespec.rs"]
@@ -51,4 +50,16 @@ fn a_word_sleeps_on_its_pair_until_it_changes_and_is_woken() {
 #[test]
 fn a_wait_on_a_pair_ends_at_its_deadline() {
     wait(&AtomicU32::new(0), 0, Some(1));
+}
+
+/// A wait for an interval on a word nothing changes says its time ran out, and one on a word that
+/// reads another value ends with its time left. Turned red by a wait that answers either as the other.
+#[test]
+fn a_wait_on_a_pair_for_an_interval_says_whether_its_time_ran_out() {
+    let word = AtomicU32::new(0);
+    while !wait_for(&word, 0, 1) {}
+    assert!(
+        !wait_for(&word, 1, u64::MAX),
+        "the word reads another value"
+    );
 }

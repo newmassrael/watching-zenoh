@@ -975,6 +975,16 @@ pub trait LinkWaits: Send + Sync {
         None
     }
 
+    /// Wait for `wake`, one of this stack's own ([`Self::wake`]), for at most `within_us`
+    /// microseconds of the host's time whatever the session's clock reads, so a wait whose program
+    /// leaves that clock standing ends still: `false` once that time ran out, `true` where the wait
+    /// ended sooner, the wake woken or not, which its caller looks at. What a program's clock is moved
+    /// for wakes the wake. The provided form is that of a stack whose waits count the host's time
+    /// ([`Self::wait_ready`]).
+    fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
+        self.wait_ready(&mut [LinkWait::input(wake)], within_us) != 0
+    }
+
     /// Have every wake of this stack's links wake `waker` as well, from now on, once until the
     /// wait beside them ends ([`Self::beside_waited`]): how a wait made by another stack beside
     /// these links ends for their input and room as for its own
