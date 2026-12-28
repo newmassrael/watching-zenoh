@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A declaration that moved nothing lets the session go as a read
+
+A received Declare answers whether it moved what the end of its hold of the session reads, so a hold under which nothing moved is let go of as a read's is, without the asks for ended gets, a due, a verdict and the matching listeners. A publisher's room is reserved by the door that states it, zext_declare_publisher, and no longer in the body every declaration shares.
+'''
+changes = '''
+- DirectSink.quiet and Session::end_declared end a hold as a read's while each declaration under it moved nothing
+- dispatch_declare_record and dispatch_key_declare answer one DeclareCame, whether the record moved what the hold's end reads and whether the rows refused it
+- PublisherStated and the reserving arm of declare_entity are gone; PublisherRoom::reserve does it once the declaration stands, and takes the publisher back where the session has no room left
+'''
+verification = '''
+- On d07d865864, the tip merged with main 3bf8faf604: cargo test -p wz-capi-coop --lib by let_go, dropped and direct_receive in the default form, 91 passed; cargo test -p wz-capi-pico with publisher-metadata and publication-options by publication, publisher_metadata and door, 39 passed
+- On the same commit: cargo check -p wz-capi-pico with the features of the host-peer-admin library, threads and one thread; cargo clippy -p wz-capi-coop --all-targets with all features; cargo clippy -p wz-capi-pico --all-targets with those two features and threads, exit 0
+- On 9e288b18af, the documents and register rows over it: 18 static gates and the landing preflight, exit 0
+- The capi-coop tests by the same names with all features were still running when this was written; they passed by let_go alone, 91 of them, on f089c76c73 before the merge
+'''
+carry = '''
+- The instructions, lines and bytes of both steps are estimated, not measured; the named profile's token cell with threads is estimated 7 to 12 lines short of the target after them
+- The capi-coop tests of the quiet end are not run in the one-thread form
+'''
