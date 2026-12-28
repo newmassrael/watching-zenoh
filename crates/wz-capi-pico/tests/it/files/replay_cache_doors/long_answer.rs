@@ -548,9 +548,9 @@ mod held {
     use super::*;
     use crate::files::replay_cache_doors::{config_under, KEY};
     use wz_capi_pico::{
-        z_closure_sample, z_closure_sample_move, z_config_drop, z_config_move,
-        z_declare_subscriber, z_loaned_sample_t, z_owned_subscriber_t, z_publisher_move,
-        z_subscriber_move, z_undeclare_publisher, z_undeclare_subscriber,
+        z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
+        z_owned_subscriber_t, z_publisher_move, z_subscriber_move, z_undeclare_publisher,
+        z_undeclare_subscriber,
     };
     use wz_session_core::policy::ReplayServeHoldsSends;
     use wz_session_core::policy_binding::PolicyValue;
@@ -618,26 +618,21 @@ mod held {
         (subscriber, live)
     }
 
-    /// A config whose sessions hold sends while an answer is served; `None` where the build's domain
-    /// refuses the policy.
-    unsafe fn holding() -> Option<z_owned_config_t> {
-        config_under(&[(c"replay-serve-holds-sends", c"on")])
-    }
-
-    /// Whether this build's sessions can hold sends: one whose domain leaves the value out refuses a
-    /// config that states it, and has no frame that waits.
-    unsafe fn sends_are_held() -> bool {
-        let held = ReplayServeHoldsSends::DOMAIN.contains(ReplayServeHoldsSends::On);
-        let mut stated = holding();
+    /// A config whose sessions hold the sends while an answer is served, or do not: `None` where the
+    /// build's domain leaves that value of the policy out, which refuses a config that states it.
+    unsafe fn holding(holds: bool) -> Option<z_owned_config_t> {
+        let (value, stated) = if holds {
+            (ReplayServeHoldsSends::On, c"on")
+        } else {
+            (ReplayServeHoldsSends::Off, c"off")
+        };
+        let cfg = config_under(&[(c"replay-serve-holds-sends", stated)]);
         assert_eq!(
-            stated.is_some(),
-            held,
+            cfg.is_some(),
+            ReplayServeHoldsSends::DOMAIN.contains(value),
             "the config takes what the domain holds"
         );
-        if let Some(cfg) = &mut stated {
-            z_config_drop(z_config_move(cfg));
-        }
-        held
+        cfg
     }
 
     /// A pair whose askers both take the live frames, the first asked by `asked` over a link that it
@@ -655,8 +650,7 @@ mod held {
     impl Stopped {
         /// Under the value `holds` of the policy; `None` in a build that has no such value.
         unsafe fn new(holds: bool) -> Option<Self> {
-            let value = if holds { c"on" } else { c"off" };
-            let mut cfg = config_under(&[(c"replay-serve-holds-sends", value)])?;
+            let mut cfg = holding(holds)?;
             let pair = Pair::serving(&mut cfg);
             let [first, second] = [&pair.asker, &pair.other].map(|session| subscribe(session));
             pair.world.for_ms(100);
@@ -1050,7 +1044,7 @@ mod held {
         // SAFETY: fresh sessions and handles, let go of before the test ends.
         for &sample in samples {
             unsafe {
-                let Some(mut cfg) = config_under(&[(c"replay-serve-holds-sends", c"on")]) else {
+                let Some(mut cfg) = holding(true) else {
                     return;
                 };
                 let world = World::new();
