@@ -425,8 +425,9 @@ fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
 /// by the same code and handed no error, so its program never reads "nobody asked" as "no token":
 /// in a client and in a peer, whether or not the session answers its own snapshots, and whether or
 /// not it holds a token of its own. The CONTROL is the snapshot asked once the link has room, taken.
-/// Turned red by a snapshot that counts the session itself as one it asked where no link took it,
-/// or one that waits for its link's room by another rule than a query's.
+/// The link is a stream: a datagram link has room whatever its peer reads. Turned red by a
+/// snapshot that counts the session itself as one it asked where no link took it, or one that waits
+/// for its link's room by another rule than a query's.
 #[cfg(feature = "push")]
 #[test]
 fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
@@ -454,8 +455,9 @@ fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
             for &(to_self, holds) in OWN {
                 let case = format!("seed {seed:#x}, {whatami:?}, {to_self:?}, holds {holds}");
                 let sim = Sim::new(seed);
-                let _router = sim.stand_in(CatchAll::None);
-                let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
+                let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+                let config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);
+                let engine = sim.open_ip(config.with(|config| CoopConfig {
                     whatami,
                     liveliness_to_self: to_self,
                     tx_queue: TxQueueConf {
