@@ -419,11 +419,10 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.tx_held_back())
     }
 
-    // A flow never waits for its peer to read: what its stream does not take waits in its ring.
+    // Out of line: the session's establishment is its one caller.
+    #[inline(never)]
     fn set_lease(&self, lease_ms: u64) {
-        if let LinkBody::Added(link) = self {
-            link.set_lease(lease_ms);
-        }
+        on_flow!(self, flow => flow.set_lease(lease_ms))
     }
 
     // A match and a call, inlined in the session's ask: the flow's body is the one layer under it.

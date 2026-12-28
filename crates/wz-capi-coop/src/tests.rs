@@ -8619,6 +8619,9 @@ mod close_tells;
 mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
+// How long a session's close listens to a peer whose stack throws away at a reset what it had.
+#[cfg(all(feature = "listen", feature = "push"))]
+mod close_quiet;
 #[cfg(all(
     feature = "listen",
     feature = "push",
