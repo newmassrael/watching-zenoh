@@ -1121,40 +1121,6 @@ mod held {
         }
     }
 
-    /// A cache dropped as the peer that read nothing reads again sends it what was put for it, each
-    /// frame once and in order, behind the end of the answer the drop cut. Another thread drops it, as
-    /// this one is the network's. Turned red by a drop that tries a link once and lets go of it.
-    #[cfg(feature = "multi-thread")]
-    #[test]
-    fn a_dropped_cache_waits_for_the_room_a_link_is_about_to_have() {
-        let _program = crate::programs::admit();
-        // SAFETY: as the test above; the cache stands still until the thread that drops it is through.
-        unsafe {
-            each(|mut stopped| {
-                stopped.put(0..3);
-                let pair = &mut stopped.pair;
-                pair.stops_reading(false);
-                let cache = std::ptr::from_mut(&mut pair.peer.cache) as usize;
-                let drops = std::thread::spawn(move || {
-                    let cache = cache as *mut zext_owned_replay_publisher_t;
-                    zext_replay_publisher_drop(zext_replay_publisher_move(cache));
-                });
-                while !drops.is_finished() {
-                    pair.world.turn();
-                    std::thread::yield_now();
-                }
-                drops.join().expect("it drops the cache");
-                pair.world.for_ms(100);
-                assert!(stopped.asked.lock().unwrap().done);
-                assert_eq!(
-                    [0, 1].map(|whose| stopped.live_frames(whose)),
-                    [[0, 1, 2]; 2]
-                );
-                stopped.finish();
-            });
-        }
-    }
-
     /// A cache dropped by the thread that drives its session, its answer under way and the peer reading
     /// again, sends that what was put for it, each frame once and in order: the drop steps the session
     /// while it waits, as no other does. Turned red by a drop that waits for a look none makes.

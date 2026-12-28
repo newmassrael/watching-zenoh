@@ -7319,6 +7319,22 @@
 "wz-capi-pico:message_payload:::9f9f5e21 message-payload" = ""
 "wz-capi-pico:message_payload:::9f9f5e21 object-pool" = ""
 
+# A replay cache dropped beside the read tasks of its sessions, searched (`model`): the drop waits
+# for the room a link is about to have (`models::dropped_cache::`).
+"wz-capi-pico:models::dropped_cache:::611eb4e2" = "wz-capi-pico|hook|models::dropped_cache::|"
+"wz-capi-pico:models::dropped_cache:::611eb4e2 advanced" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 app-transport" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 config-drive" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 config-policy" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 liveliness" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 model" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 peer" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 query" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 queryable" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 replay-cache" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 session-step" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 time-base" = ""
+
 # The lease task at the pico ABI (`lease-beside-read`), searched (`model`): a full channel, and a
 # callback past the lease, cost neither the link nor what was answered as sent (`models::own_lease::`).
 "wz-capi-pico:models::own_lease:::107b7a7d" = "wz-capi-pico|hook|models::own_lease::|"
