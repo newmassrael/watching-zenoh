@@ -2813,6 +2813,10 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         };
         #[cfg(not(wz_face_spans))]
         let (apart, pools) = (None, None);
+        #[cfg(wz_links_lent)]
+        let receive = self.receive_waits();
+        #[cfg(not(wz_links_lent))]
+        let receive = None;
         let (at, bytes, kept) = self.places.cache;
         let (bytes, kept) = (bytes.get(), kept.get());
         // A page past those is one that can wait.
@@ -2827,13 +2831,39 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
                 kept,
             }
         });
-        (rows || apart.is_some() || pools.is_some() || cache.is_some()).then_some(
-            crate::image::TailWaits {
-                apart,
-                pools,
-                cache,
-            },
-        )
+        let waits = apart.is_some() || pools.is_some() || receive.is_some() || cache.is_some();
+        (rows || waits).then_some(crate::image::TailWaits {
+            apart,
+            pools,
+            receive,
+            cache,
+        })
+    }
+
+    /// The receive buffers the links share past the first two, in a plan that lays them past the rows the
+    /// open writes: the next one is committed as a link first claims it.
+    #[cfg(all(wz_rows_late, wz_links_lent))]
+    fn receive_waits(&self) -> Option<crate::image::WaitingSlots> {
+        /// The buffers an open commits: one read into and one a link keeps a part of a batch in.
+        const RX_KEPT: usize = 2;
+        let rows = self.transport.link_rows();
+        let late = ROWS_BESIDE
+            && LINKS_SHARE_POOLS
+            && self.session.face_sets.get() > 1
+            && rows.rx_buffers > RX_KEPT;
+        let stride = CountedByteCells::<core::cell::Cell<bool>>::stride_for(rows.rx_len)?;
+        late.then(|| {
+            debug_assert!(
+                rows.rx_at.is_body(),
+                "no receive buffer lies among the rows the open writes"
+            );
+            crate::image::WaitingSlots {
+                at: (self.head as usize).saturating_add(rows.rx_at.offset()),
+                stride,
+                room: rows.rx_buffers,
+                kept: RX_KEPT,
+            }
+        })
     }
 
     /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).

@@ -23,7 +23,7 @@
 //! bytes waiting are a count of pages.
 
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 /// The bytes a commit is counted in: the smallest page of every host whose memory has a door.
 pub const PAGE: usize = 4096;
@@ -246,6 +246,110 @@ impl LateRows {
     }
 }
 
+/// How far one column of rows is committed that threads add rows to beside each other, with no lock of
+/// theirs held: what [`LateRows`] is to a column one owner at a time grows. Named by each of them
+/// through a [`SharedRef`].
+///
+/// Two that grow it at once may both commit a chunk: a page committed again keeps what it holds.
+#[derive(Debug)]
+pub struct SharedRows {
+    door: CommitDoor,
+    /// As [`LateRows`]'s: the bytes from the first row that are committed, and those to the end of the
+    /// column's last whole page.
+    till: AtomicU32,
+    end: u32,
+    /// Whether the system had no page to give when it was asked last.
+    refused: AtomicBool,
+}
+
+impl SharedRows {
+    /// A column committed whole, of a block committed through `door`.
+    pub const fn whole(door: CommitDoor) -> Self {
+        Self {
+            door,
+            till: AtomicU32::new(0),
+            end: 0,
+            refused: AtomicBool::new(false),
+        }
+    }
+
+    /// The bytes of the column reserved and not committed yet.
+    pub fn waiting(&self) -> usize {
+        self.end.saturating_sub(self.till.load(Ordering::Acquire)) as usize
+    }
+
+    /// The first rows of `stride` bytes that lie whole in what is committed, at most `room`, the rows
+    /// of the column.
+    pub fn committed_rows(&self, stride: usize, room: usize) -> usize {
+        let till = self.till.load(Ordering::Acquire);
+        if till >= self.end {
+            return room;
+        }
+        (till as usize)
+            .checked_div(stride)
+            .map_or(room, |rows| rows.min(room))
+    }
+
+    /// Whether the last growth found the system with no page to give: a row past those committed is had
+    /// only once it gives one, which the next growth asks.
+    pub fn is_refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// Whether the first `needed` bytes of the column whose first row is at `rows` are committed, the
+    /// next chunk committed here where they are not: `false` when the system has none to give.
+    ///
+    /// # Safety
+    /// `rows` is the first row of the column this was made for by [`OpenCommit::column_of_many`], whose
+    /// block stands, and `needed` bytes lie in the column.
+    pub unsafe fn reach(&self, rows: NonNull<u8>, needed: usize) -> bool {
+        let till = self.till.load(Ordering::Acquire);
+        let waiting = self.end.saturating_sub(till) as usize;
+        if needed <= till as usize || waiting == 0 {
+            return true;
+        }
+        let bytes = chunk_past(needed.saturating_sub(till as usize), waiting);
+        // SAFETY: the caller's contract: the bytes past `till` are the column's, inside its block, from
+        // a page to a page.
+        let given = unsafe { (self.door)(rows.add(till as usize), bytes) };
+        self.refused.store(!given, Ordering::Relaxed);
+        if given {
+            // At most `end`, a `u32`; a thread that reads it finds the pages under it committed.
+            self.till
+                .fetch_max(till.saturating_add(bytes as u32), Ordering::AcqRel);
+        }
+        given
+    }
+}
+
+/// Where the [`SharedRows`] of a block lie, named by whoever adds rows to that column.
+#[derive(Clone, Copy, Debug)]
+#[repr(transparent)]
+pub struct SharedRef(NonNull<SharedRows>);
+
+// SAFETY: what it names is atomic counts and a function pointer, shared by every thread that holds the
+// block (`SharedRef::new`).
+unsafe impl Send for SharedRef {}
+// SAFETY: as above.
+unsafe impl Sync for SharedRef {}
+
+impl SharedRef {
+    /// The rows at `at`.
+    ///
+    /// # Safety
+    /// A [`SharedRows`] lies at `at`, written by nothing but through this name, for as long as any copy
+    /// of the name is held.
+    pub const unsafe fn new(at: NonNull<SharedRows>) -> Self {
+        Self(at)
+    }
+
+    /// The rows.
+    pub fn rows(&self) -> &SharedRows {
+        // SAFETY: they stand while the name is held (`Self::new`).
+        unsafe { self.0.as_ref() }
+    }
+}
+
 /// The bytes a growth commits that needs `needed` of the `waiting` past what is committed: whole
 /// pages, a chunk at the least where so many wait.
 fn chunk_past(needed: usize, waiting: usize) -> usize {
@@ -300,6 +404,52 @@ impl OpenCommit {
         room: usize,
         kept: usize,
     ) -> Option<LateRows> {
+        let Some((till, end)) = self.pass(at, stride, room, kept)? else {
+            return Some(LateRows::WHOLE);
+        };
+        let account = self.block.block();
+        let waiting = account
+            .waiting()
+            .saturating_add(end.wrapping_sub(till) as usize);
+        account.waiting.store(waiting, Ordering::Relaxed);
+        Some(LateRows {
+            block: Some(self.block),
+            till,
+            end,
+        })
+    }
+
+    /// [`Self::column`] of a column threads add rows to beside each other, which keeps its own count of
+    /// what waits, and none of it in the walk's account.
+    ///
+    /// # Safety
+    /// As [`Self::column`]'s.
+    pub unsafe fn column_of_many(
+        &mut self,
+        at: usize,
+        stride: usize,
+        room: usize,
+        kept: usize,
+    ) -> Option<SharedRows> {
+        let (till, end) = self.pass(at, stride, room, kept)?.unwrap_or_default();
+        Some(SharedRows {
+            till: AtomicU32::new(till),
+            end,
+            ..SharedRows::whole(self.block.block().door)
+        })
+    }
+
+    /// Commit up to the column at `at` and its first `kept` rows, and go on past its whole pages: how far
+    /// it is committed and where those end, counted from its first row; `Some(None)` for one that waits
+    /// for nothing, and `None` when the system refused the pages.
+    // Of the open alone, once a column.
+    fn pass(
+        &mut self,
+        at: usize,
+        stride: usize,
+        room: usize,
+        kept: usize,
+    ) -> Option<Option<(u32, u32)>> {
         let end = at.saturating_add(stride.saturating_mul(room));
         let guaranteed = at.saturating_add(stride.saturating_mul(kept.min(room)));
         let last = page_of(end);
@@ -316,20 +466,13 @@ impl OpenCommit {
                 ))
             });
         let Some((first, till, end)) = late else {
-            return Some(LateRows::WHOLE);
+            return Some(None);
         };
         if !self.commit_to(first) {
             return None;
         }
         self.from = last;
-        let account = self.block.block();
-        let waiting = account.waiting().saturating_add(last.wrapping_sub(first));
-        account.waiting.store(waiting, Ordering::Relaxed);
-        Some(LateRows {
-            block: Some(self.block),
-            till,
-            end,
-        })
+        Some(Some((till, end)))
     }
 
     /// [`Self::column_down`] of the one column of its block that several tables share, each of which
@@ -705,5 +848,45 @@ mod tests {
         assert_eq!(rows.waiting(), 0);
         // SAFETY: no block is named, so nothing is reached.
         assert!(unsafe { rows.reach(NonNull::dangling(), usize::MAX) });
+    }
+
+    /// A column of many keeps its count beside the walk's account, commits a chunk for the first row past
+    /// what is committed, and says a refusal until the system gives a page again. Turned red by one that
+    /// counts in the account, that commits a page for each row, or whose refusal stands for good.
+    #[test]
+    fn a_column_of_many_grows_a_chunk_at_a_time_and_asks_again_after_a_refusal() {
+        let block = Block::of(100);
+        let account = LateBlock::new(door);
+        let at = 2 * PAGE;
+        // SAFETY: the account and the block outlive what the walk hands back.
+        let rows = unsafe {
+            let mut walk = OpenCommit::new(block.0, 0, LateRef::new(NonNull::from(&account)));
+            let rows = walk
+                .column_of_many(at, 1024, 40 * PAGE / 1024, 5)
+                .expect("the door answers");
+            assert!(walk.finish(100 * PAGE));
+            rows
+        };
+        assert_eq!(taken(), [(0, 4 * PAGE), (42 * PAGE, 58 * PAGE)]);
+        assert_eq!((account.waiting(), rows.waiting()), (0, 38 * PAGE));
+        assert_eq!(rows.committed_rows(1024, 160), 8);
+        // SAFETY: the block stands, and the first row of its column lies in it.
+        let reach = |needed| unsafe { rows.reach(block.0.add(at), needed) };
+        assert!(reach(8 * 1024));
+        assert_eq!(taken(), []);
+        refuse_after(Some(0));
+        assert!(!reach(9 * 1024));
+        assert!(rows.is_refused());
+        assert_eq!(rows.committed_rows(1024, 160), 8);
+        assert!(reach(9 * 1024));
+        assert!(!rows.is_refused());
+        assert_eq!(taken(), [(4 * PAGE, CHUNK)]);
+        assert_eq!(rows.committed_rows(1024, 160), 72);
+        assert!(reach(160 * 1024));
+        assert_eq!(rows.waiting(), 0);
+        assert_eq!(rows.committed_rows(1024, 160), 160);
+        // SAFETY: as above.
+        let named = unsafe { SharedRef::new(NonNull::from(&rows)) };
+        assert_eq!(named.rows().waiting(), 0);
     }
 }

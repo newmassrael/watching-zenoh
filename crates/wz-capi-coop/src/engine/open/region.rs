@@ -690,6 +690,18 @@ pub(in crate::engine) unsafe fn lend_session<
     let links =
         unsafe { &mut *LinkSupervisor::links_at(addr_of_mut!((*core).engine.transport.links)) };
     let records = plan.transport().links_from(&laid);
+    #[cfg(all(wz_rows_late, wz_links_lent))]
+    let records = {
+        let mut records = records;
+        // SAFETY: the block's count was made for the cells of the plan's receive pool, which are the
+        // tables', lent to no link yet, and lies in the block's head as long as they do.
+        unsafe {
+            if let Some(late) = (*core).holds._state.receive_late() {
+                records.tables.leave_rx(late);
+            }
+        }
+        records
+    };
     // The links' receive cells, which the engine shares, and their transmit slots, read before the
     // links are lent the records.
     #[cfg(all(feature = "push", wz_links_lent))]

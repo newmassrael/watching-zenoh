@@ -246,6 +246,10 @@ pub struct CountedByteCells<F: CellFlag = Cell<bool>> {
     size: usize,
     stride: usize,
     count: usize,
+    /// How far the table's memory is committed, where the open left part of it for the first use
+    /// ([`Self::leave`]).
+    #[cfg(wz_rows_late)]
+    late: Option<wz_heap::late_commit::SharedRef>,
     form: core::marker::PhantomData<F>,
 }
 
@@ -294,8 +298,47 @@ impl<F: CellFlag> CountedByteCells<F> {
             size,
             stride,
             count,
+            #[cfg(wz_rows_late)]
+            late: None,
             form: core::marker::PhantomData,
         })
+    }
+
+    /// Have the table commit the memory of a buffer as a claim first comes to it, where `late` says it
+    /// is not committed yet. Said before the table lends one; every copy made after says the same.
+    ///
+    /// # Safety
+    /// `late` was made for the column these cells are (`OpenCommit::column_of_many`), of the block they
+    /// lie in, and stands as long as any copy of the table.
+    #[cfg(wz_rows_late)]
+    pub(crate) unsafe fn leave(&mut self, late: wz_heap::late_commit::SharedRef) {
+        self.late = Some(late);
+    }
+
+    /// How many buffers, from the first, lie in memory that is committed: no other has a holder.
+    #[inline(always)]
+    fn reached(&self) -> usize {
+        #[cfg(wz_rows_late)]
+        if let Some(late) = &self.late {
+            return late.rows().committed_rows(self.stride, self.count);
+        }
+        self.count
+    }
+
+    /// Whether no buffer is free: every one has a holder, or each whose memory is committed where the
+    /// system had none to give for another.
+    #[inline(never)]
+    pub fn is_dry(&self) -> bool {
+        #[cfg(wz_rows_late)]
+        if let Some(late) = &self.late {
+            let had = if late.rows().is_refused() {
+                self.reached()
+            } else {
+                self.count
+            };
+            return self.in_use() >= had;
+        }
+        self.in_use() >= self.count
     }
 
     /// A table of no buffer, which lends none: what a lender that refused a table hands out.
@@ -305,6 +348,8 @@ impl<F: CellFlag> CountedByteCells<F> {
             size: 0,
             stride: CELL_HEAD,
             count: 0,
+            #[cfg(wz_rows_late)]
+            late: None,
             form: core::marker::PhantomData,
         }
     }
@@ -334,8 +379,11 @@ impl<F: CellFlag> CountedByteCells<F> {
     /// body for each form of the flag: the scan is a loop, which each site would carry whole.
     #[inline(never)]
     pub fn claim(&self) -> Option<CountedBuf<F>> {
-        let at = (0..self.count).find(|&at| self.refs(at).take())?;
-        let head = self.head_at(at);
+        let reached = self.reached();
+        let taken = (0..reached).find(|&at| self.refs(at).take());
+        #[cfg(wz_rows_late)]
+        let taken = taken.or_else(|| self.claim_past(reached));
+        let head = self.head_at(taken?);
         // SAFETY: the head lies in the table's bytes, and the count this call moved from 0 makes it
         // the buffer's one holder: a holder reads this word only while it holds its count, so
         // nothing reads it now.
@@ -347,6 +395,29 @@ impl<F: CellFlag> CountedByteCells<F> {
             head,
             len: self.size,
         })
+    }
+
+    /// Take a buffer at `from` or past it, the memory of the next committed here where no one before has:
+    /// `None` where the table has none past it, or the system no memory to give.
+    #[cfg(wz_rows_late)]
+    #[cold]
+    fn claim_past(&self, from: usize) -> Option<usize> {
+        let late = self.late.as_ref()?.rows();
+        let mut from = from;
+        while from < self.count {
+            let needed = self.stride.saturating_mul(from.saturating_add(1));
+            // SAFETY: the cells are the column `late` was made for (`Self::leave`), whose block stands
+            // as they do, and a cell below the count lies in it.
+            if !unsafe { late.reach(self.cells, needed) } {
+                return None;
+            }
+            let reached = self.reached();
+            if let Some(at) = (from..reached).find(|&at| self.refs(at).take()) {
+                return Some(at);
+            }
+            from = reached;
+        }
+        None
     }
 
     /// The length of every buffer.
@@ -362,7 +433,7 @@ impl<F: CellFlag> CountedByteCells<F> {
     /// How many buffers have a holder. Out of line, as [`Self::claim`] is.
     #[inline(never)]
     pub fn in_use(&self) -> usize {
-        (0..self.count)
+        (0..self.reached())
             .filter(|&at| self.refs(at).get(Ordering::Relaxed) != 0)
             .count()
     }
@@ -385,7 +456,7 @@ impl<F: CellFlag> CountedByteCells<F> {
     // Out of line: asked where a payload is kept, never where one is handed.
     #[inline(never)]
     fn shared_head(&self, at: *const u8) -> Option<NonNull<CellHead<F::Count>>> {
-        if self.in_use() >= self.count {
+        if self.is_dry() {
             return None;
         }
         self.head_of(at)
