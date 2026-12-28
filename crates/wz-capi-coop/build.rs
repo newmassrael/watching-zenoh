@@ -68,9 +68,12 @@
 //! program's calls waits on: a `threads` build with the face's locks.
 //! Where a read task beside the program's calls steps the faces under the face's locks outside the
 //! send-lock form, an operation writes its sends to the faces after the session's lock, from a
-//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
+//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). There, and in a
+//! build of one thread, a session that takes faces sends the KeepAlives due between two records a
+//! read hands, as the cfg `wz_keeps_between` reads it. Where a `wz_plans` build reads from several
 //! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
-//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). In a build without
+//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`); in the others the one read notes
+//! the rows that took input, as the cfg `wz_pump_heard` reads it. In a build without
 //! `reader-never-waits` every send ends in the call that makes it, waiting there for its link's
 //! room, as the cfg `wz_in_place` reads it. Every other build that answers
 //! queries (`queryable`), in every form, keeps what its link has no room for: a Final stays in
@@ -236,6 +239,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
+    println!("cargo:rustc-check-cfg=cfg(wz_keeps_between)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
@@ -285,6 +289,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
+    println!("cargo:rustc-check-cfg=cfg(wz_pump_heard)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_names_kept)");
@@ -547,6 +552,12 @@ fn main() {
     let plans = threads && !one_lock && !send_lock;
     if plans {
         println!("cargo:rustc-cfg=wz_plans");
+    }
+    // Where a read hands what it read outside every lock of the session, and keeps its links' dues
+    // apart from it, it sends the KeepAlives that fall due between two of the records it hands
+    // (`Session::keep_links`).
+    if takes_faces && (!threads || plans) {
+        println!("cargo:rustc-cfg=wz_keeps_between");
     }
     // The dial role's one face, whose sends hold its own place (on one thread too): a blocking
     // send holds that place and lets go of it, and not of the session's lock, for its wait for the
@@ -881,7 +892,13 @@ fn main() {
     // steps every face under the session's lock, so its reads wait for the seat as one reader's do.
     let mut pushes_apart = false;
     let mut owners = false;
-    if set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock {
+    let leaders = set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock;
+    // Whether the one read of a build of threads notes the rows that took input, whose callbacks
+    // the rows behind them are read after: reads that lead claim the rows they step instead.
+    if threads && takes_faces && !leaders {
+        println!("cargo:rustc-cfg=wz_pump_heard");
+    }
+    if leaders {
         println!("cargo:rustc-cfg=wz_leaders");
         // The threads of a read team past its first own faces, each waiting on its own in a
         // readiness set of its stack's (`src/engine/owners.rs`): only a session that takes faces

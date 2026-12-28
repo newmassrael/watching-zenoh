@@ -37,6 +37,9 @@ pub trait SampleCallback: Send + Sync {
     {
         while next.next(sample) {
             self.hand(sample, shows_timestamp);
+            if !next.more() {
+                break;
+            }
         }
     }
 }
@@ -48,6 +51,14 @@ pub trait SampleStretch<'s> {
     /// Write the next sample over `sample`, the one handed last if any was: whether there was one. Answered no,
     /// it is not asked again. One that is asked of every sample of a run is `#[inline(always)]`.
     fn next(&mut self, sample: &mut SampleRef<'s>) -> bool;
+
+    /// The sample written last was handed: whether another may follow it, asked before
+    /// [`Self::next`] is. Answered no, neither is asked again. Between two samples the stretch's
+    /// host does what its links are owed by the clock. Defaults to asking [`Self::next`] alone.
+    #[inline(always)]
+    fn more(&mut self) -> bool {
+        true
+    }
 
     /// [`Self::next`] by a call: one body for every callback whose loop is not the one a stretch is
     /// made for.

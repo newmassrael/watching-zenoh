@@ -193,16 +193,19 @@ impl SampleCallback for PicoSample {
                         next,
                     )
                 },
-                None => while next.next_apart(sample) {},
+                None => while next.next_apart(sample) && next.more() {},
             },
             #[cfg(feature = "advanced")]
             Self::Raw(raw) => {
                 while next.next_apart(sample) {
                     raw.hand(sample, shows_timestamp);
+                    if !next.more() {
+                        break;
+                    }
                 }
             }
             #[cfg(feature = "advanced")]
-            Self::Column(_) => while next.next_apart(sample) {},
+            Self::Column(_) => while next.next_apart(sample) && next.more() {},
         }
     }
 }

@@ -18297,6 +18297,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.takes_another()
     }
 
+    fn goes_on(&mut self, now_ms: Option<u64>) {
+        self.host.goes_on(now_ms);
+    }
+
     // Nor does the router read a Request the engine leaves where it lies.
     fn leaves_request(&mut self) -> bool {
         self.host.leaves_request()
