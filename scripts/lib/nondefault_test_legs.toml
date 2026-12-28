@@ -6907,10 +6907,12 @@
 
 # A peer's gossip on the cooperative engine (`gossip`): the policy the open resolves for the
 # session's role (`gossip::tests::`) from the `scouting/gossip` keys of the config's document,
-# which only the document door reads (`config_policy::tests::gossip::`).
+# which only the document door reads (`config_policy::tests::gossip::`), and the TLS material a
+# peer that gossips reads for the links it is told of (`tls_config::tests::gossip::`).
 "wz-capi-pico:gossip:::6a346b52" = "wz-capi-pico|hook|gossip::|"
 "wz-capi-pico:gossip:::6a346b52 config-document" = ""
 "wz-capi-pico:gossip:::6a346b52 gossip" = ""
+"wz-capi-pico:gossip:::6a346b52 tls-mbedtls" = ""
 "wz-capi-pico:handlers::tests:::015a9756" = "wz-capi-pico|lane|handlers::tests::|"
 "wz-capi-pico:handlers::tests:::015a9756 -default" = ""
 "wz-capi-pico:handlers::tests:::015a9756 app-transport" = ""
