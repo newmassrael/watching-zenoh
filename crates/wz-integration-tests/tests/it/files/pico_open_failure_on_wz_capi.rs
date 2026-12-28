@@ -306,8 +306,8 @@ fn an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone() {
 
 /// A peer told to go on past a listener it cannot open, whose one listen is of a scheme no link has:
 /// zenoh-pico passes the listener over and says that no transport opened, wz names the endpoint's own
-/// cause, the cell `z_open 0 scene-an-endpoint-no-link-opens-told-to-go-on`. Turned red by a wz that
-/// passes the endpoint over.
+/// cause, the cell `z_open 0 scene-an-endpoint-no-link-opens-told-to-go-on`. The host is a network of
+/// the test's own. Turned red by a wz that passes the endpoint over.
 ///
 /// # Control
 ///
@@ -316,6 +316,17 @@ fn an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone() {
 #[test]
 #[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
 fn an_endpoint_no_link_opens_is_named_by_wz_alone_to_an_open_told_to_go_on() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(an_endpoint_no_link_opens_is_named_by_wz_alone_to_an_open_told_to_go_on),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
     // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
