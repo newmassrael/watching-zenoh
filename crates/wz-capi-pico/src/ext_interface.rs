@@ -38,6 +38,10 @@ use core::ffi::c_void;
 #[cfg(feature = "replay-cache")]
 use core::mem::align_of;
 use core::mem::size_of;
+#[cfg(feature = "replay-cache")]
+use core::ptr::addr_of_mut;
+#[cfg(feature = "replay-cache")]
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::abi::z_loaned_bytes_t;
 use crate::bytes::bytes_ref;
@@ -420,13 +424,18 @@ pub const ZEXT_AFTER_ANSWER_OVER: u32 = wz_capi_port::Awaited::Over as u32;
 /// for want of it.
 #[cfg(feature = "replay-cache")]
 pub const ZEXT_AFTER_ANSWER_ROOM: u32 = wz_capi_port::Awaited::Room as u32;
-/// `awaits` of `zext_after_answer_t`: the end of an answer left short, which is sent no final.
+/// `awaits` of `zext_after_answer_t`: the end of an answer left short, whose requester is told
+/// an error before the final.
 #[cfg(feature = "replay-cache")]
 pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 = wz_capi_port::Awaited::OverShort as u32;
 /// Added to an end of an answer in `awaits` of `zext_after_answer_t`: the run puts what waited for
 /// that end, and comes again for a put a link had no room for.
 #[cfg(feature = "replay-cache")]
 pub const ZEXT_AFTER_ANSWER_PUTS: u32 = wz_capi_port::PUTS;
+/// Set by the library in `awaits` of `zext_after_answer_t` as it runs an end of an answer, where no
+/// final left behind the whole of it, and cleared where one did.
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_CUT: u32 = wz_capi_port::CUT;
 
 /// What runs once an answer is over, and what of it the library keeps while it waits
 /// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest. Added
@@ -443,6 +452,8 @@ pub struct zext_after_answer_t {
     pub reserved_waits: u32,
     /// What it waits for, a `ZEXT_AFTER_ANSWER_*`, an end of the answer with
     /// `ZEXT_AFTER_ANSWER_PUTS` added or not. Zero, the end of the answer, before minor version 12.
+    /// The library sets and clears `ZEXT_AFTER_ANSWER_CUT` in it as it runs an end, since minor
+    /// version 14.
     pub awaits: u32,
 }
 
@@ -468,9 +479,10 @@ const _: () = {
 /// sent what it held for it, when the caller makes that reply again and asks again where it is
 /// refused, or once the answer is over. Refused with `Z_ERR_ENTITY_UNKNOWN`, no room is told of any
 /// more: the answer is over, or its link took nothing for as long as a send waits for room.
-/// `ZEXT_AFTER_ANSWER_OVER_SHORT`: the end of the answer, which takes no reply from here and is sent
-/// no final, whether or not `after` is taken for it, so its requester waits out its get rather than
-/// take the answer for the whole.
+/// `ZEXT_AFTER_ANSWER_OVER_SHORT`: the end of the answer, which takes no reply from here, whether or
+/// not `after` is taken for it: its requester is told an error and then the final, each once the
+/// link has room, so it does not take the answer for the whole. No final leaves where the link or
+/// the session ended first.
 ///
 /// Since minor version 13 either end may have `ZEXT_AFTER_ANSWER_PUTS` added: `run` puts what the
 /// caller held back for the answer. A put it makes on its own thread waits for no room, whatever
@@ -482,6 +494,12 @@ const _: () = {
 /// yet. Every other answer is that of a put made outside a run, and ends the put. One such
 /// `after` of a session is run at a time until it is through, and one the session's close runs is not
 /// run again.
+///
+/// Since minor version 14 the run of an end is told how the answer went: `awaits` has
+/// `ZEXT_AFTER_ANSWER_CUT` set as `run` is called where no final left behind the whole answer (it was
+/// left short, or its link or its session ended first), and has it cleared where one did. A run with
+/// `ZEXT_AFTER_ANSWER_PUTS` reads it, by a load of the word no smaller than it: no other run changes
+/// it meanwhile, though the same `after` may be handed over for another query then.
 ///
 /// Returns `Z_OK` once it is to run for `query`. Every refusal runs nothing for it, and leaves what
 /// `after` waits for besides: `Z_ERR_NULL` for a null `query` or `after`, or no `run`;
@@ -511,7 +529,10 @@ pub unsafe extern "C" fn zext_interface_after_answer(
         };
         // SAFETY: the caller's. Each field is read where it lies, since the engine may be writing
         // the ones it keeps.
-        let (run, awaits) = unsafe { ((*node.as_ptr()).run, (*node.as_ptr()).awaits) };
+        let (run, awaits) = unsafe {
+            let awaits = AtomicU32::from_ptr(addr_of_mut!((*node.as_ptr()).awaits));
+            ((*node.as_ptr()).run, awaits.load(Ordering::Relaxed))
+        };
         if run.is_none() {
             return Z_ERR_NULL;
         }

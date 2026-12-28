@@ -101,8 +101,10 @@ typedef uint8_t zext_replay_live_t;
  * says that every frame of the answer went before it, but behind an error
  * reply, which ends an answer that cannot be finished: the cache was dropped,
  * the link took nothing for as long as a send waits for room, or the query came
- * past those 32. An
- * answer no error can be sent for either is sent no final.
+ * past those 32. That error and the final behind it wait for the link's room as
+ * long as the link lives, so whoever asked is told; no final leaves only where
+ * the link or the session ended first. answers_short of the counts tells how
+ * many answers were cut either way.
  *
  * THE SUBSCRIBER subscribes to the key, watches the session's peers for a
  * queryable declared on the suffixed key, and asks each such publisher each
@@ -159,6 +161,12 @@ typedef struct zext_replay_publisher_counts_t {
   uint64_t periodic_replaced; /* held periodic frames that did not go out:
                                  replaced by a later one, or refused so */
   uint64_t answers;
+  uint64_t answers_short; /* since revision @abi-revision(cut-answer): answers
+                             over with no final behind the whole of them: ended
+                             by an error reply, or their link or the session
+                             ended before the final left. Of a query past the
+                             32 of a session answered at once, the first
+                             alone */
 } zext_replay_publisher_counts_t;
 
 /* Under segmented: the segment profile and the program's values of its

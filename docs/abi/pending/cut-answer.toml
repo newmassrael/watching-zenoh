@@ -1,0 +1,9 @@
+summary = '''
+A replay publisher whose answer was cut, its link taking nothing for as long as a send waits for
+room, tells whoever asked an error and then the final once the link has room, for as long as the link
+lives, and counts each answer that went short in the new last field answers_short of
+zext_replay_publisher_counts_t, which a program built against a shorter struct is not written. A
+library of the additional features built apart reads it as ZEXT_AFTER_ANSWER_CUT in the awaits of
+zext_after_answer_t.
+'''
+change = "addition"
