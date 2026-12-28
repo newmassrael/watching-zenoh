@@ -13390,6 +13390,30 @@
         "land_compiles.py asks the pico library only in its two shipped forms, which turn replay-cache and link-settings on, so no build before a landing holds this form.",
         "A gate of one method moves no byte of a build that reads it; no image was measured."
       ]
+    },
+    "Round 8415": {
+      "decision_summary": "A cancel made inside a callback of the library waits for no get\n\nz_cancellation_token_cancel returned never where a callback cancelled its own get, where two sessions' callbacks cancelled each other's, and where a get's drop cancelled one whose callback it ran beneath. A cancel now asks one question, whether its thread is inside a call of the library, and waits only outside every one. Beside it, a liveliness get of a session of one thread lost the note of the session's own leg, and its own tokens went unread.",
+      "changes_bullets": [
+        "CancellationToken::cancel_unless_inside cancels the gets and waits for their links only where its question answers no; both C libraries ask it with Session::is_in_any_call",
+        "Session::is_in_any_call reads the calls each open engine already keeps, through the table of engines; a build of one thread answers yes",
+        "The engine's cancel of a get no longer waits by itself, so the token's wait is the only one, and a get's drop counts as a call",
+        "A get notes its faces before the session's own place, which that note took back in a build of one thread",
+        "zext/handles.h states the rule"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-pico --test model_sessions models::the_cancel, under the model checker with threads: 5 passed",
+        "cargo test -p wz-capi-pico --lib cancel_inside_world, two tests of both gets in the simulated world: passed with one thread and with threads; the one of one thread was red before the note's order was mended",
+        "cargo test -p wz-capi-port --lib cancellation: 14 passed; -p wz-capi-coop --lib by name: 208 passed with threads and 153 with one; -p wz-capi-c --lib by name: 4 passed",
+        "cargo clippy --all-targets in the default form of wz-capi-port, wz-capi-coop, wz-capi-pico and wz-capi-c, exit 0",
+        "On 777401c774: 18 static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A cancel made in a callback after that callback closed its own session is not known to be inside a call and may wait",
+        "cargo clippy -p wz-capi-coop --all-features is red at src/tests/held_puts.rs, a line this change does not touch"
+      ]
     }
   },
   "inventory_entries": {
