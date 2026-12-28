@@ -1234,7 +1234,12 @@ impl<'h, P: Storage> HeldView<'h, P> {
             return self.take_apart();
         }
         let made = link(self.rows.as_slice().len());
-        if made == NIL {
+        // The table may have more rows than the session states: a region lays out the build's.
+        let states = self.apart.first().map(|apart| apart.fewer);
+        let past = |fewer: usize| {
+            fewer != 0 && self.rows.as_slice().len() >= MOST_ROWS.saturating_sub(fewer)
+        };
+        if made == NIL || states.is_some_and(past) {
             return None;
         }
         self.rows.push(HeldReply::empty()).ok()?;
@@ -2245,16 +2250,19 @@ mod tests {
     #[test]
     fn a_hold_keeps_to_the_replies_its_session_states() {
         let mut opened = Opened::new();
-        let most = caps::MAX_PENDING_REPLIES.min(HELD_ROWS + 3);
-        opened.hold.limit_to(most);
-        let mut get = HeldChain::default();
-        let held = (0..most + 2)
-            .filter(|n| {
-                let key = std::format!("k/{n}");
-                opened.offer(&mut get, &put(&key, b"x", 1)) == Consolidated::Held
-            })
-            .count();
-        assert_eq!(held, most);
+        // Of fewer than its table has rows, and of more.
+        for most in [1, MOST_ROWS.min(HELD_ROWS + 3)] {
+            opened.hold.limit_to(most);
+            let mut get = HeldChain::default();
+            let held = (0..most + 2)
+                .filter(|n| {
+                    let key = std::format!("k/{n}");
+                    opened.offer(&mut get, &put(&key, b"x", 1)) == Consolidated::Held
+                })
+                .count();
+            assert_eq!(held, most);
+            opened.view().let_go(&mut get);
+        }
     }
 
     /// A reply longer than a row is held whole, and one after it on its key takes its place; the room
@@ -2318,7 +2326,8 @@ mod tests {
     #[test]
     fn replies_held_leave_the_keys_their_share() {
         let mut opened = Opened::new();
-        let bytes = std::vec![7u8; 100_000];
+        // Long enough that the few rows of a hold's own table fill the arena, in every build.
+        let bytes = std::vec![7u8; 400_000];
         let mut held_first = 0;
         for round in 0..2 {
             let mut get = HeldChain::default();

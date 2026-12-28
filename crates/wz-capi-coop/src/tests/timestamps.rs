@@ -258,6 +258,7 @@ fn a_latest_get_is_handed_the_newest_of_each_key_whatever_their_count_and_length
     each_seed(|seed| {
         for (keys, new, replies) in cases {
             assert_eq!(replies.len(), 2 * keys, "CONTROL: two a key");
+            eprintln!("DIAG {keys} {} {seed:#x}", new.len());
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open_ip(sim.config());
