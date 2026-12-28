@@ -124,7 +124,7 @@ fn filter_on(
     role: WhatAmI,
     plane: FilterPlane,
     key: &'static str,
-    mapping_id: u64,
+    mapping_id: wz_session_core::wire_id::ExprId,
 ) -> FilterId {
     let ask = (role == WhatAmI::Client).then_some(InterestAsk {
         mapping_id,

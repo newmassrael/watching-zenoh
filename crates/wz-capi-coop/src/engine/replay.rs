@@ -107,7 +107,7 @@ use wz_session_core::named_key::NamedKey;
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 use wz_session_core::pubsub::LinkKey;
 #[cfg(feature = "interest-answer")]
-use wz_session_core::pubsub::{LinkInterest, SubscriberPeer};
+use wz_session_core::pubsub::{KeptTold, LinkInterest, SubscriberPeer};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 #[cfg(any(feature = "group", feature = "interest-answer"))]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
@@ -2113,6 +2113,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     keyexpr: Some(key.to_owned()),
                 });
             });
+            peer.each_queryables_told(&mut |id, key, complete| {
+                held.declared.push(ToldBefore {
+                    kind: DeclaredKind::Queryable.entity(),
+                    complete,
+                    id: u64::from(id),
+                    keyexpr: Some(key.to_owned()),
+                });
+            });
         }
         super::tables(&self.app).each_told_to::<Delta<'_>>(at, &mut |row, said| {
             if !asks.asked(row, &said) {
@@ -3585,13 +3593,15 @@ fn entity_reply(
 /// Interest that the Interest asks for, `link` admits and its key meets, declared stamped with the Interest's id, then the Interest's
 /// `DeclareFinal`. An AGGREGATE Interest is answered, for each kind it asks, by one declaration
 /// under its own key where an entity of that kind meets it, a client's write filter matching an
-/// aggregate's answer by its key: its subscribers by the id its kept row took
-/// (`LinkInterest::kept`), `0` where no row keeps it, as every other kind is. A key past the bound
+/// aggregate's answer by its key: its subscribers and its queryables by the id its kept row took
+/// (`LinkInterest::kept`), as the peer holds one declaration of a kind under an id, and `0` where no
+/// row keeps it, as zenoh numbers one nothing is to follow
+/// (`zenoh/src/net/routing/hat/broker/interests.rs` @ `QueryableId::default(),`). A key past the bound
 /// meets no entity. A send the link refuses stops the answer there, nothing of it taken as told and
 /// its `DeclareFinal` not sent, as zenoh-pico ends one
 /// (`vendor/zenoh-pico/src/session/interest.c` @
-/// `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`): whether the aggregated
-/// subscribers were declared by a kept row's id, which then holds them as told, and where the
+/// `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`): which aggregated
+/// declarations were told by a kept row's id, which then holds them as told, and where the
 /// answer goes on once the link has room, `None` once it is written whole or was refused for
 /// another cause than room, which the link's room does not mend.
 #[cfg(feature = "interest-answer")]
@@ -3604,20 +3614,26 @@ pub(super) fn answer_link<
     progress: AnswerProgress,
     link: FaceLink,
     sink: &S,
-) -> (bool, Option<AnswerProgress>) {
+) -> (KeptTold, Option<AnswerProgress>) {
     let mut answer = LinkAnswer {
         asked,
         sink,
+        #[cfg(feature = "queryable")]
+        queryables: &|key| tables.aggregated_queryable(key, link),
         met: progress.met,
         sent: Ok(()),
-        told_kept: false,
+        told_kept: KeptTold::default(),
     };
     let to = InterestAnswer::over(&mut answer, LinkAnswer::<'_, '_, S>::step);
     let reach = AnswerReach::Link(link);
     // A linked peer's answer carries each entity's key whole, so it is told no key expression.
     let read = ToldPasses::NONE
         .with(DeclaredTable::Subscribers, asked.subscribers)
-        .with(DeclaredTable::Queryables, asked.queryables)
+        // Aggregated, they are read whole as the answer ends.
+        .with(
+            DeclaredTable::Queryables,
+            asked.queryables && !asked.aggregate,
+        )
         .with(DeclaredTable::Tokens, asked.tokens);
     let from = answer_interest(tables, reach, to, read, progress.from, progress.made_from)
         .filter(|_| answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom));
@@ -3632,7 +3648,7 @@ pub(super) fn answer_link<
 }
 
 /// Answer `asked` through `sink`, its face's actions, whose link is `link`, from `start`
-/// ([`answer_link`]): whether the aggregated subscribers were declared by its kept row's id. What
+/// ([`answer_link`]): which aggregated declarations were told by its kept row's id. What
 /// is left of it is kept in `owed`, written where it is kept, where the link had no room, and
 /// `owed` is left empty where nothing is left. With no `sink`, another send holding its face's
 /// place, nothing is written and it is kept from `start`.
@@ -3649,10 +3665,10 @@ pub(super) fn answer_link_from<
     link: FaceLink,
     sink: Option<&S>,
     owed: &mut Option<OwedAnswer>,
-) -> bool {
+) -> KeptTold {
     let Some(sink) = sink else {
         OwedAnswer::keep_link(owed, asked, start);
-        return false;
+        return KeptTold::default();
     };
     let (told_kept, stopped) = answer_link(tables, asked, start, link, sink);
     match stopped {
@@ -3712,8 +3728,6 @@ impl AnswerProgress {
             #[cfg(feature = "interest-answer")]
             met: AnswerMet {
                 subscribers: false,
-                #[cfg(feature = "queryable")]
-                queryables: None,
                 #[cfg(feature = "liveliness")]
                 tokens: false,
                 told: 0,
@@ -3722,15 +3736,12 @@ impl AnswerProgress {
     }
 }
 
-/// What an answer met of each kind an AGGREGATE Interest asks, and which of the end's
-/// declarations it told already ([`TOLD_SUBSCRIBERS`] and its siblings).
+/// What an answer met of the subscribers and the tokens an AGGREGATE Interest asks, and which of
+/// the end's declarations it told already ([`TOLD_SUBSCRIBERS`] and its siblings).
 #[cfg(feature = "interest-answer")]
 #[derive(Clone, Copy)]
 struct AnswerMet {
     subscribers: bool,
-    /// A queryable met, and whether one met is complete.
-    #[cfg(feature = "queryable")]
-    queryables: Option<bool>,
     #[cfg(feature = "liveliness")]
     tokens: bool,
     told: u8,
@@ -4037,11 +4048,15 @@ impl OwedAnswer {
 struct LinkAnswer<'a, 'k, S: wz_session_core::response_sink::DeclareReplySink + ?Sized> {
     asked: &'a LinkInterest<'k>,
     sink: &'a S,
+    /// What the one declaration that answers for the queryables on a key says
+    /// (`SessionTables::aggregated_queryable`).
+    #[cfg(feature = "queryable")]
+    queryables: &'a dyn Fn(&str) -> Option<bool>,
     met: AnswerMet,
     /// What its last send came to.
     sent: wz_session_core::response_sink::ReplySent,
-    /// Whether the aggregated subscribers were declared by a kept row's id.
-    told_kept: bool,
+    /// What was declared by a kept row's id.
+    told_kept: KeptTold,
 }
 
 #[cfg(feature = "interest-answer")]
@@ -4092,14 +4107,10 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
             }
             #[cfg(feature = "queryable")]
             DeclaredKind::Queryable => {
-                if asked.aggregate {
-                    self.met.queryables = Some(met.complete || self.met.queryables == Some(true));
-                } else {
-                    let sent =
-                        self.sink
-                            .send_declare_queryable_reply(id, key, met.complete, asked.id);
-                    let _ = self.took(sent);
-                }
+                let sent = self
+                    .sink
+                    .send_declare_queryable_reply(id, key, met.complete, asked.id);
+                let _ = self.took(sent);
             }
             #[cfg(feature = "liveliness")]
             DeclaredKind::Token => {
@@ -4123,23 +4134,29 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
             LinkKey::Key(key) => key,
             LinkKey::Every | LinkKey::PastBound => "**",
         };
+        let kept = asked.kept.map_or(0, u64::from);
         if self.met.subscribers && self.met.told & TOLD_SUBSCRIBERS == 0 {
-            let sent =
-                sink.send_declare_subscriber_reply(asked.kept.map_or(0, u64::from), own, asked.id);
+            let sent = sink.send_declare_subscriber_reply(kept, own, asked.id);
             if !self.took(sent) {
                 return;
             }
             self.met.told |= TOLD_SUBSCRIBERS;
-            self.told_kept = asked.kept.is_some();
+            self.told_kept.subscribers = asked.kept.is_some();
         }
         #[cfg(feature = "queryable")]
-        if let Some(complete) = self
-            .met
-            .queryables
-            .filter(|_| self.met.told & TOLD_QUERYABLES == 0)
+        if asked.aggregate
+            && asked.queryables
+            && asked.key != LinkKey::PastBound
+            && self.met.told & TOLD_QUERYABLES == 0
         {
-            if !self.took(sink.send_declare_queryable_reply(0, own, complete, asked.id)) {
-                return;
+            // Those that stand now: one that came or went since the Interest was read moved the kept
+            // row's word of them already, and the end says that word once more.
+            if let Some(complete) = (self.queryables)(own) {
+                let sent = sink.send_declare_queryable_reply(kept, own, complete, asked.id);
+                if !self.took(sent) {
+                    return;
+                }
+                self.told_kept.queryables = asked.kept.map(|_| complete);
             }
             self.met.told |= TOLD_QUERYABLES;
         }
@@ -4309,7 +4326,9 @@ type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 /// its declaration ahead: one that stood before that was not told to it, and the end of an id it
 /// does not know ends zenoh-pico's session (`vendor/zenoh-pico/src/session/interest.c` @
 /// `if (prev_decl == NULL) {`), where a declaration of one it holds replaces it. A queryable and a
-/// token are told every face.
+/// token are told every face, and beside a queryable what each AGGREGATE Interest that asks for it
+/// is answered now, where it is another word than the peer holds
+/// (`zenoh/src/net/routing/dispatcher/local_resources.rs` @ `for a_res in &s_res_data.aggregated_to {`).
 // Out of line: the messages it makes of a change would stand on the stack under every write of a
 // face whose peer is asked nothing.
 #[cfg(feature = "interest-answer")]
@@ -4366,6 +4385,34 @@ fn tell_asked<Abi: EngineCallbacks>(
             };
             tell_aggregate(&mut *tell, &gone)
         }),
+        #[cfg(feature = "queryable")]
+        Delta::Entity {
+            kind: DeclaredKind::Queryable,
+            key,
+            ..
+        } => {
+            tell_queryables(
+                &mut |delta| tell_aggregate(&mut *tell, delta),
+                key.text(),
+                &mut peer,
+                tables,
+            );
+            true
+        }
+        #[cfg(feature = "queryable")]
+        Delta::EntityGone {
+            kind: DeclaredKind::Queryable,
+            key: Some(key),
+            ..
+        } => {
+            tell_queryables(
+                &mut |delta| tell_aggregate(&mut *tell, delta),
+                key,
+                &mut peer,
+                tables,
+            );
+            true
+        }
         _ => return tell(delta),
     };
     if plain {
@@ -4377,7 +4424,8 @@ fn tell_asked<Abi: EngineCallbacks>(
             ..
         } = *delta
         {
-            if let (true, Some(key)) = (peer.tells_every(), NamedKey::literal(text)) {
+            let restates = kind == DeclaredKind::Subscriber && peer.tells_every();
+            if let (true, Some(key)) = (restates, NamedKey::literal(text)) {
                 this = tell(&Delta::Entity {
                     kind,
                     id,
@@ -4396,6 +4444,45 @@ fn tell_asked<Abi: EngineCallbacks>(
         }
     }
     took
+}
+
+/// Tell a face through `tell` what each AGGREGATE Interest in `peer` that asks for a queryable on
+/// `key`, which came or went, is answered now by the queryables left in `tables`, where the peer
+/// holds another word: the declaration by the Interest's id and key, or its end.
+#[cfg(all(feature = "interest-answer", feature = "queryable"))]
+fn tell_queryables<Abi: EngineCallbacks>(
+    tell: &mut dyn FnMut(&Delta<'_>) -> bool,
+    key: &str,
+    peer: &mut wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
+    tables: &super::CoopTables<Abi>,
+) {
+    let kind = DeclaredKind::Queryable;
+    peer.ask_queryables(
+        key,
+        &|asked, link| tables.aggregated_queryable(asked, link),
+        &mut |id, asked, now| match now {
+            Some(complete) => NamedKey::literal(asked).is_some_and(|key| {
+                tell(&Delta::Entity {
+                    kind,
+                    id,
+                    key,
+                    complete,
+                    #[cfg(feature = "group")]
+                    origin: Locality::Any,
+                })
+            }),
+            None => tell(&Delta::EntityGone {
+                kind,
+                id,
+                names: None,
+                #[cfg(feature = "group")]
+                groups: None,
+                key: None,
+                #[cfg(feature = "key-wire-forms")]
+                whole: None,
+            }),
+        },
+    );
 }
 
 /// The destination whose link refused a change leaves the view (fail-stop exclusion: F. B.
@@ -5087,8 +5174,6 @@ mod tests {
             made_from: None,
             met: AnswerMet {
                 subscribers: false,
-                #[cfg(feature = "queryable")]
-                queryables: None,
                 #[cfg(feature = "liveliness")]
                 tokens: false,
                 told: 0,
@@ -5936,7 +6021,7 @@ mod tests {
                 let (kept, stopped) =
                     answer_link(tables, asked, progress, FaceLink::UNNAMED, &link);
                 let lines = link.lines.borrow();
-                told_kept |= kept
+                told_kept |= kept.subscribers
                     && lines[before..]
                         .iter()
                         .any(|line| line.starts_with("subscriber 9 "));
@@ -6124,7 +6209,7 @@ mod tests {
                 };
                 let start = AnswerProgress::start(tables);
                 let (told, left) = answer_link(tables, asked, start, FaceLink::UNNAMED, &link);
-                (link.lines.take(), told, left.is_some())
+                (link.lines.take(), told.subscribers, left.is_some())
             };
             for (why, goes_on) in [
                 (SendWireError::NoRoom, true),
@@ -6342,8 +6427,6 @@ mod tests {
             #[cfg(feature = "interest-answer")]
             met: AnswerMet {
                 subscribers: false,
-                #[cfg(feature = "queryable")]
-                queryables: None,
                 #[cfg(feature = "liveliness")]
                 tokens: false,
                 told: 0,

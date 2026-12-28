@@ -9914,7 +9914,10 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
                     interest.aggregate,
                     interest.kept,
                 ));
-                interest.aggregate && interest.kept.is_some()
+                crate::pubsub::KeptTold {
+                    subscribers: interest.aggregate && interest.kept.is_some(),
+                    queryables: None,
+                }
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
@@ -10020,7 +10023,7 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
             true,
             crate::pubsub::OnLinkInterest::new(&mut |_, _| {
                 answered += 1;
-                false
+                crate::pubsub::KeptTold::default()
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
@@ -10290,7 +10293,7 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
             true,
             crate::pubsub::OnLinkInterest::new(&mut |_, read| {
                 answered = Some((read.aggregate, read.kept.is_some()));
-                false
+                crate::pubsub::KeptTold::default()
             }),
             (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );

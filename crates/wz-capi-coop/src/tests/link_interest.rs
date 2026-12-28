@@ -86,7 +86,8 @@ pub(super) fn answering() -> SessionPolicy {
 /// A listener of the world handed to it, opened under `policy`, holding a subscriber on
 /// `demo/**` that counts what it hears on [`FILTER_KEY`], and a client stand-in that dialled it,
 /// once the listener holds the client's face and the world rests. `declare` declares what else
-/// the listener holds first.
+/// the listener holds first. One that answers its links' Interests ends no push to a client, as
+/// zenoh's peer, so the client is told a subscriber only as it asks.
 fn a_client_dials_the_listener(
     sim: &Sim,
     policy: SessionPolicy,
@@ -102,13 +103,30 @@ fn a_client_dials_the_listener_of(
     limits: SessionLimits,
     declare: impl FnOnce(&HandedSession),
 ) -> (HandedSession, StandIn, Arc<AtomicUsize>) {
+    let ends_a_push = if policy.interest_answer() {
+        crate::InitialFinal::NO_LINK
+    } else {
+        crate::InitialFinal::EVERY_PEER_LINK
+    };
+    a_client_dials_the_listener_that(sim, policy, limits, ends_a_push, declare)
+}
+
+/// [`a_client_dials_the_listener_of`], the listener ending the push of what it declared to the links
+/// `initial_final` says.
+fn a_client_dials_the_listener_that(
+    sim: &Sim,
+    policy: SessionPolicy,
+    limits: SessionLimits,
+    initial_final: crate::InitialFinal,
+    declare: impl FnOnce(&HandedSession),
+) -> (HandedSession, StandIn, Arc<AtomicUsize>) {
     let listener = sim.open_handed_under(
         SESSION_HOST,
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(0xa1),
-                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                initial_final,
                 max_faces: limits
                     .max_faces()
                     .most()
@@ -875,6 +893,181 @@ fn an_aggregate_future_interest_is_told_once_and_retracted_after_the_last_match(
             [id],
             "retracted by its id after the last that met it went"
         );
+    });
+}
+
+/// A client whose link's push is ended is told every subscriber the listener holds, each once and
+/// ahead of that end, whatever it asked, and one that comes or goes later by one message; an
+/// AGGREGATE Interest it asks beside them is answered by its own declaration. The CONTROL is the
+/// listener that ends no push, whose client is told none before it asks. Turned red by a client told
+/// the end of declarations it was told none of (`Replays::start_link_replay`), or by a retraction
+/// with its declaration ahead (`SubscriberPeer::tells_every`).
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_client_sent_the_end_of_a_push_is_told_every_subscriber_before_it() {
+    const ASKED: u64 = 12;
+    each_seed(|seed| {
+        for ends in [false, true] {
+            let sim = Sim::new(seed);
+            let ends_a_push = if ends {
+                crate::InitialFinal::EVERY_PEER_LINK
+            } else {
+                crate::InitialFinal::NO_LINK
+            };
+            let mut stood = None;
+            let (listener, client, _heard) = a_client_dials_the_listener_that(
+                &sim,
+                answering(),
+                SessionLimits::defaults(),
+                ends_a_push,
+                |listener| stood = Some(subscribe(listener, "live/a")),
+            );
+            let (subscribers, finals) =
+                client.seen(|s| (s.subscribers.len(), s.initial_finals.clone()));
+            if !ends {
+                assert_eq!((subscribers, finals.len()), (0, 0), "CONTROL");
+                continue;
+            }
+            assert_eq!(subscribers, 2, "the listener's own and the one beside it");
+            assert_eq!(
+                finals,
+                [client.seen(|s| s.declares)],
+                "ended behind them all"
+            );
+            client.send(Command::Ask(
+                ASKED,
+                of_subscribers(true, true, true),
+                "live/*",
+            ));
+            sim.turns_to_rest();
+            let answered = told(&client, Some(ASKED));
+            assert_eq!(answered.len(), 1);
+            assert_eq!(answered[0].1, whole("live/*"));
+            let later = subscribe(&listener, "live/b");
+            sim.turns_to_rest();
+            assert_eq!(client.seen(|s| s.subscribers.len()), 4, "itself, once");
+            listener.undeclare_entity(later);
+            listener.undeclare_entity(stood.expect("declared"));
+            sim.turns_to_rest();
+            assert_eq!(
+                client.seen(|s| s.subscribers.len()),
+                4,
+                "none declared again"
+            );
+            let gone = client.seen(|s| s.undeclared_subscribers.clone());
+            assert_eq!(
+                gone.len(),
+                3,
+                "each itself, and the aggregate they stood for"
+            );
+            assert!(gone.contains(&answered[0].0));
+        }
+    });
+}
+
+/// Each AGGREGATE Interest of a client's queriers is answered by an id of its own, as a peer holds
+/// one queryable under an id, and by that id the client is told what its answer became: complete
+/// once a complete queryable includes the Interest's key and no longer once that one went, its end
+/// after the last queryable that met it went, its declaration again at the next one, and nothing
+/// once the Interest ended. The CONTROL is the querier whose key the complete queryable does not
+/// meet, told nothing of it. Turned red by answers that share an id (`LinkAnswer::end`), or by a
+/// queryable told as itself alone (`tell_queryables`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn each_querier_of_a_client_is_answered_by_an_id_of_its_own_and_told_its_changes_by_it() {
+    use wz_capi_port::QueryableSink;
+    use wz_session_core::query_sink::QueryRef;
+
+    const ASKED: [(u64, &str); 2] = [(13, "live/a"), (15, "live/b")];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut stood = Vec::new();
+        let (listener, client, _heard) = a_client_dials_the_listener(&sim, answering(), |held| {
+            // Two on one key, so the first to go leaves every answer as it is.
+            stood.extend([
+                hold_queryable(held, "live/*"),
+                hold_queryable(held, "live/*"),
+            ]);
+        });
+        for (interest, key) in ASKED {
+            let ask = InterestAsk {
+                kinds: InterestKinds::QUERYABLES,
+                ..of_subscribers(true, true, true)
+            };
+            client.send(Command::Ask(interest, ask, key));
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            client.seen(|s| s.queryable_answers.clone()),
+            ASKED.map(|(interest, _)| (interest, false)),
+        );
+        let ids = ASKED.map(|(interest, _)| {
+            let told = client.seen(|s| s.queryables_told.clone());
+            let mut answers = told.iter().filter(|(asked, _)| *asked == Some(interest));
+            answers.next().expect("answered").1
+        });
+        assert!(ids[0] != 0 && ids[1] != 0 && ids[0] != ids[1], "{ids:?}");
+        // How often the client was told each answer's declaration unasked, and whether its end.
+        let words = || {
+            client.seen(|s| {
+                (
+                    ids.map(|id| {
+                        s.queryables_told
+                            .iter()
+                            .filter(|told| **told == (None, id))
+                            .count()
+                    }),
+                    ids.map(|id| s.undeclared_queryables.contains(&id)),
+                )
+            })
+        };
+        assert_eq!(words(), ([0, 0], [false, false]));
+        let whole = listener
+            .declare_entity_on_wire(
+                "live/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Any,
+                    true,
+                    false,
+                    QueryableSink::shared(
+                        |_query: &QueryRef<'_>,
+                         _row: wz_capi_port::QueryRow,
+                         _queryable: wz_capi_port::QblId| {},
+                    ),
+                ),
+            )
+            .expect("the listener declares its queryable")
+            .id;
+        sim.turns_to_rest();
+        assert_eq!(words(), ([1, 0], [false, false]), "complete now");
+        listener.undeclare_entity(whole);
+        sim.turns_to_rest();
+        assert_eq!(words(), ([2, 0], [false, false]), "and no longer");
+        listener.undeclare_entity(stood[0]);
+        sim.turns_to_rest();
+        assert_eq!(
+            words(),
+            ([2, 0], [false, false]),
+            "another on its key stands"
+        );
+        listener.undeclare_entity(stood[1]);
+        sim.turns_to_rest();
+        assert_eq!(words(), ([2, 0], [true, true]), "the last one went");
+        let next = hold_queryable(&listener, "live/**");
+        sim.turns_to_rest();
+        assert_eq!(words(), ([3, 1], [true, true]), "and one came");
+        listener.undeclare_entity(next);
+        client.send(Command::EndInterest(ASKED[0].0));
+        sim.turns_to_rest();
+        hold_queryable(&listener, "live/**");
+        sim.turns_to_rest();
+        assert_eq!(words(), ([3, 2], [true, true]), "the first Interest ended");
     });
 }
 

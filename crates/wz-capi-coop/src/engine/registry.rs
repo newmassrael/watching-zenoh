@@ -2762,11 +2762,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                             Some(tell) => under_way.progress().aggregated_subscribers(tell),
                             None => under_way.progress(),
                         };
-                        let (told_kept, stopped) =
+                        let (told, stopped) =
                             super::replay::answer_link(&app.tables, &asked, progress, link, sink);
-                        if told_kept {
-                            set.peer.subscribers_mut().hold_link_interest_told(id);
-                        }
+                        set.peer.subscribers_mut().hold_link_interest_told(id, told);
                         match stopped {
                             Some(progress) => under_way.went(progress),
                             None => *head = None,

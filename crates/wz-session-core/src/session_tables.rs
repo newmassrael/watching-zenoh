@@ -9878,6 +9878,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         OwnQueryables::of(self)
     }
 
+    /// What the one declaration that answers for the queryables on `key` says, told the peer whose
+    /// link is `to`: `None` where none it may be told of meets the key, and otherwise whether it is
+    /// complete, as one that is complete and includes the whole key makes it
+    /// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `other_ke.includes(self_ke)`).
+    #[cfg(all(feature = "storage-profile", feature = "interest-answer"))]
+    pub fn aggregated_queryable(&self, key: &str, to: FaceLink) -> Option<bool> {
+        let mut stands = None;
+        any_queryable::<F, P, _>(self.subscribers(), |queryable| {
+            if queryable.origin.allows_remote()
+                && queryable.links.admits(to)
+                && crate::keyexpr_match::keyexpr_intersects(queryable.pattern, key)
+            {
+                let complete = queryable.complete
+                    && crate::keyexpr_canon::keyexpr_includes_as_canon(queryable.pattern, key);
+                stands = Some(stands == Some(true) || complete);
+            }
+            stands == Some(true)
+        });
+        stands
+    }
+
     /// The queryables to ask, with the key expressions the session declared beside them as its
     /// own id space: a peer's query names its key through the one while the other is asked, so
     /// the two are borrowed apart.
