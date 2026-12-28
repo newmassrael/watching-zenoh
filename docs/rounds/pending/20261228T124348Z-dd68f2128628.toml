@@ -1,0 +1,68 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session can keep its links while a callback of the program holds the read
+
+The read task of a session on the cooperative engine runs the callbacks and sends the
+keep-alives, as zenoh-pico's one executor does. A callback longer than the peer's
+lease, or a push into a full channel that waits for room, left every link of the
+session silent, so the peers ended them. A put or a reply made in such a callback
+then answered success and reached nobody.
+
+A new policy, lease-beside-read, gives a session a lease task of its own: one
+thread for the session, however many links it has, that sends the keep-alives of
+every link beside the read. It runs no callback, judges no lease and holds no link
+back: a link another thread writes on is passed over until the next turn. zenoh
+sends a link's keep-alives apart from its receive as well
+(`io/zenoh-transport/src/unicast/universal/link.rs` @
+`let message: TransportMessage = KeepAlive.into();`).
+
+The policy is off unless a program states it, and the capability of the same name is
+off in the zenoh-pico preset and on in the two release profiles with threads. The
+task starts with the read task, by z_open or by zp_start_read_task, and one start
+after another makes no second one. zp_stop_read_task, zp_stop_lease_task and z_close
+end it, inside a callback as well. A session the application drives and a build of
+one thread have none.
+
+No public function is added. Where the policy is on, zp_start_lease_task and
+zp_stop_lease_task start and stop this task, zp_lease_task_is_running answers for
+it, zext_session_get_task_count counts it (1 becomes 2 for a session with a read
+task alone), and its name is "lease". Where it is off they answer as before.
+
+A peer's lease is judged by the read as before, once the callback returned: input
+that waited in the socket counts as heard, and a peer that died is let go. The
+keep-alives between two callbacks of a session without this task are the landing
+before this one.
+
+The feature of wz-capi-coop that was named lease-beside-read, the turns the C ABI
+and the zenoh facade send from a thread of theirs, is now paced-window.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/path_tasks.rs: the session's own lease task, its start, its stop and its end inside a callback, and the turn that waits for no held link.
+- crates/wz-capi-coop/src/engine/direct.rs: the read sends the keep-alives between callbacks only while no lease task of the session runs.
+- crates/wz-capi-coop/src/engine.rs: the task starts with the read task and is counted and named among the session's tasks.
+- crates/wz-capi-pico/src/session.rs: zp_start_lease_task, zp_stop_lease_task and zp_lease_task_is_running reach the task where the policy is on.
+- crates/wz-host-sync/src/lib.rs, crates/wz-platform/src/os.rs: a thread is made on a stack of a stated size, 256 KiB for this task.
+- deploy/wz-config.toml: the capability and the policy lease-beside-read, both off by default; configs/profiles/host-peer-ext.conf, configs/profiles/host-peer-ext-admin.conf and configs/profiles/host-peer-all.conf carry the capability.
+- docs/abi/pending/lease-beside-read.toml: the addition to the C ABI; crates/wz-capi-port/include/zext/session.h says it.
+- crates/wz-capi-coop/Cargo.toml: the older feature lease-beside-read is named paced-window, with its users crates/wz-capi-c/Cargo.toml and crates/wz-zenoh/Cargo.toml.
+- crates/wz-capi-coop/src/tests/own_lease.rs: eleven tests in the simulated world; crates/wz-capi-pico/tests/model_sessions.rs: four at the C ABI.
+'''
+verification = '''
+- cargo test -p wz-capi-coop --features declare,lease-beside-read,listen,model,push,query,queryable,time-base --lib tests::own_lease:: : 11 passed, 0 failed.
+- cargo test -p wz-capi-pico --features model,app-transport,time-base,session-step,config-drive,advanced,peer,query,queryable,liveliness,placed-channels,config-policy,lease-beside-read --test model_sessions models::own_lease:: : 4 passed, 0 failed.
+- At the C ABI, with no lease thread made, all 4 tests fail: the full channel of a subscriber and of a get, the put and the reply of a callback past the lease, and the start and stop doors.
+- Red under a mutation each: a lease turn that waits for a held link, and a stop inside the task that joins itself, deadlock their tests; a read that is not told the task ended fails the start and stop test; a clock not read again behind a callback fails the test of a peer heard by data alone.
+- The test of a peer heard by data alone was also red over the engine without the second fix of the landing before this one, in a build with concurrent-reads whose policy is off, and passes over it.
+- cargo clippy --all-targets -D warnings in the default form of wz-capi-coop and of wz-capi-pico: rc 0. cargo check of wz-capi-pico in the features of host-peer-ext-admin and of its single-threaded twin: rc 0.
+- land_preflight --tip: rc 0. The static gates and the four gates of wz-verify: rc 0.
+- Images that leave the capability off, against main and with the landing before this one inside the change, at an earlier commit of the branch: nostd +336, pdef +704, api +656 bytes of flash, RAM +0. The share of this landing in them was not measured apart; the symbols that grew are bodies the landing before this one edits.
+- Not measured: the resident memory of a session with the task, the stack it touches, the instructions of a put, the wakeups of a session, and the Windows x86 reserve and commit.
+'''
+carry = '''
+- With the policy off, in a build of one thread and in a session the application drives, one callback longer than the peer's lease still leaves the links silent while it runs.
+- A build that holds a link's transmit back (the transmit-hold form) was read in review and not tested with this task.
+- The stop of the task borrows the stops bit of the path tasks, and arm_path_task does not read that bit in a build without task-deadlines.
+- deploy/pico_host_ceiling.json: the two rows of this capability state no ratio until a Windows reading is taken.
+- A reply that waits for room in the read is covered as long as that wait holds neither the session's lock nor the link's send place; no test of it is here.
+- No real peer over a link was run by this lane; the simulated peers and the C ABI sessions of one process are what was tested.
+'''
