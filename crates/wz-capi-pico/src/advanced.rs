@@ -3437,6 +3437,56 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A session's advanced publishers keep the samples their caches were declared for: two caches
+    /// of a hundred samples each keep every one of a hundred puts of two kilobytes. Turned red by a
+    /// memory of the caches that holds fewer (`ADVANCED_CACHE_BYTES`).
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    #[cfg(feature = "link-tcp")]
+    fn the_caches_of_a_session_keep_the_samples_they_were_declared_for() {
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        const DEPTH: usize = 100;
+        const BYTES: usize = 2048;
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: the options are plain data, filled by their default before they are read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        options.cache.is_enabled = true;
+        options.cache.max_samples = DEPTH;
+        let publishers = [c"demo/adv/deep/one", c"demo/adv/deep/two"]
+            .map(|key| declared_advanced_publisher(loaned, key, &options));
+        for _ in 0..DEPTH {
+            for publisher in &publishers {
+                assert_eq!(put_bytes_through_door(publisher, &[7; BYTES]), Z_OK);
+            }
+        }
+        for publisher in publishers {
+            // SAFETY: the publisher is live until its undeclare below.
+            let kept = unsafe { crate::advanced_block::cached_samples(publisher.handle.cast()) };
+            assert_eq!(kept, DEPTH, "every sample put is kept");
+            let mut publisher = publisher;
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code = unsafe {
+                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))
+            };
+            assert_eq!(code, Z_OK);
+        }
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// A cached publisher's cache reads a query's `_time` as its session's `advanced-time-grammar`
     /// policy says: as zenoh-pico's cache where it is off, as by default, and with zenoh's whole
     /// grammar where the session states it on; a build without the capability refuses it on.
@@ -3589,9 +3639,16 @@ mod tests {
     /// options, and what the door answered.
     #[cfg(feature = "peer")]
     fn put_through_door(publisher: &ze_owned_advanced_publisher_t) -> ZResult {
+        put_bytes_through_door(publisher, b"x")
+    }
+
+    /// [`put_through_door`] of `bytes`.
+    #[cfg(feature = "peer")]
+    fn put_bytes_through_door(publisher: &ze_owned_advanced_publisher_t, bytes: &[u8]) -> ZResult {
         let mut owned = crate::abi::z_owned_bytes_t::null_value();
-        // SAFETY: `owned` is writable and the byte readable.
-        let copied = unsafe { crate::bytes::z_bytes_copy_from_buf(&mut owned, b"x".as_ptr(), 1) };
+        // SAFETY: `owned` is writable and the bytes readable.
+        let copied =
+            unsafe { crate::bytes::z_bytes_copy_from_buf(&mut owned, bytes.as_ptr(), bytes.len()) };
         assert_eq!(copied, Z_OK);
         let mut payload = z_moved_bytes_t { _this: owned };
         // SAFETY: the loan names the live publisher, the payload is moved once, and null options

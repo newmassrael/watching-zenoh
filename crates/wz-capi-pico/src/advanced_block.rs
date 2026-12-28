@@ -626,6 +626,17 @@ pub(crate) unsafe fn cache_reads_time_grammar(place: *mut AdvPubState) -> bool {
     unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).time_grammar }
 }
 
+/// How many samples the cache of the advanced publisher at `place` keeps.
+///
+/// # Safety
+/// `place` is the object of a live advanced publisher's place.
+#[cfg(all(test, feature = "peer", feature = "link-tcp"))]
+pub(crate) unsafe fn cached_samples(place: *mut AdvPubState) -> usize {
+    // SAFETY: the caller's.
+    let cache = unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).cache };
+    cache.map_or(0, |cache| cache.len())
+}
+
 /// The queryable of an advanced publisher's cache let go of its callback: the keep of the place it
 /// held goes, which gives the place back if its owner went first.
 ///
