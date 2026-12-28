@@ -790,6 +790,164 @@ fn a_liveliness_subscriber_hears_the_routers_tokens_on_its_key() {
     });
 }
 
+/// The token of each of `count` nodes, as the one router a client dials tells of them: under ids of
+/// the router's own, in no order of the nodes'.
+fn nodes_tokens(count: u32) -> Vec<(u32, &'static str)> {
+    // A factor prime to the modulus gives each node an id no other has.
+    const IDS: u32 = 1009;
+    assert!(count < IDS, "an id for each node");
+    (0..count)
+        .map(|node| {
+            let key = format!("fleet/n{node}/alive");
+            (1 + node * 37 % IDS, &*Box::leak(key.into_boxed_str()))
+        })
+        .collect()
+}
+
+/// What `heard` was told of `kind`, the keys in their order.
+fn heard_of(heard: &Heard, kind: LivelinessSampleKind) -> Vec<String> {
+    let mut keys: Vec<String> = heard
+        .lock()
+        .iter()
+        .filter(|(told, _)| *told == kind)
+        .map(|(_, key)| key.clone())
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// The tokens of three hundred nodes come to a client over its one link, and a liveliness
+/// subscriber hears each: one that stood before them as each is told, and one that comes after them
+/// from its history; each hears every one go. The CONTROL is that the log is told of no refusal.
+/// Turned red by a bound of one peer below what the session holds of them all.
+#[test]
+fn a_subscriber_hears_the_token_of_every_node_behind_one_link() {
+    use LivelinessSampleKind::{Delete, Put};
+    const NODES: u32 = 300;
+    if !cfg!(feature = "host-pages") || wz_session_core::caps::MAX_REMOTE_DECLS < NODES as usize {
+        // A build whose block is memory from the open on lays rows out for fewer of a peer.
+        return;
+    }
+    super::warnings::keep();
+    let sim = Sim::new(0x5eed_f1ee);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_ip(sim.config());
+    let tokens = nodes_tokens(NODES);
+    let mut every: Vec<String> = tokens.iter().map(|(_, key)| (*key).to_owned()).collect();
+    every.sort_unstable();
+
+    let (_, before) = subscribe(&engine, "fleet/*/alive", false);
+    sim.reads_until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests >= 1)
+    });
+    for (id, key) in &tokens {
+        router.send(Command::DeclareToken(*id, key));
+    }
+    sim.reads_until(&engine, "every node's token to be heard", || {
+        before.lock().len() >= tokens.len()
+    });
+    assert_eq!(heard_of(&before, Put), every, "it stood before them");
+
+    let (_, after) = subscribe(&engine, "fleet/*/alive", true);
+    sim.reads_until(&engine, "the history to be heard", || {
+        after.lock().len() >= tokens.len()
+    });
+    assert_eq!(heard_of(&after, Put), every, "it came after them");
+
+    for (id, _) in &tokens {
+        router.send(Command::UndeclareToken(u64::from(*id)));
+    }
+    sim.reads_until(&engine, "every token to go", || {
+        [&before, &after]
+            .iter()
+            .all(|heard| heard.lock().len() >= 2 * tokens.len())
+    });
+    assert_eq!(heard_of(&before, Delete), every);
+    assert_eq!(heard_of(&after, Delete), every);
+    assert_eq!(
+        super::warnings::take(),
+        [""; 0],
+        "CONTROL: none was refused"
+    );
+}
+
+/// A session held to twenty tokens, of one peer or of all of them, hears the twenty a router tells
+/// it of, by a subscriber that stood before them and by one that comes after; the next is heard by
+/// neither, and the log says so at once, naming the limits. One that goes leaves its place to it.
+/// Turned red by a token refused with no word, one refused below the limit, or a row not given back.
+#[test]
+fn a_token_past_the_limit_is_told_in_the_log_and_the_ones_within_it_are_heard() {
+    use wz_session_core::limit_binding::{OutsideLimitDomain, Quota};
+    use wz_session_core::limits::SessionLimits;
+    use LivelinessSampleKind::Put;
+    const MOST: usize = 20;
+    type States = fn(&mut SessionLimits) -> Result<(), OutsideLimitDomain>;
+    let of_one_peer: States = |limits| limits.select_max_remote_decls(Quota::at_most(MOST));
+    let of_all: States = |limits| limits.select_session_max_remote_decls(Quota::at_most(MOST));
+    // A build whose faces keep their peers' rows in themselves holds each peer to its own bound.
+    let shares = wz_session_core::peer_tables::SHARES_ROWS;
+    for states in [Some(of_one_peer), shares.then_some(of_all)]
+        .into_iter()
+        .flatten()
+    {
+        let mut limits = SessionLimits::defaults();
+        if wz_session_core::caps::MAX_REMOTE_DECLS <= MOST || states(&mut limits).is_err() {
+            // The build holds fewer, or its domain is one value.
+            continue;
+        }
+        super::warnings::keep();
+        let sim = Sim::new(0x5eed_1a57);
+        let router = sim.stand_in(CatchAll::None);
+        // Its one link's face alone, so no row is kept for another.
+        let engine = sim.open_ip(sim.config().under(limits).with(|config| CoopConfig {
+            max_faces: 0,
+            ..config
+        }));
+        let tokens = nodes_tokens(MOST as u32 + 1);
+        let ((past_id, past), within) = tokens.split_last().expect("one more than the limit");
+        let mut every: Vec<String> = within.iter().map(|(_, key)| (*key).to_owned()).collect();
+        every.sort_unstable();
+        let (_, before) = subscribe(&engine, "fleet/*/alive", false);
+        for (id, key) in within {
+            router.send(Command::DeclareToken(*id, key));
+        }
+        sim.reads_until(&engine, "the tokens within the limit", || {
+            before.lock().len() >= MOST
+        });
+        assert_eq!(super::warnings::take(), [""; 0], "CONTROL: within it");
+
+        router.send(Command::DeclareToken(*past_id, past));
+        let warned = std::cell::RefCell::new(Vec::new());
+        sim.reads_until(&engine, "the log to be told of the next", || {
+            warned.borrow_mut().extend(super::warnings::take());
+            !warned.borrow().is_empty()
+        });
+        let warned = warned.into_inner();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        for named in [
+            "kept no row of a liveliness token the peer declared",
+            "(MAX_REMOTE_DECLS)",
+            "(SESSION_MAX_REMOTE_DECLS)",
+            "; 1 so far",
+        ] {
+            assert!(warned[0].contains(named), "{warned:?}");
+        }
+        assert_eq!(heard_of(&before, Put), every, "it stood before them");
+        let (_, after) = subscribe(&engine, "fleet/*/alive", true);
+        sim.reads_until(&engine, "the history to be heard", || {
+            after.lock().len() >= MOST
+        });
+        assert_eq!(heard_of(&after, Put), every, "it came after them");
+
+        router.send(Command::UndeclareToken(u64::from(within[0].0)));
+        router.send(Command::DeclareToken(*past_id, past));
+        sim.reads_until(&engine, "the place given back to be taken", || {
+            before.lock().last() == Some(&put(past)) && after.lock().last() == Some(&put(past))
+        });
+        assert_eq!(super::warnings::take(), [""; 0], "it was kept");
+    }
+}
+
 /// A peer's token taken while no liveliness subscriber stands is bound with no walk of the one
 /// hand-out, and is there for all that reads it after: a subscriber with history is handed it as it
 /// declares, one with none hears it go, and neither hears a token retracted before they came. The

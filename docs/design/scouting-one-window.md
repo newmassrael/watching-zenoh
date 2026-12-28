@@ -9,6 +9,12 @@ bytes each case is to reach and what is accepted. Steps S1 to S5 (section 7) are
 after them and step S6 are section 11. Every byte figure is **[measured]** (the explain report of
 that build, function bytes by owner and by body) or **[estimate]**.
 
+**Since 2026-12-28** a scout keeps no table: each Hello is handed to its callback as it is read,
+from the buffer it was read into (`scouting_host::held_hello`, `wz_capi_coop`'s `scout_once`), so
+no count and no bytes of a table bound the nodes a program is told of. The table of sections 3 to
+11 (`HelloTable`, `MAX_SCOUT_HELLOS`, the delivery after the window) is gone with it; its bounds
+left nodes that had answered told to nobody.
+
 ## 1. zenoh-pico 1.10.2: what a scout is
 
 ### 1.1 The flow, by source

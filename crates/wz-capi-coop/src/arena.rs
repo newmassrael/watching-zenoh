@@ -4662,10 +4662,10 @@ const fn pool_rows(
     ));
     let (remote_decls, shared_decls) = tried!(decl_rows(
         faces,
-        tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
+        rows_of_a_peer(tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
             DECL_LIMITS.face,
             limits.max_remote_decls()
-        )),
+        ))),
         tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
             DECL_LIMITS.session,
             limits.session_max_remote_decls(),
@@ -4739,6 +4739,18 @@ pub(crate) const fn faces_aliases(faces: usize, groups: usize, face: usize) -> u
     {
         let _ = groups;
         face.saturating_mul(faces)
+    }
+}
+
+/// The rows of one kind a session's block lays out by the bound of one peer's declarations, `face`
+/// as the open resolved it: all of them where the block is the host's pages, of which an untouched
+/// row is an address, and no more than a table that lies in its face holds where each byte of the
+/// block is memory from the open on (a static block, a heap's).
+const fn rows_of_a_peer(face: (ArenaLimit, usize)) -> (ArenaLimit, usize) {
+    if cfg!(feature = "host-pages") {
+        face
+    } else {
+        (face.0, fewer(face.1, caps::INLINE_REMOTE_DECLS))
     }
 }
 

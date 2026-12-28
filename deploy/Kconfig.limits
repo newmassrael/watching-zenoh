@@ -403,7 +403,7 @@ config WZ_LIMIT_HELD_HELLOS
 	default 16
 	help
 	  The hellos a program of the pico C ABI keeps at once (z_hello_clone), each
-	  with as many locators as a scouting window keeps of one Hello: the most slots
+	  with the locators SCOUT_HELLO_LOCATORS has room for: the most slots
 	  of the pool of kept hellos the library reserves at its first kept hello, or
 	  else at its first open, from the count that open's config states
 	  (ZEXT_CONFIG_LIMITS_KEY) and this value where it states none. One more is
@@ -461,38 +461,26 @@ config WZ_LIMIT_CONFIG_ENTRIES
 	  past them is refused with _Z_ERR_CONFIG_FAILED_INSERT and the config keeps what
 	  it held; a key it holds is still replaced. From 1 to 255.
 
-config WZ_LIMIT_MAX_SCOUT_HELLOS
-	int "MAX_SCOUT_HELLOS"
-	range 0 65535
-	default 16
-	help
-	  The Hellos one scouting window records, each a node that answered with its
-	  locators, within the bytes its table is lent (SCOUT_RECORD_BYTES for the pico C
-	  ABI's). A Hello past them is not recorded and the window counts it; the window
-	  still runs its budget out. The open's lookup, which ends at the first Hello,
-	  takes one.
-
 config WZ_LIMIT_SCOUT_HELLO_LOCATORS
 	int "SCOUT_HELLO_LOCATORS"
 	default 8
 	help
-	  The locators of one Hello a scout lends its callback, each at most
-	  MAX_LOCATOR_LEN bytes, and with them the size of the one Hello the open's
-	  lookup keeps. A locator past them, or a longer one, is skipped, never cut
-	  short, and counted with the Hello.
+	  The locators of the node an open's lookup finds that the open dials, each at
+	  most MAX_LOCATOR_LEN bytes, and with them the size of the one Hello the
+	  lookup keeps; and the room of a hello a program keeps (z_hello_clone), which
+	  holds more of them where they are shorter. A scout lends its callback every
+	  locator of a Hello, whatever this states.
 
 config WZ_LIMIT_SCOUT_RECORD_BYTES
 	int "SCOUT_RECORD_BYTES"
 	range 0 65535
 	default WZ_LIMIT_PICO_UNICAST_BATCH_BYTES
 	help
-	  The bytes one scouting window of the pico C ABI reads its datagrams into and
-	  records the Hellos it takes in, each kept where it was read, after the ones
-	  before it. With the marks of where each ends, two bytes for each of
-	  MAX_SCOUT_HELLOS and twelve more, it is the storage z_scout takes on its
-	  caller's stack, and what zext_scout_storage_size answers. A datagram longer
-	  than the bytes left is read cut short; a Hello cut so, or past
-	  MAX_SCOUT_HELLOS, is not recorded and the window counts it.
+	  The bytes one scouting window of the pico C ABI reads each datagram into, the
+	  next over the last, a Hello handed to the callback before the next is read.
+	  With room past them for the views of two locators, it is the storage z_scout
+	  takes on its caller's stack, and what zext_scout_storage_size answers. A
+	  longer Hello is read cut short, handed to nobody and said in the log.
 	
 	  Its default is the value PICO_UNICAST_BATCH_BYTES takes.
 
@@ -577,14 +565,20 @@ config WZ_LIMIT_STATS_KEY_SERIES
 config WZ_LIMIT_MAX_REMOTE_DECLS
 	int "MAX_REMOTE_DECLS"
 	default 16 if WZ_LIMITS_NO_OS
-	default 256
+	default 65535
 	help
 	  The declarations of one kind (subscribers, queryables, liveliness tokens)
 	  one peer may hold open to this session at a time. One more is refused and
 	  counted, and the application is not told of it. Until that peer's link is
 	  lost, writes and queries to it are then sent past its filter rather than lost.
+	  The default is SESSION_MAX_REMOTE_DECLS, so one peer may take what the
+	  session has: a router tells a client of the tokens of every node behind it.
 	  The cooperative engine keeps 16 rows of each kind for every peer, and the
-	  rows past them are shared by its peers (SESSION_MAX_REMOTE_DECLS).
+	  rows past them are shared by its peers: address space a host reserves at
+	  the open and touches only as a peer declares. A build whose sessions lie in
+	  a static block or a heap's, or whose faces keep their rows in themselves,
+	  lays rows out for 256 where this is more than 1024: there each is memory
+	  from the open on.
 
 config WZ_LIMIT_MAX_PENDING_REPLIES
 	int "MAX_PENDING_REPLIES"
@@ -1090,18 +1084,20 @@ config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 
 config WZ_LIMIT_SESSION_MAX_REMOTE_DECLS
 	int "SESSION_MAX_REMOTE_DECLS"
-	default 17040
+	default 17040 if WZ_LIMITS_NO_OS
+	default 65535
 	help
 	  The declarations of one kind (subscribers, queryables, liveliness tokens)
 	  all the peers of a session may hold open to it at a time, each peer also
 	  held to MAX_REMOTE_DECLS. One more is refused and counted as one past a
 	  peer's own bound is, and the application is not told of it. The
-	  cooperative engine keeps them in one pool its faces share: 16 rows of
-	  each kind for every face, which no other face takes, and four times
-	  MAX_REMOTE_DECLS rows past them for whichever face's peer declares more,
-	  first come first served, or this many less the kept rows where that is
-	  fewer. The default is 16 for each face of the default MAX_FACES and the
-	  dial's, and those four times 256.
+	  cooperative engine keeps the three kinds in one pool its faces share: 16
+	  rows of each kind for every face, which no other face takes, and four
+	  times MAX_REMOTE_DECLS rows past them for whichever face's peer declares
+	  more, first come first served, or this many less the kept rows where that
+	  is fewer. The default is the most rows the pool names, so a session of one
+	  face takes 65503 of a kind and one of the default MAX_FACES shares 17487
+	  past the kept rows.
 
 config WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS
 	int "SESSION_MAX_INBOUND_SUB_INTERESTS"

@@ -34,7 +34,7 @@ fn path_lease_turn_sends_the_keep_alives_of_its_paths_link_alone() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        // Bundled by the text the config writes, of which the session's row keeps what the link reads.
+        // Bundled by the text the config writes, a key no link reads in it.
         let dialled = format!("udp/{STAND_IN_AT}#unheard=1");
         let lease = PathTasks {
             lease_apart: true,

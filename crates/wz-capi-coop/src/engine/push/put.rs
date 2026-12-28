@@ -4321,10 +4321,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             begun,
         );
-        let sent = wait.answer(sent);
+        // The groups' failure is read with the links' and before the wait's: a group whose wait was
+        // spent leaves the wait with no link to go on with, which it reads as its links lost.
         #[cfg(feature = "group")]
-        let sent = sent.and_then(|sent| wait.answer(groups.get()).map(|_| sent));
-        sent.map(Some)
+        let sent = sent.and_then(|sent| groups.get().map(|_| sent));
+        wait.answer(sent).map(Some)
     }
 
     /// The groups' part of a pass that asks every link a put reaches for its promise of room or
@@ -4860,10 +4861,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             begun,
         );
-        let sent = wait.answer(sent);
+        // The groups' failure is read with the links' and before the wait's: a group whose wait was
+        // spent leaves the wait with no link to go on with, which it reads as its links lost.
         #[cfg(feature = "group")]
-        let sent = sent.and_then(|sent| wait.answer(groups.get()).map(|_| sent));
-        sent.map(Some)
+        let sent = sent.and_then(|sent| groups.get().map(|_| sent));
+        wait.answer(sent).map(Some)
     }
 
     /// Hand `on` each face `reach` takes a put to whose link is up, by its place, with its

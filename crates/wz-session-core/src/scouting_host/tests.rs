@@ -47,44 +47,6 @@ fn the_scouting_locator_grammar_is_exact() {
     );
 }
 
-fn hello(zid: u8) -> ScoutedHello {
-    ScoutedHello {
-        version: 0x09,
-        whatami: WhatAmI::Peer,
-        zid: [zid].into(),
-        locators: Vec::new(),
-    }
-}
-
-/// Both C ABIs' `z_scout` hand their closure the LAST responder first, because upstream's
-/// accumulator is built by PREPENDING and `_z_scout` drains from the head.
-///
-/// The window records in arrival order, so this seam is the only place the two orders meet. Three
-/// peers, not two: a two-element reversal is also a swap, a rotation, and a sort — three tells
-/// them apart.
-#[test]
-fn the_closure_sees_the_last_responder_first() {
-    let recorded = [hello(0xA1), hello(0xB2), hello(0xC3)];
-    let mut seen = Vec::new();
-    let n = deliver_in_upstream_order(&recorded, |h| seen.push(h.zid[0]));
-    assert_eq!(n, 3, "every recorded peer is delivered");
-    assert_eq!(
-        seen,
-        vec![0xC3, 0xB2, 0xA1],
-        "reverse arrival order — upstream's slist is newest-first"
-    );
-}
-
-/// The empty window delivers nothing and says so, which is the count both C ABIs' `z_scout` use
-/// to decide between upstream's "Did not find any zenoh process." and "Dropping scout results."
-/// lines.
-#[test]
-fn an_empty_window_delivers_nothing() {
-    let mut seen = 0usize;
-    assert_eq!(deliver_in_upstream_order(&[], |_| seen += 1), 0);
-    assert_eq!(seen, 0);
-}
-
 /// A scouting window does not record a Hello whose zid is zero: it is no Hello, as for zenoh's
 /// decoder. The same Hello naming a zid is recorded with it.
 #[test]
@@ -178,35 +140,15 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     );
 }
 
-/// A table laid over bytes that held others is an empty one: no Hello held or refused,
-/// zenoh-pico's rules, and a Hello staged and committed is its first. Turned red by a table that
-/// reads the bytes it was laid over as Hellos it holds.
-#[test]
-fn a_table_laid_over_used_bytes_is_an_empty_one() {
-    use self::hello_table::HelloTable;
-    use self::window::HelloRecord;
-
-    let mut bytes = alloc::vec![0xA5; self::hello_table::TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
-    assert_eq!((table.len(), table.refused()), (0, 0));
-    assert!(table.is_empty() && table.first().is_none());
-    assert_eq!(table.chains(), ScoutingExtRule::Refuse);
-    assert_eq!(table.chain_rules(), crate::ext_admit::ChainRules::PICO);
-    assert!(table.stage(&hello_with_ext(0x05), false));
-    table.commit();
-    assert_eq!(table.len(), 1, "a Hello taken is the table's first");
-    assert!(table.first().is_some());
-}
-
-/// The heap list's read of a Hello follows the build's preset, and a table's the rule its host
-/// asked for, zenoh-pico's until it asks: a Hello carrying an unknown mandatory extension is a
-/// scouted Hello exactly when the build's rule reads past it and a table's exactly when the
-/// table's rule does, and one carrying an extension that is not mandatory is both under every
-/// rule; a Hello a table took under its rule reads back by it. Turned red by a heap read under a
-/// rule other than `ScoutingExtRule::BUILD`, or a table that stages or reads by the build's rule.
+/// The heap list's read of a Hello follows the build's preset, and the marks of lent bytes the rule
+/// their host asked for, zenoh-pico's until it asks: a Hello carrying an unknown mandatory
+/// extension is a scouted Hello exactly when the build's rule reads past it and taken by the marks
+/// exactly when their rule does, and one carrying an extension that is not mandatory is both under
+/// every rule; a Hello taken under a rule reads back by it. Turned red by a heap read under a rule
+/// other than `ScoutingExtRule::BUILD`, or marks that stage or read by the build's rule.
 #[test]
 fn a_windows_reads_of_a_hello_follow_their_rule() {
-    use self::hello_table::HelloTable;
+    use self::held_hello::HelloMarks;
     use self::window::HelloRecord;
 
     let taken = ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast;
@@ -214,53 +156,47 @@ fn a_windows_reads_of_a_hello_follow_their_rule() {
     let plain = hello_with_ext(0x05);
     assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
     assert!(decode_scouted_hello(&plain).is_some());
-    let mut bytes = alloc::vec![0; self::hello_table::TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
-    assert_eq!(
-        table.chains(),
-        ScoutingExtRule::Refuse,
-        "zenoh-pico's until asked"
+    let mut marks = HelloMarks::new();
+    assert!(
+        !marks.stage(&mandatory, false),
+        "zenoh-pico's rule until asked"
     );
     for &rule in ScoutingExtRule::HELD {
-        table.read_chains_by(rule, crate::ext_admit::ChainRules::BUILD);
-        table.clear();
-        assert_eq!(table.chains(), rule, "a cleared table keeps its rule");
+        marks.read_chains_by(rule, crate::ext_admit::ChainRules::BUILD);
         // A survey: the Hellos advertise no locator, which a lookup would not take.
         let reads_past = rule == ScoutingExtRule::ReadPast;
-        assert_eq!(table.stage(&mandatory, false), reads_past, "{rule:?}");
-        if reads_past {
-            table.commit();
-            assert!(
-                table
-                    .first()
-                    .and_then(|hello| hello.read(&mut []))
+        for (wire, takes) in [(&mandatory, reads_past), (&plain, true)] {
+            assert_eq!(marks.stage(wire, false), takes, "{rule:?}");
+            marks.commit();
+            assert_eq!(
+                marks
+                    .hello(wire)
+                    .and_then(|hello| hello.read_each(0, &mut |_| true))
                     .is_some(),
+                takes,
                 "a Hello taken under its rule reads back by it"
             );
         }
-        assert!(table.stage(&plain, false), "{rule:?}");
     }
 }
 
-/// A table judges each Hello's chain by the rules its host asks for, zenoh-pico's until it asks:
-/// a Hello carrying an entry of the reserved encoding with the `M` bit clear is taken under
-/// zenoh-pico's rules and refused under C33's, under either scouting rule, and one taken reads
-/// back by the rules it was taken by. Turned red by a read or a table that judges a Hello's chain
-/// by `ChainRules::BUILD` and not by the rules it is handed.
+/// The marks of lent bytes judge each Hello's chain by the rules their host asks for, zenoh-pico's
+/// until it asks: a Hello carrying an entry of the reserved encoding with the `M` bit clear is
+/// taken under zenoh-pico's rules and refused under C33's, under either scouting rule, and one
+/// taken reads back by the rules it was taken by. Turned red by a read or a stage that judges a
+/// Hello's chain by `ChainRules::BUILD` and not by the rules it is handed.
 #[cfg(feature = "ext-body-rules")]
 #[test]
 fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
-    use self::hello_table::HelloTable;
+    use self::held_hello::HelloMarks;
     use self::window::HelloRecord;
     use crate::ext_admit::ChainRules;
 
     let reserved = hello_with_ext(0x6F);
-    let mut bytes = alloc::vec![0; self::hello_table::TEST_TABLE_BYTES];
-    let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
-    assert_eq!(
-        table.chain_rules(),
-        ChainRules::PICO,
-        "zenoh-pico's until asked"
+    let mut marks = HelloMarks::new();
+    assert!(
+        marks.stage(&reserved, false),
+        "zenoh-pico's rules until asked"
     );
     for &rule in ScoutingExtRule::HELD {
         assert!(
@@ -272,24 +208,17 @@ fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
             "{rule:?}"
         );
         for (rules, taken) in [(ChainRules::PICO, true), (ChainRules::BODY, false)] {
-            table.read_chains_by(rule, rules);
-            table.clear();
+            marks.read_chains_by(rule, rules);
+            assert_eq!(marks.stage(&reserved, false), taken, "{rule:?} {rules:?}");
+            marks.commit();
             assert_eq!(
-                table.chain_rules(),
-                rules,
-                "a cleared table keeps its rules"
+                marks
+                    .hello(&reserved)
+                    .and_then(|hello| hello.read_each(0, &mut |_| true))
+                    .is_some(),
+                taken,
+                "a Hello taken under its rules reads back by them"
             );
-            assert_eq!(table.stage(&reserved, false), taken, "{rule:?} {rules:?}");
-            if taken {
-                table.commit();
-                assert!(
-                    table
-                        .first()
-                        .and_then(|hello| hello.read(&mut []))
-                        .is_some(),
-                    "a Hello taken under its rules reads back by them"
-                );
-            }
         }
     }
 }

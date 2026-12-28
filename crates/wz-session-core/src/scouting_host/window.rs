@@ -38,19 +38,8 @@ pub trait HelloRecord {
     /// that does not decode never reaches the machine, so it can neither be recorded nor end an
     /// exit-on-first window.
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool;
-    /// The staged Hello recorded after the others: the machine took it. A record with no room for
-    /// it counts it.
+    /// The staged Hello recorded: the machine took it.
     fn commit(&mut self);
-    /// A datagram whose header names a Hello, read cut short at the end of the room the record
-    /// lent for it ([`ScoutWindow::cut`]): a Hello the record had no room for, which a record that
-    /// counts those counts.
-    fn cut_short(&mut self) {}
-    /// Where the next datagram is read in the bytes lent with the record: past the Hellos it
-    /// keeps there, each where it was read. A record that keeps none in the bytes a datagram is
-    /// read into has each read to their start.
-    fn read_from(&self) -> usize {
-        0
-    }
     /// One datagram the window observed and did not take as a Hello, already counted by the
     /// window.
     #[cfg(feature = "scout-rx-verdicts")]
@@ -233,8 +222,7 @@ impl ScoutWindow {
     /// (`IP_MULTICAST_LOOP`), a Hello that does not decode and, for an exit-on-first window, a
     /// Hello advertising no address ([`crate::scout_initiator::hello_advances_window`]) do not:
     /// zenoh-pico keeps searching past each. The verdict is taken at one place, so every datagram
-    /// lands in exactly one of the record's Hellos (recorded, or counted as refused) and the
-    /// ignored counts.
+    /// lands in exactly one of the record's Hellos and the ignored counts.
     pub fn datagram<R: HelloRecord + ?Sized>(&mut self, record: &mut R, bytes: &[u8]) {
         let exit_on_first = self.params().exit_on_first;
         let advanced = if names_hello(bytes) {
@@ -260,13 +248,17 @@ impl ScoutWindow {
         }
     }
 
-    /// Hand the window `head`, all a socket read of a datagram longer than the room `record` lent
-    /// for it: one whose header names a Hello is counted by the record as a Hello it had no room
-    /// for ([`HelloRecord::cut_short`]), and none advances the window, as zenoh-pico's decoder
-    /// takes nothing from a datagram read cut short.
-    pub fn cut<R: HelloRecord + ?Sized>(&mut self, record: &mut R, head: &[u8]) {
+    /// Hand the window `head`, all a socket read of a datagram longer than the buffer it was read
+    /// into. None advances the window, as zenoh-pico's decoder takes nothing from a datagram read
+    /// cut short; one whose header names a Hello is said in the log, as a node that answered and is
+    /// told to nobody.
+    pub fn cut(&mut self, head: &[u8]) {
+        self.ignored.count_one();
         if names_hello(head) {
-            record.cut_short();
+            crate::diag_warn!(
+                "scouting window: a Hello longer than the {} bytes a datagram is read into; ignored",
+                head.len()
+            );
         }
     }
 

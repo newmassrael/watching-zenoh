@@ -21,7 +21,8 @@ use wz_runtime_coop::erased_socket::Present;
 use wz_runtime_coop::read_right::ReadRight;
 use wz_runtime_coop::session_drive::NoWaits;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
-use wz_session_core::scouting_host::hello_table::HelloTable;
+use wz_session_core::caps;
+use wz_session_core::scouting_host::held_hello::HeldHello;
 
 /// The scouting message id of a Scout, in the low bits of its header.
 const S_MID_SCOUT: u8 = 0x01;
@@ -112,9 +113,15 @@ pub(crate) fn lookup() -> Option<LookupPort> {
     stands().then(LookupPort::of::<LookSocket<GroupSocket>>)
 }
 
-/// A scout's window over a socket of the calling thread's group: whether one opened.
-pub(crate) fn window(clock: &impl ClockSource, ask: ScoutAsk, table: &mut HelloTable<'_>) -> bool {
-    scout_window::<GroupSocket, _>(clock, ask, table)
+/// A scout's window over a socket of the calling thread's group, read into `bytes` and each Hello
+/// handed to `on_hello`: whether one opened.
+pub(crate) fn window(
+    clock: &impl ClockSource,
+    ask: ScoutAsk,
+    bytes: &mut [u8],
+    on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
+) -> bool {
+    scout_window::<GroupSocket, _>(clock, ask, bytes, caps::SCOUT_RECORD_BYTES, on_hello)
 }
 
 /// The group a test stood up on its thread, which is gone when this is.
@@ -623,6 +630,126 @@ mod tests {
             assert_eq!(*outer.borrow(), [id(&NODE)], "{door:?}: CONTROL");
             assert_eq!(*inner.borrow(), [id(&NODE)], "{door:?}");
             assert_eq!(group.scouts(), 2, "{door:?}: each sent a Scout of its own");
+        }
+    }
+
+    /// A `z_open` asked from inside a scout's callback runs its own lookup and goes to the locator
+    /// the answer names, and the scout around it returns. Turned red by a scout that holds, while
+    /// its callback runs, anything an open waits for.
+    #[test]
+    fn an_open_from_a_scouts_callback_looks_a_node_up() {
+        for &door in DOORS {
+            let time = standing();
+            let group = group_of(&time);
+            group.each_look_takes(1);
+            group.answers(Some(hello(&NODE, "nolink/192.0.2.1:7447")));
+            let opened = RefCell::new(Vec::new());
+            let answered = scout(door, &time, BUDGET_MS, &|_| {
+                opened.borrow_mut().push(open_that_scouts(&time));
+            });
+            assert_eq!(answered, Z_OK, "{door:?}");
+            assert_eq!(
+                *opened.borrow(),
+                [Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN],
+                "{door:?}"
+            );
+            assert_eq!(group.scouts(), 2, "{door:?}: each sent a Scout of its own");
+        }
+    }
+
+    /// The zid of the `k`th of the nodes a test has answer.
+    fn nth(k: usize) -> [u8; 4] {
+        [0x5a, 0x22, 0x01, u8::try_from(k).expect("a few nodes")]
+    }
+
+    /// A Hello of the `k`th node naming each of `at`.
+    fn hello_at(k: usize, at: &[String]) -> Vec<u8> {
+        let first = at.first().expect("a node names a locator");
+        let mut bytes = hello(&nth(k), first);
+        // The count lies before the first locator's length.
+        let count = bytes.len() - first.len() - 2;
+        bytes[count] = u8::try_from(at.len()).expect("a count of one byte");
+        for more in &at[1..] {
+            bytes.push(u8::try_from(more.len()).expect("a length of one byte"));
+            bytes.extend_from_slice(more.as_bytes());
+        }
+        bytes
+    }
+
+    /// Each node a scout told of, in order, with the locators it was told of it.
+    type Nodes = Vec<([u8; 16], Vec<String>)>;
+
+    /// Keeps each Hello it is told, copied, in the [`Nodes`] its context is.
+    unsafe extern "C" fn keep_node(told: *mut z_loaned_hello_t, context: *mut c_void) {
+        // SAFETY: the context is the `RefCell` of a scout this frame's caller has not left; the
+        // Hello and its locators are lent for the call.
+        unsafe {
+            let locators = crate::scout::zp_hello_locators(told);
+            let copies = (0..crate::string_array::z_string_array_len(locators))
+                .map(|k| {
+                    let view = &*crate::string_array::z_string_array_get(locators, k);
+                    let text = core::slice::from_raw_parts(view._start, view._len);
+                    String::from_utf8(text.to_vec()).expect("a locator is text")
+                })
+                .collect();
+            (*context.cast::<RefCell<Nodes>>())
+                .borrow_mut()
+                .push((z_hello_zid(told).id, copies));
+        }
+    }
+
+    /// A scout is told of every node that answers and every address each names, however many: forty
+    /// nodes of one address, twenty of four addresses of a hundred bytes, which together are more
+    /// than the bytes a window reads into, and one node of twelve addresses. Turned red by a window
+    /// that keeps its Hellos in a room of its own, by count or by bytes, or a delivery that lends
+    /// as many locators as a lookup keeps.
+    #[test]
+    fn a_scout_tells_of_every_node_and_every_address() {
+        let long = |k: usize, n: usize| {
+            let head = format!("tcp/node-{k}-address-{n}-");
+            let padding = "a".repeat(95 - head.len());
+            format!("{head}{padding}:7447")
+        };
+        let cases: [Vec<Vec<String>>; 3] = [
+            (0..40)
+                .map(|k| vec![format!("tcp/192.0.2.{k}:7447")])
+                .collect(),
+            (0..20)
+                .map(|k| (0..4).map(|n| long(k, n)).collect())
+                .collect(),
+            vec![(0..12).map(|n| format!("tcp/192.0.2.{n}:7447")).collect()],
+        ];
+        for nodes in cases {
+            let time = standing();
+            let group = group_of(&time);
+            let said: Vec<Vec<u8>> = nodes
+                .iter()
+                .enumerate()
+                .map(|(k, at)| hello_at(k, at))
+                .collect();
+            group.beside_the_next_wait(move |group| said.iter().for_each(|one| group.says(one)));
+            let mut config = scouting(&time, BUDGET_MS);
+            let told: RefCell<Nodes> = RefCell::new(Vec::new());
+            // SAFETY: a zeroed handle is the null one, which the constructor overwrites; the
+            // context outlives the scout, which consumes the config and the closure.
+            let answered = unsafe {
+                let mut closure: z_owned_closure_hello_t = core::mem::zeroed();
+                let context = (&raw const told).cast_mut().cast::<c_void>();
+                let made = z_closure_hello(&mut closure, Some(keep_node), None, context);
+                assert_eq!(made, Z_OK);
+                z_scout(
+                    z_config_move(&mut config),
+                    z_closure_hello_move(&mut closure),
+                    core::ptr::null(),
+                )
+            };
+            assert_eq!(answered, Z_OK);
+            let wanted: Nodes = nodes
+                .into_iter()
+                .enumerate()
+                .map(|(k, at)| (id(&nth(k)), at))
+                .collect();
+            assert_eq!(told.into_inner(), wanted);
         }
     }
 

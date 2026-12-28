@@ -420,27 +420,16 @@ pub const CONFIG_ENTRIES: usize = generated::CONFIG_ENTRIES;
 /// one text fixed in the config object. A value that finds no room is refused at its insert.
 pub const CONFIG_TEXT_BYTES: usize = generated::CONFIG_TEXT_BYTES;
 
-/// The Hellos one scouting window records in a table (`scouting_host::hello_table::HelloTable`),
-/// within the bytes its host lends it ([`SCOUT_RECORD_BYTES`] for the pico C ABI's). A Hello past
-/// the count or the bytes is counted and not recorded.
-pub const MAX_SCOUT_HELLOS: usize = generated::MAX_SCOUT_HELLOS;
-
-/// The locators of one Hello a delivery lends, each at most [`MAX_LOCATOR_LEN`] bytes, and with
-/// them the size of the one Hello a lookup keeps. A table keeps a Hello whole; a delivery skips one
-/// past them, or a longer one, and counts it.
+/// The locators of the node a lookup finds that the open dials, each at most [`MAX_LOCATOR_LEN`]
+/// bytes, and with them the size of the one Hello the lookup keeps; and the locators of that
+/// length a hello a program keeps has room for. A program's scout hands over every locator of a
+/// Hello, whatever this states.
 pub const SCOUT_HELLO_LOCATORS: usize = generated::SCOUT_HELLO_LOCATORS;
 
-/// The bytes one scouting window of the pico C ABI reads its datagrams into and records the Hellos
-/// it takes in, each where it was read: with the marks of where each ends, the storage `z_scout`
-/// takes on its caller's stack.
+/// The bytes a scout of the pico C ABI reads each datagram into, the one after it over the last:
+/// with room for the views it lends a Hello's locators by, the storage `z_scout` takes on its
+/// caller's stack. A longer Hello is told to nobody, and said in the log.
 pub const SCOUT_RECORD_BYTES: usize = generated::SCOUT_RECORD_BYTES;
-
-// A table keeps its count of Hellos and where each ends in 16 bits, so a build that states more
-// fails here rather than recording in fewer than it stated; Kconfig's range refuses the same.
-const _: () = assert!(
-    MAX_SCOUT_HELLOS <= 0xFFFF && SCOUT_RECORD_BYTES <= 0xFFFF,
-    "a scouting table counts its Hellos and the bytes they take in 16 bits"
-);
 
 /// How deep the JSON5 document a config of the pico C ABI is handed may nest, the outermost object
 /// being 1. A deeper document is refused at its door.
@@ -529,6 +518,16 @@ pub const STATS_KEY_SERIES: usize = generated::STATS_KEY_SERIES;
 /// The peer's table then misses a declaration, and until the link is lost it is read as
 /// reaching every key, so a write or a query is sent rather than lost.
 pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
+
+/// The declarations of one kind of a table that lays its rows out in itself, on a policy with no pool
+/// and no allocator behind it: [`MAX_REMOTE_DECLS`], but 256 where a host's build bounds a peer by
+/// more than 1,024, as [`INLINE_KEY_ALIASES`] is held.
+pub const INLINE_REMOTE_DECLS: usize =
+    if MAX_REMOTE_DECLS > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        256
+    } else {
+        MAX_REMOTE_DECLS
+    };
 
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
 /// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):

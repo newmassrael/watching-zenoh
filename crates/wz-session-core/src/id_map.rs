@@ -49,7 +49,6 @@ use hashbrown::HashMap;
 #[cfg(feature = "alloc")]
 use crate::bounded::{BoundedVec, Static};
 use crate::bounded::{CapacityFull, KeyMaker, KeyUnkept, Profile, Storage};
-use crate::caps;
 #[cfg(feature = "alloc")]
 use crate::row_pool::RowList;
 use crate::session_tables::{Presence, Present};
@@ -1217,11 +1216,11 @@ impl<V> IdMap<V> for GrowableIdMap<V> {
 }
 
 /// A keyexpr as a peer's table holds it, in the storage policy `P` ([`Storage::Key`]): a
-/// `String` on the growable policy, a buffer of [`caps::MAX_KEYEXPR_BYTES`] bytes on the
+/// `String` on the growable policy, a buffer of [`crate::caps::MAX_KEYEXPR_BYTES`] bytes on the
 /// static one, and the place of a block of the session's key arena on the lent one.
 pub type KeyText<P = Profile> = <P as Storage>::Key;
 
-/// A keyexpr the peer named is longer than [`caps::MAX_KEYEXPR_BYTES`], which a
+/// A keyexpr the peer named is longer than [`crate::caps::MAX_KEYEXPR_BYTES`], which a
 /// table of the static policy cannot hold ([`key_text`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyexprTooLong;
@@ -1255,7 +1254,7 @@ pub fn key_text(literal: &str) -> Result<KeyText, KeyexprTooLong> {
 }
 
 /// The peer's keyexpr aliases: `DeclKexpr.id -> keyexpr`, at most
-/// [`caps::MAX_PEER_KEYEXPR_ALIASES`] where the policy enforces a capacity.
+/// [`crate::caps::MAX_PEER_KEYEXPR_ALIASES`] where the policy enforces a capacity.
 pub type PeerAliases<P = Profile> = <P as Storage>::KeyIds<PeerAliasRow<P>>;
 
 /// A row of the peer's keyexpr aliases of the policy `P`: its key's text in the policy's form, and
@@ -1310,9 +1309,8 @@ pub struct PeerDeclaration<P: Storage = Profile> {
 }
 
 /// The subscribers, the queryables or the tokens the peer declared: `id -> (keyexpr,
-/// complete)`, at most [`caps::MAX_REMOTE_DECLS`] where the policy enforces a capacity.
-pub type PeerDeclarations<P = Profile> =
-    <P as Storage>::Ids<PeerDeclaration<P>, { caps::MAX_REMOTE_DECLS }>;
+/// complete)`, at most [`crate::caps::MAX_REMOTE_DECLS`] where the policy enforces a capacity.
+pub type PeerDeclarations<P = Profile> = <P as Storage>::DeclIds<PeerDeclaration<P>>;
 
 /// The declarations of one peer that name a keyexpr the peer had already declared:
 /// `{id -> the id the application was told the keyexpr under}`. A handful at most (a peer says
@@ -1321,7 +1319,7 @@ pub type PeerDeclarations<P = Profile> =
 /// build that holds a registry more than it saves, which is measured (`capability_cost_gate.py`).
 ///
 /// Every alias is an id the peer's table of declarations holds, so a policy that bounds that
-/// table at [`caps::MAX_REMOTE_DECLS`] bounds this one there too. The rows are the policy's
+/// table at [`crate::caps::MAX_REMOTE_DECLS`] bounds this one there too. The rows are the policy's
 /// (`Storage::Aliases`): its sequence of a peer's rows, inline on the static policy, and on the
 /// lent policy whose peers' rows lie in pools the session's faces share a table of a peer's ids in
 /// such a pool, found and rebound by the walk the peer's declarations already take rather than by
@@ -1566,7 +1564,7 @@ impl<S: crate::row_pool::PeerSeq<(u64, u64), H>, H> AliasTable<H> for SeqAliases
 /// such a pool take, so its table adds no searches of its own to the build.
 #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
 #[derive(Default)]
-pub struct IdAliases(PooledIdMap<u64, { caps::MAX_REMOTE_DECLS }>);
+pub struct IdAliases(PooledIdMap<u64, { crate::caps::MAX_REMOTE_DECLS }>);
 
 #[cfg(all(feature = "alloc", feature = "peer-row-pools"))]
 impl AliasTable<crate::key_arena::LentKeys> for IdAliases {
@@ -1646,13 +1644,13 @@ mod tests {
     use crate::caps;
 
     /// The aliases of the static policy are inline, as many as the peer's declarations hold:
-    /// each of `MAX_REMOTE_DECLS` is kept, a repeat rebinds its row, and an id is forgotten by
+    /// each of `INLINE_REMOTE_DECLS` is kept, a repeat rebinds its row, and an id is forgotten by
     /// itself.
     #[cfg(feature = "alloc")]
     #[test]
     fn static_aliases_hold_as_many_as_the_declarations() {
         use crate::row_pool::PeerSlot;
-        let ids = caps::MAX_REMOTE_DECLS as u64;
+        let ids = caps::INLINE_REMOTE_DECLS as u64;
         let mut table = DeclaredAliases::<Static>::new_static();
         let keys = crate::bounded::InlineKeys;
         let slot = PeerSlot::Repeats;
