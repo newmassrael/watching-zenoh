@@ -209,8 +209,8 @@ payload, attachment), its Final owed until the hold is dropped; the replies a qu
 - Lifetime: a get from `z_get` to its last reply's drop or its deadline; a held query from its
   dispatch to the drop of the program's hold.
 - Exhausted: `z_get` answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` having sent nothing; a query that
-  finds no held-query row is answered with its Final at once and counted (the request is not left
-  without an end); a reply past `MAX_PENDING_REPLIES` is refused to the replier, as the session
+  finds no held-query row is answered with an Err that says why and its Final at once, counted and
+  told in the log (the request is not left without an end); a reply past `MAX_PENDING_REPLIES` is refused to the replier, as the session
   core does today.
 
 ### 4.5 Peer-written tables
@@ -887,7 +887,7 @@ its own either way, and the build still refuses a document that raises a value (
 | `MAX_DECLARED_KEYEXPRS` | 80 | 14 | a key for each entity the preset admits, as the default is |
 | `MAX_PENDING_QUERIES` | 24 | 2 | a get and a querier's get pending at once, in pico's cancellation test |
 | `MAX_PENDING_REPLIES` | 8 | 2 | two queries replied to, in pico's queryable API test |
-| `MAX_PENDING_FINALS` | 8 | 2 | two queries held, in the same test |
+| `MAX_PENDING_FINALS` | 1,024 | 2 | two queries held, in the same test |
 | `DELIVERY_LANE_BYTES` | 65,536 | 4,380 | the least lane the build accepts (`holds_a_read`), below |
 | `MAX_FACES` | 1,000 | 10 | zenoh-pico's `Z_LISTEN_MAX_CONNECTION_NB`, a constant no switch sets (section 9.6) |
 | `MAX_ACCEPT_PENDING` | 100 | 1 | zenoh-pico's accept task, which handshakes one link at a time |
@@ -1196,7 +1196,7 @@ its row `peer tables` and its row `pending gets`:
 
 | part | where | sized by | build's defaults | pico preset |
 |------|-------|----------|-----------------:|------------:|
-| the `Final`s owed to the peer's queries | arena | `MAX_PENDING_FINALS` | 8 rows | 2 |
+| the `Final`s owed to the peer's queries | arena | `MAX_PENDING_FINALS` | 1,024 rows | 2 |
 | the face's pending gets | arena | `MAX_PENDING_QUERIES` | 24 rows | 2 |
 | the heads of the peer's aliases, subscribers, queryables, tokens, the two repeats and interests | registry | none: the rows lie in the pools or the face's spans | 7 heads, 44 bytes on every target | the same |
 

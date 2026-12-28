@@ -923,9 +923,9 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 /// the session's lock is let go of (`Session::send_answers_owed`). One its query holds no row for
 /// is left in `left`, as the Final of a Request refused for want of a row is, for the face's mark
 /// to keep once that lock is let go of (`DirectSink::keep_refused`): a send under the lock may
-/// wait neither for a link's room nor for a group row's send place. None comes here: the
-/// walk owes the Final only of a query its pin took a row for (`Arrival::answering`), and that
-/// row, still arriving, is taken out by nothing before the Final it owes (`FinalHolds::settle`).
+/// wait neither for a link's room nor for a group row's send place. A Request refused for want of
+/// a row alone comes here (`Arriving::refused`): the row of any other, still arriving, is taken out
+/// by nothing before the Final it owes (`FinalHolds::settle`).
 /// Where every send ends in its call every Final due is left in `left`, its row let go of, and sent
 /// once that lock is let go of (`Session::send_final`).
 /// Whether a Final was left in its row, which the caller marks its face as owed
@@ -969,8 +969,8 @@ pub(super) fn keep_final<Abi: EngineCallbacks>(
 }
 
 /// `keep_final`'s arm for a Final no row holds: left in `left` for the face's send place.
-/// Cold and out of line, and of no kind of callbacks: no query reaches it (`keep_final`), so its
-/// body is one copy for every engine, kept off the path every Final takes.
+/// Cold and out of line, and of no kind of callbacks: a refused Request alone reaches it
+/// (`keep_final`), so its body is one copy for every engine, kept off the path every Final takes.
 #[cfg(wz_owes_answers)]
 #[cold]
 #[inline(never)]
@@ -1311,8 +1311,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// now, so no declaration its peer makes or lets go of meanwhile names it another way
     /// (`parked`). The read stops before the store has no room for the next
     /// (`Self::takes_another`); one it has no room for even so, a key longer than the store is
-    /// sized for, is refused, its Final left on the reader's stack as one refused for want of a row
-    /// is (`RecordsLent::leave_refused`), and the read stops until it is sent. `held` handed back for a
+    /// sized for, is refused, its Err and its Final left on the reader's stack as those of one
+    /// refused for want of a row are (`RecordsLent::leave_refused`), and the read stops until it is sent. `held` handed back for a
     /// Request dispatched now: one the link owes nothing before, one whose key does not
     /// resolve, which its dispatch answers as it comes, and one of a session that keeps none, whose
     /// walk left it where it lay if it was to wait (`Self::leaves_request`).
@@ -1362,6 +1362,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 if let Some((rid, qos)) = wz_session_core::query::request_final(record) {
                     let qos = engine.wire_dialect.final_qos(qos);
                     self.records.leave_refused(rid, qos);
+                    self.records.refuse_with_err();
                 }
                 None
             }
@@ -2665,12 +2666,32 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // are neither written nor let go of while it runs (`queries`).
             Ok(Some(query)) => {
                 let query = unsafe { super::past_the_lock(query, record) };
+                // Asked here and not in the callee, so a build that writes no log makes no call.
+                if wz_session_core::dropped::DroppedLog::WRITES
+                    && self.records.refused.get().is_some()
+                {
+                    cold_path();
+                    super::dropped::tell(
+                        &mut held.0,
+                        face,
+                        #[cfg(wz_group_senders)]
+                        self.sender(),
+                        wz_session_core::dropped::Dropped::Query(query.rid()),
+                    );
+                }
                 self.engine.hand_query(held, &self.records, query);
                 false
             }
             // What it owes was told as it was read (`Arriving`).
             Ok(None) => false,
-            Err(wz_session_core::driver_loop::OwedToProjection) => true,
+            Err(wz_session_core::driver_loop::OwedToProjection) => {
+                // One refused is refused, or finds its row, as its projection arrives.
+                if self.records.refused.take().is_some() {
+                    cold_path();
+                    self.engine.plane.with_holds(|holds| holds.arrives_again());
+                }
+                true
+            }
         }
     }
 
@@ -3807,6 +3828,41 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     }
 }
 
+/// Send `on` the Err that answers the refused query `of` before its Final
+/// (`ReplyParts::refusal`), as a reply of it is sent, asking as `ask` says: what became of it. Taken
+/// where the build writes no Err, whose Final goes alone, and where its bytes cannot be written; one
+/// lost with its wait has its Final left unsent, as the Final after a lost reply is. Under the
+/// place's send place the caller holds.
+#[cfg(wz_owes_answers)]
+#[cold]
+#[inline(never)]
+fn tell_refusal<L: CoopLinks + 'static, C: ClockSource + 'static>(
+    on: &OwedOn<'_, L, C>,
+    of: &wz_session_core::query_plane::UnsentFinal,
+    ask: RoomAsk,
+) -> super::owed::Sent {
+    use wz_session_core::query_sink::ReplyError;
+    let Some(parts) = ReplyParts::refusal(of.rid(), of.qos()) else {
+        return super::owed::Sent::Took;
+    };
+    match on {
+        OwedOn::Link(actions) => {
+            let before = actions.set_room_ask(ask);
+            // A refusal before this send was another send's, which its owner read or never will.
+            let _ = actions.take_room_refused();
+            let sent = actions.send_reply_or_err(&parts);
+            let took = !still_owed(actions, ask);
+            actions.set_room_ask(before);
+            match sent {
+                Err(ReplyError::NoRoom) if took => super::owed::Sent::Lost,
+                _ => sent_of(took),
+            }
+        }
+        #[cfg(feature = "group")]
+        OwedOn::Group(group) => sent_of(group.refusal_taken(&parts)),
+    }
+}
+
 /// Whether the owed answer just sent over `actions`, asking as `ask` says, found no room and is
 /// owed still. One sent past its wait (`RoomAsk::Spent`) is not: the session's expiry policy
 /// settled it, and a link that waits for its room in its sends (`wz_links_wait`) tells that expiry
@@ -4623,6 +4679,10 @@ pub(crate) struct HoldersWait {
 struct BegunWait {
     /// The session's clock as the first place was found held, in microseconds.
     since_us: u64,
+    /// That clock as the last wait began.
+    seen_us: u64,
+    /// Whether the last wait was ended by a wake, its length told by that clock alone.
+    woken: bool,
     waited: wz_runtime_coop::session_drive::CloseClock,
 }
 
@@ -4648,25 +4708,38 @@ impl HoldersWait {
         }
     }
 
-    /// The next wait of these for the holder of a place, in microseconds, where `now_us` is the
-    /// session's clock and `bound_us` the time they are given: `None` once that is over. Counted as
-    /// made, so its caller makes it. No longer than a look, after which that clock is read again:
-    /// nothing wakes this wait as the program moves it.
+    /// What is left of the time the holders are given, in microseconds, where `now_us` is the
+    /// session's clock and `bound_us` that time: `None` once it is over. Its caller waits then, and
+    /// tells how the wait ended ([`Self::waited`]).
     #[cfg(wz_close_waits_place)]
-    fn next_us(&mut self, now_us: u64, bound_us: u64) -> Option<u64> {
+    fn left_us(&mut self, now_us: u64, bound_us: u64) -> Option<u64> {
         let begun = self.begun.get_or_insert(BegunWait {
             since_us: now_us,
+            seen_us: now_us,
+            woken: false,
             waited: Default::default(),
         });
+        // Wakes with the clock standing are counted, so none of them keeps the wait for good.
+        if core::mem::take(&mut begun.woken) && now_us == begun.seen_us {
+            begun.waited.waited(0);
+        }
+        begun.seen_us = now_us;
         let gone_us = now_us
             .saturating_sub(begun.since_us)
             .max(begun.waited.now_us());
-        let next_us = bound_us
-            .checked_sub(gone_us)
-            .filter(|&left_us| left_us > 0)?
-            .min(READER_LOOK_US);
-        begun.waited.waited(next_us);
-        Some(next_us)
+        bound_us.checked_sub(gone_us).filter(|&left_us| left_us > 0)
+    }
+
+    /// The wait begun by the last [`Self::left_us`] is over: `Some` with its length where it ran to
+    /// its end, `None` where a wake ended it.
+    #[cfg(wz_close_waits_place)]
+    fn waited(&mut self, whole_us: Option<u64>) {
+        if let Some(begun) = &mut self.begun {
+            match whole_us {
+                Some(us) => begun.waited.waited(us),
+                None => begun.woken = true,
+            }
+        }
     }
 }
 
@@ -7282,11 +7355,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Wake the thread that waits on the link of row `at`: the owner of the face where one owns
-    /// it, the session's reader otherwise.
+    /// it, the session's reader otherwise. On a closed session the thread that lets the rows go waits
+    /// for the row's send place too, on the session's wake whoever owns the face
+    /// (`Self::place_to_close`): the owner is woken and that thread with it.
     #[cfg(feature = "threads")]
     fn wake_reader_of(&self, at: usize) {
         #[cfg(wz_owners)]
-        if self.wake_owner(at) {
+        if self.wake_owner(at) && self.standing.stage() == Standing::OPEN {
             return;
         }
         #[cfg(not(wz_owners))]
@@ -14104,7 +14179,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The send place of `face`, tried, and waited for only where a thread holds it
-    /// ([`HoldersWait`]). The session's lock is taken between two waits with no place held here.
+    /// ([`HoldersWait`]): asleep on the session's wake, which that thread rings as it lets go and the
+    /// program's word that the clock moved on rings too, whatever row's reader it is
+    /// (`Self::wake_reader_of`). The session's lock is taken before each wait with no place held here.
+    /// Another walk asleep beside this one may take a wake meant for it, which then waits out its
+    /// time.
     #[cfg(wz_close_waits_place)]
     fn place_to_close<'p>(
         &self,
@@ -14114,19 +14193,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut placing = face.site.try_hold_for_placing();
         while placing.is_none() && wait.waits {
             cold_path();
-            let next_us = {
-                let held = self.lock_called();
-                let engine = &held.0.engine;
-                wait.next_us(
-                    engine.clock.now_us(),
-                    engine.config.tx_queue.wait_before_close_us,
-                )?
-            };
-            placing = face
-                .site
-                .hold_for_placing_within(next_us.saturating_mul(1_000));
+            // A place let go of since has no holder left to tell.
+            let over = face.site.tell_reader_if_held() && !self.wait_for_a_holder(wait);
+            placing = face.site.try_hold_for_placing();
+            if over {
+                break;
+            }
         }
         placing
+    }
+
+    /// One wait of a walk for the holder of a place, told to wake this thread: `false`, with no wait
+    /// made, once the time of `wait` is over.
+    #[cfg(wz_close_waits_place)]
+    #[inline(never)]
+    fn wait_for_a_holder(&self, wait: &mut HoldersWait) -> bool {
+        use wz_runtime_coop::session_drive::{LinkWaits, SessionWake, READ_OUT_TICK_US};
+        let (left_us, wake) = {
+            let held = self.lock_called();
+            let engine = &held.0.engine;
+            (
+                wait.left_us(
+                    engine.clock.now_us(),
+                    engine.config.tx_queue.wait_before_close_us,
+                ),
+                engine.wake.as_ref().map(SessionWake::on),
+            )
+        };
+        let Some(left_us) = left_us else {
+            return false;
+        };
+        let whole_us = match wake {
+            Some(wake) => (!self.rooms.waits().wait_wake(wake, left_us)).then_some(left_us),
+            // Nothing the holder does ends a wait of a stack that makes no wake: a tick.
+            None => {
+                let tick_us = left_us.min(READ_OUT_TICK_US);
+                super::sleep_us(tick_us);
+                Some(tick_us)
+            }
+        };
+        wait.waited(whole_us);
+        true
     }
 
     /// Close the row of `face`, its read slot `slot` held by the caller in the reader's seat or
@@ -15545,7 +15652,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(());
         }
         cold_path();
-        if ReplayPacing::REACHABLE
+        if super::replay::Replay::TIMED
             && owes == TurnOwes::ItsTime
             && self.take_replay_turn(face, pass.now_us)
         {
@@ -16171,7 +16278,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // An up link's life has no wake of its own, and the turn of a replay that another write
             // took leaves the next one to be armed here.
-            if ReplayPacing::REACHABLE && !replays && wake_us.is_none() {
+            if super::replay::Replay::TIMED && !replays && wake_us.is_none() {
                 wake_us = place
                     .replay
                     .next_turn_ms()
@@ -18091,8 +18198,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Send `on` what place `at` is owed, the one writer of it, under the place's send place, which
     /// the caller holds: the replies held for it in the order they were held, then the Finals of
-    /// the Requests refused there its face keeps (where `refused` asks for them), then each Final left
-    /// in its query's row, so a Final leaves after its query's replies. It ends at the first one
+    /// the Requests refused there its face keeps (where `refused` asks for them), each after the Err
+    /// that says why where it has one (`tell_refusal`), then each Final left in its query's row, so a Final leaves after its query's replies. It ends at the first one
     /// the link has no room for: whether everything left. `ask` is how a reply asks for room and
     /// `final_ask` how a Final does, on the share of the link's room kept for it
     /// (`send_final_reserved`), each sent past its wait counted. `answers` judges each before it
@@ -18160,8 +18267,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 // A query short of a reply its program was told went is ended with no Final, so its
                 // requester waits out its get rather than take the answer for whole.
+                // Why a query was refused leaves before its Final, asking for the room a reply does:
+                // in the share kept for a Final it could hold it with the Final behind it.
+                let told = match (on, kept_by) {
+                    (Some(on), Some(mark)) if of.is_refusal() => {
+                        let told = tell_refusal(on, &of, ask);
+                        if told == owed::Sent::Took {
+                            mark.refusal_told();
+                        }
+                        told
+                    }
+                    _ => owed::Sent::Took,
+                };
                 let sent = match on {
                     Some(_) if short => owed::Sent::Lost,
+                    Some(_) if told != owed::Sent::Took => told,
                     Some(OwedOn::Link(actions)) => {
                         send_final_reserved(actions, of.rid(), of.qos(), asked)
                     }
@@ -19481,8 +19601,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut port = 0;
         loop {
             // A hold keeps connections on their port, not the refusal of a port's open from its
-            // judgement: a held port answers `Idle` and the walk goes on to the next one.
-            core.hold_ports_while_handshaking();
+            // judgement: a held port answers `Idle` and the walk goes on to the next one. With no
+            // open to answer for (`LinkSupervisor::ports_to_ask`), held ports have nothing to give.
+            if core.hold_ports_while_handshaking() && !core.engine.transport.links.ports_to_ask() {
+                *found = PortsFound::NONE;
+                return Ok(());
+            }
             // The face's row is made at its place's first face, before the place takes it.
             let given = if core.handshakes_full() {
                 Err(faces_added::Untaken::Handshaking)
@@ -19557,6 +19681,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         found: &mut PortsFound,
         untaken: faces_added::Untaken,
     ) -> Option<Result<(), TransportRefusal>> {
+        #[cfg(test)]
+        self.takes.unplaced_walks.fetch_add(1, Ordering::Relaxed);
         let mut frame = MaybeUninit::<L::Body>::uninit();
         // SAFETY: the place is this frame's, written by nothing else, and the link the accept
         // writes in it goes before the frame does, at the end of this call.
@@ -20139,8 +20265,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A stream whose sends ended under the write is not ended here: its receive ends it
             // once it has read what its peer sent before its end, which an end asked of it now
-            // would lose.
-            if refused && !super::replay::ended_stream(&wire.actions) {
+            // would lose. Nor is a datagram link that lost the message alone.
+            if refused && !super::replay::leaves_link(&wire.actions) {
                 self.leg_refused(face, at);
             }
         } else {

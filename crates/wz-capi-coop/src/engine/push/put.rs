@@ -2631,7 +2631,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let PutBy::Options(opts) = put.by {
             if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
                 let pass = self.nodes_on_links(core, publication, droppable, wait);
-                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr);
+                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr, wait);
                 asked.answer_first(answer);
                 return sent;
             }
@@ -3443,7 +3443,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let PutBy::Options(opts) = put.by {
             if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
                 let pass = self.nodes_on_faces(&leg, &reached, droppable, &wait);
-                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr);
+                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr, &wait);
                 return told(answer, sent);
             }
         }
@@ -3627,7 +3627,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let PutBy::Options(opts) = put.by {
             if opts.target_nodes().is_some_and(|nodes| nodes.all_or_none()) {
                 let pass = self.nodes_on_links(core.keeping(send), publication, droppable, wait);
-                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr);
+                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr, wait);
                 return told(answer, sent);
             }
         }
@@ -4281,6 +4281,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             begun,
         );
+        let sent = wait.answer(sent);
         #[cfg(feature = "group")]
         let sent = sent.and_then(|sent| wait.answer(groups.get()).map(|_| sent));
         sent.map(Some)
@@ -4657,18 +4658,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of the session's own subscribers: a droppable put as a drop, its caller told where the queue
     /// profile tells one, a blocking one as an expiry
     /// its caller is told of whatever the session's expiry policy, since no face was sent any of
-    /// it; one dropped behind another sender's hold of a face's place as that drop; and one a face
-    /// of the set was lost for as unreached.
+    /// it; one some faces took and others lost as every send to several is (`SendWait::answer`);
+    /// one dropped behind another sender's hold of a face's place as that drop; and one a face
+    /// of the set was lost for, or that was begun and taken by none as their links were lost, as
+    /// unreached, which is what the next put to the set is answered.
     #[cfg(all(feature = "publish-targets", wz_promises))]
     pub(in crate::engine) fn nodes_answer<'p>(
         &self,
         pass: atomic::NodesPass,
         droppable: bool,
         keyexpr: &'p str,
+        wait: &SendWait,
     ) -> (Answer<'p>, Result<usize, FanoutError>) {
         use atomic::NodesPass;
         match pass {
-            NodesPass::Ended(sent) => (Answer::Through(keyexpr), sent),
+            NodesPass::Ended(sent) => match wait.answer(sent) {
+                Err(FanoutError::LinkLost) => (Answer::NodesUnreached, Ok(0)),
+                sent => (Answer::Through(keyexpr), sent),
+            },
             NodesPass::Short => {
                 // A droppable put of a sender that waits for no room was counted where its wait
                 // ended (`Self::until_room`).
@@ -4813,6 +4820,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             begun,
         );
+        let sent = wait.answer(sent);
         #[cfg(feature = "group")]
         let sent = sent.and_then(|sent| wait.answer(groups.get()).map(|_| sent));
         sent.map(Some)
@@ -6876,17 +6884,26 @@ fn leg_failure(error: SendWireError, fails: bool) -> Option<FanoutError> {
 /// [`leg_failure`] of a send that answered `error` on the link of `actions`. A link that still
 /// takes sends lost the one message and not its writer, as a datagram its stack refused is lost
 /// alone (`wz_session_core::link::LinkDropCause::NoRoom`): the publish was dropped on it
-/// (`FanoutError::HeldConduit`), and only a link whose sends are closed is answered as lost.
+/// (`FanoutError::HeldConduit`), and only a link whose sends are closed is answered as lost. A
+/// peer skips that one, as a put begun after its end finds no link and is answered so
+/// (`SessionLinkActions::fails_unlinked`), but for a put that waited in it, whose caller knows it
+/// was made before; one that waited for it past the send is read by its wait (`SendWait::lost`).
 fn leg_failure_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     error: SendWireError,
 ) -> Option<FanoutError> {
     let failed = leg_failure(error, actions.fails_unsent())?;
-    Some(if failed == FanoutError::LinkLost && actions.sends_open() {
-        FanoutError::HeldConduit
-    } else {
-        failed
-    })
+    if failed != FanoutError::LinkLost {
+        return Some(failed);
+    }
+    if actions.sends_open() {
+        return Some(FanoutError::HeldConduit);
+    }
+    #[cfg(wz_in_place)]
+    let waited = actions.ended_a_wait();
+    #[cfg(not(wz_in_place))]
+    let waited = false;
+    (waited || actions.fails_unlinked()).then_some(failed)
 }
 
 /// What a send of a put's leg that answered `sent` on the link of `actions` came to, and the

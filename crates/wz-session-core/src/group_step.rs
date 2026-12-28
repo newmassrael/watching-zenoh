@@ -1427,9 +1427,12 @@ mod tests {
 
     /// An in-memory socket: what it was handed to read, what a wait in its receive keeps next,
     /// one a wait, what it sent, and the datagram it lent last, which it keeps for the next read
-    /// where it keeps one its reader stopped inside.
+    /// where it keeps one its reader stopped inside. It does not open where it `refuses`, and has
+    /// no carrier where that is `gone`.
     #[derive(Default)]
     struct Wire {
+        refuses: bool,
+        gone: bool,
         inbound: VecDeque<(Vec<u8>, SocketAddr)>,
         waiting: VecDeque<(Vec<u8>, SocketAddr)>,
         waits: Vec<(u64, u64)>,
@@ -1440,14 +1443,14 @@ mod tests {
 
     impl GroupLink for Wire {
         fn open(&mut self) -> bool {
-            true
+            !self.refuses
         }
         fn close(&mut self) {
             self.closes += 1;
         }
         fn service(&self) {}
         fn carrier_up(&self) -> bool {
-            true
+            !self.gone
         }
         fn send_to_group(&mut self, datagram: &[u8]) {
             self.sent.push(datagram.to_vec());
@@ -1587,6 +1590,78 @@ mod tests {
             events,
             &(),
         )
+    }
+
+    /// A group whose link does not open is a lost link, answered by its first step: no beacon
+    /// leaves on it, the JOIN it holds is not read, and it is let go of once. The CONTROL is the
+    /// same group on a link that opens. Turned red by a step that runs a session whose link did
+    /// not open (`GroupStep::lost_at_open` unread), or by one that keeps the link.
+    #[test]
+    fn a_group_whose_link_does_not_open_sends_no_beacon_and_ends_lost() {
+        for refuses in [false, true] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire {
+                refuses,
+                ..Wire::default()
+            };
+            wire.inbound
+                .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
+            let mut step = GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let mut events = |_: IterationEvent<'_, '_>| {};
+            let ended = step_at(&mut dispatcher, &mut wire, &mut step, 0, 1, &mut events);
+            let ran = usize::from(!refuses);
+            assert_eq!(
+                matches!(ended, Some(MulticastOutcome::LinkLost(_))),
+                refuses,
+                "{ended:?}"
+            );
+            assert_eq!(dispatcher.is_running(), !refuses);
+            assert_eq!(wire.sent.len(), ran, "the beacon, where the link opened");
+            assert_eq!(
+                wire.inbound.len(),
+                1 - ran,
+                "the JOIN, read where it opened"
+            );
+            assert_eq!(dispatcher.active_peers(), ran);
+            assert_eq!(
+                wire.closes,
+                1 - ran,
+                "a link that did not open is let go of"
+            );
+        }
+    }
+
+    /// A group whose carrier went ends as a lost link at its next step: its members go with it,
+    /// its link is let go of, and nothing is sent over a link that carries nothing, a beacon that
+    /// is due included. The CONTROL is the step before, which admits the member and beacons.
+    /// Turned red by a step that beacons before it asks for the carrier, or by an end that keeps
+    /// the members or the link.
+    #[test]
+    fn a_group_whose_carrier_went_ends_lost_with_its_members_and_its_link() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step = GroupStep::opened(&mut dispatcher, &mut wire, None);
+        wire.inbound
+            .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
+        let mut events = |_: IterationEvent<'_, '_>| {};
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 0, 1, &mut events).is_none());
+        assert_eq!(
+            (dispatcher.active_peers(), wire.sent.len(), wire.closes),
+            (1, 1, 0),
+            "CONTROL: a member, a beacon, and the link held"
+        );
+        wire.gone = true;
+        let ended = step_at(&mut dispatcher, &mut wire, &mut step, 2_000, 1, &mut events);
+        assert!(
+            matches!(ended, Some(MulticastOutcome::LinkLost(_))),
+            "{ended:?}"
+        );
+        assert!(!dispatcher.is_running());
+        assert_eq!(
+            (dispatcher.active_peers(), wire.sent.len(), wire.closes),
+            (0, 1, 1),
+            "no member, no second beacon, and the link let go of"
+        );
     }
 
     /// A member's JOIN that the group's `end-transport` meets ends the session in the read that

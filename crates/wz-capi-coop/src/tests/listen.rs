@@ -538,18 +538,7 @@ fn refusing(
 /// The cookie the InitAck at the head of `stream` carries, behind the stream's two bytes of length:
 /// past its header, the protocol's version, the byte of its zid's length and its role, the zid,
 /// and, where the header's S flag is set, the resolutions and the batch size. `None` for a stream
-/// that holds no such InitAck, or a cookie whose length takes more than one byte. Read by the
-/// refused link's test here and by the tests of a message a link's step does not take
-/// (`tests::receive_table`), whose module cfg the second arm is.
-#[cfg(any(
-    feature = "link-admission",
-    all(
-        feature = "interest-answer",
-        feature = "push",
-        debug_assertions,
-        wz_face_places
-    )
-))]
+/// that holds no such InitAck, or a cookie whose length takes more than one byte.
 pub(super) fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
     let unit = stream.get(2..)?;
     let header = *unit.first()?;
@@ -562,6 +551,20 @@ pub(super) fn init_ack_cookie(stream: &[u8]) -> Option<&[u8]> {
     }
     let from = at.saturating_add(1);
     unit.get(from..from.saturating_add(len))
+}
+
+/// The OpenSyn that answers the InitAck `ack`, whose cookie it echoes: behind the stream's two bytes
+/// of length, the header, a lease of 10 s in milliseconds, the initial sequence number and the
+/// cookie.
+fn open_syn(ack: &[u8]) -> Vec<u8> {
+    let cookie = init_ack_cookie(ack).expect("the InitAck carries a cookie");
+    let mut unit = vec![0x02, 0x90, 0x4e, 0x00];
+    unit.push(u8::try_from(cookie.len()).expect("a cookie below 0x80 bytes"));
+    unit.extend_from_slice(cookie);
+    let length = u16::try_from(unit.len()).expect("a short OpenSyn");
+    let mut framed = length.to_le_bytes().to_vec();
+    framed.extend_from_slice(&unit);
+    framed
 }
 
 /// Read what `stream` holds into `into`: whether the other end has closed it, the end of the
@@ -669,15 +672,7 @@ fn a_link_to_a_node_the_session_holds_is_refused_as_the_link_refusal_policy_says
                 matches!(ack.as_slice(), [lo, hi, unit @ ..]
                     if unit.len() >= usize::from(u16::from_le_bytes([*lo, *hi])))
             });
-            // The OpenSyn that follows it echoes the InitAck's cookie: behind its length, the
-            // header, a lease of 10 s in milliseconds, the initial sequence number and the cookie.
-            let cookie = init_ack_cookie(&ack).expect("the InitAck carries a cookie");
-            let mut open_syn = vec![0x02, 0x90, 0x4e, 0x00];
-            open_syn.push(u8::try_from(cookie.len()).expect("a cookie below 0x80 bytes"));
-            open_syn.extend_from_slice(cookie);
-            let length = u16::try_from(open_syn.len()).expect("a short OpenSyn");
-            let mut framed = length.to_le_bytes().to_vec();
-            framed.extend_from_slice(&open_syn);
+            let framed = open_syn(&ack);
             assert!(
                 matches!(second.write(&framed), Ok(n) if n == framed.len()),
                 "{value:?}: the OpenSyn goes whole"
@@ -1283,6 +1278,33 @@ fn connections_one_walk_of_the_ports_finds_are_each_counted_as_taken() {
     });
 }
 
+/// The walk of the ports that takes the last link its handshakes admit ends there: the ports are
+/// held from then on and none owes its open an answer, so they are not walked again for a connection
+/// the session has no face for. CONTROL: the link was taken, its handshake let go at its bound.
+/// Turned red by a walk that goes on once the ports are held (`Session::accept_links`). Run under
+/// each seed of `SEEDS`.
+#[test]
+fn a_walk_that_takes_the_last_link_its_handshakes_admit_walks_no_held_port() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.accept_pending = 1;
+            config.timeouts.accepting_inactivity_ms = 300;
+        });
+        let pending = raw_dial(&endpoint, 3);
+        sim.turns_with_time(
+            10,
+            "CONTROL: the handshake to be let go at its bound",
+            || closed_by_peer(&pending),
+        );
+        assert_eq!(
+            listener.takes.unplaced_walks.load(Ordering::SeqCst),
+            0,
+            "the held ports were walked for a connection with no face"
+        );
+    });
+}
+
 /// A port the session holds while a handshake is under way is left out of the waits the reads
 /// that sit next make: each wait holds the ports the handshakes ask before it puts the session's
 /// entries (`AddedFaces::hold_ports_while_handshaking`), so a connection waiting on that port
@@ -1522,6 +1544,148 @@ fn a_connection_that_never_speaks_is_let_go_when_the_bound_passes() {
         // The port is not spent: a client that speaks is taken.
         let _client = world_client(&sim, &endpoint, 4, 0xc1);
         sim.turns_until("a client to be taken after it", || listener.faces_up() == 1);
+    });
+}
+
+/// A listener whose reads stop for three times the handshake's bound takes the peer that spoke
+/// meanwhile: what waits on the link is read before its time is judged, and the peer has the whole
+/// bound for its next word from the answer the late read gave it. Every place of the stop is walked,
+/// one read later each time: before the connection is taken, between its taking and its handshake,
+/// and after the InitAck with the OpenSyn already there. The reads are the world's turns, as a read
+/// task makes them, and the program's own. Turned red by a bound counted from when the connection was
+/// taken (`LinkInput::Taken`), whose first late read closes it unread, or by one time over both
+/// words (`handshake_deadline_for`), which closes it as it is answered. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_listener_that_reads_late_judges_no_peer_by_the_time_it_lost() {
+    const BOUND_MS: u64 = 300;
+    /// Where a stop is placed: past every read the exchange takes in this world.
+    const PLACES: usize = 24;
+    enum Reads {
+        Task(HandedSession),
+        Program(EngineHold<IpEngine>),
+    }
+    /// Take what waits on `peer` into `said`, telling a peer the listener closed.
+    fn hear(peer: &SimStream, said: &mut Vec<u8>, run: &str) {
+        assert!(!read_to_end(peer, said), "{run}: the peer was let go");
+    }
+    each_seed(|seed| {
+        for program in [false, true] {
+            for late_open in [false, true] {
+                for place in 0..PLACES {
+                    let run = format!(
+                        "seed {seed:#x}, program reads {program}, stopped {place} reads after the \
+                         peer's {}",
+                        if late_open { "OpenSyn" } else { "InitSyn" }
+                    );
+                    let sim = Sim::new(seed);
+                    let tune = |config: &mut crate::tests::Stated| {
+                        config.timeouts.accepting_inactivity_ms = BOUND_MS;
+                    };
+                    let (listener, endpoint) = if program {
+                        let (listener, endpoint) = world_reader(&sim, tune);
+                        (Reads::Program(listener), endpoint)
+                    } else {
+                        let (listener, endpoint) = world_listening(&sim, tune);
+                        (Reads::Task(listener), endpoint)
+                    };
+                    let read = || match &listener {
+                        Reads::Task(_) => sim.turn(),
+                        Reads::Program(listener) => {
+                            let _ = SessionDrive::read(&**listener, false);
+                        }
+                    };
+                    let faces_up = || match &listener {
+                        Reads::Task(listener) => listener.faces_up(),
+                        Reads::Program(listener) => listener.faces_up(),
+                    };
+                    let peer = raw_dial(&endpoint, 3);
+                    let mut ack = Vec::new();
+                    assert!(matches!(peer.write(&init_syn(0xc1)), Ok(9)), "{run}");
+                    if !late_open {
+                        for _ in 0..place {
+                            read();
+                        }
+                        hear(&peer, &mut ack, &run);
+                        if !ack.is_empty() {
+                            // Answered before the stop: a peer that said nothing for so long since
+                            // is a silent one.
+                            continue;
+                        }
+                        sim.advance_ms(3 * BOUND_MS);
+                    }
+                    for _ in 0..PLACES {
+                        read();
+                    }
+                    hear(&peer, &mut ack, &run);
+                    let answer = open_syn(&ack);
+                    assert!(
+                        matches!(peer.write(&answer), Ok(n) if n == answer.len()),
+                        "{run}: the OpenSyn goes whole"
+                    );
+                    if late_open {
+                        for _ in 0..place {
+                            read();
+                        }
+                        sim.advance_ms(3 * BOUND_MS);
+                    }
+                    for _ in 0..PLACES {
+                        read();
+                    }
+                    assert_eq!(faces_up(), 1, "{run}: the peer is up");
+                }
+            }
+        }
+    });
+}
+
+/// An accept that goes nowhere holds its place for twice the handshake's bound at most, whatever
+/// its peer says to stretch it: an InitSyn said as the first bound ends has the bound for the
+/// OpenSyn counted from its answer, and InitSyns said again every turn after move nothing. The
+/// CONTROL is the peer that says its one InitSyn and no more, kept until the second bound passes.
+/// Turned red by a bound armed again by a word that takes the handshake nowhere. Run under each seed
+/// of `SEEDS`, the clock moved 10 ms a turn.
+#[test]
+fn an_accept_that_goes_nowhere_holds_its_place_for_two_bounds_at_most() {
+    const BOUND_MS: u64 = 300;
+    const TURN_MS: u64 = 10;
+    each_seed(|seed| {
+        for again in [false, true] {
+            let run = format!("seed {seed:#x}, the InitSyn said again {again}");
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening(&sim, |config| {
+                config.timeouts.accepting_inactivity_ms = BOUND_MS;
+            });
+            let since = sim.clock().now_us();
+            let peer = raw_dial(&endpoint, 3);
+            sim.turns_to_rest();
+            sim.advance_ms(BOUND_MS - TURN_MS);
+            sim.turns_to_rest();
+            let mut said = Vec::new();
+            assert!(!read_to_end(&peer, &mut said), "{run}: inside the bound");
+            assert!(matches!(peer.write(&init_syn(0xc1)), Ok(9)), "{run}");
+            let mut let_go = false;
+            sim.turns_with_time(TURN_MS, "the connection to be let go", || {
+                let_go |= read_to_end(&peer, &mut said);
+                if again && !let_go {
+                    let _ = peer.write(&init_syn(0xc1));
+                }
+                let_go
+            });
+            assert!(!said.is_empty(), "{run}: the InitSyn was answered");
+            let held_ms = (sim.clock().now_us() - since) / 1_000;
+            assert!(
+                held_ms <= 2 * BOUND_MS + 5 * TURN_MS,
+                "{run}: held for {held_ms} ms"
+            );
+            if !again {
+                assert!(
+                    held_ms >= 2 * BOUND_MS - TURN_MS,
+                    "CONTROL: {run}: let go after {held_ms} ms, inside the second bound"
+                );
+            }
+            assert_eq!(listener.faces_up(), 0, "{run}");
+        }
     });
 }
 
@@ -1792,19 +1956,23 @@ fn a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound() {
     });
 }
 
-/// A datagram the stack refuses, for want of room or as too long, is lost alone on a `udp/` link
-/// of a session that listens on `udp/` too, whichever end sends it: a dialled link's own socket
-/// (the client's) and a port's share (the listener's). The put is answered dropped, and not its
-/// link lost: the link stands, and the next put is heard. The CONTROL is the put before the
-/// refusal, and that the refusal met a datagram. Turned red by a link socket that does not tell
-/// what its socket's refusal lost (`LinkSocket::lost_datagram`), whose link ends its writer there,
-/// or by a leg that reads every failure of a write as its link's end (`leg_failure_on`). Run under
-/// each seed of `SEEDS`.
+/// A datagram the stack refuses, for want of room, as too long, or for any reason that does not
+/// say its socket ended, is lost alone on a `udp/` link of a session that listens on `udp/` too,
+/// whichever end sends it: a dialled link's own socket (the client's) and a port's share (the
+/// listener's). The put is answered dropped, and not its link lost: the link stands, and the next
+/// put is heard. The CONTROL is the put before the refusal, and that the refusal met a datagram.
+/// Turned red by a table of refused sends that reads a code it does not name as the socket's end
+/// (`LossRows::lost`), by a link socket that does not tell what its socket's refusal lost
+/// (`LinkSocket::lost_datagram`), whose link ends its writer there, or by a leg that reads every
+/// failure of a write as its link's end (`leg_failure_on`). Run under each seed of `SEEDS`.
 #[cfg(all(feature = "push", feature = "udp-listen"))]
 #[test]
 fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
     use wz_capi_port::FanoutError;
-    use wz_runtime_coop::datagram_loss::DatagramLoss;
+
+    /// EAGAIN, ENOBUFS, EMSGSIZE, EPERM, EACCES, ENETDOWN, ENETUNREACH, EHOSTUNREACH and
+    /// ECONNREFUSED, as Linux numbers them.
+    const REFUSALS: [i32; 9] = [11, 105, 90, 1, 13, 100, 101, 113, 111];
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1821,8 +1989,8 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
             (SESSION_HOST, &listener, "demo/down/x", &down),
         ] {
             put(sender, key, b"before");
-            for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
-                sim.refuse_next_datagram_of(from, 0, loss);
+            for errno in REFUSALS {
+                sim.refuse_next_datagram_of(from, 0, errno);
                 let told = sender.publish_on_wire_all(
                     key,
                     &WireKey::literal(),
@@ -1833,21 +2001,163 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
                     !sim.owes_a_refusal(from),
                     "CONTROL: the put met the refusal"
                 );
-                assert_eq!(told, Err(FanoutError::HeldConduit), "{key}: {loss:?}");
+                assert_eq!(told, Err(FanoutError::HeldConduit), "{key}: errno {errno}");
                 put(sender, key, b"after");
             }
-            sim.turns_until("the puts to be heard", || heard.lock().unwrap().len() == 3);
+            let mut sent = vec![b"after".to_vec(); 1 + REFUSALS.len()];
+            sent[0] = b"before".to_vec();
+            sim.turns_until("the puts to be heard", || {
+                heard.lock().unwrap().len() >= sent.len()
+            });
             sim.turns_to_rest();
             assert_eq!(
                 *heard.lock().unwrap(),
-                [b"before".to_vec(), b"after".to_vec(), b"after".to_vec()],
+                sent,
                 "{key}: each refused put is lost alone"
+            );
+            #[cfg(feature = "link-facts")]
+            assert_eq!(
+                sender
+                    .face_link_facts_at(0)
+                    .and_then(|(_, _, facts)| facts.messages_lost_this_life),
+                Some(REFUSALS.len() as u64),
+                "{key}: each refused put is counted lost, and no other"
             );
             assert_eq!(
                 (client.faces_up(), listener.faces_up()),
                 (1, 1),
                 "{key}: the link stands"
             );
+        }
+    });
+}
+
+/// The datagram that carries the first declarations of a session that listens on `udp/` to the
+/// client that dialled it is refused by the stack, whatever its code: the link stands
+/// at both ends, and the client is told the declarations on it all the same. The CONTROLs are that
+/// the refusal met the declarations' datagram, the one longer than the handshake's, and that it
+/// left the client untold. Turned red by a refused datagram read as its link's refusal
+/// (`replay::lost_alone`), or by declarations counted as told by a datagram that never left
+/// (`Replay::tell_again`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "udp-listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "declaration-refusal-excludes",
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_listeners_declarations_lost_with_their_datagram_are_told_again_on_their_link() {
+    /// ENOBUFS, EMSGSIZE and EPERM, as Linux numbers them.
+    const REFUSALS: [i32; 3] = [105, 90, 1];
+
+    let key = format!("demo/{}", "k".repeat(200));
+    for errno in REFUSALS {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+                config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+            });
+            listener
+                .declare_entity_on_wire(
+                    &key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(
+                            |_: &QueryRef<'_>, _: QueryRow, _: wz_capi_port::QblId| {},
+                        ),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            sim.refuse_next_datagram_of(SESSION_HOST, key.len(), errno);
+            let client = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("the declarations to meet the refusal", || {
+                !sim.owes_a_refusal(SESSION_HOST)
+            });
+            assert_eq!(
+                client.peers_answering(&key),
+                0,
+                "CONTROL: errno {errno}: untold"
+            );
+            sim.turns_with_time(1, "the client to be told", || {
+                client.peers_answering(&key) == 1
+            });
+            assert_eq!(
+                (
+                    client.faces_up(),
+                    listener.faces_up(),
+                    listener.excluded_faces()
+                ),
+                (1, 1, 0),
+                "errno {errno}: the link stands"
+            );
+        });
+    }
+}
+
+/// A put that meets the end of its `udp/` link's socket, and one made on that link after it, are
+/// answered as sent under `send-without-link = accept` and counted lost to the link, whichever code
+/// told the end. The CONTROLs are the put before, which is heard and counted by none, and that the
+/// end met a datagram. Turned red by a message to a closed send gate that its link does not count
+/// (`SessionLinkActions::dispatch_network_message_at`), or by a code of an ended socket read as one
+/// datagram's refusal (`LossRows::lost`), after which the second put is sent. Run under each seed of
+/// `SEEDS`.
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "link-facts"))]
+#[test]
+fn a_datagram_the_ended_socket_takes_no_more_is_counted_lost_to_its_link() {
+    /// EBADF, ENODEV, EPIPE and ENOTSOCK, as Linux numbers them.
+    const ENDS: [i32; 4] = [9, 19, 32, 88];
+
+    each_seed(|seed| {
+        for errno in ENDS {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+                config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+            });
+            let config = client_config().with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc1),
+                ..config
+            });
+            let config = config.dial(vec![endpoint]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(wz_session_core::policy::SendWithoutLink::Accept)
+                .expect("the test build's domain holds every value");
+            let peer = sim.open_handed_under(host(3), config, policy);
+            sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+            let heard = hearing(&listener, "demo/up/**");
+            sim.turns_to_rest();
+            let lost = || {
+                peer.face_link_facts_at(0)
+                    .and_then(|(_, _, facts)| facts.messages_lost_this_life)
+            };
+            put(&peer, "demo/up/x", b"before");
+            sim.turns_until("the put to be heard", || !heard.lock().unwrap().is_empty());
+            assert_eq!(lost(), Some(0), "CONTROL: a put heard is lost by none");
+
+            sim.refuse_next_datagram_of(host(3), 0, errno);
+            for payload in [&b"ended"[..], b"past the end"] {
+                let told = peer.publish_on_wire_all(
+                    "demo/up/x",
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                assert!(
+                    told.is_ok(),
+                    "a put to a link gone is answered sent: {told:?}"
+                );
+            }
+            assert!(
+                !sim.owes_a_refusal(host(3)),
+                "CONTROL: the put met the end of its socket"
+            );
+            assert_eq!(lost(), Some(2), "errno {errno}: both puts are counted lost");
         }
     });
 }

@@ -464,7 +464,8 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
     /// outcome puts it, the line's speech marked for the keepalive's tick, and a link whose writer
     /// went closed to the sends behind. What the sender's place makes of it: sent, lost to the
-    /// link, or, let go for want of room on a group's route ([`RouteGroup::gives_up_room`]), given
+    /// link, or, let go for want of room on a group's route ([`RouteGroup::gives_up_room`]), or
+    /// refused there by the host as one datagram, given
     /// up as one the place found no room for, which is charged message by message, by the sender
     /// its push answers congested and by the place for the rest, so one message is one drop.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
@@ -485,7 +486,12 @@ impl<R: SessionRuntime> TransportTx<R> {
         #[cfg(not(feature = "transport-keepalive"))]
         let _ = (reliability, priority);
         let given_up = group.gives_up_room()
-            && outcome == crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoRoom);
+            && matches!(
+                outcome,
+                crate::link::LinkSendOutcome::Dropped(
+                    crate::link::LinkDropCause::NoRoom | crate::link::LinkDropCause::Refused
+                )
+            );
         #[cfg(not(any(feature = "transport-stats", feature = "session-multicast")))]
         let _ = given_up;
         #[cfg(feature = "transport-stats")]
@@ -578,6 +584,9 @@ impl<R: SessionRuntime> TransportTx<R> {
                 // lost, as a datagram is, and the link takes the next one once it has room;
                 // closing the gate would turn one full buffer into a dead session.
                 crate::link::LinkDropCause::NoRoom => {}
+                // NOT terminal either: the host refused one datagram for a reason of its own (a
+                // filter, a route), which the next one may not meet.
+                crate::link::LinkDropCause::Refused => {}
             }
         }
         #[cfg(feature = "session-multicast")]
@@ -621,7 +630,9 @@ impl<R: SessionRuntime> TransportTx<R> {
             crate::link::LinkDropCause::NoTxSlot => Some(&self.refused_no_slot),
             crate::link::LinkDropCause::Oversize => Some(&self.refused_oversize),
             // A driver's answers, never a refusal of the session's own.
-            crate::link::LinkDropCause::WriterGone | crate::link::LinkDropCause::NoRoom => None,
+            crate::link::LinkDropCause::WriterGone
+            | crate::link::LinkDropCause::NoRoom
+            | crate::link::LinkDropCause::Refused => None,
         };
         if let Some(word) = word {
             crate::runtime_cell::WordCell::fetch_add(

@@ -47,14 +47,15 @@ use core::{mem::MaybeUninit, ptr::addr_of_mut};
 use wz_platform::secret_bytes::SecretBytes;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_platform::tls_material::{EndpointTls, TlsRole};
+#[cfg(feature = "link-dtls")]
+use wz_session_core::endpoint::Scheme;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
+use wz_session_core::endpoint::{read_endpoint, EndpointView};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::locator_directory::LocatorText;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::locator_grammar::{
-    read_link_config_in, LinkConfigRead, LinkKeys, PairRule, TLS_MATERIAL, TLS_MATERIAL_KEYS,
-    TLS_PSK_KEYS,
+    read_link_config_in, LinkConfigRead, PairRule, TLS_MATERIAL,
 };
 #[cfg(feature = "link-tls-psk")]
 use wz_session_core::locator_grammar::{LinkKey, TLS_PSK};
@@ -92,10 +93,10 @@ pub(crate) fn reads_tls_keys(endpoint: &str) -> bool {
 }
 
 /// What a `tls/` endpoint's `#` config states of pico's twelve keys, read by the one reading of a
-/// span (`wz_session_core::locator_grammar::read_link_config_in`) by the build's rule, with the keys
-/// the engine's reading of a `tls/` text reads (`wz_capi_coop::locator_text::config_keys_of`) and
-/// pico's material: up to the first key the link does not know, the last value of a key given
-/// twice standing, and a config pico refuses told apart.
+/// span (`wz_session_core::locator_grammar::read_link_config_in`) by the build's rule, with every key
+/// a `tls/` text is read for (`wz_capi_coop::locator_text::tls_text_keys`), a value the rule takes
+/// of a key given twice standing, and a config pico refuses told apart. The open refuses an endpoint
+/// that states any other key, before a link is made of the material read here.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 pub(crate) struct LocatorTls<'a> {
     /// The endpoint as it was written.
@@ -109,7 +110,7 @@ pub(crate) struct LocatorTls<'a> {
 
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 impl<'a> LocatorTls<'a> {
-    /// Read the config of `endpoint`, of which `view` is the reading, as pico's `tls/` link reads it, written at `place`, where the
+    /// Read the config of `endpoint`, of which `view` is the reading, written at `place`, where the
     /// caller keeps it: the reading writes its words where they are kept, so no frame holds a copy
     /// of them to hand back. A place read into before is written whole again.
     pub(crate) fn read_in<'p>(
@@ -117,10 +118,7 @@ impl<'a> LocatorTls<'a> {
         view: &EndpointView<'a>,
         place: &'p mut MaybeUninit<Self>,
     ) -> &'p Self {
-        let keys = wz_capi_coop::locator_text::config_keys_of(Scheme::Tls)
-            .unwrap_or(LinkKeys::NONE)
-            .and(TLS_MATERIAL_KEYS)
-            .and(TLS_PSK_KEYS);
+        let keys = wz_capi_coop::locator_text::tls_text_keys();
         let at = place.as_mut_ptr();
         // SAFETY: `at` is the place's own and every field is written once below before the value
         // is read; `MaybeUninit` has its value's layout, so the field is a place of its reading.
@@ -855,7 +853,6 @@ mod tests {
     use crate::config::{ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
     use crate::result::{Z_EINVAL, Z_OK};
     use wz_platform::tls_material::SessionTls;
-    use wz_session_core::locator_grammar::UnknownKey;
 
     /// `SESSION`, base64-wrapped, padded.
     const SESSION_B64: &str = "U0VTU0lPTg==";
@@ -1170,13 +1167,12 @@ mod tests {
         assert_eq!(tls.endpoints.len(), 2);
     }
 
-    /// The locator is read by the build's rule, under pico's as pico's link reads it: up to the
-    /// first key the link does not know, the last value of a key given twice standing; a locator
-    /// that states none of the keys, and an endpoint of another link, has no material of its own.
-    /// Turned red under pico's rule by a reader that reads past an unknown key or keeps a key's
-    /// first value.
+    /// The locator is read by the build's rule, under pico's the last value of a key given twice
+    /// standing, past a key the link does not know, whose open is then refused; a locator that states
+    /// none of the keys, and an endpoint of another link, has no material of its own. Turned red by a
+    /// reader that ends at an unknown key, or under pico's rule keeps a key's first value.
     #[test]
-    fn a_locator_is_read_up_to_the_first_key_its_link_does_not_know() {
+    fn a_locators_material_is_read_past_a_key_its_link_does_not_know() {
         let tls = session_tls(&config(&[
             (
                 Z_CONFIG_CONNECT_KEY,
@@ -1192,14 +1188,9 @@ mod tests {
             ),
         ]))
         .unwrap();
-        // zenoh's rule passes over `iface` to the material after it and keeps a key's first value.
-        let pico = PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop;
-        assert_eq!(
-            tls.endpoints.len(),
-            if pico { 1 } else { 2 },
-            "{:?}",
-            tls.endpoints
-        );
+        // zenoh's rule keeps a key's first value.
+        let pico = PairRule::OF_THE_BUILD.is_pico();
+        assert_eq!(tls.endpoints.len(), 2, "{:?}", tls.endpoints);
         let own = material_of(
             &tls,
             TlsRole::Dial,
@@ -1215,21 +1206,23 @@ mod tests {
         };
         assert_eq!(refused("tls/127.0.0.1:7447#garbage"), pico);
         assert_eq!(refused("tls/127.0.0.1:7447#enable_mtls=1;garbage"), pico);
-        assert!(!refused("tls/127.0.0.1:7447#iface=lo;garbage"));
+        assert_eq!(refused("tls/127.0.0.1:7447#iface=lo;garbage"), pico);
+        assert!(!refused("tls/127.0.0.1:7447#iface=lo"));
         assert!(!refused("tls/127.0.0.1:7447"));
     }
 
     /// With `link-settings` the two buffers of a `tls/` link's socket and the batch of its links
-    /// are read beside its material and end no reading of it: a key of the material after them is
-    /// still the locator's. Turned red by those keys read as keys the link does not know, which
-    /// would end the reading before `enable_mtls`.
+    /// are read beside its material: a key of the material after them is still the locator's, and no
+    /// pair is left unread. Turned red by those keys read as keys the link does not know, for which
+    /// the open is refused.
     #[cfg(all(feature = "link-settings", feature = "link-tls"))]
     #[test]
-    fn a_socket_buffer_of_a_tls_locator_ends_no_reading_of_its_material() {
+    fn a_socket_buffer_of_a_tls_locator_is_read_beside_its_material() {
         let mut place = MaybeUninit::uninit();
         let written = "tls/127.0.0.1:7447#so_rcvbuf=65536;batch_size=1024;enable_mtls=1;so_sndbuf=8192;so_rcvbuf=1;batching=off";
         let read = LocatorTls::read_in(written, &read_endpoint(written), &mut place);
         assert_eq!(read.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY), Some("1"));
+        assert!(!read.read.left);
     }
 
     /// Two dial locators of one address that differ only in their config are each named by its
@@ -1365,7 +1358,7 @@ mod tests {
         }
 
         /// A listen stating a key and its identity is made of it, as a dial is. Turned red by a
-        /// listen locator whose key ends its reading.
+        /// listen locator whose key is one nothing reads.
         #[test]
         fn a_listens_key_and_identity_make_its_listeners_material() {
             let tls = session_tls(&config(&[(
@@ -1618,20 +1611,19 @@ mod tests {
         }
     }
 
-    /// Without `link-tls-psk` the two keys are keys the `tls/` link does not know, which end the
-    /// reading as pico's does: no key is made and nothing after them is read. Turned red by a
-    /// build that reads them with the feature off.
+    /// Without `link-tls-psk` the two keys are keys the `tls/` link does not know, for which its open
+    /// is refused rather than made of a certificate in the key's place. Turned red by a build that
+    /// opens the link with the key unread.
     #[cfg(not(feature = "link-tls-psk"))]
     #[test]
-    fn without_the_feature_a_pre_shared_key_ends_the_locators_reading() {
-        let tls = session_tls(&config(&[(
-            Z_CONFIG_CONNECT_KEY,
-            "tls/127.0.0.1:7447#psk=000102030405060708090a0b0c0d0e0f;root_ca_certificate_base64=T1dO",
-        )]))
-        .expect("a locator read up to its first unknown key");
+    fn without_the_feature_a_pre_shared_key_refuses_the_locator() {
+        let of = |config| wz_capi_coop::locator_text::admits_keys(config);
+        assert!(!of(
+            "tls/127.0.0.1:7447#psk=000102030405060708090a0b0c0d0e0f;psk_identity=n"
+        ));
         assert!(
-            tls.endpoints.is_empty(),
-            "nothing before the key, nothing after it"
+            of("tls/127.0.0.1:7447#root_ca_certificate_base64=T1dO"),
+            "CONTROL"
         );
     }
 }

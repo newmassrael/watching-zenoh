@@ -2767,6 +2767,7 @@
 # `let e = zerror!("Unable to connect to any of {:?}. Timeout!", peers);`). So a timeout shorter than
 # one handshake's time leaves the second endpoint undialled in wz and in zenoh. Unstated, wz and the
 # reference try both once and open at 10 s.
+"z_open 0 scene-sealed-unread-key" = "pico-defect `vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {` against `commons/zenoh-protocol/src/core/parameters.rs` @ `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)` by crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/endpoint_link_table.rs::every_tls_endpoint_keeps_the_config_zenoh_picos_tls_link_reads"
 "z_open 0 scene-silent-endpoint-first" = "pico-defect `vendor/zenoh-pico/src/net/session.c` @ `if (!_z_backoff_sleep(&now, timeout_ms, &sleep_ms)) {` against `vendor/zenoh-pico/docs/config.rst` @ `Zenoh-Pico tries them until one succeeds or the configured timeout expires.` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::a_silent_endpoint_holds_an_open_to_its_timeout"
 
 # The one-thread build's `zp_read` with `single_read`. zenoh-pico decodes a frame whose payload stays
@@ -2780,6 +2781,13 @@
 # and 400 ms on wz. In a session a thread of the library reads, it reaches nothing a program or a
 # peer sees.
 "z_open 0 scene-stated-link-timeout" = "compared crates/wz-integration-tests/tests/system/files/pico_link_timeout_twice_and_diff.rs::a_link_timeout_is_kept_or_its_endpoint_refused"
+
+# A key of an endpoint's config its link does not read ends zenoh-pico's reading, so every key after it
+# is lost and nothing says so: the interface of a `udp/` endpoint, the check of the peer of a `tls/` one
+# (cell `z_open 0 scene-sealed-unread-key`), which then opens unchecked. zenoh reads the keys after it.
+# wz reads them too, names the key in its log, and refuses the open of an endpoint whose link is
+# encrypted, since a misspelt check is such a key.
+"z_open 0 scene-unread-key" = "pico-defect `vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {` against `commons/zenoh-protocol/src/core/parameters.rs` @ `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)` by crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/endpoint_link_table.rs::every_endpoint_keeps_the_text_zenoh_pico_keeps"
 
 # zenoh-pico waits by what strtoul makes of the text: 255 ms for "250ms", and no end for "abc", "-1"
 # and "4294967296". wz refuses the endpoint with Z_EINVAL.

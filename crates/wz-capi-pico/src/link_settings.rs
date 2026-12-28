@@ -753,6 +753,9 @@ fn admit_stated(
     if statements.first_unnamed(named).is_some() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
+    // What else is read of the config is read in these builds alone.
+    #[cfg(not(any(feature = "session-groups", feature = "app-transport")))]
+    let _ = cfg;
     // A path's carrier is read by its endpoints as their own.
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_none() && statements.states_carrier(LinkCarrier::Program) {

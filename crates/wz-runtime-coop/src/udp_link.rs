@@ -3016,7 +3016,12 @@ mod tests {
             platform: &Loop,
         ) {
             let mut said = Vec::new();
-            for why in [None, Some(Refused::Full), Some(Refused::TooLong)] {
+            for why in [
+                None,
+                Some(Refused::Full),
+                Some(Refused::TooLong),
+                Some(Refused::Filtered),
+            ] {
                 platform.refusing.set(why);
                 said.push(link.send_blocking(b"put", Reliability::Reliable));
             }
@@ -3030,10 +3035,12 @@ mod tests {
                     LinkSendOutcome::Sent,
                     LinkSendOutcome::Dropped(LinkDropCause::NoRoom),
                     LinkSendOutcome::Dropped(LinkDropCause::Oversize),
+                    LinkSendOutcome::Dropped(LinkDropCause::Refused),
                     LinkSendOutcome::Sent,
                     LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
                 ]
             );
+            assert_eq!(link.lost(), Some(LostCause::OsError(0)), "the link ended");
         }
         fn link(
             socket: LinkSocket<Loop>,
@@ -3884,12 +3891,14 @@ mod tests {
     }
 
     /// Why the test socket refused a call: a send it had no room for at that moment
-    /// (`Full`), a datagram longer than it sends (`TooLong`), or any other.
+    /// (`Full`), a datagram longer than it sends (`TooLong`), one its host lets through no more
+    /// than that once (`Filtered`), or any other call it failed.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Refused {
         Failed,
         Full,
         TooLong,
+        Filtered,
     }
 
     /// The test's loop socket a link over it holds.
@@ -3993,6 +4002,7 @@ mod tests {
             match error {
                 Refused::Full => Some(DatagramLoss::NoRoom),
                 Refused::TooLong => Some(DatagramLoss::Oversize),
+                Refused::Filtered => Some(DatagramLoss::Refused),
                 Refused::Failed => None,
             }
         }
@@ -4610,7 +4620,7 @@ mod tests {
         }
 
         fn lost_cause_of(_: &Refused) -> Option<wz_session_core::link::LostCause> {
-            None
+            Some(LostCause::PeerClosed)
         }
 
         fn lost_datagram(_: &Refused) -> Option<crate::datagram_loss::DatagramLoss> {
@@ -4709,9 +4719,10 @@ mod tests {
 
         socket.failing.set(true);
         assert_eq!(received(&link), None);
-        assert!(
-            link.error().is_some(),
-            "a failed lend is the link's receive failure"
+        assert_eq!(
+            link.lost(),
+            Some(LostCause::PeerClosed),
+            "a failed lend that ends the link is its receive failure"
         );
     }
 
@@ -4737,10 +4748,13 @@ mod tests {
 
     /// A send the socket had no room for, or refused as longer than it sends, loses that datagram
     /// alone: the driver answers it as `LinkDropCause::NoRoom` or `LinkDropCause::Oversize`,
-    /// neither of which closes the session's send gate, and the next datagram goes; any other
-    /// refused send is the writer's end. The CONTROL is the send before the refusal. Turned red by
-    /// a `send_datagram` that answers every refused send as `WriterGone`, by one that reads a
-    /// failed send as a lost datagram, and by one that reads a datagram too long as a full buffer.
+    /// or `LinkDropCause::Refused` where the host refused it for a reason of its own, none of which
+    /// closes the session's send gate, and the next datagram goes; a send the socket failed for
+    /// good is the writer's end, and the link's, which its session then reads as lost. The
+    /// CONTROLs are the send before the refusal and the link that stands past each loss. Turned red
+    /// by a `send_datagram` that answers every refused send as `WriterGone`, by one that reads a
+    /// failed send as a lost datagram, by one that reads a datagram too long as a full buffer, and
+    /// by one whose link stands with its writer gone.
     fn a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on<P: LoopPlace>() {
         let link = driver::<P>(LoopState::default());
         assert_eq!(
@@ -4770,10 +4784,27 @@ mod tests {
             LinkSendOutcome::Sent,
             "the link goes on after a datagram too long"
         );
+        link.looped().refusing.set(Some(Refused::Filtered));
+        assert_eq!(
+            link.send_blocking(b"filtered", Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::Refused)
+        );
+        link.looped().refusing.set(None);
+        assert_eq!(
+            link.send_blocking(b"last", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "the link goes on after a datagram the host refused"
+        );
+        assert_eq!(link.lost(), None, "CONTROL: the link stands");
         link.looped().refusing.set(Some(Refused::Failed));
         assert_eq!(
             link.send_blocking(b"failed", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+        );
+        assert_eq!(
+            link.lost(),
+            Some(LostCause::OsError(0)),
+            "a link that writes nothing more has ended"
         );
         let sent: Vec<Vec<u8>> = link
             .looped()
@@ -4784,7 +4815,12 @@ mod tests {
             .collect();
         assert_eq!(
             sent,
-            [b"first".to_vec(), b"after".to_vec(), b"shorter".to_vec()]
+            [
+                b"first".to_vec(),
+                b"after".to_vec(),
+                b"shorter".to_vec(),
+                b"last".to_vec()
+            ]
         );
     }
     over_each_place!(a_datagram_the_socket_has_no_room_for_is_lost_and_the_link_goes_on);
@@ -4800,7 +4836,7 @@ mod tests {
         assert!(endpoints(&link).is_none());
         assert_eq!(
             link.send_blocking(b"early", Reliability::Reliable),
-            LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+            LinkSendOutcome::Dropped(LinkDropCause::Refused),
             "a send with no peer is reported, not swallowed"
         );
 

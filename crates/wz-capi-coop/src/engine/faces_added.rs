@@ -9,7 +9,6 @@ use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::dial::Begun;
 #[cfg(feature = "link-settings")]
-use wz_runtime_coop::faces::EndpointRole;
 use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
 use wz_runtime_coop::session_drive::InPlace;
 #[cfg(any(feature = "scout-autoconnect", all(wz_face_joins, feature = "gossip")))]
@@ -301,8 +300,10 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// (`zenoh/src/net/routing/hat/client/mod.rs` @
     /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`).
     ///
+    /// Whether they are held now: what a walk of the ports ends by ([`Session::accept_links`]).
+    ///
     /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of it.
-    fn hold_ports_while_handshaking(&mut self);
+    fn hold_ports_while_handshaking(&mut self) -> bool;
 
     /// The handshakes under way, counted apart for each entry that states a budget of its own by
     /// the port row each face taken on a port keeps (`PeerLocked::taken_on`); every other one is
@@ -602,20 +603,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(Untaken::Handshaking);
         }
         let at = held.at();
-        let times = self.link_times();
-        // A link taken on a port whose endpoint states its own handshake bound is held to it.
-        #[cfg(feature = "link-settings")]
-        let times = {
-            let transport = &self.engine.transport;
-            LinkTimes {
-                accept_timeout_ms: transport
-                    .life_times(transport.endpoints.on(EndpointRole::Listen, port), None)
-                    .handshake_ms
-                    .unwrap_or(times.accept_timeout_ms),
-                ..times
-            }
-        };
-        let life = (times, LinkRole::Taken, 0);
+        let life = (self.link_times(), LinkRole::Taken, 0);
         if self.push_face(held, life, super::link_sets::taken(port)) {
             // The face keeps the row of its port, by which its entry's handshakes are counted.
             #[cfg(feature = "listen-set")]
@@ -661,7 +649,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // (`zenoh/src/net/runtime/mod.rs` @
     // `bail!("Client runtimes only accept one north-bound transport");`).
     #[inline(never)]
-    fn hold_ports_while_handshaking(&mut self) {
+    fn hold_ports_while_handshaking(&mut self) -> bool {
         let held = (self.engine.config.whatami == WhatAmI::Client
             && self.engine.config.node.is_none())
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
@@ -670,6 +658,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(apart) = self.rows_held_apart() {
             self.engine.transport.links.hold_rows(|row| apart.held(row));
         }
+        held
     }
 
     #[cfg(feature = "listen-set")]

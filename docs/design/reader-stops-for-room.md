@@ -390,7 +390,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 | What is kept | Where | Bound | Past the bound |
 |---|---|---|---|
 | A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `MAX_PENDING_REPLIES` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`); the session stays |
-| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by its Final alone (next rows) |
+| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by an Err and its Final (next rows) |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
 

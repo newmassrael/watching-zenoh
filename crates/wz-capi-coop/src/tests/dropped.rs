@@ -3,8 +3,8 @@
 
 //! What the log says of a message of the link's peer the session drops with the link kept: a
 //! network message whose id names no kind, as an error, and a reply or the end of the replies to a
-//! request no get waits for, as a warning; and a declaration its face's rows have no place for, as a
-//! warning too. Each is told once with the link it came by, a repeat at each doubling, and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
+//! request no get waits for, as a warning; and a declaration its face's rows have no place for, or a
+//! query past those the session keeps, as a warning too. Each is told once with the link it came by, a repeat at each doubling, and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
 //! reply and Final are told of nowhere.
 //!
 //! No build sends a kind it does not know, so the world rewrites one on its way
@@ -161,6 +161,40 @@ fn a_declaration_past_the_rows_is_told_with_its_kind() {
             assert_eq!(warnings::take(), [""; 0], "{named}: between two doublings");
             answers_on(&sim, &engine);
         }
+    });
+}
+
+/// A query past those a session keeps unanswered is told as a warning that names its request and
+/// the limit, the one it keeps told of nowhere, and the link reads on. Turned red by a query refused
+/// with no word (`DirectSink::request_in`).
+#[cfg(feature = "queryable")]
+#[test]
+fn a_query_past_those_kept_is_told_with_its_request_and_the_limit() {
+    use super::queryable::declare;
+    use std::sync::{Arc, Mutex};
+    use wz_session_core::limit_binding::Quota;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_with(&sim, |config| {
+            config.limits =
+                super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+        });
+        let kept = Arc::new(Mutex::new(None));
+        let slot = kept.clone();
+        declare(&engine, "demo/kept", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        settle(&sim, &router, &engine, Command::Query(1, "demo/kept"));
+        assert!(kept.lock().unwrap().is_some(), "CONTROL: kept");
+        assert_eq!(warnings::take(), [""; 0], "CONTROL: told of nowhere");
+        settle(&sim, &router, &engine, Command::Query(2, "demo/kept"));
+        told(false, "refused the query of request 2,");
+        settle(&sim, &router, &engine, Command::Query(3, "demo/kept"));
+        told(false, "(MAX_PENDING_FINALS)");
+        let row = kept.lock().unwrap().take().expect("the kept query");
+        engine.release_query(row);
+        sim.rest(&engine);
+        answers_on(&sim, &engine);
     });
 }
 

@@ -29,8 +29,8 @@ use super::config_zid;
 use super::delivering_locally as listener_policy;
 use super::listen::{host, world_client, world_listener_under};
 use super::sim::{
-    each_seed, end_stream_beside, room_again, turn_beside, HandedSession, IpEngine, Sim,
-    SESSION_HOST,
+    each_seed, end_stream_beside, leave_stream_beside, room_again, turn_beside, HandedSession,
+    IpEngine, Leaves, Sim, SESSION_HOST,
 };
 #[cfg(not(feature = "local-subscriber"))]
 use crate::engine::resolve_policy as listener_policy;
@@ -1220,6 +1220,67 @@ fn a_put_begun_on_the_last_pass_of_its_wait_goes_on_past_it() {
         // session's lock, and the world's turns in that wait step the other sessions on this thread.
         sim.give_room(world.reads_at[0]);
     });
+}
+
+/// A blocking put to both clients longer than a link's ring, whose clients' connections are reset
+/// while it waits for their links to take the rest of their chains: with one reset the put goes on
+/// to the other client, which hears it whole, and is answered as sent; with both reset no link took
+/// it, and it is answered unreached, as a put made once a node of the set is gone is.
+/// CONTROL: the connections were reset inside the put. Turned red by a set's answer that is one
+/// link's loss whatever the others took (`Session::nodes_answer` past `SendWait::answer`), or by one
+/// that is sent where no link took it.
+#[test]
+fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset() {
+    for resets in [&[1][..], &[0, 1][..]] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let world = TwoClients::up(&sim);
+            let reset: Vec<SocketAddr> = resets.iter().map(|&at| world.reads_at[at]).collect();
+            let left = world.reads_at.len() - reset.len();
+            let watch = EngineHold::clone(world.listener.holder());
+            let in_the_put = Arc::new(AtomicUsize::new(0));
+            let inside = Arc::clone(&in_the_put);
+            for &peer in &reset {
+                sim.cut_the_next_write(peer, 2 * super::SHORT_BATCH);
+            }
+            sim.beside_withheld_room(move || {
+                inside.fetch_add(1, Ordering::Relaxed);
+                for &peer in &reset {
+                    leave_stream_beside(peer, Leaves::Reset);
+                }
+                for _ in 0..10_000 {
+                    if watch.faces_up() == left {
+                        break;
+                    }
+                    turn_beside();
+                }
+                assert_eq!(watch.faces_up(), left, "CONTROL: the listener lost each");
+            });
+            let long = super::longer_than_a_ring();
+            let put = |key| world.put_bytes_to_both(key, CongestionControl::Block, &long);
+            let sent = put("demo/set/long");
+            assert_eq!(
+                in_the_put.load(Ordering::Relaxed),
+                1,
+                "CONTROL: the links were lost inside the put"
+            );
+            if left == 0 {
+                assert_eq!(sent, unreached(), "no link took it");
+            } else {
+                assert_eq!(sent, Ok(0), "one link took it");
+                sim.turns_until("the client left to hear the put", || {
+                    world.heard() == [1, 0]
+                });
+            }
+            assert_eq!(
+                put("demo/set/gone"),
+                unreached(),
+                "a node of the set is gone"
+            );
+            sim.turns_to_rest();
+            assert_eq!(world.heard(), [left, 0], "nothing more was heard");
+        });
+    }
 }
 
 /// A blocking put to both clients waits for the first client's link's room, and while it waits

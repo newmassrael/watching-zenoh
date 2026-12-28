@@ -2750,7 +2750,7 @@ mod tests {
     fn a_snapshot_is_a_word_for_each_limit_left_open_and_shows_each_by_its_id() {
         fn words<S: LimitIds>(table: &[LimitEntry<S>]) -> usize {
             let open = table.iter().filter(|entry| !entry.domain().is_singleton());
-            open.count() * core::mem::size_of::<usize>()
+            open.count() * core::mem::size_of::<u32>()
         }
         assert_eq!(
             core::mem::size_of::<SessionLimits>(),

@@ -1928,7 +1928,7 @@
               "x-zext-wire": "none"
             },
             "MAX_PENDING_FINALS": {
-              "description": "The queries a session may owe the end of an answer between two sends.",
+              "description": "The queries a session answers at once: each a callback runs on, one the program keeps to answer later, and one whose end waits for its link's room.",
               "oneOf": [
                 {
                   "type": "integer",

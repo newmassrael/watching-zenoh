@@ -122,6 +122,9 @@ pub enum Refusal {
     /// The endpoint's text is longer than a row of the session's endpoints, `MAX_LOCATOR_LEN`
     /// bytes.
     TextTooLong,
+    /// The endpoint names a sealed link and states a key the link does not read, which may be a
+    /// check of its peer (`crate::endpoint::EndpointView::admits_keys`). The log names the key.
+    KeyUnread,
     /// The group's endpoint names no group a session joins, read before any stack is asked: it is
     /// longer than the row a member's link is reported in (`MAX_GROUP_ENDPOINT_LEN` bytes), is no
     /// multicast group, or states a key no group is joined with.
@@ -197,6 +200,7 @@ impl Refusal {
             Refusal::SessionClosed => "session_closed",
             Refusal::FacesFull => "faces_full",
             Refusal::TextTooLong => "text_too_long",
+            Refusal::KeyUnread => "key_unread",
             Refusal::GroupEndpoint(why) => why.as_str(),
             Refusal::GroupCapBeyondTable => "group_cap_beyond_table",
         }
@@ -308,6 +312,7 @@ impl core::fmt::Display for Refusal {
                  MAX_LOCATOR_LEN limit",
                 caps::MAX_LOCATOR_LEN
             ),
+            Refusal::KeyUnread => f.write_str("its config states a key its link does not read"),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
             Refusal::GroupCapBeyondTable => write!(
                 f,
@@ -596,6 +601,7 @@ mod tests {
             Refusal::SessionClosed,
             Refusal::FacesFull,
             Refusal::TextTooLong,
+            Refusal::KeyUnread,
             Refusal::GroupCapBeyondTable,
             Refusal::GroupEndpoint(GroupLocatorError::TooLong),
             Refusal::GroupEndpoint(GroupLocatorError::NotAGroup),

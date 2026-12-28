@@ -1396,6 +1396,7 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
         (LinkDropCause::Oversize, true),
         (LinkDropCause::NoTxSlot, true),
         (LinkDropCause::NoRoom, true),
+        (LinkDropCause::Refused, true),
     ] {
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(Dropping(cause));
         let actions =
@@ -10189,6 +10190,9 @@ mod facts_lock {
             .with_keep_alive(Some(2));
         let mut statements = LinkStatements::new();
         assert_eq!(statements.state_node(&NODE, node), Ok(()));
+        let statements = statements
+            .bind(core::iter::empty())
+            .expect("the heap has room");
         let session = super::params();
         let (actions, _link) = bundle();
         actions.answer_nodes_with(statements.node_answers().expect("the heap has room"));
@@ -10290,6 +10294,9 @@ mod facts_lock {
         let node = node.with_send_ms(Some(6_000));
         let mut statements = LinkStatements::new();
         assert_eq!(statements.state_node(&NODE, node), Ok(()));
+        let statements = statements
+            .bind(core::iter::empty())
+            .expect("the heap has room");
         let session = super::params();
 
         let (actions, _link) = bundle();

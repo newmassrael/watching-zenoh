@@ -562,6 +562,21 @@ impl OwesMark {
         Ok(was)
     }
 
+    /// Say the Err of the first Final kept left ([`UnsentFinal::is_refusal`]), so the Final alone is
+    /// sent once the link has room: by the sender that read it ([`Self::first_refused`]), under the
+    /// face's send place still.
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    pub(super) fn refusal_told(&self) {
+        let head = ring_at(self.word.load(Ordering::Acquire), HEAD_SHIFT);
+        if let Some(cell) = self.refused.get(head % REFUSED_FINALS) {
+            // SAFETY: the caller read this slot, so it was written whole, its ready bit is set and
+            // no read writes it before the head moves past it, which only the holder of the face's
+            // send place does, as it is the one that reads it.
+            unsafe { (*cell.get()).assume_init_mut() }.refusal_told();
+        }
+    }
+
     /// The first Final kept, written whole, for the sender of the face's answers, under the face's
     /// send place: `None` where none is kept, and where the first is still being written, which
     /// its read has the face's answers sent after (`DirectSink::keep_refused`).
@@ -1176,6 +1191,26 @@ mod tests {
         assert_eq!(owed.unheld(), 0, "a mark counts no answer");
         owed.count_unheld();
         assert_eq!(owed.unheld(), 1);
+    }
+
+    /// The Err of a refused query is owed until it left, and once it did the Final before which it
+    /// went is owed alone, first still, with the next one's Err owed as it was. Turned red by an
+    /// Err told as left that is read as owed again, which a link with no room for the Final then
+    /// sends twice, or by one that marks another's (`OwesMark::refusal_told`).
+    #[test]
+    fn an_err_that_left_leaves_its_final_owed_alone() {
+        let owed = store();
+        let mark = OwesMark::new();
+        let of = |rid| UnsentFinal::of(1, rid, 3, QosLevel::DEFAULT);
+        owed.keep_refused(&mark, of(1).refusal(), true);
+        owed.keep_refused(&mark, of(2).refusal(), true);
+        assert_eq!(mark.first_refused(), Some(of(1).refusal()));
+        mark.refusal_told();
+        assert_eq!(mark.first_refused(), Some(of(1)), "its Final alone");
+        owed.pop_refused(&mark);
+        assert_eq!(mark.first_refused(), Some(of(2).refusal()));
+        owed.pop_refused(&mark);
+        assert!(!mark.owes());
     }
 
     /// A face a put waits for is visited by the look and counted once for it, beside whatever it owes,

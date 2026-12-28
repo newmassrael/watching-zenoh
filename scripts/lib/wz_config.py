@@ -1968,8 +1968,8 @@ DRIVERS = ("local", "remote")
 # refuses nothing), size storage by it as the fixed profile does, or refuse past it without
 # sizing anything.
 LIMIT_ON_HEAP = ("advisory", "capacity", "quota")
-# The most a parameter's range may reach: a limit is a `usize`, which is 32 bits on the targets
-# with the narrowest word wz builds for.
+# The most a parameter's range may reach: a snapshot keeps a limit in 32 bits on every target
+# (crates/wz-session-core/src/limit_binding.rs, LimitWord).
 LIMIT_RANGE_MOST = 4294967295
 LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by",
@@ -6835,11 +6835,11 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str) -> list[str]
                    "its field, never from the build. Each value lies inside the build's domain of "
                    "its limit, and a limit whose domain is one value reads as that value whatever "
                    "was selected ([`Limited::get`]).", "")
-    out += ["///"] + rust_doc("The values lie in one array of words, a word for each limit whose "
+    out += ["///"] + rust_doc("The values lie in one array of words, a word of 32 bits for each limit whose "
                               "domain is more than one value ([`LimitField::WORD`]) and none for "
                               "the rest, so two snapshots compare as one slice.", "")
     out += ["#[derive(Clone, Copy, PartialEq, Eq)]", "#[non_exhaustive]", "#[repr(transparent)]",
-            f"pub struct {snapshot} {{", f"    words: [usize; {words}],", "}", ""]
+            f"pub struct {snapshot} {{", f"    words: [u32; {words}],", "}", ""]
     # The word each limit keeps its value in: after the words of the limit before it, which for a
     # limit that belongs to a capability are where the build has it, and nowhere where it does not.
     word_of: dict[str, str] = {}
@@ -15408,10 +15408,10 @@ Close early.
     # (a slice compare), not one per limit; its Debug names the limits from its table instead.
     expect("a snapshot keeps its values in one array of words and compares them as one slice",
            "#[derive(Clone, Copy, PartialEq, Eq)]\n#[non_exhaustive]\n#[repr(transparent)]\n"
-           "pub struct SessionLimits {\n    words: [usize; SESSION_LIMIT_WORDS],\n}\n" in bsnap
+           "pub struct SessionLimits {\n    words: [u32; SESSION_LIMIT_WORDS],\n}\n" in bsnap
            and "const SESSION_LIMIT_WORDS: usize = word_after::<MaxA, SessionLimits>();\n" in bsnap
            and "const RUNTIME_LIMIT_WORDS: usize = 0;\n" in bsnap
-           and "pub struct RuntimeLimits {\n    words: [usize; RUNTIME_LIMIT_WORDS],\n}\n" in bsnap
+           and "pub struct RuntimeLimits {\n    words: [u32; RUNTIME_LIMIT_WORDS],\n}\n" in bsnap
            and "MaxAHeld,\n" not in bsnap and "offset_of!" not in bsnap
            and "        LimitEntry::fmt_snapshot(&SESSION_LIMITS, \"SessionLimits\", self, f)\n" in bsnap
            and "        limits.keep(&MaxAHeld::build_default());\n" in bsnap

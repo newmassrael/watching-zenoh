@@ -251,3 +251,52 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A put made as its session's one link had just ended, which waits for nothing, is answered as
+/// the next one is, made once the session knows of the end: a peer's as sent, its transport
+/// standing without the link, and a client's that goes nowhere as not sent, its link being its
+/// transport. One a link that stands still took, its peer's Close not read, is sent. The CONTROL is
+/// that no put of the scene waited. Turned red by a peer's put that answers the failure of a link
+/// it never waited in (`SessionLinkActions::fails_unlinked`), or by a client's that hides it.
+#[test]
+fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
+    let wrong = core::cell::RefCell::new(Vec::new());
+    for session in [Session::Client, Session::Peer] {
+        for call in [Call::Blocking, Call::Droppable] {
+            for leaves in [
+                Leaves::Close,
+                Leaves::CloseThenEnd,
+                Leaves::End,
+                Leaves::Reset,
+            ] {
+                each_seed(|seed| {
+                    let sim = Sim::new(seed);
+                    let (router, engine) = session_of(&sim, session, SendWithoutLink::Refuse);
+                    router.freeze();
+                    let began_us = sim.clock().now_us();
+                    leave_stream_beside(STAND_IN_AT, leaves);
+                    let at_the_end = [(); 3].map(|()| call.make(&engine));
+                    assert_eq!(sim.clock().now_us(), began_us, "CONTROL: no put waited");
+                    sim.reads_until(&engine, "the session to know of the end", || {
+                        engine.faces_up() == 0
+                    });
+                    let after = call.make(&engine);
+                    let (peer, known) = match session {
+                        Session::Peer => (true, Told::Sent),
+                        Session::Client | Session::EndingClient => (false, Told::Unsent),
+                    };
+                    let hidden = peer && at_the_end.iter().any(|&told| told != Told::Sent);
+                    let other = at_the_end.contains(&Told::Other);
+                    if after != known || hidden || other {
+                        wrong.borrow_mut().push(format!(
+                            "{session:?} {call:?} {leaves:?}: {at_the_end:?} then {after:?} \
+                             (seed {seed:#x})"
+                        ));
+                    }
+                });
+            }
+        }
+    }
+    let wrong = wrong.into_inner();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
