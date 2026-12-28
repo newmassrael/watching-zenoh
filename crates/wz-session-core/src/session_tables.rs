@@ -9882,7 +9882,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// link is `to`: `None` where none it may be told of meets the key, and otherwise whether it is
     /// complete, as one that is complete and includes the whole key makes it
     /// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `other_ke.includes(self_ke)`).
-    #[cfg(all(feature = "storage-profile", feature = "interest-answer"))]
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "interest-answer",
+        feature = "keyexpr-includes"
+    ))]
     pub fn aggregated_queryable(&self, key: &str, to: FaceLink) -> Option<bool> {
         let mut stands = None;
         any_queryable::<F, P, _>(self.subscribers(), |queryable| {

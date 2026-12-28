@@ -1023,6 +1023,53 @@ fn a_client_is_told_no_end_of_a_subscriber_that_went_before_its_turn() {
     });
 }
 
+/// The queriers of a client past the Interests its listener keeps are each answered as the kept ones
+/// are, by one declaration under an id of its own, though two queryables meet them all: a client
+/// reads an aggregated answer by its own key, so a queryable told on its wider key leaves its querier
+/// asking nobody. The CONTROL is the queriers whose Interests are kept. Turned red by an answer by
+/// queryable, or by one id for each Interest no row holds (`SubscriberPeer::read_link_interest_as`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn a_querier_past_the_interests_kept_is_answered_as_the_kept_ones_are() {
+    const QUERIERS: u64 = KEPT + 3;
+    let Some(limits) = keeping_few() else {
+        // The build's bound is every session's.
+        return;
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_listener, client, _heard) =
+            a_client_dials_the_listener_of(&sim, answering(), limits, |listener| {
+                hold_queryable(listener, "fleet/*");
+                hold_queryable(listener, "fleet/**");
+            });
+        for at in 0..QUERIERS {
+            let ask = InterestAsk {
+                kinds: InterestKinds::QUERYABLES,
+                ..of_subscribers(true, true, true)
+            };
+            client.send(Command::Ask(at + 1, ask, publisher_key(at)));
+        }
+        sim.turns_until("the DeclareFinal of every querier's Interest", || {
+            client.seen(|s| (1..=QUERIERS).all(|id| s.interest_finals.contains(&id)))
+        });
+        let told = client.seen(|s| s.queryables_told.clone());
+        let answers: Vec<_> = told
+            .iter()
+            .filter(|(asked, _)| asked.is_some_and(|asked| asked != 0))
+            .collect();
+        let asked: Vec<u64> = answers.iter().filter_map(|(asked, _)| *asked).collect();
+        assert_eq!(asked, (1..=QUERIERS).collect::<Vec<_>>(), "one to each");
+        let ids: std::collections::BTreeSet<u64> = answers.iter().map(|(_, id)| *id).collect();
+        assert_eq!(ids.len() as u64, QUERIERS, "seed {seed:#x}: {answers:?}");
+        assert!(!ids.contains(&0));
+    });
+}
+
 /// Each AGGREGATE Interest of a client's queriers is answered by an id of its own, as a peer holds
 /// one queryable under an id, and by that id the client is told what its answer became: complete
 /// once a complete queryable includes the Interest's key and no longer once that one went, its end
@@ -1415,12 +1462,13 @@ fn told_of_unkept() -> usize {
 }
 
 /// A client with one publisher more than its listener is told to keep the Interests of is told of a
-/// subscriber on all their keys under each key kept and under the subscriber's own, which opens no
-/// filter of zenoh-pico's on another key: the publisher left over hears of it by no declaration of
-/// its key, and the log says so once however many Interests more it asks. The CONTROLs are the
-/// client whose Interests are all kept, of which the log says nothing, and a subscriber on the left
-/// publisher's own key, which opens its filter. Turned red by a log that says nothing of the first,
-/// or says each.
+/// subscriber on all their keys that comes later under each key kept and under the subscriber's own,
+/// which opens no filter of zenoh-pico's on another key: the publisher left over hears of it by no
+/// declaration of its key, and the log says so once however many Interests more it asks. One that
+/// stood as they asked is told each under its key. The CONTROLs are the client whose Interests are all
+/// kept, of which the log says nothing, and a subscriber on the left publisher's own key, which opens
+/// its filter. Turned red by a log that says nothing of the first, or says each, and by an Interest
+/// past those kept answered by subscriber (`SubscriberPeer::read_link_interest_as`).
 #[cfg(all(feature = "interest-answer", feature = "query"))]
 #[test]
 fn a_listener_that_keeps_fewer_interests_than_asked_says_so_once() {
@@ -1448,8 +1496,9 @@ fn a_listener_that_keeps_fewer_interests_than_asked_says_so_once() {
                     hears_each(&listener, publishers, true);
                     sim.turns_to_rest();
                 }
-                let kept: Vec<u64> = (0..KEPT).collect();
-                assert_eq!(open_filters(&client, publishers), kept, "{case}");
+                let told = if first { publishers } else { KEPT };
+                let open: Vec<u64> = (0..told).collect();
+                assert_eq!(open_filters(&client, publishers), open, "{case}");
                 let last = publishers - 1;
                 subscribe(&listener, publisher_key(last));
                 sim.turns_to_rest();

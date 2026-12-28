@@ -5876,11 +5876,16 @@ impl<P: Storage> SubscriberPeer<P> {
         if !interest.c() {
             return A::ENDED;
         }
-        // An aggregate is retracted by the id of its row. With no row the answer declares each
-        // entity by its own id, which its end names.
+        // An aggregate no row holds is answered under its key too, by an id no other declaration
+        // has, and its end is never told: its asker reads its answer by equality of keys and would
+        // send nothing to an entity told on a wider one, where it now sends on past the last.
+        let own_id = if unkept && asked.aggregate {
+            subs.take_entity_id()
+        } else {
+            None
+        };
         let read = LinkInterest {
-            kept,
-            aggregate: asked.aggregate && !unkept,
+            kept: kept.or(own_id),
             ..asked
         };
         answer.answer(interests, keys, &*subs, &read)

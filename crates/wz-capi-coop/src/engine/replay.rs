@@ -4314,7 +4314,7 @@ type SayAhead<'s, C, L> = dyn Fn(&LinkActions<C, SinkOf<L>>) -> bool + 's;
 
 /// One message told to a face ([`Offer::change`]): what its link answered, as [`Legs::tell`] answers.
 #[cfg(feature = "interest-answer")]
-type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
+pub(super) type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 
 /// Tell a face the change `delta` through `tell` as the FUTURE Interests in `peer` ask for it: a
 /// subscriber as itself where a plain one asks for it, and as each AGGREGATE one's declaration
@@ -4333,7 +4333,7 @@ type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 // face whose peer is asked nothing.
 #[cfg(feature = "interest-answer")]
 #[inline(never)]
-fn tell_asked<Abi: EngineCallbacks>(
+pub(super) fn tell_asked<Abi: EngineCallbacks>(
     tell: &mut TellOne<'_>,
     delta: &Delta<'_>,
     mut peer: wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
@@ -4415,7 +4415,9 @@ fn tell_asked<Abi: EngineCallbacks>(
         }
         _ => return tell(delta),
     };
-    if plain {
+    // Nothing past a message the link did not take: the change is told again whole, and a retraction
+    // told then a second time names an id the peer let go of.
+    if plain && took == Some(true) {
         let mut this = Some(true);
         if let Delta::EntityGone {
             kind,
@@ -4439,9 +4441,7 @@ fn tell_asked<Abi: EngineCallbacks>(
         if this == Some(true) {
             this = tell(delta);
         }
-        if took == Some(true) {
-            took = this;
-        }
+        took = this;
     }
     took
 }

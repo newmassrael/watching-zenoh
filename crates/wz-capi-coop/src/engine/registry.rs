@@ -5271,6 +5271,80 @@ mod tests {
         );
     }
 
+    /// A retraction a face is told in two messages, the end of an aggregated answer and its own, is
+    /// told again from the one its link had no room for, so each end leaves once: zenoh-pico's client
+    /// closes its session at the end of an id it does not hold
+    /// (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`). Turned red by the
+    /// second message told past the first (`replay::tell_asked`).
+    #[cfg(all(feature = "interest-answer", feature = "listen", not(wz_told_at_once)))]
+    #[test]
+    fn a_retraction_told_in_two_messages_leaves_each_end_once() {
+        use super::super::replay::{tell_asked, Delta};
+        use wz_session_core::pubsub::{KeptTold, OnLinkInterest};
+        const GONE: u32 = 900;
+        let mut held = held(2);
+        put_in(&mut held.state, 0, DIAL_FACE, &SessionLimits::defaults());
+        let five = add_in(&mut held.state, 5, &SessionLimits::defaults()).expect("a free place");
+        let SessionState { faces, app, .. } = &mut held.state;
+        let app: &mut App<_> = app;
+        let tables = &mut app.tables;
+        let peer = &mut faces.set_mut(five).expect("the face is held").peer;
+        let asked = wz_session_core::interest_build::build_interest_kinds_with_aggregate(
+            7,
+            wz_session_core::interest_build::InterestKinds::SUBSCRIBERS,
+            true,
+            true,
+            true,
+            0,
+            Some("live/a"),
+        )
+        .expect("a literal key builds");
+        peer.subscribers_mut().tell_every_unasked();
+        let mut answer = None;
+        peer.subscribers_mut().take_link_interest(
+            tables,
+            &asked.try_as_borrowed().expect("a borrowed view"),
+            0,
+            true,
+            OnLinkInterest::new(&mut |_, read| {
+                answer = read.kept;
+                KeptTold {
+                    subscribers: true,
+                    queryables: None,
+                }
+            }),
+            (&mut wz_session_core::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
+        let gone = Delta::EntityGone {
+            kind: wz_session_core::session_actions::DeclaredKind::Subscriber,
+            id: GONE,
+            names: None,
+            #[cfg(feature = "group")]
+            groups: None,
+            key: Some("live/*"),
+            #[cfg(feature = "key-wire-forms")]
+            whole: None,
+        };
+        let mut ends = alloc::vec::Vec::new();
+        for first in [None, Some(true)] {
+            let mut answers = [first].into_iter();
+            let took = tell_asked(
+                &mut |told: &Delta<'_>| {
+                    let took = answers.next().unwrap_or(Some(true));
+                    if let (Some(true), Delta::EntityGone { id, .. }) = (took, told) {
+                        ends.push(*id);
+                    }
+                    took
+                },
+                &gone,
+                peer.subscribers_mut(),
+                tables,
+            );
+            assert_eq!(took, first);
+        }
+        assert_eq!(ends, [answer.expect("the Interest is kept"), GONE]);
+    }
+
     /// A group's face holds its members' aliases together, what the open reserved for it, and the
     /// face that takes its place after it holds one peer's again, its set built anew.
     #[cfg(feature = "multicast-declarations")]

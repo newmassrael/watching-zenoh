@@ -144,13 +144,9 @@ fn filter_on(
         .id
 }
 
-/// Five publishers and five queriers of a session in `role` write and ask from their declaration on
-/// to a listener that answers its peers' Interests and pushes what it declares as `push` says,
-/// `others` subscribers declared before the one that hears them and the queryable.
-fn every_value_is_heard(role: WhatAmI, push: InitialPushRemote, others: usize) {
-    if !ReplayPacing::REACHABLE {
-        return;
-    }
+/// The policies and limits of both sessions: a pace of one declaration a turn, a listener that
+/// answers its peers' Interests and pushes what it declares as `push` says.
+fn stated(push: InitialPushRemote) -> (SessionPolicy, SessionLimits) {
     let (mut policy, limits) =
         snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
     let kept = "a test build keeps each value of the policy";
@@ -161,6 +157,17 @@ fn every_value_is_heard(role: WhatAmI, push: InitialPushRemote, others: usize) {
         .select_interest_future(InterestFuture::On)
         .expect(kept);
     policy.select_initial_push_remote(push).expect(kept);
+    (policy, limits)
+}
+
+/// Five publishers and five queriers of a session in `role` write and ask from their declaration on
+/// to a listener that answers its peers' Interests and pushes what it declares as `push` says,
+/// `others` subscribers declared before the one that hears them and the queryable.
+fn every_value_is_heard(role: WhatAmI, push: InitialPushRemote, others: usize) {
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    let (policy, limits) = stated(push);
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let listener = open(&sim, SESSION_HOST, WhatAmI::Peer, (policy, limits));
@@ -273,6 +280,77 @@ fn every_value_is_heard(role: WhatAmI, push: InitialPushRemote, others: usize) {
             );
         }
     });
+}
+
+/// Every value of each publisher declared one after another on a link long up, whose peer told all it
+/// holds, is heard from the first put on, made as the declaration returns: of the first of them, and
+/// of one declared when those before it have their answers and write on. To a listener that pushes to
+/// any remote and to one that pushes to a peer alone, from a client and from a peer. Turned red by a
+/// filter that reads its peer by equality from another's answer on (`Peers::declares_asked`), or one
+/// shut by the end of a push that told it nothing (`Replays::start_link_replay`).
+#[test]
+fn a_publisher_declared_on_a_link_long_up_loses_no_value() {
+    const SETTLED_MS: u64 = 1000;
+    const EACH: u8 = 20;
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    let params = wz_session_core::publish_options::PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    for role in [WhatAmI::Client, WhatAmI::Peer] {
+        for push in [
+            InitialPushRemote::AnyRole,
+            InitialPushRemote::NorthBoundPeer,
+        ] {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let listener = open(&sim, SESSION_HOST, WhatAmI::Peer, stated(push));
+                let heard = Heard::default();
+                subscribe(&listener, "demo/door/*", Arc::clone(&heard));
+                let dialler = open(&sim, DIALLER_HOST, role, stated(push));
+                for _ in 0..SETTLED_MS / INTERVAL_MS {
+                    sim.turns_to_rest();
+                    sim.advance_ms(INTERVAL_MS);
+                }
+                let mut publishers = Vec::new();
+                let mut holds = Vec::new();
+                for key in KEYS {
+                    let hold = dialler
+                        .acquire_keyexpr(key)
+                        .expect("a session with ids left declares");
+                    let mapping_id = crate::tests::held_mapping(&hold);
+                    holds.push(hold);
+                    let plane = FilterPlane::Subscribers;
+                    publishers.push((filter_on(&dialler, role, plane, key, mapping_id), 0));
+                    for _ in 0..EACH {
+                        for (at, (filter, number)) in publishers.iter_mut().enumerate() {
+                            *number += 1;
+                            let value = [at as u8, *number];
+                            let _ = dialler.put_plain_filtered(*filter, &value, &params);
+                        }
+                        for _ in 0..PUT_EVERY_MS {
+                            sim.turns_to_rest();
+                            sim.advance_ms(1);
+                        }
+                    }
+                }
+                sim.turns_to_rest();
+                for hold in holds {
+                    hold.release(&*dialler);
+                }
+                let heard = heard.lock().unwrap();
+                for (at, (_, last)) in publishers.into_iter().enumerate() {
+                    assert_eq!(
+                        runs(&heard, at as u8),
+                        [(1, last)],
+                        "{role:?} {push:?}, seed {seed:#x}: publisher {at}, {} held back",
+                        dialler.held_back_puts()
+                    );
+                }
+            });
+        }
+    }
 }
 
 /// Every value of five publishers of a client is heard from the first heard on, and each of its five
