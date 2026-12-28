@@ -1,27 +1,83 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! probe
+//! What a listener hears of publishers that write from the moment they are declared, while the
+//! session tells its declarations one at a time (the `declaration-sync-pacing` policy): each
+//! publisher's write filter asks its peer an Interest in a turn of its own, so for some turns a
+//! filter has asked nothing yet, or has no answer, while another's is answered. A value that a
+//! filter holds back then is answered as sent and heard by nobody.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{FilterPlane, SessionApi, SubscriberSink, WireKey};
+use wz_capi_port::{FilterId, FilterPlane, SessionApi, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::*;
+use wz_session_core::policy::{
+    DeclarationSyncFinalInBurst, DeclarationSyncPacing, InitialPushRemote, InterestAnswer,
+    InterestFuture, SessionPolicy,
+};
 use wz_session_core::replay_pacing::ReplayPacing;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::sim::{HandedSession, Sim, SESSION_HOST};
+use super::declaration_pace::{snapshots, INTERVAL_MS};
+use super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
 use super::{client_config, config_zid};
-use crate::CoopConfig;
+use crate::{CoopConfig, InitialFinal};
 
+/// Where the listener takes its peers.
 const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
-const DIALLER: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
-fn subscribe(session: &HandedSession, key: &str, heard: Arc<Mutex<Vec<(u8, u8)>>>) {
+/// The host the publishers' session dials from.
+const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+/// The publishers' keys, each under the listener's one subscriber.
+const KEYS: [&str; 5] = [
+    "demo/door/0",
+    "demo/door/1",
+    "demo/door/2",
+    "demo/door/3",
+    "demo/door/4",
+];
+
+/// How many values each publisher writes, one every [`PUT_EVERY_MS`]: past the turn that asks the
+/// last publisher's Interest.
+const VALUES: u8 = 100;
+const PUT_EVERY_MS: u64 = 2;
+
+/// The publisher and the number of each value heard.
+type Heard = Arc<Mutex<Vec<(u8, u8)>>>;
+
+/// A session on `host` in `role` that tells its declarations at the pace of `policy` and `limits`,
+/// dialling or taking its peers at [`LISTENER_AT`].
+fn open(
+    sim: &Sim,
+    host: IpAddr,
+    role: WhatAmI,
+    (policy, limits): (SessionPolicy, SessionLimits),
+) -> HandedSession {
+    let listens = host == SESSION_HOST;
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami: role,
+            zid: config_zid(if listens { 0xa1 } else { 0xc1 }),
+            initial_final: InitialFinal::EVERY_PEER_LINK,
+            ..config
+        })
+        .under(limits);
+    let at = vec![format!("tcp/{LISTENER_AT}")];
+    let config = if listens {
+        config.listen(at)
+    } else {
+        config.dial(at)
+    };
+    sim.open_handed_under(host, config, policy)
+}
+
+/// Subscribe `session` to `key`, what it hears kept in `heard`.
+fn subscribe(session: &HandedSession, key: &str, heard: Heard) {
     session
         .declare_entity_on_wire(
             key,
@@ -37,125 +93,147 @@ fn subscribe(session: &HandedSession, key: &str, heard: Arc<Mutex<Vec<(u8, u8)>>
                 }),
             ),
         )
-        .expect("declares");
+        .expect("a session with ids left declares");
 }
 
-fn runs(heard: &[(u8, u8)], stream: u8) -> Vec<(u8, u8)> {
+/// The runs of numbers without a gap heard of `publisher`: the first and the last of each.
+fn runs(heard: &[(u8, u8)], publisher: u8) -> Vec<(u8, u8)> {
     let mut runs: Vec<(u8, u8)> = Vec::new();
-    for n in heard.iter().filter(|h| h.0 == stream).map(|h| h.1) {
+    for number in heard
+        .iter()
+        .filter(|(of, _)| *of == publisher)
+        .map(|&(_, number)| number)
+    {
         match runs.last_mut() {
-            Some(run) if run.1 + 1 == n => run.1 = n,
-            _ => runs.push((n, n)),
+            Some((_, last)) if *last + 1 == number => *last = number,
+            _ => runs.push((number, number)),
         }
     }
     runs
 }
 
-#[test]
-fn probe_first_values() {
-    let pace = ReplayPacing::new(1, 10);
-    for role in [WhatAmI::Client, WhatAmI::Peer] {
-        for push in [
-            InitialPushRemote::AnyRole,
-            InitialPushRemote::NorthBoundPeer,
-        ] {
-            for paced in [false, true] {
-                for others in [0usize, 20] {
-                    let sim = Sim::new(7);
-                    let mut policy = SessionPolicy::defaults();
-                    policy.select_interest_answer(InterestAnswer::On).unwrap();
-                    policy.select_interest_future(InterestFuture::On).unwrap();
-                    policy.select_initial_push_remote(push).unwrap();
-                    let listener = sim.open_handed_under(
-                        SESSION_HOST,
-                        client_config()
-                            .with(|config| CoopConfig {
-                                whatami: WhatAmI::Peer,
-                                zid: config_zid(0xa1),
-                                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                                ..config
-                            })
-                            .listen(vec![format!("tcp/{LISTENER_AT}")]),
-                        policy,
-                    );
-                    if paced {
-                        listener.set_replay_pacing(pace).unwrap();
-                    }
-                    let heard: Arc<Mutex<Vec<(u8, u8)>>> = Arc::default();
-                    for at in 0..others {
-                        subscribe(&listener, &format!("demo/other/{at}"), Arc::default());
-                    }
-                    subscribe(&listener, "demo/door/*", Arc::clone(&heard));
-                    let dialler = sim.open_handed_under(
-                        DIALLER,
-                        client_config()
-                            .with(|config| CoopConfig {
-                                whatami: role,
-                                zid: config_zid(0xc1),
-                                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                                ..config
-                            })
-                            .dial(vec![format!("tcp/{LISTENER_AT}")]),
-                        policy,
-                    );
-                    dialler.set_replay_pacing(pace).unwrap();
-                    let keys: Vec<&'static str> = (0..5)
-                        .map(|at| &*Box::leak(format!("demo/door/{at}").into_boxed_str()))
-                        .collect();
-                    let mut holds = Vec::new();
-                    let filters: Vec<_> = keys
-                        .iter()
-                        .map(|key| {
-                            let held = dialler.acquire_keyexpr(key).unwrap();
-                            let id = crate::tests::held_mapping(&held);
-                            holds.push(held);
-                            dialler
-                                .declare_write_filter(
-                                    FilterPlane::Subscribers,
-                                    key,
-                                    &WireKey::aliased(id, None),
-                                    (role == WhatAmI::Client).then_some(InterestAsk {
-                                        mapping_id: id,
-                                        suffix: None,
-                                        aggregate: true,
-                                    }),
-                                    Locality::Any,
-                                    None,
-                                )
-                                .unwrap()
-                                .id
-                        })
-                        .collect();
-                    let params = wz_session_core::publish_options::PublishOptions::put()
-                        .plain_put_params()
-                        .unwrap();
-                    let mut turned = Vec::new();
-                    let mut was = vec![None; 5];
-                    for n in 1..=80u8 {
-                        for (at, filter) in filters.iter().enumerate() {
-                            let now = !dialler.write_filter_active(*filter);
-                            if was[at] != Some(now) {
-                                was[at] = Some(now);
-                                turned.push((at, n, now));
-                            }
-                            let _ = dialler.put_plain_filtered(*filter, &[at as u8, n], &params);
-                        }
-                        for _ in 0..2 {
-                            sim.turns_to_rest();
-                            sim.advance_ms(1);
-                        }
-                    }
-                    sim.turns_to_rest();
-                    for hold in holds {
-                        hold.release(&*dialler);
-                    }
-                    let heard: std::sync::MutexGuard<'_, Vec<(u8, u8)>> = heard.lock().unwrap();
-                    println!("PROBE {role:?} {push:?} listener paced {paced} others {others}: held {} turned {turned:?}", dialler.held_back_puts());
-                    for at in 0..5 {
-                        println!("PROBE   {at}: {:?}", runs(&heard, at));
-                    }
+/// Five publishers of a session in `role` write from their declaration on to a listener that
+/// answers its peers' Interests and pushes what it declares as `push` says, `others` subscribers
+/// declared before the one that hears them.
+fn every_value_is_heard(role: WhatAmI, push: InitialPushRemote, others: usize) {
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    let (mut policy, limits) =
+        snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
+    let kept = "a test build keeps each value of the policy";
+    policy
+        .select_interest_answer(InterestAnswer::On)
+        .expect(kept);
+    policy
+        .select_interest_future(InterestFuture::On)
+        .expect(kept);
+    policy.select_initial_push_remote(push).expect(kept);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = open(&sim, SESSION_HOST, WhatAmI::Peer, (policy, limits));
+        for at in 0..others {
+            subscribe(&listener, &format!("demo/other/{at}"), Heard::default());
+        }
+        let heard = Heard::default();
+        subscribe(&listener, "demo/door/*", Arc::clone(&heard));
+        let dialler = open(&sim, DIALLER_HOST, role, (policy, limits));
+        let mut holds = Vec::new();
+        let filters: Vec<FilterId> = KEYS
+            .iter()
+            .map(|key| {
+                let hold = dialler
+                    .acquire_keyexpr(key)
+                    .expect("a session with ids left declares");
+                let mapping_id = crate::tests::held_mapping(&hold);
+                holds.push(hold);
+                // A client asks for an aggregated answer and a peer of peers alone asks nothing, as
+                // zenoh-pico's publishers do.
+                let ask = (role == WhatAmI::Client).then_some(InterestAsk {
+                    mapping_id,
+                    suffix: None,
+                    aggregate: true,
+                });
+                dialler
+                    .declare_write_filter(
+                        FilterPlane::Subscribers,
+                        key,
+                        &WireKey::aliased(mapping_id, None),
+                        ask,
+                        Locality::Any,
+                        None,
+                    )
+                    .expect("a row is free")
+                    .id
+            })
+            .collect();
+        let params = wz_session_core::publish_options::PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        // The value each publisher was first matched before, a status and not what is let through.
+        let mut matched = [None; KEYS.len()];
+        for number in 1..=VALUES {
+            for (at, &filter) in filters.iter().enumerate() {
+                if matched[at].is_none() && !dialler.write_filter_active(filter) {
+                    matched[at] = Some(number);
                 }
+                let _ = dialler.put_plain_filtered(filter, &[at as u8, number], &params);
+            }
+            for _ in 0..PUT_EVERY_MS {
+                sim.turns_to_rest();
+                sim.advance_ms(1);
             }
         }
+        sim.turns_to_rest();
+        for hold in holds {
+            hold.release(&*dialler);
+        }
+        let what = format!("{role:?} {push:?} after {others} others, seed {seed:#x}");
+        if role == WhatAmI::Client {
+            let turn = (INTERVAL_MS / PUT_EVERY_MS) as u8;
+            assert!(
+                matched
+                    .windows(2)
+                    .all(|pair| pair[1] >= pair[0].map(|at| at + turn)),
+                "CONTROL: {what}: each publisher's own Interest is answered in a turn of its own: \
+                 {matched:?}"
+            );
+        }
+        let heard = heard.lock().unwrap();
+        let runs: Vec<_> = (0..KEYS.len()).map(|at| runs(&heard, at as u8)).collect();
+        assert_eq!(
+            runs,
+            vec![vec![(1, VALUES)]; KEYS.len()],
+            "{what}: matched before {matched:?}, {} held back",
+            dialler.held_back_puts()
+        );
+    });
+}
+
+/// Every value of five publishers of a client is heard from the first on, though each one's
+/// Interest leaves in a turn of its own and is answered after the values began. The listener is
+/// one that pushes to any remote, as zenoh-pico's peer, and one that pushes to a peer alone, each
+/// with its subscriber declared first and behind others. The CONTROL is that the publishers are
+/// matched one turn after another. Turned red by a listener that ends for a client the
+/// declarations it told it none of (`Replays::start_link_replay`).
+#[test]
+fn a_clients_publishers_lose_no_value_while_their_interests_leave_one_at_a_time() {
+    for push in [
+        InitialPushRemote::AnyRole,
+        InitialPushRemote::NorthBoundPeer,
+    ] {
+        for others in [0, 20] {
+            every_value_is_heard(WhatAmI::Client, push, others);
+        }
+    }
+}
+
+/// Every value of five publishers of a peer is heard, whose filters ask nothing and are told by
+/// the end of what the listener pushes. Turned red by a filter that holds back before that end, or
+/// by an end told ahead of the listener's subscriber.
+#[test]
+fn a_peers_publishers_lose_no_value_while_the_listener_pushes_one_declaration_at_a_time() {
+    for others in [0, 20] {
+        every_value_is_heard(WhatAmI::Peer, InitialPushRemote::NorthBoundPeer, others);
     }
 }
