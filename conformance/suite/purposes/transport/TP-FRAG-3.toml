@@ -1,0 +1,14 @@
+asks = [
+    { of = "B-FRAG-3", words = ["On a session ... in their Init", "and drops what ... the drop marker."] },
+    { of = "B-FRAG-2", words = ["The Fragment extensions", "first id 0x2 ... drop id 0x3 unit with M = 0."] },
+    { of = "B-FRAG-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-INIT-4", words = ["The Init extensions, every one with M = 0", "patch id 0x7 64-bit integer"] },
+    { of = "B-EXT-1", words = ["0b00 unit"] },
+    { of = "B-EXT-2", words = ["A unit extension ... variable-length integer."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitSyn and InitAck both state the patch 1, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first two Fragments of a Push on a/b, the first with the first marker, then a Fragment with the drop marker; then another Push in Fragments, the first with the first marker."
+then = "The UT indicates the sample of the second Push and none of the first."

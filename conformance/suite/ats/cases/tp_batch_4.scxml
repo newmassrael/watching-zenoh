@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-BATCH-4 (purposes/transport.toml): no batch on a group is larger than the size its members state
+  TP-BATCH-4 (purposes/transport): no batch on a group is larger than the size its members state
   in their Joins, and a message that does not fit one is sent in Fragments.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
