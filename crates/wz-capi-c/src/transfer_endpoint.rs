@@ -253,7 +253,7 @@ mod port {
 
     /// What came of a put the session's fan-out answered `sent` of ([`Outcome::of_put`]), made for
     /// `links`: short of room where a link that is up had none, whether the put was dropped, waited
-    /// its time out, was not let wait or spent its retry.
+    /// its time out, was not let wait, spent its retry or is to come again.
     pub(super) fn outcome_of(sent: Result<usize, FanoutError>, links: &PutLinks) -> Outcome {
         let (took, no_room) = match sent {
             Ok(_) => (true, false),
@@ -261,7 +261,8 @@ mod port {
                 FanoutError::HeldConduit
                 | FanoutError::RetrySpent
                 | FanoutError::Expired
-                | FanoutError::NoRoom,
+                | FanoutError::NoRoom
+                | FanoutError::ComesBack,
             ) => (false, true),
             Err(
                 FanoutError::ExceedsCapacity
