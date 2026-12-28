@@ -11694,6 +11694,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.core.out_of_band.staged() || self.transport_deletion_owed()
     }
 
+    /// Whether the link ended under its session and no step of its loop has read it yet: the
+    /// session stands, and the write that found the link's writer gone closed its sends
+    /// (`TransportTx::told`).
+    pub(crate) fn link_end_owed(&self) -> bool {
+        self.is_established() && !self.link.tx.transport_available.is_open()
+    }
+
     /// Whether a block-first message waits at this link for its room (`first_waits`), which the
     /// link's read offers it at each step: the step after the room comes is due at once.
     #[inline]
@@ -13338,6 +13345,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
     #[cfg(any(wz_data_send, feature = "transport-batching"))]
     fn answer_loss(&self, lost: bool) -> Result<(), SendWireError> {
+        if lost {
+            self.owe_link_end();
+        }
+        self.loss_answer(lost)
+    }
+
+    /// Have the link's due read at once where the frame it lost was its last, its writer gone
+    /// with it (`TransportTx::told`): its next step reads the link, and finds it ended, and a
+    /// wait that reads the due before that step leaves it so (`Self::link_end_owed`). A frame
+    /// lost alone leaves the due as it stands.
+    #[cfg(any(wz_data_send, feature = "transport-batching"))]
+    #[cold]
+    fn owe_link_end(&self) {
+        if !self.link.tx.transport_available.is_open() {
+            self.owe_request();
+        }
+    }
+
+    /// What [`Self::answer_loss`] answers.
+    #[cfg(any(wz_data_send, feature = "transport-batching"))]
+    fn loss_answer(&self, lost: bool) -> Result<(), SendWireError> {
         #[cfg(wz_data_send)]
         if lost && self.fails_unsent() {
             return Err(SendWireError::TransportUnavailable);
@@ -13355,10 +13383,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         lost: bool,
     ) -> Result<(), SendWireError> {
         use crate::transport_tx::LossAnswer;
+        if lost {
+            self.owe_link_end();
+        }
         match told {
             LossAnswer::Untold => Ok(()),
-            LossAnswer::ByPolicy => self.answer_loss(lost),
-            LossAnswer::ToClient => self.answer_loss(lost && self.fails_unlinked()),
+            LossAnswer::ByPolicy => self.loss_answer(lost),
+            LossAnswer::ToClient => self.loss_answer(lost && self.fails_unlinked()),
             LossAnswer::Always if lost => Err(SendWireError::TransportUnavailable),
             LossAnswer::Always => Ok(()),
         }
