@@ -1,0 +1,11 @@
+summary = '''
+A get, a querier's and a liveliness get too, that asks some of its peers and leaves one out, whose link
+has no room for the request to the end of the send's wait or refuses it, calls its reply closure once
+more, after its last reply and before the drop, with an error reply: `Link full`, of the form of
+`Timeout` and `Link lost`. Before, the closure was dropped alone, as after a whole answer. Of more
+than one cause one is told: the deadline's where it ended the get, else the first. A get no link took is as it was: its call answers -100 and
+its closure is told nothing. The session policy `get-tells-cut-short` stated `off` tells none.
+'''
+change = "meaning"
+reason = "The owner's standing rules: no defect of the reference is copied (2026-12-24), and an existing public contract is put right (2026-12-26). The delegate's judgement: get-tells-cut-short tells a get that a peer's answer is not whole, and a peer a full link kept from being asked is the same silence."
+approved_by = "the owner's delegate, 2026-12-28"
