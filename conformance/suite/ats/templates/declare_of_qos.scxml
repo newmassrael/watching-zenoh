@@ -45,7 +45,12 @@
                               </sce:record-match>
                             </sce:union-match>
                           </sce:record-match>
-                      </sce:list-match>
+                        </sce:list-match>
+                        <sce:any-value field="declaration"/>
+                      </sce:record-match>
+                    </sce:union-match>
+                  </sce:record-match>
+                </sce:list-match>
                 <sce:list-match>
                   <sce:record-match>
                     <sce:union-match field="arm" variant="declare">
@@ -65,7 +70,12 @@
                               </sce:record-match>
                             </sce:union-match>
                           </sce:record-match>
-                        <sce:any-value/>
+                        </sce:list-match>
+                        <sce:any-value field="declaration"/>
+                      </sce:record-match>
+                    </sce:union-match>
+                  </sce:record-match>
+                  <sce:any-value/>
                 </sce:list-match>
                 <sce:list-match>
                   <sce:any-value/>
@@ -87,13 +97,13 @@
                               </sce:record-match>
                             </sce:union-match>
                           </sce:record-match>
-                      </sce:list-match>
+                        </sce:list-match>
+                        <sce:any-value field="declaration"/>
+                      </sce:record-match>
+                    </sce:union-match>
+                  </sce:record-match>
+                </sce:list-match>
               </sce:value-list>
-                      <sce:any-value field="declaration"/>
-                    </sce:record-match>
-                  </sce:union-match>
-                </sce:record-match>
-              </sce:list-match>
             </sce:record-match>
           </sce:union-match>
         </sce:record-match>
