@@ -1704,7 +1704,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// before: what it reaches now is what is left of it.
     #[cfg(any(
         all(wz_puts_let_go, not(any(wz_face_places, wz_send_lock))),
-        all(feature = "group", any(wz_face_places, wz_send_lock))
+        all(feature = "group", wz_face_places),
+        all(feature = "group", feature = "multicast-beside-unicast", wz_send_lock)
     ))]
     fn put_went_before(&self) -> bool {
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]

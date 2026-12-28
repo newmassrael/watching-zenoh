@@ -264,8 +264,11 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
     /// Whether the put is made again and something took it before, so no group is sent it again.
     #[cfg(all(
         wz_owes_answers,
-        not(wz_dial_alone),
-        any(feature = "group", not(any(wz_face_places, wz_send_lock)))
+        any(
+            all(wz_puts_let_go, not(any(wz_face_places, wz_send_lock))),
+            all(feature = "group", wz_face_places),
+            all(feature = "group", feature = "multicast-beside-unicast", wz_send_lock)
+        )
     ))]
     pub(super) fn took_before(&self) -> bool {
         self.stands.lock().took_before()
