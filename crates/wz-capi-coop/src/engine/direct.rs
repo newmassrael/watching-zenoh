@@ -8675,7 +8675,6 @@ where
         opened,
         (params, made_in),
         state.engine.session_time.clone(),
-        (SessionRole::Initiator, false),
         wz_runtime_coop::transport::RowLend {
             // The row's word is the due of the group's session, which steps the link.
             due: None,
