@@ -553,8 +553,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 || (parts.id == 0 && push.rename(parts.suffix?, front))
             {
                 repeats.row = None;
-                let mut fan =
-                    PinnedFanOut::of_peer(push.sample().keyexpr, class, None).through(link);
+                let key = repeats.push.sample().keyexpr;
+                let mut fan = PinnedFanOut::of_peer(key, class, None).through(link);
                 if runs {
                     if let Some((at, call, reached_at)) = self.begin_told_alone(&mut fan) {
                         self.reached_alone(repeats, run, parts, (Some(at), call), reached_at);
