@@ -191,9 +191,7 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
     notes.took(1);
     notes.note(LegNote::Gone, 2);
     notes.note(LegNote::Lost, 3);
-    assert!(!notes.any_ended(), "answered or refused, no link ended");
     notes.note(LegNote::Gone, 3);
-    assert!(notes.any_ended());
     notes.note(LegNote::Lost, 70);
     notes.note(LegNote::Lost, 200);
     assert!(notes.any());

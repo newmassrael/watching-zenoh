@@ -551,7 +551,7 @@ mod tests {
         let late = state.tables_mut().begin_get(ask(120), ()).unwrap().handle;
         let middle = state.tables_mut().begin_get(ask(80), ()).unwrap().handle;
         assert_eq!(
-            state.tables_mut().settle_get_issue(answered, &[], false),
+            state.tables_mut().settle_get_issue(answered, &[], None),
             Some(LegEnded::Over),
             "CONTROL: a get that owes nothing ends answered"
         );

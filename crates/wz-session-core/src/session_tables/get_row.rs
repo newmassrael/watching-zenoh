@@ -92,9 +92,10 @@ pub enum GetFate {
     Lost = 6,
 }
 
-/// The byte of a standing get that a face it was asked of left owing its Final: read as standing,
-/// so the get goes on for the others, and as [`GetFate::Lost`] once none is left.
-const CUT: u8 = 7;
+/// Beside the fate it will end with, the byte of a standing get some peer of which will send no
+/// Final ([`GetFate::Lost`]): read as standing, so the get
+/// goes on for the others, and as that fate once none is left.
+const CUT: u8 = 0x10;
 
 /// Whether a get of this build may tell its caller that it ended short of a Final
 /// (`get-tells-cut-short`): what a build that never does keeps nothing for.
@@ -133,14 +134,17 @@ impl GetFate {
         matches!(self, Self::TimedOut | Self::Lost)
     }
 
-    /// Whether a get of this fate may be given `next`: an answer, a deadline or a face's end ends
-    /// only a standing get, a stop ends any get not stopped already, and nothing makes a get stand
-    /// again.
+    /// Whether a get of this fate may be given `next`: an answer, a deadline, a face's end or the
+    /// close ends only a standing get, so why a get ended is what ended it first; a cancel or a
+    /// refusal stops any get not stopped already, what it holds unhanded; and nothing makes a get
+    /// stand again.
     const fn takes(self, next: Self) -> bool {
         match next {
             Self::Standing => false,
-            Self::Answered | Self::TimedOut | Self::Lost => matches!(self, Self::Standing),
-            Self::Cancelled | Self::Refused | Self::Closed => self.hands(),
+            Self::Answered | Self::TimedOut | Self::Lost | Self::Closed => {
+                matches!(self, Self::Standing)
+            }
+            Self::Cancelled | Self::Refused => self.hands(),
         }
     }
 }
@@ -162,14 +166,16 @@ impl FateCell {
         self.0.store(fate as u8, Ordering::Release);
     }
 
-    /// The fate a standing get ends with once no leg is left: answered, or lost where a face of it
-    /// ended owing its Final.
+    /// The fate a standing get ends with once no leg is left: answered, or the one a peer of it that
+    /// sends no Final left it ([`CUT`]).
     fn over(&self) -> GetFate {
-        if MAY_TELL_CUT && self.0.load(Ordering::Relaxed) == CUT {
-            GetFate::Lost
-        } else {
-            GetFate::Answered
+        if MAY_TELL_CUT {
+            let byte = self.0.load(Ordering::Relaxed);
+            if byte & CUT != 0 {
+                return GetFate::of(byte & !CUT);
+            }
         }
+        GetFate::Answered
     }
 }
 
@@ -341,9 +347,9 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         self.fate.get()
     }
 
-    /// Give the get `fate`, with the session held: an answer or a deadline ends a standing get, a
-    /// stop (a cancel, a refusal, the close) ends any get not stopped already. Whether it took;
-    /// a fate refused leaves the row as it stood.
+    /// Give the get `fate`, with the session held: an answer, a deadline or the close ends a standing
+    /// get, a cancel or a refusal ends any get not stopped already. Whether it took; a fate refused
+    /// leaves the row as it stood.
     pub fn give_fate(&self, fate: GetFate) -> bool {
         let took = self.fate.get().takes(fate);
         if took {
@@ -352,15 +358,16 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         took
     }
 
-    /// A face the standing get was asked of ended owing it a Final, with the session held: what the
-    /// get reads of its end once its last leg is gone ([`Self::over`]).
-    pub(super) fn cut(&self) {
-        if MAY_TELL_CUT {
-            self.fate.0.store(CUT, Ordering::Relaxed);
+    /// A peer of the standing get will send it no Final, for `why`, with the session held: what the
+    /// get reads of its end once its last leg is gone ([`Self::over`]), the first such peer's word.
+    pub(super) fn cut(&self, why: GetFate) {
+        let fate = &self.fate.0;
+        if MAY_TELL_CUT && fate.load(Ordering::Relaxed) == GetFate::Standing as u8 {
+            fate.store(CUT | why as u8, Ordering::Relaxed);
         }
     }
 
-    /// The fate a standing get with no leg left ends with, a face lost on the way read off its byte.
+    /// The fate a standing get with no leg left ends with, what cut it on the way read off its byte.
     pub(super) fn over(&self) -> GetFate {
         self.fate.over()
     }
@@ -515,12 +522,18 @@ mod tests {
     }
 
     #[test]
-    fn the_close_stops_a_get_its_deadline_ended() {
-        let row = row(None);
-        assert!(row.give_fate(GetFate::TimedOut));
-        assert!(row.give_fate(GetFate::Closed));
-        assert_eq!(row.fate(), GetFate::Closed);
-        assert!(!row.fate().hands());
+    fn the_close_ends_a_standing_get_and_leaves_an_ended_one_its_own_end() {
+        let standing = row(None);
+        assert!(standing.give_fate(GetFate::Closed));
+        assert_eq!(standing.fate(), GetFate::Closed);
+        assert!(!standing.fate().hands());
+        for ended in [GetFate::Answered, GetFate::TimedOut, GetFate::Lost] {
+            let row = row(None);
+            assert!(row.give_fate(ended));
+            assert!(!row.give_fate(GetFate::Closed), "{ended:?}");
+            assert_eq!(row.fate(), ended);
+            assert!(row.fate().hands());
+        }
     }
 
     #[test]
@@ -544,6 +557,7 @@ mod tests {
             GetFate::Lost,
         ] {
             assert_eq!(GetFate::of(fate as u8), fate);
+            assert_eq!(GetFate::of(CUT | fate as u8), GetFate::Standing);
         }
         assert_eq!(GetFate::of(u8::MAX), GetFate::Standing);
     }
@@ -557,7 +571,7 @@ mod tests {
         let whole = row(None);
         assert_eq!(whole.over(), GetFate::Answered, "CONTROL: no face left it");
         let left = row(None);
-        left.cut();
+        left.cut(GetFate::Lost);
         assert_eq!(left.fate(), GetFate::Standing);
         if !MAY_TELL_CUT {
             assert_eq!(left.over(), GetFate::Answered);
@@ -570,7 +584,7 @@ mod tests {
         assert!(left.give_fate(GetFate::Cancelled));
         assert!(!left.fate().cut_short());
         let due = row(None);
-        due.cut();
+        due.cut(GetFate::Lost);
         assert!(due.give_fate(GetFate::TimedOut));
         assert_eq!(due.fate(), GetFate::TimedOut);
     }

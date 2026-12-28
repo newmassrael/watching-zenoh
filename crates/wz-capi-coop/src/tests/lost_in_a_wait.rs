@@ -46,6 +46,8 @@ enum Call {
     Droppable,
     #[cfg(feature = "query")]
     Get,
+    #[cfg(all(feature = "query", feature = "liveliness-get"))]
+    Snapshot,
 }
 
 /// Every call of the table.
@@ -54,6 +56,8 @@ const CALLS: &[Call] = &[
     Call::Droppable,
     #[cfg(feature = "query")]
     Call::Get,
+    #[cfg(all(feature = "query", feature = "liveliness-get"))]
+    Call::Snapshot,
 ];
 
 /// What a call told its caller.
@@ -64,9 +68,11 @@ enum Told {
     Other,
 }
 
-/// What a get's callback was handed.
+/// What a get's callback was handed, as it is read: whether it ended, and its replies.
 #[cfg(feature = "query")]
-type Heard = std::sync::Arc<std::sync::Mutex<super::get::Leg>>;
+type Heard = Box<dyn Fn() -> (bool, Replies)>;
+#[cfg(feature = "query")]
+type Replies = Vec<(wz_session_core::reply_sink::ReplyKind, String, Vec<u8>)>;
 #[cfg(not(feature = "query"))]
 type Heard = core::convert::Infallible;
 
@@ -74,9 +80,20 @@ impl Call {
     /// Whether the call asks, and its callback tells its caller that nobody answers.
     fn asks(self) -> bool {
         #[cfg(feature = "query")]
-        return matches!(self, Self::Get);
+        return !matches!(self, Self::Blocking | Self::Droppable);
         #[cfg(not(feature = "query"))]
         false
+    }
+
+    /// What a get that answered `issued` told.
+    #[cfg(feature = "query")]
+    fn told(issued: Result<usize, wz_capi_port::Refusal>) -> Told {
+        match issued {
+            Ok(_) => Told::Sent,
+            // The link the request was on is gone, or the session with it.
+            Err(wz_capi_port::Refusal::Unavailable | wz_capi_port::Refusal::Closed) => Told::Unsent,
+            Err(_) => Told::Other,
+        }
     }
 
     /// Make the call on `engine`: what it told, and a get's callback.
@@ -97,16 +114,21 @@ impl Call {
             #[cfg(feature = "query")]
             Self::Get => {
                 let options = wz_session_core::query_options::QueryOptions::get();
-                let (issued, heard) = super::get::ask(engine, KEY, &options, None);
-                let told = match issued {
-                    Ok(_) => Told::Sent,
-                    // The link the request was on is gone, or the session with it.
-                    Err(wz_capi_port::Refusal::Unavailable | wz_capi_port::Refusal::Closed) => {
-                        Told::Unsent
-                    }
-                    Err(_) => Told::Other,
+                let (issued, leg) = super::get::ask(engine, KEY, &options, None);
+                let heard = move || {
+                    let leg = leg.lock().unwrap();
+                    (leg.ended, leg.replies.clone())
                 };
-                (told, Some(heard))
+                (Self::told(issued), Some(Box::new(heard)))
+            }
+            #[cfg(all(feature = "query", feature = "liveliness-get"))]
+            Self::Snapshot => {
+                let (issued, leg) = super::snapshot::ask(engine, KEY, 0, None);
+                let heard = move || {
+                    let leg = leg.lock().unwrap();
+                    (leg.ended, leg.replies.clone())
+                };
+                (Self::told(issued), Some(Box::new(heard)))
             }
         }
     }
@@ -218,12 +240,12 @@ fn told_as_the_peer_leaves(
 /// call told that it was not, and ended in either.
 #[cfg(feature = "query")]
 fn says_the_rest(told: Told, heard: &Heard) -> bool {
-    let heard = heard.lock().unwrap();
+    let (ended, replies) = heard();
     let errors: &[&[u8]] = match told {
-        Told::Sent => &[b"Link ended"],
+        Told::Sent => &[b"Link lost"],
         Told::Unsent | Told::Other => &[],
     };
-    heard.ended && super::get::errors_after(&heard.replies) == (0, errors.to_vec())
+    ended && super::get::errors_after(&replies) == (0, errors.to_vec())
 }
 
 #[cfg(not(feature = "query"))]
@@ -291,4 +313,42 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A get whose deadline passes while its request waits for its link's room, the session's read
+/// beside the call finding it, is told so by its callback, once, and its call answers no refusal
+/// of its own beside that: the get was taken, and asked nobody. Turned red by a call that answers
+/// the full link though the callback told the deadline.
+#[cfg(all(feature = "query", feature = "threads", not(wz_in_place)))]
+#[test]
+fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
+    const DEADLINE_MS: u32 = 50;
+    each_seed(|seed| {
+        for session in [Session::Client, Session::Peer] {
+            let sim = Sim::new(seed);
+            let (_router, engine) = session_of(&sim, session, SendWithoutLink::Refuse);
+            sim.withhold_room(STAND_IN_AT);
+            let passed = Rc::new(Cell::new(false));
+            let (mark, clock, beside) = (Rc::clone(&passed), sim.clock(), engine.clone());
+            sim.beside_withheld_room(move || {
+                clock.advance_ms(u64::from(DEADLINE_MS) * 2);
+                let _ = wz_capi_port::SessionDrive::read(&*beside, false);
+                mark.set(true);
+            });
+            let mut options = wz_session_core::query_options::QueryOptions::get();
+            options.timeout_ms = DEADLINE_MS;
+            let (issued, leg) = (0..FILL)
+                .map(|_| super::get::ask(&engine, KEY, &options, None))
+                .find(|_| passed.get())
+                .expect("CONTROL: a get waits for room");
+            assert_eq!(issued, Ok(0), "seed {seed:#x}, {session:?}");
+            let leg = leg.lock().unwrap();
+            assert!(leg.ended, "seed {seed:#x}, {session:?}");
+            assert_eq!(
+                super::get::errors_after(&leg.replies),
+                (0, vec![&b"Timeout"[..]]),
+                "seed {seed:#x}, {session:?}"
+            );
+        }
+    });
 }

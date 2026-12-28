@@ -125,12 +125,13 @@ const LEG_PLACES: usize = FACE_SETS;
 
 /// The places of a get's column: each place of the face table and, where the session answers its
 /// own gets, the session itself ([`LOCAL_PLACE`]), in the router role, the router, and, in a build
-/// that joins groups, the get's own issue ([`ISSUE_PLACE`]).
+/// that joins groups or whose request waits for its links' room, the get's own issue
+/// ([`ISSUE_PLACE`]).
 #[cfg(feature = "query")]
 pub(super) const LEG_FACES: usize = LEG_PLACES
     + cfg!(any(feature = "local-queryable", wz_own_snapshot)) as usize
     + cfg!(feature = "router") as usize
-    + cfg!(feature = "group") as usize;
+    + cfg!(any(feature = "group", wz_issue_waits)) as usize;
 
 /// The place of a get's leg on the router the engine owns (`router`): one past the session's own,
 /// which no face takes, so the leg outlives every link, as the router's own query does.
@@ -138,11 +139,12 @@ pub(super) const LEG_FACES: usize = LEG_PLACES
 pub(super) const ROUTER_PLACE: usize =
     LEG_PLACES + cfg!(any(feature = "local-queryable", wz_own_snapshot)) as usize;
 
-/// The place of the leg a get's issue owes it from the hold that begins it to the hold that asked its
-/// last group: the groups are asked past the links and their members counted as they are, so until
-/// then no answer of a link leaves the get owing nothing. The last place of the column, which no
-/// face takes, so no loss ends the leg.
-#[cfg(all(feature = "query", feature = "group"))]
+/// The place of the leg a get's issue owes it until its last hold: from the hold that begins it
+/// where groups are asked, past the links and their members counted as they are, so that no answer
+/// of a link leaves the get owing nothing before; and from the first wait for a link's room of a
+/// request whose call answers for its link's end, so that a link lost in that wait ends the call
+/// alone. The last place of the column, which no face takes, so no loss ends the leg.
+#[cfg(all(feature = "query", any(feature = "group", wz_issue_waits)))]
 pub(super) const ISSUE_PLACE: usize = LEG_FACES - 1;
 
 /// The place of a get's leg on the session itself in the get's column, a query's on its own
@@ -4183,7 +4185,7 @@ mod leg_tests {
             Some(1),
             "the router the engine owns"
         );
-        #[cfg(feature = "group")]
+        #[cfg(any(feature = "group", wz_issue_waits))]
         assert_eq!(
             owed.owe(ISSUE_PLACE, LegOwes::Final),
             Some(1),
@@ -4192,7 +4194,7 @@ mod leg_tests {
         let past = LEG_PLACES
             + usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)))
             + usize::from(cfg!(feature = "router"))
-            + usize::from(cfg!(feature = "group"));
+            + usize::from(cfg!(any(feature = "group", wz_issue_waits)));
         assert!(
             past >= LEG_FACES && !owed.owes(past),
             "CONTROL: nothing is owed past the column's places"

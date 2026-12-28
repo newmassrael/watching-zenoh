@@ -362,7 +362,7 @@ typedef uint8_t zext_send_reason_t;
  * the send out as stated and ZEXT_ERR_GENERIC otherwise (a message too large,
  * the egress gate's, a cause not kept). A peer's get is taken though its link
  * ended under it, _NO_ROUTE: it answers Z_OK, and its closure is told by one
- * error reply that the link ended (policy get-tells-cut-short). A client's
+ * error reply, "Link lost" (zext/routing.h, A CUT ANSWER). A client's
  * answers its entry's result. A session that holds no transport asks no link and
  * reports no entry: its write answers ZEXT_ERR_TRANSPORT_TX_FAILED (Z_OK
  * under send-without-link = accept), its get Z_OK. A closed session reports none either and answers

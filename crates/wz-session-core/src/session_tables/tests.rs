@@ -118,7 +118,7 @@ fn an_owners_standing_gets_are_counted_apart_from_its_ended_ones() {
         [2, 1, 0]
     );
     assert_eq!(
-        tables.settle_get_issue(last, &[], false),
+        tables.settle_get_issue(last, &[], None),
         Some(LegEnded::Over)
     );
     assert_eq!(gets_of(&tables, 7).len(), 2, "CONTROL: its row stays");
@@ -4604,7 +4604,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     );
     assert_eq!(tables.next_get_deadline(), None, "no get stands");
     assert_eq!(
-        tables.settle_get_issue(first.handle, &[], false),
+        tables.settle_get_issue(first.handle, &[], None),
         None,
         "an ended get has no leg"
     );
@@ -4669,7 +4669,7 @@ fn a_get_cut_short_is_handed_the_reply_that_says_why_and_no_other_is() {
         }
         said
     };
-    let lost = crate::session_tables::get_row::MAY_TELL_CUT.then(|| b"Link ended".to_vec());
+    let lost = crate::session_tables::get_row::MAY_TELL_CUT.then(|| b"Link lost".to_vec());
     assert_eq!(
         ends(false),
         [
@@ -4758,7 +4758,7 @@ fn a_get_owes_the_legs_asked_of_it_and_ends_at_the_last_final() {
     assert!(tables.owe_leg(get.handle, 0, LegOwes::Final));
     assert!(tables.owe_leg(get.handle, 1, LegOwes::Final));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[], false),
+        tables.settle_get_issue(get.handle, &[], None),
         Some(LegEnded::Owed),
         "read once its legs are asked, it stands while they owe"
     );
@@ -5053,7 +5053,7 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     let mut begin = |owner| begin_owned(&mut tables, owner);
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(
-        tables.settle_get_issue(last, &[], false),
+        tables.settle_get_issue(last, &[], None),
         Some(LegEnded::Over)
     );
     assert_eq!(
@@ -5087,7 +5087,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     let mut begin = |owner| begin_owned(&mut tables, owner);
     let (first, other, last) = (begin(7), begin(8), begin(7));
     assert_eq!(
-        tables.settle_get_issue(last, &[], false),
+        tables.settle_get_issue(last, &[], None),
         Some(LegEnded::Over)
     );
     let claim = tables.take_ended_gets().expect("a get ended");
@@ -5401,13 +5401,22 @@ fn a_retired_get_hands_back_every_row_it_held() {
 
 /// A take of a claim hands each ended get back by value where no call of it runs, with what it
 /// held lent whole and the reply that says what cut it short, each get marked once with
-/// how it stood, the first saying another follows and the last none. The CONTROL is the rows the
+/// how it stood, the first saying another follows and the last none; and so does the close's, of
+/// gets that ended before it, whose ends it leaves as they were. The CONTROL is the rows the
 /// get holds before the take. Turned red by a take that retires a get before it lent what it held
 /// (the chain left on the row by `SessionTables::take_get`), one that hands a lost
-/// get a timeout, a lent row freed before it is given back, or a give back that keeps it.
+/// get a timeout, a close that marks an ended get as its own, a lent row freed before it is given back, or a give back that keeps it.
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
+    for closes in [false, true] {
+        a_take_hands_each_ended_get_back(closes);
+    }
+}
+
+/// The gets ended and taken by the claim of the hold, or by the close's pick where it `closes`.
+#[cfg(feature = "storage-profile")]
+fn a_take_hands_each_ended_get_back(closes: bool) {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     fn held(tables: &mut LatchedTables) -> usize {
         let lend = tables.held_lend();
@@ -5442,10 +5451,15 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
     assert!(tables.time_out_get(late));
     tables.lose_face_legs(ASKED_AT);
     let claim = tables.take_ended_gets().expect("both gets ended");
+    let picked = if closes {
+        GetsPicked::Each
+    } else {
+        GetsPicked::Claim(claim)
+    };
     let mut ender = Ender::default();
     let mut cursor = 0;
     let mut taken = Vec::new();
-    while let Some(get) = tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
+    while let Some(get) = tables.take_get(picked, &mut cursor, &mut ender) {
         assert!(
             get.callback.is_some(),
             "no call of it runs, so its callback is in hand"
@@ -5482,7 +5496,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
                 lost,
                 GetFate::Lost,
                 Vec::new(),
-                Some(b"Link ended".to_vec()),
+                Some(b"Link lost".to_vec()),
                 false
             ),
         ],
@@ -7323,7 +7337,7 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
         "the face's leg is counted in the snapshot's row"
     );
     assert_eq!(
-        tables.settle_get_issue(snapshot, &[], false),
+        tables.settle_get_issue(snapshot, &[], None),
         Some(LegEnded::Owed),
         "read once its leg is asked, it stands"
     );
@@ -13377,7 +13391,7 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     for (get, answered) in [(gets[0], true), (gets[2], false), (gets[4], true)] {
         if answered {
             assert_eq!(
-                tables.settle_get_issue(get, &[], false),
+                tables.settle_get_issue(get, &[], None),
                 Some(LegEnded::Over)
             );
         } else {
@@ -15483,7 +15497,7 @@ fn a_groups_leg_is_owed_the_members_its_write_counts() {
     assert!(tables.owe_legs(get.handle, &[1 << issue]));
     assert!(tables.owe_leg(get.handle, group, LegOwes::Members(2)));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[1 << issue], false),
+        tables.settle_get_issue(get.handle, &[1 << issue], None),
         Some(LegEnded::Owed),
         "the issue's own leg goes, the group's stays"
     );
@@ -15646,18 +15660,18 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
         "the other group's count is its own"
     );
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[1 << 11], false),
+        tables.settle_get_issue(get.handle, &[1 << 11], None),
         Some(LegEnded::Owed),
         "a group's leg is taken back whole, the link's still owed"
     );
     assert_eq!(legs(&tables), Some(1), "the link's leg is left");
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[1 << 4], false),
+        tables.settle_get_issue(get.handle, &[1 << 4], None),
         Some(LegEnded::Over),
         "the get's end, read once it owes nothing"
     );
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[], false),
+        tables.settle_get_issue(get.handle, &[], None),
         None,
         "read once"
     );
@@ -15684,7 +15698,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
     assert_eq!(legs(&tables), Some(3), "a Final of each face its bits set");
     assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2)));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[(1 << 3) | (1 << 9)], false),
+        tables.settle_get_issue(get.handle, &[(1 << 3) | (1 << 9)], None),
         Some(LegEnded::Owed),
         "a face and a group taken back, two faces still owed"
     );
@@ -15696,7 +15710,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
     );
     assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Owed));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[1 << 5], false),
+        tables.settle_get_issue(get.handle, &[1 << 5], None),
         Some(LegEnded::Over),
         "the last leg taken back, the end read in the same write"
     );
@@ -15705,7 +15719,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         Some(GetFate::Answered)
     );
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[], false),
+        tables.settle_get_issue(get.handle, &[], None),
         None,
         "read once"
     );
@@ -15714,12 +15728,12 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         "an ended get takes none"
     );
 
-    // One of the links it went to ended under the request: the get is cut short of that peer's
-    // answer, whether another still owes one as it is taken back or none does.
+    // One of the links it was to go to ended under the request: the get is cut short of that peer's answer, whether another still owes one as it is taken back or none does.
     for left in [0, 1 << 5] {
+        let cut = GetFate::Lost;
         let get = begun_get(&mut tables, GetKind::Query, 2);
         assert!(tables.owe_legs(get.handle, &[(1 << 3) | left]));
-        let settled = tables.settle_get_issue(get.handle, &[1 << 3], true);
+        let settled = tables.settle_get_issue(get.handle, &[1 << 3], Some(cut));
         if left != 0 {
             assert_eq!(settled, Some(LegEnded::Owed));
             assert_eq!(tables.answer_leg(get.handle, 5), Some(LegEnded::Over));
@@ -15728,7 +15742,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         }
         assert_eq!(
             tables.pending_get(get.request()).map(|(_, row)| row.fate()),
-            Some(GetFate::Lost)
+            Some(cut)
         );
     }
 }
@@ -15996,7 +16010,7 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
 
     assert!(tables.owe_leg(get.handle, 1, crate::get_legs::LegOwes::Final));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[], false),
+        tables.settle_get_issue(get.handle, &[], None),
         Some(LegEnded::Owed)
     );
     assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Over));

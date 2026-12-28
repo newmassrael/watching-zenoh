@@ -26,7 +26,7 @@ use wz_runtime_coop::ClockSource;
 /// has been dropped.
 #[derive(Default)]
 pub(super) struct Leg {
-    replies: Vec<(ReplyKind, String, Vec<u8>)>,
+    pub(super) replies: Vec<(ReplyKind, String, Vec<u8>)>,
     pub(super) ended: bool,
 }
 
@@ -421,6 +421,109 @@ fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
     });
 }
 
+/// A snapshot on a link with no room to the end of the send's wait is refused as a query on it is,
+/// by the same code and handed no error, so its program never reads "nobody asked" as "no token":
+/// in a client and in a peer, whether or not the session answers its own snapshots, and whether or
+/// not it holds a token of its own. The CONTROL is the snapshot asked once the link has room, taken.
+/// Turned red by a snapshot that counts the session itself as one it asked where no link took it,
+/// or one that waits for its link's room by another rule than a query's.
+#[cfg(feature = "push")]
+#[test]
+fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
+    use super::sim::STAND_IN_AT;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+    use wz_session_core::WhatAmI;
+
+    const WAIT_US: u64 = 50_000;
+    const FILLS: usize = 4_096;
+    /// Each way a session answers its own snapshots, and whether it holds a token.
+    const OWN: &[(Option<crate::LivelinessToSelf>, bool)] = &[
+        (None, true),
+        #[cfg(feature = "liveliness-to-self")]
+        (Some(crate::LivelinessToSelf::EachToken), false),
+        #[cfg(feature = "liveliness-to-self")]
+        (Some(crate::LivelinessToSelf::EachToken), true),
+        #[cfg(all(feature = "liveliness-to-self", feature = "liveliness-by-key"))]
+        (Some(crate::LivelinessToSelf::EachKey), true),
+    ];
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            for &(to_self, holds) in OWN {
+                let case = format!("seed {seed:#x}, {whatami:?}, {to_self:?}, holds {holds}");
+                let sim = Sim::new(seed);
+                let _router = sim.stand_in(CatchAll::None);
+                let engine = sim.open_ip(sim.config().with(|config| CoopConfig {
+                    whatami,
+                    liveliness_to_self: to_self,
+                    tx_queue: TxQueueConf {
+                        wait_before_close_us: WAIT_US,
+                        wait_before_drop_us: WAIT_US,
+                        no_progress_us: None,
+                        expiry_keeps_session: true,
+                        ..config.tx_queue
+                    },
+                    ..config
+                }));
+                let _own = holds.then(|| {
+                    engine
+                        .declare_entity_on_wire(
+                            "demo/snap/own",
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::token(()),
+                        )
+                        .map(|declared| declared.id)
+                        .expect("the engine has liveliness")
+                });
+                sim.rest(&engine);
+                sim.withhold_room(STAND_IN_AT);
+                let refused = (0..FILLS).any(|_| {
+                    engine
+                        .publish_on_wire_all(
+                            "demo/fill",
+                            &WireKey::literal(),
+                            &[b'f'; 512],
+                            &PublishOptions::put()
+                                .with_locality(Locality::Remote)
+                                .with_congestion_control(CongestionControl::Block),
+                        )
+                        .is_err()
+                });
+                assert!(
+                    refused,
+                    "CONTROL: {case}: a put is refused by the full link"
+                );
+
+                let (query, _) =
+                    super::get::ask(&engine, "demo/snap/**", &super::get::remote_get(), None);
+                assert_eq!(query, Err(Refusal::Unavailable), "{case}: a query");
+                let (snapshot, leg) = ask(&engine, "demo/snap/**", 0, None);
+                assert_eq!(snapshot, query, "{case}: a snapshot answers as a query");
+                let leg = leg.lock().unwrap();
+                assert!(leg.ended, "{case}: over as the call returns");
+                assert_eq!(
+                    super::get::errors_after(&leg.replies).1,
+                    Vec::<&[u8]>::new(),
+                    "{case}: told by the call alone"
+                );
+                drop(leg);
+
+                sim.give_room(STAND_IN_AT);
+                sim.rest(&engine);
+                let (issued, _) = ask(&engine, "demo/snap/**", 0, None);
+                assert_eq!(
+                    issued,
+                    Ok(1 + usize::from(to_self.is_some())),
+                    "CONTROL: {case}: the link has room"
+                );
+            }
+        }
+    });
+}
+
 /// Ask a snapshot of `engine`, whose one link is up, and read it issued to `issued` answerers in
 /// one hold of the session, then ended.
 fn holds_once<L: CoopLinks + 'static>(sim: &Sim, engine: &Session<L, SetClock>, answerers: usize) {
@@ -694,7 +797,7 @@ fn a_snapshot_ends_with_its_link() {
         );
         assert_eq!(
             super::get::errors_after(&leg.lock().unwrap().replies),
-            (0, vec![&b"Link ended"[..]])
+            (0, vec![&b"Link lost"[..]])
         );
     });
 }

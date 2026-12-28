@@ -301,12 +301,6 @@ impl<const WORDS: usize> LegNotes<WORDS> {
         self.has(LegNote::Gone, at) && self.has(LegNote::Lost, at)
     }
 
-    /// Whether any face was passed over ([`Self::ended`]).
-    pub fn any_ended(&self) -> bool {
-        let mut words = self.lost.iter().zip(&self.gone);
-        words.any(|(lost, gone)| lost & gone != 0)
-    }
-
     /// The fold of the issue's notes into what the get owes: of `planned`, the legs its row gives
     /// back once the write is over, each whose link did not take the request and each whose link's
     /// gate answered it at once. The rest it owes a Final of.

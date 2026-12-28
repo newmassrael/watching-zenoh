@@ -655,7 +655,7 @@ fn c_get_completes_once_when_the_face_dies_mid_flight() {
             1,
             "exactly one completion, whatever ended the get"
         );
-        probe.assert_told(&["Link ended"]);
+        probe.assert_told(&["Link lost"]);
         assert!(
             probe.replies().is_empty(),
             "the peer went silent before the get, so no reply can have arrived"

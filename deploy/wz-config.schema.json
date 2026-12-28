@@ -1274,7 +1274,7 @@
               "x-zext-wire": "visible"
             },
             "get-tells-cut-short": {
-              "description": "Whether a get that ended before every node it asked had ended its answer tells its program so.",
+              "description": "Whether a get that ended before every node it was to ask had ended its answer tells its program so.",
               "enum": [
                 "off",
                 "on"

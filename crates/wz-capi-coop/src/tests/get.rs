@@ -2128,7 +2128,7 @@ fn a_get_ends_with_its_link() {
                 SessionDrive::is_closed(&*engine),
                 "CONTROL: with nothing to dial, the loss ended the session"
             );
-            let told: &[&[u8]] = if tells { &[b"Link ended"] } else { &[] };
+            let told: &[&[u8]] = if tells { &[b"Link lost"] } else { &[] };
             assert_eq!(
                 errors_after(&leg.lock().unwrap().replies),
                 (0, told.to_vec()),
@@ -2172,7 +2172,7 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
         );
         assert_eq!(
             errors_after(&leg.lock().unwrap().replies),
-            (0, vec![&b"Link ended"[..]])
+            (0, vec![&b"Link lost"[..]])
         );
     });
 }
@@ -2296,7 +2296,7 @@ fn a_get_that_loses_one_of_its_links_ends_with_the_peers_left_to_it() {
             let mut told = leg.lock().unwrap().replies.clone();
             assert_eq!(
                 errors_after(&told),
-                (faces, vec![&b"Link ended"[..]]),
+                (faces, vec![&b"Link lost"[..]]),
                 "{case}"
             );
             told.pop();
@@ -2830,7 +2830,7 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
                 assert!(ended(&leg), "and ends before it returns");
                 assert_eq!(
                     errors_after(&leg.lock().unwrap().replies),
-                    (0, vec![&b"Link ended"[..]]),
+                    (0, vec![&b"Link lost"[..]]),
                     "told that its link ended"
                 );
             }
@@ -3188,6 +3188,41 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
                 told.after_drop.load(Ordering::SeqCst),
                 0,
                 "told before the drop"
+            );
+        }
+    });
+}
+
+/// Two gets end at one deadline and the callback of the one handed first closes the session: the
+/// other is told its deadline all the same, by one error reply before its callback goes, as why a
+/// get ended is settled as it ends and no close after it changes that. The CONTROL is the close
+/// itself, after which the session is closed. Turned red by a close that marks a get that ended
+/// before it as its own, whose program then reads a cut answer as one it cut itself.
+#[test]
+fn a_close_inside_an_ended_gets_callback_leaves_the_others_their_own_end() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let mut opts = remote_get();
+        opts.timeout_ms = 300;
+        let at = core::ptr::from_ref::<SimEngine>(&*engine) as usize;
+        let gets = ["demo/g/a", "demo/g/b"].map(|key| {
+            // SAFETY: the session outlives every call of its gets, which it makes on this thread.
+            let closes: Inside =
+                Arc::new(move || SessionDrive::close(unsafe { &*(at as *const SimEngine) }));
+            let (issued, leg) = ask_running(&engine, key, &opts, None, Some(closes));
+            assert_eq!(issued, Ok(1));
+            leg
+        });
+        sim.steps_with_time(&engine, 10, "the deadline of both", || {
+            gets.iter().all(ended)
+        });
+        assert!(SessionDrive::is_closed(&*engine), "CONTROL: closed by one");
+        for (leg, which) in gets.iter().zip(["first", "second"]) {
+            assert_eq!(
+                errors_after(&leg.lock().unwrap().replies),
+                (0, vec![&b"Timeout"[..]]),
+                "seed {seed:#x}: the {which} asked"
             );
         }
     });

@@ -66,7 +66,7 @@ pub struct ReplyRef<'a> {
     /// Echo of the inbound `Response.request_id`: the rid the get's caller registered.
     pub rid: crate::wire_id::RequestId,
     /// The key the reply is bound to, resolved. Empty for the reply the session makes for
-    /// a get cut short ([`timeout_reply`], [`link_ended_reply`]), which no key names.
+    /// a get cut short ([`timeout_reply`], [`link_lost_reply`]), which no key names.
     pub keyexpr: &'a str,
     /// The key of the session's key arena `keyexpr` is the whole text of, when the producer read
     /// it out of a row that keeps it there.
@@ -338,8 +338,8 @@ pub const fn timeout_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> 
 
 /// The error reply a get is handed before its end where a link it was asked on ended owing its
 /// Final: what came may not be all there is. Shaped as [`timeout_reply`].
-pub const fn link_ended_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> {
-    session_error(rid, b"Link ended")
+pub const fn link_lost_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> {
+    session_error(rid, b"Link lost")
 }
 
 /// An error reply of the session's own to the get `rid`, which no key names, its text under
@@ -1227,8 +1227,8 @@ mod consolidating_sink_tests {
     /// own, which a caller that reads the text of one could not read of the other.
     #[test]
     fn a_links_end_is_told_in_the_timeout_replys_shape() {
-        let (ended, timed_out) = (link_ended_reply(42), timeout_reply(42));
-        assert_eq!(ended.payload, b"Link ended");
+        let (ended, timed_out) = (link_lost_reply(42), timeout_reply(42));
+        assert_eq!(ended.payload, b"Link lost");
         assert_eq!(
             (ended.rid, ended.kind, ended.keyexpr, ended.encoding),
             (
