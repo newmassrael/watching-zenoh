@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-16 (purposes/network.toml): each of 30 gets that wait for their
+  TP-REQ-16 (purposes/network): each of 30 gets that wait for their
   answers at once is asked.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

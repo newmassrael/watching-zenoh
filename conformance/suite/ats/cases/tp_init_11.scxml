@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-11 (purposes/transport.toml): a client sends no OpenSyn to an InitAck whose
+  TP-INIT-11 (purposes/transport): a client sends no OpenSyn to an InitAck whose
   zenoh id is zero.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

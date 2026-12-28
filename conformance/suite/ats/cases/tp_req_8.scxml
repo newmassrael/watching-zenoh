@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-8 (purposes/network.toml): a Request without the target extension and one of the target
+  TP-REQ-8 (purposes/network): a Request without the target extension and one of the target
   0 each give a query.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

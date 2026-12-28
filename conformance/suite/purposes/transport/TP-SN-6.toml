@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-SN-2", words = ["where b comes after a", "modulo that many."] },
+    { of = "B-SN-1", words = ["and 0 after the largest. ... 2^63 - 1 for 64 bits."] },
+    { of = "B-OPEN-6", words = ["and it is the sequence number ... on each channel."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states the frame sequence number resolution of the PICS (T-FSN-RES) and whose OpenAck states the largest number of it, and the UT has declared a subscriber on a/b."
+when = "The LT sends a reliable Frame of the largest sequence number with a Push on a/b, then a Frame of the same channel of the sequence number 0 with another Push."
+then = "The UT indicates both samples, the first Frame's first."

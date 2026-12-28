@@ -17,10 +17,12 @@ use wz_runtime_coop::ClockSource;
 #[cfg(feature = "link-admission")]
 use wz_session_core::policy::LinkAdmission;
 use wz_session_core::policy::{CrossingLinks, SessionPolicy};
+use wz_session_core::WhatAmI;
 
-use super::config_zid;
 use super::listen::{host, world_listener_under};
 use super::sim::{each_seed, HandedSession, Sim};
+use super::{client_config, config_zid};
+use crate::{CoopConfig, OpenPersistence, OpenRetry};
 
 /// How long the dial role waits between two rounds of its endpoints once its link was lost.
 const REDIAL_MS: u64 = 500;
@@ -292,5 +294,103 @@ fn a_dial_role_standing_by_is_looked_at_once_a_move_of_the_links() {
                 );
             }
         }
+    });
+}
+
+/// Which of two nodes that dial each other opens first, by its zid.
+#[derive(Clone, Copy, Debug)]
+enum First {
+    Low,
+    High,
+    /// Neither: the two open with no turn of the world between them.
+    Both,
+}
+
+/// How long the node that opens first is alone, on the session's clock.
+const ALONE_US: u64 = 500_000;
+
+/// Two nodes that listen and dial each other, each dialling again without end until its dial
+/// stands (`OpenRetry::Endless`), rest once their links stand: with the world at rest and its
+/// clock standing still neither is due now, whichever way the two hold their links and whichever
+/// opened first. The dial role of the node that opened first is still at its tries as the other's
+/// link comes up, and finds its node held. Every pair that does not rest is named at once. Turned
+/// red by a session that owes itself a look at a dial role standing by each time it looked at it
+/// (`Session::look_life`): it is due now for as long as the other link stands.
+#[test]
+fn a_pair_that_dials_each_other_rests_once_its_links_stand() {
+    const LOW: (u8, u8) = (3, 0x11);
+    const HIGH: (u8, u8) = (4, 0x99);
+    let rules = [
+        Holds::KeepEach,
+        Holds::TieByZid,
+        #[cfg(feature = "link-admission")]
+        Holds::Admits,
+    ];
+    each_seed(|seed| {
+        let mut restless = Vec::new();
+        for (low, high) in rules.iter().flat_map(|low| rules.map(|high| (*low, high))) {
+            for first in [First::Low, First::High, First::Both] {
+                let sim = Sim::new(seed);
+                let open = |(last, id): (u8, u8), holds: Holds, (to, _): (u8, u8)| {
+                    let mut config = client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(id),
+                            redial_ms: core::num::NonZeroU64::new(REDIAL_MS),
+                            persistence: OpenPersistence {
+                                connect: OpenRetry::Endless,
+                                ..config.persistence
+                            },
+                            ..config
+                        })
+                        .listen(vec![format!("tcp/{}", port_of(last))]);
+                    config.set_dial(vec![format!("tcp/{}", port_of(to))]);
+                    sim.hand(sim.open_ip_begun_on(host(last), config, holds.policy()))
+                };
+                let pass = |us: u64| {
+                    let since = sim.clock().now_us();
+                    sim.turns_with_time(10, "the clock to move on", || {
+                        sim.clock().now_us() - since >= us
+                    });
+                };
+                let mut nodes = match first {
+                    First::Low => {
+                        let low = open(LOW, low, HIGH);
+                        pass(ALONE_US);
+                        [low, open(HIGH, high, LOW)]
+                    }
+                    First::High => {
+                        let high = open(HIGH, high, LOW);
+                        pass(ALONE_US);
+                        [open(LOW, low, HIGH), high]
+                    }
+                    First::Both => [open(LOW, low, HIGH), open(HIGH, high, LOW)],
+                };
+                pass(WATCHED_US);
+                sim.turns_to_rest();
+                let said = format!("low {low:?}, high {high:?}, first {first:?}");
+                let faces = [nodes[0].faces_up(), nodes[1].faces_up()];
+                assert!(
+                    faces[0] >= 1 && faces[0] == faces[1],
+                    "CONTROL: the pair holds each other: seed {seed:#x}, {said}, faces {faces:?}"
+                );
+                // Stepped by the test from here: a session the world turns is not.
+                nodes.iter_mut().for_each(HandedSession::stand_still);
+                let due_ms = [0, 1].map(|at| {
+                    nodes[at]
+                        .step_reported(0)
+                        .expect("a session that is open steps")
+                        .next_due_ms
+                });
+                if due_ms.contains(&0) {
+                    restless.push(format!("{said}: faces {faces:?}, due in {due_ms:?} ms"));
+                }
+            }
+        }
+        assert!(
+            restless.is_empty(),
+            "seed {seed:#x}: due now with nothing to do:\n{}",
+            restless.join("\n")
+        );
     });
 }

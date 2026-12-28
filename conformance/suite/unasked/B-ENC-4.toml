@@ -1,0 +1,6 @@
+[[unasked]]
+text = "It is written as its significant bytes in little-endian order"
+because = "unwritten"
+why = '''
+The case judges how many bytes an id has, and not that the last of them is other than zero.
+'''

@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-BATCH-5", words = ["A sender sends ... its peer stated:", "or in the peer's Join on a multicast group"] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "The implementation is a member of the group, and a sample has shown that it took the LT as one, whose Join states its batch size, T-BATCH-MCAST."
+when = "The UT puts a payload of 4096 bytes with an attachment of 4096 bytes on c with congestion control block."
+then = "No batch the implementation sends on the group is larger than T-BATCH-MCAST, and the put reaches the LT, in Fragments where that is 8192 bytes or less."

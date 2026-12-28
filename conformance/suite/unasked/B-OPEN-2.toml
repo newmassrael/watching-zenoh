@@ -1,0 +1,3 @@
+[[unasked]]
+because = "unobservable"
+why = "A batch is at most 65535 bytes, so none holds an OpenSyn of a longer cookie."

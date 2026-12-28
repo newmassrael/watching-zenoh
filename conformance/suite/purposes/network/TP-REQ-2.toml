@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-REQ-1", words = ["Request: header flags ... the wire expression", "and the body."] },
+    { of = "B-REQ-3", words = ["A request id fits ... 32 bits."] },
+    { of = "B-REPLY-1", words = ["Reply: header flags", "and one Put"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established."
+when = "The UT gets a/b; the LT answers the Request it reads with one Response and one ResponseFinal of its id."
+then = "The Request's id fits the agreed request id resolution; the UT indicates one reply, then the end of the query."

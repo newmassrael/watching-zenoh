@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-5 (purposes/transport.toml): the reliable and the best-effort channel each have sequence
+  TP-SN-5 (purposes/transport): the reliable and the best-effort channel each have sequence
   numbers of their own.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
