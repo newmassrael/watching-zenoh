@@ -8989,11 +8989,7 @@ mod stats_registry;
 #[cfg(feature = "push")]
 mod step;
 // The session's warnings and its links', as the tests that read them do.
-#[cfg(any(
-    feature = "push",
-    feature = "query",
-    all(feature = "liveliness-get", feature = "open-plan")
-))]
+#[cfg(any(feature = "push", feature = "query", feature = "liveliness"))]
 mod warnings;
 // Two threads of the host step one session at once.
 #[cfg(all(feature = "push", feature = "threads"))]
