@@ -590,36 +590,18 @@ fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
             }
         });
 
-        // SAFETY: a config of the test's, which the open consumes.
-        let opened = unsafe {
-            streams.open_with(
-                &world,
-                &mut config(),
-                &[(wz_capi_pico::Z_CONFIG_CONNECT_KEY, Streams::LOCATOR)],
-            )
-        };
-        assert_eq!(opened.is_err(), refused, "CONTROL: the open's own answer");
+        // The open returns with its dial begun; the handshake is the turns'.
+        // SAFETY: closed once, below.
+        let peer = unsafe { open_peer(&world, &streams) };
+        world.until("the OpenAck to be sent", || seen(inside).len() >= 2);
+        // SAFETY: the peer is open.
+        let zid = unsafe { wz_capi_pico::zid::z_info_zid(z_session_loan(&*peer)).id };
+        let named = |line: &String| line.contains(&format!("zid={}", hex(&zid)));
         let listed = seen(inside);
-        let wrote = streams.handed();
-        assert_eq!(
-            listed.len(),
-            2,
-            "a transport and its link: {listed:?}, {wrote:?}"
-        );
+        assert_eq!(listed.len(), 2, "a transport and its link: {listed:?}");
+        assert!(listed.iter().all(named), "{listed:?}");
 
-        if let Ok(peer) = opened {
-            // SAFETY: the peer is open.
-            let zid = unsafe { wz_capi_pico::zid::z_info_zid(z_session_loan(&*peer)).id };
-            let named = |line: &String| line.contains(&format!("zid={}", hex(&zid)));
-            assert!(listed.iter().all(named), "{listed:?}");
-            world.until("the arrival's events", || seen(live).len() >= 2);
-            world.turn();
-            assert_eq!(seen(live).len(), 2, "told once: {:?}", seen(live));
-            assert!(seen(live).iter().all(named), "{:?}", seen(live));
-            let told = seen(history);
-            assert_eq!(told.len(), 1, "the watcher heard it as it came: {told:?}");
-            world.close(peer);
-        } else {
+        if refused {
             world.until("the ended handshake to leave the lists", || {
                 let after = sink();
                 // SAFETY: the session is open.
@@ -631,7 +613,15 @@ fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
             });
             assert!(seen(live).is_empty(), "never came: {:?}", seen(live));
             assert!(seen(history).is_empty(), "{:?}", seen(history));
+        } else {
+            world.until("the arrival's events", || seen(live).len() >= 2);
+            world.turn();
+            assert_eq!(seen(live).len(), 2, "told once: {:?}", seen(live));
+            assert!(seen(live).iter().all(named), "{:?}", seen(live));
+            let told = seen(history);
+            assert_eq!(told.len(), 1, "the watcher heard it as it came: {told:?}");
         }
+        world.close(peer);
         world.close(session);
     }
 }
