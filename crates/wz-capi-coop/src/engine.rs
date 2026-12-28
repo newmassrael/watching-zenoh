@@ -11358,9 +11358,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
                 },
             );
         }
-        if !took && !ended {
-            self.cut_by(GetFate::Unasked);
-        }
         // What most sends come to: nothing noted before, and nothing to note.
         if took && !gated && !self.legs.get().any() {
             return;
@@ -12051,8 +12048,8 @@ fn a_gets_message_settles_its_report_as_each_link_made_of_it() {
 /// A get's message notes the faces whose links did not take it, and those alone, whichever way the
 /// faces were told (sent now, or by a plan's write): the column the issue reads to take back each
 /// leg no link took. One whose link had no room at first and took it after is noted no more. Turned
-/// red by a `told` that notes a face its link took, forgets one it refused, leaves a note of a
-/// try before, or leaves the get uncut of a peer whose link refused it (`GetSend::cut_by`).
+/// red by a `told` that notes a face its link took, forgets one it refused or leaves a note of a
+/// try before, or by a later cut of the get kept over its first (`GetSend::cut_by`).
 #[cfg(all(test, feature = "query", feature = "std"))]
 #[test]
 fn a_gets_message_notes_only_the_faces_whose_link_did_not_take_it() {
@@ -12066,10 +12063,9 @@ fn a_gets_message_notes_only_the_faces_whose_link_did_not_take_it() {
     };
     told(1, true);
     assert!(!send.legs.get().any(), "nothing to note of a leg taken");
-    assert_eq!(send.cut.get(), None, "nor is the get cut short of it");
     told(2, false);
+    send.cut_by(GetFate::Unasked);
     let full = wz_session_core::session_tables::MAY_TELL_CUT.then_some(GetFate::Unasked);
-    assert_eq!(send.cut.get(), full, "a peer the get did not ask");
     send.cut_by(GetFate::Lost);
     assert_eq!(send.cut.get(), full, "the first cut stands");
     let mut tried = send.legs.get();
@@ -24276,6 +24272,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if notes.any() {
                 taken = notes.taken(&planned);
                 given_back = notes.given_back(&planned);
+                // Read off the legs and not off what each face was told: a send that waits for no
+                // room tells a face whose link had none nothing.
+                if !given_back.less(&notes.passed()).is_empty() {
+                    send.cut_by(GetFate::Unasked);
+                }
             }
             issued = issued.saturating_add(taken.places_owing());
             // One the session answers itself is asked of it, whether or not it holds a token, but where
