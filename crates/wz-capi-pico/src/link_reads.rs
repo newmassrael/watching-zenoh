@@ -1164,9 +1164,11 @@ mod tests {
             let [at_once, on_use, whole] = [c"declared", c"on-use", c"literal"].map(|form| {
                 let on_set = steps_of(form, Some(zext_link_set_t { slots: 1 }));
                 let on_all = steps_of(form, None);
+                // The put before the publisher's names a key of every link by its declaration, and
+                // so may tell it first: the publisher's second put is the one that compares.
                 assert_eq!(
-                    (on_set.told, on_set.published, on_set.gone),
-                    (on_all.told, on_all.published, on_all.gone),
+                    (on_set.told, on_set.published[1], on_set.gone),
+                    (on_all.told, on_all.published[1], on_all.gone),
                     "{form:?}: a set is told as every link is"
                 );
                 on_set
