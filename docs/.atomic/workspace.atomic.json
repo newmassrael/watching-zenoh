@@ -15079,6 +15079,25 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8490": {
+      "decision_summary": "The lines that hold a group's bytes read what its rows hold now\n\nTwo tests of the bytes a session's group takes were red on main in the one form that reads them, and so were the same lines of the 32-bit target, which stopped that form from compiling. Two changes of the day before had moved the sizes and left the lines.\n\nA frame between two fragments of a member's message now ends the message, and each of a member's two buffers keeps the number of its last fragment to tell. The number is as wide as the widest ring the build may agree on. Where that is 64 bits each buffer takes 8 bytes more, 512 for the 32 members of a table on a host and 256 for the 16 of a target without a system. The field is needed: without it the two parts of a cut message were joined.\n\nA session's limits are held in 32 bits each and not in 64, so what a group is joined with takes 288 bytes less on a 64-bit target. On the 32-bit target it takes 8 bytes less, which fits the limits taken away before; that one was read and not bisected.",
+      "changes_bullets": [
+        "wz-capi-coop: the byte lines of a group's row, its member table and its parameters are the sizes measured in their forms, on the host and on the 32-bit target.",
+        "wz-capi-coop: engine/group.rs changes in its compile-time size checks alone, so no image moves."
+      ],
+      "verification_bullets": [
+        "the_rows_of_a_sessions_group_take_these_bytes and the_holders_of_a_sessions_group_take_these_bytes pass in the form of their legs, 2 tests run.",
+        "The member table grew at the commit that ends a message at a frame between, and the parameters shrank at the commit that keeps a limit in 32 bits: each was read at that commit and at the one before it.",
+        "wz-capi-coop with its groups alone compiles for thumbv7em-none-eabihf, where main does not.",
+        "Clippy with warnings denied passes in the default build of wz-capi-coop and in the form of the two tests."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "In a single-thread build without reader-never-waits, a read sends a KeepAlive ahead of the look at a link's lease and waits for its room, so a_link_whose_lease_ran_out_is_closed_waiting_for_nothing stays red there: the KeepAlive is to wait for no room."
+      ]
     }
   },
   "inventory_entries": {
