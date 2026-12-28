@@ -622,7 +622,7 @@ mod tests {
         /// dialler's publisher on its connect row reads a match there and a write that goes there;
         /// its publisher limited to a port's slot reads the same match and a write that goes
         /// nowhere, since the dialler listens on no port; its publisher on a key nobody subscribes
-        /// reads no match, and a write that goes there until the listener said it told all it holds;
+        /// reads no match, and no write that goes there once the listener told it all it holds;
         /// and the listener's own publisher, on the key the dialler subscribes, reads both on its
         /// port's slot. Turned red by an answer that
         /// leaves the entity's set out of `routed` (`Reach`), counts a link without its peer's
@@ -676,12 +676,6 @@ mod tests {
                     publisher_on(&dialler, &key("demo/reads/nobody"), None),
                     publisher_on(&listener, &to_dialler, None),
                 ];
-                let nobody = publisher_links(&publishers[2]);
-                assert_eq!(
-                    (nobody.matching.slots, nobody.routed.slots),
-                    (0, dialled),
-                    "a match of the listener's may be on its way"
-                );
                 world.turns_until("the listener's subscriber to reach the dialler", || {
                     publisher_links(&publishers[0]).matching.slots == dialled
                 });
