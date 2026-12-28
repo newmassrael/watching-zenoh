@@ -24422,7 +24422,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if closed {
                 let answer = issued_so_far(issued, send.passes_ended.get());
                 if let Some(mut guard) = self.unreleased() {
+                    #[cfg(any(feature = "group", feature = "local-queryable", wz_issue_waits))]
                     let mut back = given_back;
+                    #[cfg(not(any(
+                        feature = "group",
+                        feature = "local-queryable",
+                        wz_issue_waits
+                    )))]
+                    let back = given_back;
                     #[cfg(any(feature = "group", wz_issue_waits))]
                     let _ = back.owe(
                         registry::ISSUE_PLACE,
