@@ -4103,6 +4103,15 @@ pub trait LinkListener<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::
         None
     }
 
+    /// The node takes nothing off the port while `held`, and does again once it is not
+    /// (`LinkSupervisor::hold_ports`): what a port whose socket its links read tells them of a
+    /// source that waits for it hangs on. The provided form passes over it, for a port that tells
+    /// its links nothing.
+    #[cfg(feature = "udp-listen")]
+    fn hold(&self, held: bool) {
+        let _ = held;
+    }
+
     /// Whether a connection lies on the port only while its wait ([`Self::input_wait`]) finds it
     /// ready, so the node asks for one only after a wait did: a stream port's queue of
     /// connections. `false` for a port whose accept does work of its own, which the node asks at
@@ -4256,6 +4265,14 @@ where
         }
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn hold(&self, held: bool) {
+        match self {
+            Self::Stack(port) => port.hold(held),
+            Self::Own(port) => port.hold(held),
+        }
+    }
+
     fn asked_when_ready(&self) -> bool {
         match self {
             Self::Stack(port) => port.asked_when_ready(),
@@ -4329,6 +4346,11 @@ impl<B: LinkBody<N>, N: crate::link_cells::CountKind, T: LinkListener<B, N> + ?S
 
     fn links_wait(&self) -> Option<WaitOn> {
         (**self).links_wait()
+    }
+
+    #[cfg(feature = "udp-listen")]
+    fn hold(&self, held: bool) {
+        (**self).hold(held);
     }
 
     fn asked_when_ready(&self) -> bool {

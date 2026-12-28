@@ -1129,6 +1129,8 @@ pub struct UdpPort<S: DatagramSocket, N: CountKind = OneTask> {
     /// ([`Self::holds_fresh`]): what the port and its peers' links answer of it, with nothing of
     /// the book held.
     fresh: N::Flag,
+    /// Whether the node takes nothing off the port now ([`Self::hold`]).
+    held: N::Flag,
     book: SharedBook<N>,
     /// What each datagram is read into, what the datagrams sorted for a peer are held in, and
     /// what the reads dropped: one reader at a time, whichever link reads.
@@ -1486,6 +1488,7 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
             socket,
             id,
             fresh: <N::Flag as FlagCell>::new(false),
+            held: <N::Flag as FlagCell>::new(false),
             book: book.clone(),
             reads: N::new_local(PortReads {
                 rx,
@@ -1545,9 +1548,17 @@ impl<S: DatagramSocket, N: CountKind> UdpPort<S, N> {
 
     /// Whether a source whose `InitSyn` opened a link may wait for the listener to take it: told
     /// as a read sorts one, whichever read, and cleared by a take that finds none
-    /// ([`Self::take_fresh`]).
+    /// ([`Self::take_fresh`]). None while the port is held ([`Self::hold`]), as nobody takes one:
+    /// the port's links read past it, and a link told of one is named by no wait
+    /// (`SessionDatagramLink::waits_for_buffer`), its own peer's input found at a wait's end alone.
     pub(crate) fn holds_fresh(&self) -> bool {
-        self.fresh.load(Ordering::Acquire)
+        self.fresh.load(Ordering::Acquire) && !self.held.load(Ordering::Acquire)
+    }
+
+    /// The node takes no source off the port while `held` (`LinkListener::hold`); one that waits is
+    /// told again once it does.
+    pub(crate) fn hold(&self, held: bool) {
+        self.held.store(held, Ordering::Release);
     }
 
     /// Datagrams from a source with no link that were not an `InitSyn`.
@@ -2880,8 +2891,9 @@ mod tests {
     /// asks it at every step meanwhile (`DatagramPort::asked_when_ready`), and each peer's link
     /// over the port tells its owner of it (`PortPeer::holds_port_source`), from the same word.
     /// Turned red by a sort that leaves the word untold (`UdpPort::sort`), by a take that clears
-    /// it while it found a source or keeps it once it found none (`UdpPort::take_fresh`), or by a
-    /// share that answers another word than its port's.
+    /// it while it found a source or keeps it once it found none (`UdpPort::take_fresh`), by a
+    /// held port that tells one or forgets it (`UdpPort::hold`), or by a share that answers another
+    /// word than its port's.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
     fn a_source_a_peers_read_took_is_held_fresh_until_the_listener_takes_it() {
@@ -2918,6 +2930,11 @@ mod tests {
             peer.holds_port_source(),
             "and the peer's link tells its owner of it"
         );
+        port.hold(true);
+        assert!(!port.holds_fresh(), "a held port asks for no take");
+        assert!(!peer.holds_port_source(), "so its link waits for its own");
+        port.hold(false);
+        assert!(peer.holds_port_source(), "let go, the source is told again");
         assert!(UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .is_some());
