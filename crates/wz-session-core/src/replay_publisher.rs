@@ -778,9 +778,11 @@ impl<'a> ReplayPublisher<'a> {
         }
     }
 
-    /// Whom any frame is owed to.
+    /// Whom any frame is owed to, every link among them while the one handed out for all is on its way,
+    /// given up or not.
     fn owed_to_any(&self) -> u64 {
-        (0..self.places()).fold(0, |owed, place| owed | self.owed_at(place)) & OWED
+        let on_its_way = self.handed & ALL;
+        (0..self.places()).fold(on_its_way, |owed, place| owed | self.owed_at(place)) & OWED
     }
 
     /// Where the oldest frame lies that is owed as the bit `to` says.
@@ -1214,6 +1216,7 @@ impl<'a> ReplayPublisher<'a> {
             // Asked for by who was handed the last one: given up meanwhile, it goes no more, and what is
             // sent next is what would be with none handed out.
             self.handed &= !to.bit();
+            self.release_ends();
             return self.next_owed(to, room);
         }
         let place = next?;
@@ -1253,6 +1256,7 @@ impl<'a> ReplayPublisher<'a> {
                 let count = self.given_up(frame.periodic);
                 *count = count.saturating_sub(1);
             }
+            self.release_ends();
             return;
         };
         if sent {
@@ -2514,6 +2518,41 @@ mod tests {
         assert_eq!(drain(&mut cache, Owed::Link(link)), [b"e2"]);
         assert_eq!(drain(&mut cache, Owed::All), [b"e2"]);
         assert!(cache.may_let_go(link));
+    }
+
+    /// The same with nothing owed to every link behind it, the frame having made room for one that is
+    /// recorded alone: the sends are held for it until its sender says it went, or asks for the next,
+    /// and go out by themselves from there on.
+    #[test]
+    fn a_frame_given_up_on_its_way_with_none_behind_it_holds_the_sends_till_it_went() {
+        for comes_back in [true, false] {
+            let s = shape(1, 1, 4);
+            let mut bytes = storage(s);
+            let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+            let mut out = [0u8; 4];
+            let unnamed = begin(&mut cache, 0);
+            put(&mut cache, b"e1", SendKind::Event);
+            cache.leave_answer(unnamed, true);
+            cache.end_answer(false);
+            let part = cache.next_owed(Owed::All, &mut out).unwrap();
+            let link = begin(&mut cache, 7);
+            cache.leave_answer(link, true);
+            cache.answer_over(link, false);
+            cache.record(0, 1, b"e2").unwrap();
+            assert_eq!((cache.held(), cache.phase()), (0, Phase::Releasing));
+            assert!(cache.is_due_to_all(), "who sends it is asked for it");
+            assert!(!cache.may_let_go(link), "\"e1\" passes the link over");
+            if comes_back {
+                cache.owed_went(Owed::All, &part, true);
+            } else {
+                assert!(cache.next_owed(Owed::All, &mut out).is_none());
+            }
+            assert!(!cache.is_due_to_all());
+            assert!(cache.may_let_go(link));
+            cache.let_go(link);
+            assert_eq!(cache.phase(), Phase::Idle);
+            assert!(cache.send(0, 1, b"e3", SendKind::Event).unwrap().goes);
+        }
     }
 
     /// A link whose frame stopped is asked for by no one while its own look is waited for, and by who had
