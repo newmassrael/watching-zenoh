@@ -187,9 +187,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
  * queryable, a complete one where it asks for one); for a group, a member
  * of it. routed: the links a write of the entity (a get, for a querier)
  * goes to now: under write-filter-scope session every link of its set that
- * is up once the filter's one answer opens and none before, under link the
- * links of matching within its set and each group of the set the filters
- * do not ask, under off every link of its set that is up. The *_unnamed
+ * is up while the filter's one answer is open or the peer of one of those
+ * links is still to say it told all it holds, and none otherwise; under link
+ * the links of matching within its set, those of its set whose peer is still
+ * to say so and each group of the set the filters do not ask; under off every
+ * link of its set that is up. The *_unnamed
  * flags say the same of the links no slot names. The session's own
  * entities are on no link: z_*_get_matching_status counts them. Sized: the
  * whole struct is its base. */

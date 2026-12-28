@@ -204,8 +204,15 @@ pub struct Installed;
 /// the target compares and swaps a pointer, which the facade's one logger is held by.
 #[cfg(all(feature = "log", target_has_atomic = "ptr"))]
 pub fn install<S: Sink>(logger: &'static Logger<S>) -> Result<(), Installed> {
-    log::set_logger(logger).map_err(|_| Installed)
+    log::set_logger(logger).map_err(|_| Installed)?;
+    SINK_INSTALLED.store(true, core::sync::atomic::Ordering::Release);
+    Ok(())
 }
+
+/// Whether [`install`] made a sink's logger the process's: what [`flush`] asks, so a process with no
+/// sink, as most have, calls no logger at the end of each pass.
+#[cfg(all(feature = "log", target_has_atomic = "ptr"))]
+static SINK_INSTALLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Refuse every record less serious than `level`, and every record with `None`, before its
 /// message is formatted: one comparison where the diagnostic is written.
@@ -267,8 +274,11 @@ macro_rules! __diag_log {
 /// holds nothing of the library. Nothing without the `log` feature, or before a sink is installed.
 #[inline]
 pub fn flush() {
-    #[cfg(feature = "log")]
-    log::logger().flush();
+    #[cfg(all(feature = "log", target_has_atomic = "ptr"))]
+    if SINK_INSTALLED.load(core::sync::atomic::Ordering::Acquire) {
+        core::hint::cold_path();
+        log::logger().flush();
+    }
 }
 
 /// The expansion of a diagnostic without the `log` feature: nothing runs, but the format string

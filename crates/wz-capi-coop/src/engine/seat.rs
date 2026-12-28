@@ -187,18 +187,20 @@ impl<T> ReaderSeat<T> {
         self.waiting.load(Ordering::Relaxed)
     }
 
-    /// Mark the seat taken by the calling thread, where it is free: whether it was. One exchange
-    /// where threads call the session; a build of one thread reads and writes the word.
+    /// Mark the seat taken by the calling thread, whose word (`this_thread`) is `me`, where it is
+    /// free: whether it was. One exchange where threads call the session; a build of one thread reads
+    /// and writes the word, its one sitter's whatever `me` is.
     #[inline(always)]
-    fn take(&self) -> bool {
+    fn take(&self, me: usize) -> bool {
         #[cfg(feature = "threads")]
         {
             self.sitter
-                .compare_exchange(NOBODY, this_thread(), Ordering::Acquire, Ordering::Relaxed)
+                .compare_exchange(NOBODY, me, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
         }
         #[cfg(not(feature = "threads"))]
         {
+            let _ = me;
             let free = self.sitter.load(Ordering::Relaxed) == NOBODY;
             if free {
                 self.sitter.store(this_thread(), Ordering::Relaxed);
@@ -220,14 +222,24 @@ impl<T> ReaderSeat<T> {
 
     /// Sit in the seat where it is free; `None` at once where a reader sits in it. A try waits
     /// for no reader, so it is made under any lock that comes before the session's.
+    #[inline(always)]
+    pub(super) fn sit<'s, M: SeatMonitor>(&'s self, monitor: &'s M) -> Option<Seated<'s, T, M>> {
+        self.sit_as(this_thread(), monitor)
+    }
+
+    /// [`Self::sit`] of the calling thread whose word (`this_thread`) its caller read already.
     // Out of line where a sit is an exchange: the reads, the close and a step sit through this one
     // body, where a copy at each was measured larger. A build of one thread reads and writes a word,
     // which is no more than the call.
     #[cfg_attr(feature = "threads", inline(never))]
     #[cfg_attr(not(feature = "threads"), inline(always))]
-    pub(super) fn sit<'s, M: SeatMonitor>(&'s self, monitor: &'s M) -> Option<Seated<'s, T, M>> {
+    pub(super) fn sit_as<'s, M: SeatMonitor>(
+        &'s self,
+        me: usize,
+        monitor: &'s M,
+    ) -> Option<Seated<'s, T, M>> {
         let rank = crate::form::rank_tried(HoldRank::Seat);
-        self.take().then(|| self.sat(monitor, rank))
+        self.take(me).then(|| self.sat(monitor, rank))
     }
 
     /// Sit in the seat, waiting for it as long as a reader sits in it and `keep` holds; `None`
@@ -242,17 +254,18 @@ impl<T> ReaderSeat<T> {
         mut keep: impl FnMut() -> bool,
     ) -> Option<Seated<'s, T, M>> {
         let rank = crate::form::rank_waited(HoldRank::Seat);
-        let mut taken = self.take();
+        let me = this_thread();
+        let mut taken = self.take(me);
         if !taken {
             let mut held = monitor.hold();
             self.waiting.fetch_add(1, Ordering::Relaxed);
             // Paired with the stand-up's: either this reader's take finds the seat free, or the
             // stand-up reads that it waits and tells it, once it waits and lets the lock go.
             fence(Ordering::SeqCst);
-            taken = self.take();
+            taken = self.take(me);
             while !taken && keep() {
                 held = monitor.wait(held);
-                taken = self.take();
+                taken = self.take(me);
             }
             self.waiting.fetch_sub(1, Ordering::Relaxed);
         }
@@ -456,6 +469,24 @@ mod tests {
                 "another thread does not"
             );
         });
+        drop(held);
+        assert!(!seat.sits_here(), "nobody once the sitter stood up");
+    }
+
+    /// A sit by the word its caller read is the calling thread's as a sit that reads it is, refused
+    /// while another sits. Turned red by a sit that notes another word than the one it was handed.
+    #[test]
+    fn a_sit_by_the_callers_word_is_the_callers() {
+        let (seat, monitor) = (seat(1), Monitor::new());
+        let me = super::this_thread();
+        let held = seat
+            .sit_as(me, &monitor)
+            .expect("a free seat is sat in by the word");
+        assert!(seat.sits_here(), "the sitter sits here");
+        assert!(
+            seat.sit_as(me, &monitor).is_none(),
+            "a taken seat is not given"
+        );
         drop(held);
         assert!(!seat.sits_here(), "nobody once the sitter stood up");
     }

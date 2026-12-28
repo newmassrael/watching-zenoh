@@ -2622,6 +2622,12 @@ pub struct BlockFirstJob {
 /// dropped.
 pub const KEEPS_FIRSTS: bool = cfg!(wz_first_waits);
 
+/// A place's name (`DispatchStage::first_name`) is of every message that waits in it, one after
+/// another, so a chain kept under it is told by its bytes.
+#[cfg(wz_first_waits)]
+const _: () =
+    assert!(!(DispatchStage::FIRST_PLACE as u64) & crate::tx_deadline::MANY_MESSAGES != 0);
+
 /// Which pass through [`SessionLinkActions::dispatch_network_message_at`] a message is on: what
 /// holds of its send, a bit for each answer the chokepoint asks. A stage is one of the values named
 /// below, so the chokepoint reads the word and never which stage it was.
@@ -6913,8 +6919,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // initiators rejected the session (R311fg).
                 // R311kj — min over the EFFECTIVE own advertisement (0 =
                 // unset would otherwise pin the InitAck to a literal 0 on
-                // the wire); the peer side is already 0-normalized by the
-                // from_init_body projection. The own side is what this node
+                // the wire). The own side is what this node
                 // advertises, link-capped, as zenoh's acceptor mins the
                 // InitSyn against its own link-capped size
                 // (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
@@ -7325,11 +7330,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R311kj — `0` ("unset") is an INTERNAL sentinel only: the own
     /// side reads [`Self::own_batch_advertisement`] (the same value the
     /// Init put on the wire — 0 never reaches a peer),
-    /// and the peer side reads the captured [`PeerInitCaps`], whose
-    /// `from_init_body` projection 0-normalizes a legacy/non-conforming
-    /// wire 0 defensively. zenoh-pico never advertises 0 (default
-    /// `_Z_DEFAULT_UNICAST_BATCH_SIZE = 65535`) and ADOPTS a literal 0
-    /// (transport.c:135-136), which is exactly why wz must not emit it.
+    /// and the peer side reads the captured [`PeerInitCaps`], the size as
+    /// the peer stated it. A stated 0 is refused at the Init
+    /// ([`Self::peer_takes_open`]), so no session is sized by it.
     ///
     /// R311kl — feature-independent: the peer projection honors the
     /// advertisement in every build (the former R311cb
@@ -7339,10 +7342,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The budget of the reliable frames: a link that carries best-effort frames apart
     /// bounds them by its own ([`BoxedLinkDriver::link_mtu_for`]).
     pub fn negotiated_batch_mtu(&self) -> usize {
-        // R311kj — both sides are 0-normalized at their SSOT
-        // (own: own_batch_advertisement, the same value the Init wire
-        // carried; peer: the from_init_body projection), so the min is
-        // a plain min — no sentinel arms here.
+        // R311kj — neither side holds the sentinel here (own:
+        // own_batch_advertisement, the same value the Init wire carried;
+        // peer: the size its Init stated, or the default of one that stated
+        // none), so the min is a plain min — no sentinel arms here.
         //
         // R311nw — the LINK MTU joins the min as a third bound. A
         // frame-bounded link (serial: `SERIAL_MTU` 1500) caps the TX
@@ -7497,9 +7500,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// room kept for it on the place and gone on with when it comes back, the chain waiting for
     /// room within the message's one deadline with nothing held
     /// (`crate::tx_deadline::PushDeadline::of_sender`). Its name tells it from every other sender
-    /// of the session while the chain is kept; the chain goes on only with the message it was cut
-    /// from, byte for byte, and one the sender comes back with otherwise has it cut and is sent as
-    /// a chain of its own. It comes back to the place before it ends
+    /// of the session while the chain is kept, and is its message's too: a sender sends one message
+    /// under it, and one it comes back with in another length has the chain cut and is sent as a
+    /// chain of its own. A name of more than one message says so
+    /// ([`crate::tx_deadline::MANY_MESSAGES`]), and a control message and an answer written before
+    /// ([`Self::send_written_reply`]), which leave ahead of the sender's own, are told by their
+    /// bytes whatever the name says. It comes back to the place before it ends
     /// (`RoomAsk::Spent`). The session's reader, which does not come back, names none. Named
     /// under the lock the way is named under ([`Self::set_room_ask`]).
     #[cfg(feature = "alloc")]
@@ -11738,11 +11744,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `CloseReason::Invalid`, the wire's "invalid parameters" close
     /// reason) instead of admitting `InitAckReceived`.
     ///
-    /// Validates the RAW wire fields the caller pulls off the decoded
-    /// InitAck body — NOT the captured [`PeerInitCaps`] slot, whose
-    /// defensive 0-normalization (wire 0 -> 65535, R311kj) would turn a
-    /// conforming literal 0 into exactly the enlargement this guard
-    /// rejects.
+    /// Validates the wire fields the caller pulls off the decoded InitAck
+    /// body: the captured [`PeerInitCaps`] slot holds nothing of an Init that
+    /// is not admitted yet.
     #[cfg(feature = "codec-init-body")]
     pub fn init_ack_caps_acceptable(&self, s: Option<(u8, u16)>) -> bool {
         !crate::peer_init_caps::init_ack_exceeds_advertisement(
@@ -11755,6 +11759,49 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.params.link_rx.wider_init_ack_batch,
             s,
         )
+    }
+
+    /// Whether the peer of `init` takes this session's Open in the batch size it stated, its cookie
+    /// echoed behind an InitAck. The Open is the longest of the messages a session cannot do
+    /// without (a KeepAlive is one byte, a Close two), and is counted as it is written, with a
+    /// number of the ring's widest, which the head of the session's frames takes as well. An Init
+    /// that states no size takes the wire's default, which holds it.
+    ///
+    /// The exchange of the Inits is what the size is agreed by, so no Init is held to it, as
+    /// upstream's is not (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `let mtu = link.get_mtu();`).
+    // Called from the admission of a frame walk alone (`drive::refused_init`).
+    #[cfg(all(feature = "codec-init-body", wz_frame_admission))]
+    pub(crate) fn peer_takes_open(&self, init: &crate::inbound::InitFacts<'_>) -> bool {
+        #[cfg(feature = "codec-open-body")]
+        if let Some(stated) = init.s {
+            let caps = PeerInitCaps::from_init_body(Some((stated.sn_res, stated.batch_size)));
+            // The lease the Open announces: the one stated for the node this link answers, where
+            // one is stated for it, else the session's.
+            #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+            let lease_ms = init
+                .zid
+                .filter(|_| !init.is_ack)
+                .and_then(|zid| self.with_facts(|f| f.handshake.node_answers.of(&zid)))
+                .map_or(self.params.lease_ms, |node| {
+                    node.lease(self.params.lease_ms)
+                });
+            let mut open = crate::lent_layout::Layout::count();
+            crate::handshake_encode::encode_open_head_into(
+                &mut open,
+                &self.params,
+                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                lease_ms,
+                crate::sn::to_wire(self.sn_mask_for(Some(caps))),
+                !init.is_ack,
+                init.cookie,
+                false,
+            );
+            return open.counted() <= usize::from(stated.batch_size);
+        }
+        #[cfg(not(feature = "codec-open-body"))]
+        let _ = init;
+        true
     }
 
     /// Names the node this session's dial is for (decision D4 of
@@ -12645,7 +12692,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Made once, where the push first has something to wait for, on the conduit's lock: a message
         // that joins the frame open for it, or opens one of a link that answers its room at once,
         // waits for nothing, and its sender reads no lease.
-        let make = move || self.deadline_at(stage, droppable);
+        let control = conduit.priority == Priority::Control;
+        let make = move || self.deadline_at(stage, droppable, control);
         // Room is asked where a frame opens (`TxRoute::push`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
@@ -12714,11 +12762,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// where `droppable`: read off words of the session, with no lock taken under the conduit's.
     /// Whichever way it asks, the sender that comes back for its message is named: only a probe
     /// keeps a chain by the name and only a spent send cuts another's by it, and a send that waits
-    /// goes on with its own.
+    /// goes on with its own. A `control` message is not the one its sender names: a declaration the
+    /// link is owed is written ahead of it, under its name.
     // Out of line: a push on a link that answers its room at once makes none.
     #[cfg(wz_data_send)]
     #[inline(never)]
-    fn deadline_at(&self, stage: DispatchStage, droppable: bool) -> PushDeadline {
+    fn deadline_at(&self, stage: DispatchStage, droppable: bool, control: bool) -> PushDeadline {
         let conf = &self.params.tx_queue;
         let deadline = {
             #[cfg(feature = "alloc")]
@@ -12747,8 +12796,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let deadline = if R::SENDS_END_IN_CALL {
             deadline
         } else {
-            deadline.of_sender(self.sender_of(stage))
+            let sender = self.sender_of(stage);
+            deadline.of_sender(if control {
+                crate::tx_deadline::of_many_messages(sender)
+            } else {
+                sender
+            })
         };
+        #[cfg(not(feature = "tx-kept-chain"))]
+        let _ = control;
         deadline
     }
 
@@ -19384,27 +19440,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// channel; this no-op cannot be elevated to a typed Err
     /// without growing a public error enum for an action that
     /// has historically been a fire-and-forget primitive.
-    // Out of line: every Final a link sends, owed or drained, is this one body.
-    #[inline(never)]
+    ///
+    /// A caller that keeps the Final it could not send, or counts it, sends it by
+    /// [`Self::send_final`], which says what became of it.
     pub fn send_response_final(
         &self,
         request_id: crate::wire_id::RequestId,
         qos: crate::sample::QosLevel,
     ) {
+        // No caller here to tell, as zenoh-pico's: the requester's get waits out its timeout.
+        let _ = self.send_final(request_id, qos);
+    }
+
+    /// [`Self::send_response_final`], and why the link took no Final where it did not: none on a
+    /// build that writes none (`codec-response-final`).
+    // Out of line: every Final a link sends, owed or drained, is this one body.
+    #[inline(never)]
+    pub fn send_final(
+        &self,
+        request_id: crate::wire_id::RequestId,
+        qos: crate::sample::QosLevel,
+    ) -> Result<(), SendWireError> {
         // The terminator is written from its two numbers by the one writer a group writes it
         // with too (`lent_control::ResponseFinalOf`), routed as `dispatch_response_final`
         // routes it: on the band its own `ext_qos` names, as control plane. An owned one would
         // hold a query's QoS in an extension chain on the heap, once for every query answered.
         #[cfg(feature = "codec-response-final")]
-        {
+        let sent = {
             let response_final = crate::lent_control::ResponseFinalOf { request_id, qos };
             // A lend-only build measures nothing: every frame of it asks for the whole batch budget.
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            // A Final its link did not take has no caller to tell, as zenoh-pico's: its requester's
-            // get waits out its timeout.
-            let _ = self.dispatch_answer(
+            self.dispatch_answer(
                 DispatchStage::FRESH,
                 crate::transport_tx::OutboundMessage::response_final(
                     qos,
@@ -19415,16 +19483,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         crate::lent_control::ResponseFinalOf::write_wire,
                     ),
                 ),
-            );
-        }
+            )
+            .map(|_| ())
+        };
         #[cfg(not(feature = "codec-response-final"))]
-        let _ = (request_id, qos);
+        let sent = {
+            let _ = (request_id, qos);
+            Ok(())
+        };
         // The query is ended: no reply follows, and its key form is not kept.
         #[cfg(feature = "shared-key-ids")]
         self.with_facts(|facts| {
             let keys = &mut facts.link_keys;
             keys.forget_request(request_id)
         });
+        sent
     }
 
     /// The reply of `parts` written into `out` as the network message
@@ -19496,7 +19569,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
     /// [`ResponseSink::send_reply_parts`] sends one: on the band of the QoS it names, under the way
     /// the caller asks for room (`Self::set_room_ask`). What its dispatch answered: an error where
-    /// it reached no wire, its frame let go of past its wait among them.
+    /// it reached no wire, its frame let go of past its wait among them. A sender that waits for
+    /// room sends it ahead of the message it names (`Self::set_chain_sender`), so a chain kept of
+    /// it is told by its bytes.
     ///
     /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
@@ -19507,6 +19582,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendWireError> {
         let qos = written.qos;
         let size = crate::transport_tx::size_hint(|| bytes.len());
+        #[cfg(feature = "tx-kept-chain")]
+        let named =
+            self.set_chain_sender(crate::tx_deadline::of_many_messages(self.chain_sender()));
         let sent = self
             .dispatch_answer(
                 DispatchStage::FRESH,
@@ -19519,6 +19597,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 ),
             )
             .map(|_| ());
+        #[cfg(feature = "tx-kept-chain")]
+        self.set_chain_sender(named);
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
             return sent.and(self.flush_express(qos.priority()));
@@ -21503,7 +21583,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionActionsBinding<R, T> {
         self.link().rearm();
     }
 
-    /// The four `set_close_reason_*` actions: stage the reason the link's
+    /// The `set_close_reason_*` actions: stage the reason the link's
     /// Close frame will carry, where `send_close_frame_with_reason` reads it.
     // Out of line: each of the actions inlined it whole.
     #[inline(never)]
@@ -22256,6 +22336,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
     #[inline(never)]
     fn set_close_reason_invalid(&mut self) {
         self.stage_close_reason(CloseReason::Invalid);
+    }
+
+    #[inline(never)]
+    fn set_close_reason_to_self(&mut self) {
+        self.stage_close_reason(CloseReason::ConnectionToSelf);
     }
 
     // The machine stages the lease's reason only where the preset tells the peer of the expiry

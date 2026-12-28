@@ -3101,6 +3101,31 @@ time and answered -120.
 A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the header promises that an open whose handshake did not complete answers as zenoh-pico's does, and that no answer within its bound is told as that.
 '''
 
+[[revision]]
+revision = 167
+major = 1
+records = ["calls-inside-a-transport", "refused-init-answers-its-cause"]
+summary = '''
+A program's own transport (`zext_transport_new`) may call any function of the session whose link it
+is on from inside its `open`, `send`, `close` and `drained`, and none waits there for the call to
+return. One that would send, declare, ask or close is refused with `ZEXT_ERR_TRANSPORT_TX_FAILED`;
+`zext_session_step` answers `ZEXT_ERR_STEP_REENTERED`, or `Z_OK` having done nothing where the
+library drives the session and the step waits for nothing; and one that lets go of something, an
+undeclaration, a drop or a cancellation, leaves it to the session's next step. An undeclaration left
+so answers `ZEXT_ERR_TRANSPORT_TX_FAILED`: the entity is ended and its handle gone. The session itself
+is not dropped from inside a call of its own transport. Such a call waited for the send below it, on
+the same thread, and never returned.
+A change of meaning, approved by the owner, 2026-12-26: A call made on the thread of the send it would wait for can only wait for ever, so the answer is a
+refusal the program can read, or a step taken later. The rule is one for every function of the
+session, so a program needs no list of the ones it may call.
+
+z_open to a peer whose InitAck states a batch size that no Open fits in answers
+_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101) at once; a stated 0 was read as no size stated, and the
+open went on to wait for an answer that peer could not give. An InitAck past the offer both in its
+patch and in a size answers _Z_ERR_GENERIC (-128), as zenoh-pico's open does; it answered -101.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the header promises that an open whose handshake did not complete answers as zenoh-pico's does, and that no answer within its bound is told as that.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

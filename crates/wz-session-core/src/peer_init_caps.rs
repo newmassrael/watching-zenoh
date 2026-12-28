@@ -89,11 +89,16 @@ const DEFAULT_SN_RES: u8 = 2 | (2 << 2);
 /// zenoh-pico transport.c:196-197) and the `batch_size`, the pair the one
 /// S flag carries, with the S-bit-clear defaults applied (`_Z_DEFAULT_RESOLUTION_SIZE = 2`,
 /// `_Z_DEFAULT_UNICAST_BATCH_SIZE = 65535`). Returns
-/// `(seq_num_res, req_id_res, batch_size)` exactly as the peer put them
-/// on the wire: [`PeerInitCaps::from_init_body`] layers the defensive
-/// 0-normalization on top, and [`init_ack_exceeds_advertisement`]
-/// validates against the unprojected values (a wire 0 must compare as
-/// 0, not as the normalized 65535 ceiling).
+/// `(seq_num_res, req_id_res, batch_size)` as the peer put them on the wire.
+///
+/// The S flag alone says whether a size was stated: a clear one takes the
+/// defaults, and a stated 0 is a batch of no bytes, never "not stated". Both
+/// upstreams take the stated size as it is
+/// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+/// `.min(init_syn.batch_size)`, `vendor/zenoh-pico/src/transport/unicast/transport.c`
+/// @ `iam._body._init._batch_size = tmsg._body._init._batch_size;`). A session
+/// refuses such a peer at its Init, whose Open no batch of it holds
+/// (`SessionLinkActions::peer_takes_open`).
 fn decode_wire_caps(s: Option<(u8, u16)>) -> (u8, u8, u16) {
     let (sn_res, batch_size) = s.unwrap_or((DEFAULT_SN_RES, 65535));
     (sn_res & 0x03, (sn_res >> 2) & 0x03, batch_size)
@@ -112,12 +117,8 @@ fn decode_wire_caps(s: Option<(u8, u16)>) -> (u8, u8, u16) {
 /// [`WiderInitAckBatch::Adopt`] the session keeps it and the `min()`
 /// negotiation uses the smaller batch.
 ///
-/// Compares the RAW wire advertisement (S-bit-clear defaults applied via
-/// `decode_wire_caps`), not the projection `PeerInitCaps::
-/// from_init_body` stores: its defensive 0-normalization turns a wire 0
-/// into the 65535 ceiling, which would falsify exactly the comparison
-/// this predicate exists to make (a non-conforming peer's literal 0
-/// conforms to any advertisement; a normalized 65535 rarely does).
+/// Compares the sizes as `decode_wire_caps` reads them, the S-bit-clear
+/// defaults applied.
 pub fn init_ack_exceeds_advertisement(
     own_seq_num_res: u8,
     own_req_id_res: u8,
@@ -148,20 +149,7 @@ impl PeerInitCaps {
     /// `(seq_num_res & 0x03) | ((req_id_res & 0x03) << 2)`
     /// per zenoh-pico transport.c:196-197.
     pub fn from_init_body(s: Option<(u8, u16)>) -> Self {
-        // R311kj — ONE wire decoder: the raw triple comes from
-        // [`decode_wire_caps`] (S-clear defaults applied), and this
-        // constructor layers ONE projection on top: a wire 0
-        // normalizes to the 65535 ceiling defensively. wz itself never
-        // emits 0 any more (`SessionInitParams::effective_batch_size`
-        // is the advertisement SSOT), so a 0 here is a pre-R311kj wz
-        // or a non-conforming peer, and "unset" beats a zero TX
-        // budget. R311kl — the honoring itself is unconditional (core
-        // transport, pico parity); see the module doc.
-        let (seq_num_res, req_id_res, wire_batch) = decode_wire_caps(s);
-        let batch_size = match wire_batch {
-            0 => 65535,
-            n => n,
-        };
+        let (seq_num_res, req_id_res, batch_size) = decode_wire_caps(s);
         Self {
             seq_num_res,
             req_id_res,
@@ -178,7 +166,6 @@ impl PeerInitCaps {
     /// pico's from `_Z_DEFAULT_MULTICAST_BATCH_SIZE`. A JOIN states these rather
     /// than negotiating them: a receiver whose own differ ignores the JOIN
     /// (`io/zenoh-transport/src/multicast/rx.rs` @ `if join.resolution != self.manager.config.resolution {`).
-    /// A wire batch size of 0 is normalized as [`Self::from_init_body`] does.
     pub fn from_join_body(s: Option<(u8, u16)>) -> Self {
         Self::from_init_body(Some(
             s.unwrap_or((DEFAULT_SN_RES, DEFAULT_MULTICAST_BATCH_SIZE)),
@@ -197,8 +184,7 @@ impl PeerInitCaps {
     /// happens to store.
     ///
     /// ⚠ NOT A ROUND TRIP THROUGH [`PeerInitCaps::from_init_body`] IN
-    /// GENERAL, and saying so is the point: that constructor normalizes a
-    /// wire `batch_size` of 0 to 65535 on purpose, and it substitutes the
+    /// GENERAL, and saying so is the point: that constructor substitutes the
     /// S-clear defaults for an ABSENT byte. This re-packs only what the two
     /// resolution fields hold, which for any byte the wire actually carried
     /// is that byte back — `the_packed_byte_round_trips_every_wire_value`
@@ -362,12 +348,13 @@ mod tests {
         );
     }
 
+    /// A stated batch of 0 is 0, and one not stated is the default. Turned red by a 0 read as a
+    /// size the peer left out.
     #[test]
-    fn wire_zero_batch_size_normalizes_to_ceiling() {
-        // R311kj defensive projection survives the R311kl ungate: a
-        // non-conforming wire 0 must not become a zero TX budget.
-        let caps = PeerInitCaps::from_init_body(Some((0x09, 0)));
-        assert_eq!(caps.batch_size, 65535, "wire 0 = unset, not a 0 budget");
+    fn a_stated_batch_of_zero_is_not_one_left_out() {
+        let stated = |s| PeerInitCaps::from_init_body(s).batch_size;
+        assert_eq!(stated(Some((0x09, 0))), 0);
+        assert_eq!(stated(None), 65535);
     }
 
     /// R2769 — every byte the wire can carry survives decode and re-pack.

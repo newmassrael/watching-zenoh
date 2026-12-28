@@ -1579,9 +1579,11 @@ fn a_connection_is_let_go_at_the_bound_its_port_states_for_the_exchange_under_wa
         let bounds = LinkSettings::default()
             .with_init_phase_ms(Some(INIT_MS))
             .with_open_phase_ms(Some(OPEN_MS));
+        // Stated for the text the config writes, of which the session's row keeps what the port reads.
+        let written = format!("{stating}#unheard=1");
         let mut statements = LinkStatements::new();
         statements
-            .state(&stating, bounds)
+            .state(&written, bounds)
             .expect("bounds of at least a millisecond");
         let mut config = client_config()
             .with(|config| CoopConfig {
@@ -1589,7 +1591,7 @@ fn a_connection_is_let_go_at_the_bound_its_port_states_for_the_exchange_under_wa
                 zid: config_zid(0xa1),
                 ..config
             })
-            .listen(vec![stating.clone(), plain.clone()]);
+            .listen(vec![written, plain.clone()]);
         config.timeouts.accepting_inactivity_ms = WHOLE_MS;
         let listener = sim.hand(sim.open_ip_stating(config, statements));
 
