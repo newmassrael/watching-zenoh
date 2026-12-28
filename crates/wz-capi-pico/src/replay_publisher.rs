@@ -1141,8 +1141,15 @@ impl Shared {
             let Some(lane) = self.lanes.get(answer) else {
                 continue;
             };
-            // Refused where another thread is in its run, which finds no cache and lets go of it.
-            if lane.let_go() == Z_OK {
+            // Refused while another thread is in its run. That finds no cache and lets go of it, or looked
+            // before the cache was taken and is through, as what it sends from is held here till then.
+            let code = loop {
+                match lane.let_go() {
+                    ZEXT_ERR_BUSY => wz_host_sync::sleep_us(100),
+                    code => break code,
+                }
+            };
+            if code == Z_OK {
                 // SAFETY: the share it held while it stood ([`Self::stand`]).
                 drop(unsafe { Arc::from_raw(lane.shared.get()) });
             }
@@ -1389,14 +1396,7 @@ impl Shared {
         };
         let link = self.stand(query, answer);
         if let Some(cache) = locked(&self.cache).as_mut() {
-            let begun = cache.begin_answer(answer, link);
-            // A link another answer stands for is passed over from that one's number on already, and what
-            // was then is owed behind this answer.
-            let beside = each_answer(begun.beside).filter_map(|of| self.lanes.get(of));
-            let from = beside.map(|lane| lane.passes_from().load(Ordering::Relaxed));
-            // The first of them, the numbers going round.
-            let from = from.max_by_key(|from| begun.from.wrapping_sub(*from));
-            let from = from.unwrap_or(begun.from);
+            let from = cache.begin_answer(answer, link);
             if let Some(lane) = self.lanes.get(answer) {
                 // With the cache locked, so that what is owed and what passes over are one decision.
                 lane.passes_from().store(from, Ordering::Relaxed);

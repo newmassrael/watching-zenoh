@@ -279,20 +279,8 @@ pub struct Sent {
     /// What its sender is told.
     pub told: Dispatch,
     /// By which it passes a link over, where the number that link's answer began with is no later
-    /// ([`Begun::from`]): 0 for one that passes none over.
+    /// ([`ReplayPublisher::begin_answer`]): 0 for one that passes none over.
     pub as_of: u32,
-}
-
-/// From where on a link is passed over for an answer ([`ReplayPublisher::begin_answer`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Begun {
-    /// The answer's number, as sends have it ([`Sent::as_of`]): the sends of this number and of later
-    /// ones pass its link over, and those before go there by themselves. 0 for an answer whose link
-    /// cannot be told apart.
-    pub from: u32,
-    /// The answers that stood for the same link, a bit each: what passed that over for one of them
-    /// passes it over for this one.
-    pub beside: u32,
 }
 
 /// What the cache counts, each saturating.
@@ -402,9 +390,10 @@ type OrderKey = (u64, usize, u64);
 pub struct OfLink {
     /// The number of the link, 0 for none.
     link: u64,
-    /// The number of the answer among those begun with a link.
+    /// The number, among those begun with a link, of the first answer of those that stand for it without
+    /// a break: from which on sends pass it over.
     from: u32,
-    /// How many of the sends that were under way as the answer began are so still: they go to the link by
+    /// How many of the sends that were under way as that began are so still: they go to the link by
     /// themselves, and it is sent nothing it is owed before then. Apart from their frames, which later
     /// ones take the places of meanwhile.
     ahead: u32,
@@ -785,13 +774,14 @@ impl<'a> ReplayPublisher<'a> {
 
     /// Where the frame lies that those `to` says are sent next. A frame that goes to a link by itself,
     /// having been under way as its answer began ([`OfLink::ahead`]) or being sent to every link, is
-    /// ahead of all that link is owed. A cache that closes waits for no such send: the one it would wait
-    /// for is the one that closes it, from a callback of its own.
+    /// ahead of all that link is owed; what every link is owed passes over those that have an answer. A
+    /// cache that closes waits for no such send: only one that closes the cache from a callback of its own
+    /// can be under way then, and it returns once the cache is closed.
     fn next_place(&self, to: u64) -> Option<usize> {
         let next = self.oldest_owed(to)?;
         let goes = |answer: Answer| {
             let of = self.links.get(answer.index());
-            to & (ALL | u64::from(answer.bit())) != 0 && of.is_some_and(|of| of.ahead != 0)
+            to & u64::from(answer.bit()) != 0 && of.is_some_and(|of| of.ahead != 0)
         };
         let ahead = (!self.closing && each_answer(self.standing).any(goes))
             || (0..self.places()).any(|place| {
@@ -985,18 +975,19 @@ impl<'a> ReplayPublisher<'a> {
     }
 
     /// `answer` begins, of every frame the rings hold now. Where `link` is the number of its link the
-    /// sends pass that over as [`Begun`] says, and it is over by [`Self::answer_over`]; an answer whose
+    /// sends pass that over from the number this gives on, and it is over by [`Self::answer_over`]; an answer whose
     /// link cannot be told apart has a zero, and is over by [`Self::end_answer`].
     ///
     /// What the link is owed and what it is passed over for are the one decision of this call: a send
     /// recorded before goes there by itself, whenever it does, and one from here on is owed there. What is
     /// owed goes behind this answer, though this has it too: who asked for this one need not be who hears
     /// the sends. Where an earlier one stands that is what that was owed, and the frames held for every
-    /// link, none of which went.
-    pub fn begin_answer(&mut self, answer: Answer, link: u64) -> Begun {
+    /// link, none of which went; and it is passed over from that one's number on, which every one of the
+    /// link has, with the sends that were ahead of that.
+    pub fn begin_answer(&mut self, answer: Answer, link: u64) -> u32 {
         self.begin();
         let bit = u64::from(answer.bit());
-        let mut begun = Begun { from: 0, beside: 0 };
+        let mut from = 0;
         if link == 0 {
             self.unlinked = self.unlinked.saturating_add(1);
         } else {
@@ -1011,20 +1002,19 @@ impl<'a> ReplayPublisher<'a> {
                 }
                 self.set_owed(place, owed);
             }
+            let first = each_answer(before).find_map(|of| self.links.get(of.index()).copied());
+            let of_link = first.unwrap_or(OfLink {
+                link,
+                from: self.begun,
+                ahead: self.sending,
+            });
+            from = of_link.from;
             if let Some(of) = self.links.get_mut(answer.index()) {
-                *of = OfLink {
-                    link,
-                    from: self.begun,
-                    ahead: self.sending,
-                };
+                *of = of_link;
             }
             self.linked |= answer.bit();
             self.standing |= answer.bit();
             self.owing = self.owing & !before | answer.bit();
-            begun = Begun {
-                from: self.begun,
-                beside: before,
-            };
         }
         for cell in 0..self.shape.ring_cells() {
             if self.ring_full(cell) {
@@ -1034,7 +1024,7 @@ impl<'a> ReplayPublisher<'a> {
         if self.gone & self.linked & answer.bit() != 0 {
             self.link_gone(answer);
         }
-        begun
+        from
     }
 
     /// An answer begins that gives no frame, for a query past [`MOST_ANSWERS`], and is over by
@@ -2010,12 +2000,8 @@ mod tests {
                         0 => asked[at].place = cache.take_place(),
                         1 => asked[at].stands = Some(0),
                         2 => {
-                            let begun = cache.begin_answer(asked[at].place.unwrap(), 7);
-                            let beside = asked.iter().filter(|other| {
-                                other.place.is_some_and(|of| begun.beside & of.bit() != 0)
-                            });
-                            let from = beside.filter_map(|other| other.stands).min();
-                            asked[at].stands = Some(from.unwrap_or(begun.from));
+                            let from = cache.begin_answer(asked[at].place.unwrap(), 7);
+                            asked[at].stands = Some(from);
                         }
                         _ => {
                             cache.leave_answer(asked[at].place.unwrap(), true);
@@ -2138,6 +2124,68 @@ mod tests {
             }
             assert!(cache.may_let_go(answer));
         }
+    }
+
+    /// An answer beside another of its link waits for the sends that were ahead of that one alone: one
+    /// that left since passed the link over, which is owed its frame. The CONTROL is that it is under way
+    /// still. Turned red by a second answer that counts every send under way as ahead of its link.
+    #[test]
+    fn a_second_answer_waits_for_no_send_that_passed_its_link_over() {
+        let s = shape(4, 1, 4);
+        let mut bytes = storage_keeping(s, 4);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        let ahead = cache.send(0, 1, b"p", SendKind::Event).unwrap();
+        let first = begin(&mut cache, 7);
+        let since = cache.send(0, 2, b"q", SendKind::Event).unwrap();
+        assert!(since.goes, "CONTROL: to the other links");
+        let last = begin(&mut cache, 7);
+        for answer in [first, last] {
+            send(&mut cache, answer, usize::MAX);
+            cache.leave_answer(answer, true);
+            cache.answer_over(answer, false);
+        }
+        assert!(cache.may_let_go(first));
+        cache.let_go(first);
+        assert_eq!(cache.due(), 0, "the first send is ahead of it");
+        cache.send_went(&ahead);
+        assert_eq!(cache.due(), last.bit());
+        assert_eq!(drain(&mut cache, Owed::Link(last)), [b"q"]);
+        assert!(!cache.may_let_go(last), "CONTROL: one is under way");
+        cache.send_went(&since);
+        assert!(cache.may_let_go(last));
+    }
+
+    /// What every link is owed is handed out whenever it is said to be due, though a send under way is
+    /// ahead of what a link with an answer is owed: that link is passed over, and has the frame behind
+    /// that send. Turned red by one of the two that asks of that send and one that does not, which has
+    /// who sends look for ever.
+    #[test]
+    fn what_every_link_is_owed_is_handed_out_as_it_is_due() {
+        let s = shape(4, 1, 4);
+        let mut bytes = storage_keeping(s, 4);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        let ahead = cache.send(0, 1, b"p", SendKind::Event).unwrap();
+        let place = cache.take_place().unwrap();
+        let from = cache.begin_answer(place, 7);
+        let unknown = begin(&mut cache, 0);
+        let held = cache.send(0, 2, b"q", SendKind::Event).unwrap();
+        assert!(!held.goes, "CONTROL");
+        for answer in [place, unknown] {
+            send(&mut cache, answer, usize::MAX);
+            cache.leave_answer(answer, true);
+        }
+        cache.end_answer(false);
+        cache.answer_over(place, false);
+        assert!(cache.is_due_to_all());
+        let mut out = [0u8; 4];
+        let all = cache.next_owed(Owed::All, &mut out).expect("it is due");
+        assert!(all.as_of >= from, "it passes the link over");
+        cache.owed_went(Owed::All, &all, true);
+        assert!(!cache.is_due_to_all());
+        assert_eq!(cache.due(), 0, "the first send is ahead of it");
+        cache.send_went(&ahead);
+        assert_eq!(drain(&mut cache, Owed::Link(place)), [b"q"]);
+        assert!(cache.may_let_go(place));
     }
 
     /// Of the events held for a link the latest `max(1, depth / 2)` stay, and each other link has as many
