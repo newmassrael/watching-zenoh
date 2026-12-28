@@ -402,6 +402,7 @@ impl Lane {
                 link: 0,
                 reserved_words: [0; 4],
                 reserved: [core::ptr::null_mut(); 2],
+                passes_from: 0,
             }),
             shared: Cell::new(core::ptr::null()),
             waits: Cell::new(None),
@@ -413,6 +414,13 @@ impl Lane {
         // SAFETY: the word lies in the node, which this keeps, and is written as an atomic alone once
         // the session may have it.
         unsafe { AtomicU32::from_ptr(addr_of_mut!((*self.node.get()).after.awaits)) }
+    }
+
+    /// From which of the cache's numbers on its puts pass the link over, 0 for none: written with the
+    /// cache locked, so a put recorded after it finds it.
+    fn passes_from(&self) -> &AtomicU32 {
+        // SAFETY: as [`Self::awaits`]'s.
+        unsafe { AtomicU32::from_ptr(addr_of_mut!((*self.node.get()).passes_from)) }
     }
 
     /// Name the node itself to the session: ask for one more run of it, or let go of it.
@@ -690,14 +698,16 @@ fn phase_code(phase: Phase) -> zext_replay_phase_t {
     }
 }
 
-/// Put `payload` on `publisher`, passing over each link a lane stands for, which its runs send what
-/// the cache keeps of it. What the program puts on the publisher by itself goes to every link.
+/// Put `payload` on `publisher`, passing over each link a lane stands for from the number `as_of` or an
+/// earlier one on ([`Lane::passes_from`]), which its runs send what the cache keeps of it. What the
+/// program puts on the publisher by itself goes to every link.
 ///
 /// # Safety
 /// `publisher` is a live loan, and `payload` a moved payload, consumed on every path.
 unsafe fn put_left(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
+    as_of: u32,
 ) -> ZResult {
     let mut put = zext_after_answer_link_t {
         after: zext_after_answer_t {
@@ -708,9 +718,10 @@ unsafe fn put_left(
             awaits: ZEXT_AFTER_ANSWER_LEFT,
         },
         publisher,
-        link: 0,
+        link: as_of.into(),
         reserved_words: [0; 4],
         reserved: [core::ptr::null_mut(); 2],
+        passes_from: 0,
     };
     zext_interface_after_answer(core::ptr::null(), addr_of_mut!(put).cast())
 }
@@ -744,26 +755,30 @@ impl Shared {
         frame: &[u8],
         cut: Option<Cut>,
         owed: bool,
+        as_of: u32,
     ) -> Result<(), (ZResult, Option<Cut>)> {
         let mut live = self.pieces(&self.live_segments);
-        self.put_by(live.as_deref_mut(), frame, cut, owed)
+        self.put_by(live.as_deref_mut(), frame, cut, owed, as_of)
     }
 
     /// Put `frame` on the program's publisher: as it is under `frame-per-sample`, as the pieces the
     /// splitter `by` cuts under `segmented`, from `cut` on. Refused, the code, and where the pieces
     /// stopped. An `owed` frame lies in the program's storage, which nothing is read of once a
-    /// callback of one of its puts dropped the cache.
+    /// callback of one of its puts dropped the cache. `as_of` is what links it passes over ([`put_left`]);
+    /// a put of a lane's run goes to that lane's link whatever it says.
     fn put_by(
         &self,
         by: Option<&mut Option<SegmentSender>>,
         frame: &[u8],
         cut: Option<Cut>,
         owed: bool,
+        as_of: u32,
     ) -> Result<(), (ZResult, Option<Cut>)> {
         let put_one = |bytes: &[u8]| -> Result<(), ZResult> {
             // SAFETY: the program keeps its publisher declared while the cache lives (the module
             // doc), and the put consumes the payload on every path.
-            let put = unsafe { with_payload(bytes, |payload| put_left(&self.publisher, payload)) };
+            let put =
+                unsafe { with_payload(bytes, |payload| put_left(&self.publisher, payload, as_of)) };
             match put {
                 Z_OK if owed && self.is_gone() => Err(Z_EINVAL),
                 Z_OK => Ok(()),
@@ -890,7 +905,7 @@ impl Shared {
             let put = if gives_up {
                 Err((Z_EINVAL, None))
             } else {
-                self.put(frame, cut, true)
+                self.put(frame, cut, true, next.as_of)
             };
             if let (Err((ZEXT_ERR_BUSY, cut)), Sends::Run, false) = (&put, &by, self.is_gone()) {
                 release.waits = Some(*cut);
@@ -1004,7 +1019,7 @@ impl Shared {
                 return false;
             }
             let frame = room.get(..next.len).unwrap_or_default();
-            let put = self.put_by(pieces.as_deref_mut(), frame, waited.flatten(), true);
+            let put = self.put_by(pieces.as_deref_mut(), frame, waited.flatten(), true, 0);
             if let (Err((ZEXT_ERR_BUSY, cut)), false) =
                 (&put, self.out_of_time.load(Ordering::Acquire))
             {
@@ -1097,6 +1112,8 @@ impl Shared {
             return 0;
         };
         lane.waits.set(None);
+        // Nothing passes the link over before the answer begins.
+        lane.passes_from().store(0, Ordering::Relaxed);
         lane.awaits().store(
             ZEXT_AFTER_ANSWER_OVER | ZEXT_AFTER_ANSWER_PUTS | ZEXT_AFTER_ANSWER_LINK,
             Ordering::Relaxed,
@@ -1322,11 +1339,18 @@ impl Shared {
         let Some(answer) = place else {
             return self.end(query, Told::short());
         };
-        // Before the first frame is read, so one put from here on is in the answer or owed behind it, as
-        // is one a put under way leaves to the node.
         let link = self.stand(query, answer);
         if let Some(cache) = locked(&self.cache).as_mut() {
-            cache.begin_answer(answer, link);
+            let begun = cache.begin_answer(answer, link);
+            // A link another answer stands for is passed over from that one's number on already, and what
+            // was then is owed behind this answer.
+            let beside = each_answer(begun.beside).filter_map(|of| self.lanes.get(of));
+            let from = beside.map(|lane| lane.passes_from().load(Ordering::Relaxed));
+            let from = from.min().unwrap_or(begun.from);
+            if let Some(lane) = self.lanes.get(answer) {
+                // With the cache locked, so that what is owed and what passes over are one decision.
+                lane.passes_from().store(from, Ordering::Relaxed);
+            }
         }
         let place = locked(&self.line).line_up(answer, || {
             let kept = Kept::of(query)?;
@@ -1724,7 +1748,7 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
         if !sent.goes {
             return Z_OK;
         }
-        let put = shared.put(frame, None, false);
+        let put = shared.put(frame, None, false, sent.as_of);
         if let Some(cache) = locked(&shared.cache).as_mut() {
             cache.send_went(&sent);
         }
