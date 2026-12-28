@@ -32,7 +32,6 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PlainPutParams;
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyFrom};
-use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_tables::{KeyHolds, KeyexprRef};
 use wz_session_core::session_zid::SessionZid;
@@ -179,9 +178,6 @@ pub enum GetOf<'a> {
     Tokens {
         /// How long the get stands, in milliseconds: `0` is the platform default, never none.
         timeout_ms: u32,
-        /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by
-        /// its end alone.
-        told: DeadlineTold,
         /// The one node whose link the tokens are asked on, as a query's
         /// (`QueryAsk::target_peer`); `None` for every link.
         #[cfg(feature = "addressed-tokens")]
@@ -195,10 +191,9 @@ impl GetOf<'_> {
     pub const TOKENS_NAME_A_NODE: bool = cfg!(feature = "addressed-tokens");
 
     /// The tokens alive on the key, asked on every link the order names.
-    pub const fn tokens(timeout_ms: u32, told: DeadlineTold) -> Self {
+    pub const fn tokens(timeout_ms: u32) -> Self {
         Self::Tokens {
             timeout_ms,
-            told,
             #[cfg(feature = "addressed-tokens")]
             target_peer: None,
         }

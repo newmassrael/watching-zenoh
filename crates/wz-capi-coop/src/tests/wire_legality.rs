@@ -302,7 +302,7 @@ fn a_peers_liveliness_subscriber_asks_a_client_south_of_it_nothing() {
 #[test]
 fn a_peers_liveliness_get_asks_a_client_south_of_it_nothing() {
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::ReplyRef;
 
     each_seed(|seed| {
         for asks in [ZENOHS, PICOS] {
@@ -315,7 +315,7 @@ fn a_peers_liveliness_get_asks_a_client_south_of_it_nothing() {
                 &wz_capi_port::GetOrder::plain(
                     ASKED_KEY,
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+                    wz_capi_port::GetOf::tokens(0),
                 ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
@@ -479,7 +479,7 @@ fn under_always_a_peer_ends_on_an_eastwest_peer_what_it_asked() {
 #[test]
 fn a_peers_liveliness_get_asks_an_eastwest_peer_under_every_value() {
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::ReplyRef;
 
     each_seed(|seed| {
         for asks in [ZENOHS, PICOS] {
@@ -491,7 +491,7 @@ fn a_peers_liveliness_get_asks_an_eastwest_peer_under_every_value() {
                 &wz_capi_port::GetOrder::plain(
                     ASKED_KEY,
                     &WireKey::literal(),
-                    wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+                    wz_capi_port::GetOf::tokens(0),
                 ),
                 None,
                 ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
@@ -551,7 +551,7 @@ fn a_router_asks_a_router_nothing_to_come_nor_ends_on_it() {
 fn a_routers_liveliness_get_asks_a_router_nothing_and_ends_at_once() {
     use std::sync::Arc;
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::ReplyRef;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -564,7 +564,7 @@ fn a_routers_liveliness_get_asks_a_router_nothing_and_ends_at_once() {
             &wz_capi_port::GetOrder::plain(
                 ASKED_KEY,
                 &WireKey::literal(),
-                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+                wz_capi_port::GetOf::tokens(0),
             ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {

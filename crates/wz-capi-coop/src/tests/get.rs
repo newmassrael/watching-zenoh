@@ -236,6 +236,25 @@ fn opened(
     (router, engine)
 }
 
+/// The policies a session of `config` opens under, telling no get that it was cut short.
+pub(super) fn telling_no_cut(
+    config: &crate::tests::Stated,
+) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    policy
+        .select_get_tells_cut_short(wz_session_core::policy::GetTellsCutShort::Off)
+        .expect("the test build admits both values");
+    policy
+}
+
+/// The error replies among what `leg` was handed, and how many replies came before the first.
+pub(super) fn errors_after(replies: &[(ReplyKind, String, Vec<u8>)]) -> (usize, Vec<&[u8]>) {
+    let error = |reply: &&(ReplyKind, String, Vec<u8>)| reply.0 == ReplyKind::Err;
+    let before = replies.iter().take_while(|reply| !error(reply)).count();
+    let said = replies.iter().filter(error);
+    (before, said.map(|(_, _, payload)| &payload[..]).collect())
+}
+
 /// Whether `leg` has ended.
 fn ended(leg: &Arc<Mutex<Leg>>) -> bool {
     leg.lock().unwrap().ended
@@ -1116,19 +1135,22 @@ fn a_get_end_is_called_by_its_timer_with_no_lock() {
     });
 }
 
-/// A get told of its deadline silently, as zenoh-pico's get is, ends at its deadline with the drop
-/// of its callback alone: no reply, the timeout's included. The CONTROL is the leg halfway, still
-/// open, and the query, which went out; the get told by reply is
-/// `a_get_nobody_answers_ends_at_its_deadline`. Turned red by the deliveries handing an ended
-/// get's timeout without reading how its row says it is told, or by their beginning a call for a
-/// timeout they do not hand, which holds the retired row and its callback for good.
+/// A get of a session whose `get-tells-cut-short` is off, as zenoh-pico's is, ends at its deadline
+/// with the drop of its callback alone: no reply, the timeout's included. The CONTROL is the leg
+/// halfway, still open, and the query, which went out; the same get under the default is
+/// `a_get_nobody_answers_ends_at_its_deadline`. Turned red by the hand-out telling an ended get's
+/// timeout without reading the session's policy, or by its beginning a call for a timeout it does
+/// not hand, which holds the retired row and its callback for good.
 #[test]
 fn a_get_told_silently_ends_at_its_deadline_with_no_reply() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
-        let mut opts =
-            remote_get().with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Silent);
+        let router = sim.stand_in(CatchAll::None);
+        let config = sim.config();
+        let policy = telling_no_cut(&config);
+        let engine = sim.open_under(config, policy);
+        settle(&sim, &router, &engine, Command::Silence);
+        let mut opts = remote_get();
         opts.timeout_ms = 300;
         let asked = sim.clock().now_us();
         let (issued, leg) = ask(&engine, "demo/g/silent", &opts, None);
@@ -2047,31 +2069,72 @@ fn a_close_with_a_deadline_refused_for_a_standing_get_leaves_the_session_closing
     });
 }
 
+/// A get its program ends itself, by its token, by its owner or by the session's close, is told by
+/// the drop of its callback alone, though no Final came: a program that stopped a get knows its
+/// answer is cut. The CONTROL is each get open before. Turned red by `GetFate::cut_short` reading a
+/// stop as one, or by a pick's take that tells the end it wrote over.
+#[test]
+fn a_get_its_program_ends_is_handed_no_error() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let (_, cancelled) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
+        let (_, closed) = ask(&engine, "demo/g/b", &remote_get(), None);
+        sim.rest(&engine);
+        assert!(!ended(&cancelled) && !ended(&closed), "CONTROL: open");
+        token.cancel();
+        assert!(ended(&cancelled) && !ended(&closed));
+        SessionDrive::close(&*engine);
+        assert!(ended(&closed));
+        for leg in [cancelled, closed] {
+            assert!(leg.lock().unwrap().replies.is_empty());
+        }
+    });
+}
+
 /// A get whose link goes ends with it, long before its deadline: the peer that owed its Final is
 /// gone, so the loss ends its leg on the get's row, and the read that read the loss hands the end
 /// out. The session dials nothing more, so that loss ends the session too, and the get's end is
-/// handed out all the same, by the same read. The CONTROL is the session, ended by the loss.
+/// handed out all the same, by the same read, after the one error reply that says its link ended,
+/// or alone in a session that tells no cut. The CONTROL is the session, ended by the loss.
 /// Turned red by a hand-out that reaches an open session alone, which leaves the end to the
-/// program's close, or by a loss that leaves the face's legs standing.
+/// program's close, by a loss that leaves the face's legs standing, or by one that ends the get as
+/// an answer does.
 #[test]
 fn a_get_ends_with_its_link() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
-        let before = router.seen(|s| s.queries);
-        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
-        assert_eq!(issued, Ok(1));
-        sim.reads_until(&engine, "the query to reach the router", || {
-            router.seen(|s| s.queries) == before + 1
-        });
-        assert!(!ended(&leg), "CONTROL: open while its link stands");
-        router.send(Command::Close);
-        sim.reads_until(&engine, "the leg to end with the link", || ended(&leg));
-        assert!(
-            SessionDrive::is_closed(&*engine),
-            "CONTROL: with nothing to dial, the loss ended the session"
-        );
-        assert!(leg.lock().unwrap().replies.is_empty());
+        for tells in [true, false] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let config = sim.config();
+            let policy = if tells {
+                crate::engine::resolve_policy(&config)
+            } else {
+                telling_no_cut(&config)
+            };
+            let engine = sim.open_under(config, policy);
+            settle(&sim, &router, &engine, Command::Silence);
+            let before = router.seen(|s| s.queries);
+            let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+            assert_eq!(issued, Ok(1));
+            sim.reads_until(&engine, "the query to reach the router", || {
+                router.seen(|s| s.queries) == before + 1
+            });
+            assert!(!ended(&leg), "CONTROL: open while its link stands");
+            router.send(Command::Close);
+            sim.reads_until(&engine, "the leg to end with the link", || ended(&leg));
+            assert!(
+                SessionDrive::is_closed(&*engine),
+                "CONTROL: with nothing to dial, the loss ended the session"
+            );
+            let told: &[&[u8]] = if tells { &[b"Link ended"] } else { &[] };
+            assert_eq!(
+                errors_after(&leg.lock().unwrap().replies),
+                (0, told.to_vec()),
+                "tells: {tells}"
+            );
+        }
     });
 }
 
@@ -2107,7 +2170,10 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
             !SessionDrive::is_closed(&*engine),
             "CONTROL: the session outlives its link"
         );
-        assert!(leg.lock().unwrap().replies.is_empty());
+        assert_eq!(
+            errors_after(&leg.lock().unwrap().replies),
+            (0, vec![&b"Link ended"[..]])
+        );
     });
 }
 
@@ -2115,10 +2181,10 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
 /// left to it have answered, long before its deadline, however the link goes: closed by the peer,
 /// its stream ended or reset, or silent for its lease. Where no other peer was asked, or the other
 /// had answered whole, the loss ends the get; else the other's Final does, and not the loss. It is
-/// told each reply that came and no error, as upstream ends the query of a face that closes
-/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`). CONTROL: the get
-/// is open with its link standing. Turned red by a loss that leaves the lost face's leg owed, by one
-/// that ends the leg of the other peer, or by one that tells the get an error of its own.
+/// told each reply that came and then, once, that its link ended, the lost peer's answer being cut
+/// whatever the other's was. CONTROL: the get is open with its link standing. Turned red by a loss
+/// that leaves the lost face's leg owed, by one that ends the leg of the other peer, or by a Final
+/// of the other that ends the get as one answered whole.
 #[cfg(all(
     feature = "listen",
     feature = "push",
@@ -2228,16 +2294,18 @@ fn a_get_that_loses_one_of_its_links_ends_with_the_peers_left_to_it() {
                 "{case}: the get ended {took_ms} ms after its link went"
             );
             let mut told = leg.lock().unwrap().replies.clone();
+            assert_eq!(
+                errors_after(&told),
+                (faces, vec![&b"Link ended"[..]]),
+                "{case}"
+            );
+            told.pop();
             told.sort_by(|a, b| a.1.cmp(&b.1));
             let expected: &[&str] = if beside.is_some() {
                 &["demo/g/beside", "demo/g/lost"]
             } else {
                 &["demo/g/lost"]
             };
-            assert!(
-                told.iter().all(|(kind, ..)| *kind == ReplyKind::Put),
-                "{case}: {told:?}"
-            );
             assert!(
                 told.iter()
                     .map(|(_, key, _)| key.as_str())
@@ -2715,9 +2783,9 @@ fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
 
 /// A session that sends to each of its peers passes over a face whose link ended under it, which
 /// no read has let go of yet, as over a face that is not up: a get whose one face it is asks
-/// nobody and ends before it returns. A client's one link is its session's, and its get is
-/// refused on it as `Unavailable`. A key declared then is declared in a peer's session, held for
-/// the face's next link: a declaration a link refuses is told by that link's replay in its turn,
+/// nobody and ends before it returns, its callback told once that its link ended. A client's one
+/// link is its session's, and its get is refused on it as `Unavailable`. A key declared then is
+/// declared in a peer's session, held for the face's next link: a declaration a link refuses is told by that link's replay in its turn,
 /// not undone. In a client's it is declared where the refused get took the face out of the view
 /// (`declaration-refusal-excludes`), which tells it nothing; without that, its one link refuses
 /// it and it fails whole as zenoh-pico's client's does (`replay::fails_whole`). The link's writer
@@ -2760,6 +2828,11 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
             } else {
                 assert_eq!(second, Ok(0), "the peer's get asks nobody");
                 assert!(ended(&leg), "and ends before it returns");
+                assert_eq!(
+                    errors_after(&leg.lock().unwrap().replies),
+                    (0, vec![&b"Link ended"[..]]),
+                    "told that its link ended"
+                );
             }
             if whatami == WhatAmI::Client && !cfg!(feature = "declaration-refusal-excludes") {
                 assert_eq!(
@@ -2968,7 +3041,7 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
             &wz_capi_port::GetOrder::plain(
                 "demo/g/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::tokens(0, wz_session_core::reply_sink::DeadlineTold::Silent),
+                wz_capi_port::GetOf::tokens(0),
             ),
             None,
             callback,

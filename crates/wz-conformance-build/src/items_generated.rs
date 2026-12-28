@@ -1333,6 +1333,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "on",
     ),
     (
+        "get-tells-cut-short",
+        "WZ_POLICY_GET_TELLS_CUT_SHORT",
+        &["off", "on"],
+        "on",
+    ),
+    (
         "initial-final-every-peer-link",
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         &["off", "on"],

@@ -4900,12 +4900,17 @@ pub enum LegSettle<'m> {
     OweLinks { links: &'m [u64] },
     /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
     /// group's with its whole count, and the get's end is read: the hold that asked or took back
-    /// the get's legs is done with them.
-    TakeBack { links: &'m [u64] },
+    /// the get's legs is done with them. `cut` where a link that ended under the request is among
+    /// what they went to: the get is cut short as by a loss ([`GetFate::Lost`]).
+    TakeBack { links: &'m [u64], cut: bool },
     /// A Final came from the face at `at`, from `member` of a group where the engine names one.
     Final { at: usize, member: Option<&'m [u8]> },
-    /// The face at `at` lost its link: what it owed is taken, standing or ended.
+    /// The face at `at` lost its link: what it owed is taken, standing or ended, and a standing get
+    /// it owed is cut short ([`GetFate::Lost`]).
     Lost { at: usize },
+    /// What the face at `at` owed is asked of another in its place: taken as a loss takes it, the
+    /// get as whole as it was.
+    Moved { at: usize },
 }
 
 /// What ending one leg of a get left of it.
@@ -4913,7 +4918,8 @@ pub enum LegSettle<'m> {
 pub enum LegEnded {
     /// Other legs still owe their Final.
     Owed,
-    /// That was the last leg: the get ended answered ([`GetFate::Answered`]).
+    /// That was the last leg: the get ended, answered ([`GetFate::Answered`]) or short of the Final
+    /// of a face that was lost ([`GetFate::Lost`]).
     Over,
 }
 
@@ -4959,8 +4965,6 @@ pub struct PendingGetAsk<'k> {
     pub mode: crate::query_mode::ConsolidationMode,
     /// When it ends unanswered, `u64::MAX` for never.
     pub deadline: u64,
-    /// How its caller is told of that end.
-    pub told: crate::reply_sink::DeadlineTold,
 }
 
 /// A get begun: its row, and the id each leg's ask carries.
@@ -5024,7 +5028,6 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             owed,
             until: self.ask.deadline,
             fate: get_row::FateCell::standing(),
-            told: self.ask.told,
             expose,
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
@@ -8937,7 +8940,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// once ([`LegSettle::TakeBack`]), so no leg taken back while others are still to be asked ends
     /// the get, as zenoh-pico counts a query's Finals before it sends it
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `pq->_remaining_finals = (uint32_t)remaining_finals;`).
-    /// A Final, a loss and the hold's read end the get answered once its column owes nothing.
+    /// A Final, a loss and the hold's read end the get once its column owes nothing: answered, or
+    /// lost where a face owing its Final was ([`GetFate::Lost`]).
     // Out of line: every change of a get's legs, by its issue, a Final, a face's loss or a hold's
     // read, looks its row up here once.
     #[inline(never)]
@@ -8950,11 +8954,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let ending = self.ending;
         let row = self.kept_pending_get_mut(handle)?;
         let stands = row.fate() == GetFate::Standing;
+        let lost = matches!(
+            settle,
+            LegSettle::Lost { .. } | LegSettle::TakeBack { cut: true, .. }
+        );
         // The face whose leg ends, and whether all it owes does.
         let (at, whole) = match settle {
             // A loss takes the face's bit whatever the get's end, so the face that takes the place
             // next is owed nothing of it.
-            LegSettle::Lost { at } => (Some(at), true),
+            LegSettle::Lost { at } | LegSettle::Moved { at } => (Some(at), true),
             _ if !stands => return None,
             LegSettle::Owe { at, leg } => {
                 row.owed.owe(at, leg)?;
@@ -8964,7 +8972,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 row.owed.owe_links(links);
                 return Some(LegEnded::Owed);
             }
-            LegSettle::TakeBack { links } => {
+            LegSettle::TakeBack { links, .. } => {
                 row.owed.take_links(links);
                 (None, true)
             }
@@ -8974,10 +8982,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if at.is_some_and(|at| !row.owed.end(at, whole)) || !stands {
             return None;
         }
+        if lost {
+            row.cut();
+        }
         if !row.owed.is_empty() {
             return Some(LegEnded::Owed);
         }
-        row.give_fate(GetFate::Answered);
+        row.give_fate(row.over());
         row.until = EndedGets::number(ending);
         self.ending = EndedGets::with_one(ending);
         self.last_ended = Some(handle);
@@ -9010,15 +9021,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// A hold of the issue of the get `handle` names is done with its legs: what the faces whose
     /// bit `links` sets owe is taken back, their legs having gone out to nobody, a group's with the
-    /// Final of each member it was asked of, and the get's end is read once. What is left of the
-    /// get, `None` for one that no longer stands.
-    /// [`Self::settle_leg`]'s [`LegSettle::TakeBack`].
+    /// Final of each member it was asked of, and the get's end is read once, cut short where a link
+    /// it was asked on ended under the request (`cut`). What is left of the get, `None` for one
+    /// that no longer stands. [`Self::settle_leg`]'s [`LegSettle::TakeBack`].
     pub fn settle_get_issue(
         &mut self,
         handle: PendingGetHandle,
         links: &[u64],
+        cut: bool,
     ) -> Option<LegEnded> {
-        self.settle_leg(handle, LegSettle::TakeBack { links })
+        self.settle_leg(handle, LegSettle::TakeBack { links, cut })
     }
 
     /// Take, for the get `handle` names, only the replies and the Final of the node `node`, by

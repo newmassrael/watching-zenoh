@@ -622,14 +622,7 @@ pub(crate) unsafe fn liveliness_get_on(
         let wire = wz_capi_port::WireKey::literal();
         let order = wz_capi_port::GetOrder {
             links,
-            ..wz_capi_port::GetOrder::plain(
-                &ke,
-                &wire,
-                wz_capi_port::GetOf::tokens(
-                    timeout_ms,
-                    wz_session_core::reply_sink::DeadlineTold::Reply,
-                ),
-            )
+            ..wz_capi_port::GetOrder::plain(&ke, &wire, wz_capi_port::GetOf::tokens(timeout_ms))
         };
         let token = token.map(wz_capi_port::cancellation::TokenRef::shared);
         let callback = crate::get::reply_callback(closure);

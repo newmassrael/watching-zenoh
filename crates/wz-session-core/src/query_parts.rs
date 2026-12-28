@@ -136,8 +136,6 @@ pub struct QueryAsk<'a> {
     pub link_report: Option<crate::link_report::ReportRef<'a>>,
     /// Whether the callback sees the timestamp of the replies.
     pub expose_timestamp: crate::timestamp_visibility::ExposeTimestamp,
-    /// How the get tells its caller that its deadline passed before its answer did.
-    pub deadline_told: crate::reply_sink::DeadlineTold,
     /// The timestamp stack the session's own queryables are shown; the one a link carries is
     /// [`QueryParts::ts_stack`].
     #[cfg(feature = "pubsub-ts-stack")]
@@ -166,7 +164,6 @@ impl<'a> QueryAsk<'a> {
         #[cfg(feature = "link-report")]
         link_report: None,
         expose_timestamp: crate::timestamp_visibility::ExposeTimestamp::OfSession,
-        deadline_told: crate::reply_sink::DeadlineTold::Reply,
         #[cfg(feature = "pubsub-ts-stack")]
         own_ts_stack: None,
         #[cfg(feature = "pubsub-ts-stack")]

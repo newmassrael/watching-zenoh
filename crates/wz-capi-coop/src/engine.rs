@@ -1000,8 +1000,8 @@ pub struct CoopConfig {
     pub liveliness_to_self: Option<LivelinessToSelf>,
     /// How long a current interest of the session's own waits for its end, beside the wait its
     /// caller gives it (zenoh's `routing/interests/timeout`): a liveliness get whose peers have
-    /// not ended it by then ends as if they had, with no reply of a timeout, where its own timeout
-    /// is later. Upstream ends it so in the hat of whatever role the session has
+    /// not ended it by then ends as its own timeout ends it, where that is later. Upstream ends it
+    /// so in the hat of whatever role the session has
     /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
     /// `_ = tokio::time::sleep(cleanup.interests_timeout) => { cleanup.run().await }`), and
     /// zenoh-pico has no such wait, so a session opened with no document states none. `None`
@@ -7763,14 +7763,15 @@ struct DeclareLeft {
 
 /// The end a get a walk ends is told, by the fate the walk found it in or stopped it with
 /// (`EndsGets::stops`). A refused get's callback was told its refusal already, which no later end
-/// replaces (`PortReply::refuse`), so it is told the end its answer gave it.
+/// replaces (`PortReply::refuse`), so it is told the end its answer gave it. A get whose link ended
+/// is told answered, as the port's outcome counts it, the error reply before it saying the rest.
 #[cfg(feature = "query")]
 fn outcome_of(fate: GetFate) -> wz_capi_port::GetOutcome {
     match fate {
         GetFate::TimedOut => wz_capi_port::GetOutcome::TimedOut,
         GetFate::Closed => wz_capi_port::GetOutcome::Closed,
         GetFate::Cancelled => wz_capi_port::GetOutcome::Cancelled,
-        GetFate::Standing | GetFate::Answered | GetFate::Refused => {
+        GetFate::Standing | GetFate::Answered | GetFate::Lost | GetFate::Refused => {
             wz_capi_port::GetOutcome::Answered
         }
     }
@@ -7787,6 +7788,8 @@ enum EndedGets {}
 #[cfg(feature = "query")]
 struct EndingGets {
     joins: bool,
+    /// Whether the session tells a get cut short (`get-tells-cut-short`).
+    tells_cut: bool,
     joined: Option<Joined>,
 }
 
@@ -7797,6 +7800,10 @@ impl<Abi: EngineCallbacks> EndsGets<CoopRows<Abi>> for EndingGets {
             self.joined = join_latch(row.join().map(NonNull::from));
         }
         row.end_as(outcome_of(fate));
+    }
+
+    fn tells_cut(&self) -> bool {
+        self.tells_cut
     }
 }
 
@@ -10862,10 +10869,12 @@ fn window_open(step: BatchStep) -> Option<bool> {
 }
 
 /// What a get answers when its session closes while its legs are issued: the legs issued so far,
-/// which the close has ended, or the close itself when it came before the first.
+/// which the close has ended, or, before the first, the close itself in a session that refuses a
+/// request its link's end cut off. One that passes over such a link (`passes_ended`) took the get:
+/// its callback alone tells what became of it.
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
-fn issued_so_far(issued: usize) -> Result<usize, Declined> {
-    if issued == 0 {
+fn issued_so_far(issued: usize, passes_ended: bool) -> Result<usize, Declined> {
+    if issued == 0 && !passes_ended {
         Err(Declined::Closed)
     } else {
         Ok(issued)
@@ -11680,11 +11689,7 @@ fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
 
 #[cfg(all(test, feature = "query", feature = "std"))]
 fn snapshot_of_test(wire: &WireKey) -> wz_capi_port::GetOrder<'_> {
-    wz_capi_port::GetOrder::plain(
-        "demo/a",
-        wire,
-        wz_capi_port::GetOf::tokens(0, wz_session_core::reply_sink::DeadlineTold::Reply),
-    )
+    wz_capi_port::GetOrder::plain("demo/a", wire, wz_capi_port::GetOf::tokens(0))
 }
 
 #[cfg(all(test, feature = "query", feature = "std"))]
@@ -21899,6 +21904,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A hand-out tells each get how it ended and waits for none of its calls.
         let mut ending = EndingGets {
             joins: joins && !ended_walk,
+            tells_cut: core.0.engine.policy.get_tells_cut_short(),
             joined: None,
         };
         let mut cursor = 0;
@@ -21908,30 +21914,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             };
             let joined = ending.joined.take();
-            // A snapshot the session's wait for a current interest ended tells its caller nothing
-            // of it, so the log does, where upstream's runtime warns
-            // (`zenoh/src/net/routing/dispatcher/interests.rs` @
-            // `"{}:{} Didn't receive DeclareFinal for interest {:?}:{}: Timeout({:#?})!",`). In a
-            // session whose interests are bound no other get is told silently of its deadline.
-            #[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
-            if let (
-                true,
-                GetFate::TimedOut,
-                wz_session_core::reply_sink::DeadlineTold::Silent,
-                Some(bound),
-            ) = (
-                ended_walk,
-                taken.end,
-                taken.told,
-                core.0.engine.config.interest_timeout,
-            ) {
-                wz_session_core::diag_warn!(
-                    "a peer sent no DeclareFinal for the liveliness get {} within {} ms",
-                    wz_session_core::session_tables::request_of(taken.handle),
-                    bound.ms
-                );
-            }
-            // A get the hand-out took left the tables, what it held, its timeout and its drop still
+            // A get the hand-out took left the tables, what it held, its error and its drop still
             // to come with no lock held: owed until they are over, so a cancellation of its owner's
             // gets, or the close, that finds it gone waits for them. A canceller waits for its own.
             let _owed = ended_walk.then(|| self.deliveries.owe());
@@ -21941,8 +21924,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.0.engine.get_left();
             }
             drop(core);
-            // What it held, then its timeout, by the one body of every get's call, from its row
-            // in hand or through the call begun where one of it ran.
+            // What it held, then that it was cut short, by the one body of every get's call, from
+            // its row in hand or through the call begun where one of it ran.
             self.call_get(pinned::GetHand::Ended(&mut taken));
             // What it held is given back where it lies, with no lock taken for it: the next hold
             // that holds a reply fills its rows.
@@ -23259,14 +23242,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the get asks: a query, as its door wrote it in the order, or a snapshot, which is none
         // and waits no less than the platform default (`vendor/zenoh-pico/src/api/liveliness.c` @
         // `if (opt.timeout_ms == 0) {`).
-        let (query, timeout_ms, told) = match &order.of {
-            wz_capi_port::GetOf::Query(query) => {
-                (Some(query), query.parts.timeout_ms, query.deadline_told)
-            }
+        let (query, timeout_ms) = match &order.of {
+            wz_capi_port::GetOf::Query(query) => (Some(query), query.parts.timeout_ms),
             #[cfg(feature = "liveliness-get")]
-            wz_capi_port::GetOf::Tokens {
-                timeout_ms, told, ..
-            } => {
+            wz_capi_port::GetOf::Tokens { timeout_ms, .. } => {
                 // In the router role the tokens alive are the router's, of every node, and the
                 // routers above are asked: neither is one node's link.
                 if wz_capi_port::GetOf::TOKENS_NAME_A_NODE {
@@ -23280,7 +23259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     0 => DEFAULT_QUERY_TIMEOUT_MS,
                     set => set,
                 };
-                (None, timeout_ms, *told)
+                (None, timeout_ms)
             }
             // A build with no liveliness get asks none, and lets the callback go.
             #[cfg(not(feature = "liveliness-get"))]
@@ -23501,21 +23480,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let deadline_us = (timeout_ms > 0)
                     .then(|| leg_deadline_us(core.engine.clock.now_us(), timeout_ms));
                 // A snapshot is a current interest of the session's, which the session ends where its
-                // peers have not by the bound its document gives such a wait. It ends as their
-                // DeclFinal ends it, so its caller is told of no timeout.
+                // peers have not by the bound its document gives such a wait: as its own deadline
+                // does, whichever is first.
                 #[cfg(all(feature = "open-plan", feature = "liveliness-get"))]
-                let (deadline_us, told) = match core
+                let deadline_us = match core
                     .engine
                     .config
                     .interest_timeout
                     .filter(|_| query.is_none())
                     .and_then(|bound| bound.before(timeout_ms))
                 {
-                    Some(ms) => (
-                        Some(leg_deadline_us(core.engine.clock.now_us(), ms)),
-                        wz_session_core::reply_sink::DeadlineTold::Silent,
-                    ),
-                    None => (deadline_us, told),
+                    Some(ms) => Some(leg_deadline_us(core.engine.clock.now_us(), ms)),
+                    None => deadline_us,
                 };
                 // `entity-timestamp-opt-in`: the query's choice, or the session's policy when
                 // it states none, applied to the get's callback, after its replies are
@@ -23543,7 +23519,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         |request| request.sink_consolidation(),
                     ),
                     deadline: deadline_us.unwrap_or(u64::MAX),
-                    told,
                 };
                 // A get a subscriber's column owns holds the column's place in its row while it
                 // stands, the hold let go of after its callback, whose drop is the get's end: read
@@ -24001,7 +23976,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     );
                 }
             }
-            let unsettled = (planned.is_empty() && !apart) || !given_back.is_empty();
+            // A query whose link ended under its request is cut short of that peer's answer, and is
+            // told so by its end; a snapshot's peer is answered for by the session's tables.
+            let cut = notes.any() && query.is_some() && notes.any_ended();
+            let unsettled = (planned.is_empty() && !apart) || !given_back.is_empty() || cut;
             #[cfg(feature = "group")]
             let unsettled = unsettled || asks_groups;
             let mut unsettled = unsettled;
@@ -24047,7 +24025,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "group"))]
                 let held = self.live();
                 let Some(mut guard) = held else {
-                    break 'legs issued_so_far(issued);
+                    break 'legs issued_so_far(issued, send.passes_ended.get());
                 };
                 let core = &mut guard.0;
                 // What this hold takes back of the get's legs, in one write with the read of its end
@@ -24207,7 +24185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         wz_session_core::get_legs::LegOwes::Final,
                     );
                 }
-                let stands = self.settle_issue(core, get, &back, ended, refused);
+                let stands = self.settle_issue(core, get, &back, cut, ended, refused);
                 drop(guard);
                 // Cancelled, or past its deadline, since its first hold: no group was asked, the get
                 // being handed out by the hold that ended it.
@@ -24233,7 +24211,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     shm,
                     ended,
                 ) else {
-                    break 'legs issued_so_far(issued);
+                    break 'legs issued_so_far(issued, send.passes_ended.get());
                 };
                 issued = issued.saturating_add(usize::from(asked));
             }
@@ -24260,8 +24238,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The end of the get `get` names, read under the hold `core` is once the hold asked what it
     /// does of the get's legs and took back those of `back`'s places, in one write
-    /// (`SessionTables::settle_get_issue`): a get that owes nothing ends answered, which the
-    /// delivery after the hold hands out, and is refused in this same hold when the call answers
+    /// (`SessionTables::settle_get_issue`): a get that owes nothing ends answered, or lost where a
+    /// link it was asked on ended under the request (`cut`), which the delivery after the hold
+    /// hands out, and is refused in this same hold when the call answers
     /// an error (`refused`), before any delivery can retire it. Whether the get stood.
     #[cfg(feature = "query")]
     fn settle_issue(
@@ -24269,10 +24248,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: &mut EngineState<L, C, Abi>,
         get: PendingGetHandle,
         back: &registry::LinkLegs,
+        cut: bool,
         ended: &core::cell::Cell<Option<EndedGets>>,
         refused: bool,
     ) -> bool {
-        let left = tables_mut(&mut core.app).settle_get_issue(get, back.words());
+        let left = tables_mut(&mut core.app).settle_get_issue(get, back.words(), cut);
         if left == Some(LegEnded::Over) {
             if refused {
                 refuse_get_in(&core.app, get);

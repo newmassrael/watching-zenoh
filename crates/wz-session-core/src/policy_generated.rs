@@ -3882,6 +3882,12 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/session/utils.c` @
     /// `z_result_t _z_session_close(_z_session_t *zn) {`).
     close_tells_peers: CloseTellsPeersBound,
+    /// `get-tells-cut-short`. Upstream: Calls a get's callback with an error reply,
+    /// Timeout, before the get's end where its deadline ended it, after the replies it held
+    /// (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`), a
+    /// liveliness get's too (`zenoh/src/api/session.rs` @
+    /// `Timeout on liveliness query {}! Send error and close.`).
+    get_tells_cut_short: GetTellsCutShortBound,
     /// `initial-final-every-peer-link`. Upstream: zenoh-pico pushes nothing to its first
     /// transport and ends its push to every other peer link with the DeclareFinal of the
     /// initial interest (`vendor/zenoh-pico/src/session/interest.c` @
@@ -4071,6 +4077,7 @@ impl SessionPolicy {
             retraction_naming: Bound::build_default(),
             entity_key_declaration: Bound::build_default(),
             close_tells_peers: Bound::build_default(),
+            get_tells_cut_short: Bound::build_default(),
             initial_final_every_peer_link: Bound::build_default(),
             initial_push_interest_id: Bound::build_default(),
             initial_push_remote: Bound::build_default(),
@@ -5793,6 +5800,20 @@ impl SessionPolicy {
         value: CloseTellsPeers,
     ) -> Result<(), OutsideDomain<CloseTellsPeers>> {
         self.close_tells_peers = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `get-tells-cut-short` as this snapshot holds it: `true` for `on`.
+    pub const fn get_tells_cut_short(&self) -> bool {
+        self.get_tells_cut_short.get().is_on()
+    }
+
+    /// Selects `get-tells-cut-short`, when the build's domain holds `value`.
+    pub fn select_get_tells_cut_short(
+        &mut self,
+        value: GetTellsCutShort,
+    ) -> Result<(), OutsideDomain<GetTellsCutShort>> {
+        self.get_tells_cut_short = Bound::select(value)?;
         Ok(())
     }
 
@@ -17249,6 +17270,115 @@ impl PolicyField for CloseTellsPeers {
     }
 }
 
+/// `get-tells-cut-short` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GetTellsCutShort {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl GetTellsCutShort {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_GET_TELLS_CUT_SHORT");
+        policy_bool(stated, true)
+    }
+}
+
+impl From<bool> for GetTellsCutShort {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<GetTellsCutShort> for bool {
+    fn from(value: GetTellsCutShort) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for GetTellsCutShort {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `get-tells-cut-short` is held: in no byte when its domain is one value.
+type GetTellsCutShortBound = Bound<GetTellsCutShort, { GetTellsCutShort::HELD }>;
+
+impl PolicyValue for GetTellsCutShort {
+    const POLICY: &'static str = "get-tells-cut-short";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "get-tells-cut-short\x03off\x02on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::On,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    GetTellsCutShort::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<GetTellsCutShort>(GetTellsCutShort::DEFAULT as usize),
+    "the default of get-tells-cut-short is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for GetTellsCutShort {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::GetTellsCutShort);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_get_tells_cut_short(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.get_tells_cut_short.get()
+    }
+}
+
 /// `initial-final-every-peer-link` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InitialFinalEveryPeerLink {
@@ -18653,6 +18783,7 @@ pub enum SnapshotField {
     RetractionNaming,
     EntityKeyDeclaration,
     CloseTellsPeers,
+    GetTellsCutShort,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink,
     InitialPushInterestId,
@@ -18842,6 +18973,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(RetractionNaming, retraction_naming),
     field_held!(EntityKeyDeclaration, entity_key_declaration),
     field_held!(CloseTellsPeers, close_tells_peers),
+    field_held!(GetTellsCutShort, get_tells_cut_short),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     field_held!(InitialFinalEveryPeerLink, initial_final_every_peer_link),
     field_held!(InitialPushInterestId, initial_push_interest_id),
@@ -19013,6 +19145,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b111,
     0b11,
     0b111,
+    0b11,
     0b11,
     0b11,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
@@ -19189,6 +19322,7 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     RetractionNaming::NAMES,
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
+    GetTellsCutShort::NAMES,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink::NAMES,
     InitialPushInterestId::NAMES,
@@ -19219,7 +19353,7 @@ const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS)
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 66 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 67 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -19375,6 +19509,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<RetractionNaming>(),
     PolicyEntry::of::<EntityKeyDeclaration>(),
     PolicyEntry::of::<CloseTellsPeers>(),
+    PolicyEntry::of::<GetTellsCutShort>(),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     PolicyEntry::of::<InitialFinalEveryPeerLink>(),
     PolicyEntry::of::<InitialPushInterestId>(),
@@ -19397,7 +19532,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 112] = [
+pub const STATABLE_POLICY_NAMES: [&str; 113] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -19500,6 +19635,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 112] = [
     RetractionNaming::NAMES,
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
+    GetTellsCutShort::NAMES,
     InitialFinalEveryPeerLink::NAMES,
     InitialPushInterestId::NAMES,
     InitialPushRemote::NAMES,
@@ -19668,6 +19804,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
@@ -19685,7 +19822,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 62 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 63 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -19842,6 +19979,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
         Statement::new("initial-push-interest-id", "zero"),
@@ -19859,14 +19997,14 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 62 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 63 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 116] = [
+const OWN_ZENOH_PICO: [OwnValue; 117] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20384,6 +20522,11 @@ const OWN_ZENOH_PICO: [OwnValue; 116] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "get-tells-cut-short",
+        "on",
+        <GetTellsCutShort as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-final-every-peer-link",
         "off",
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
@@ -20552,6 +20695,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("initial-push-remote", "any-role"),
@@ -20567,7 +20711,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 116] = [
+const OWN_ZENOH_C: [OwnValue; 117] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21085,6 +21229,11 @@ const OWN_ZENOH_C: [OwnValue; 116] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "get-tells-cut-short",
+        "on",
+        <GetTellsCutShort as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-final-every-peer-link",
         "off",
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
@@ -21253,6 +21402,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("initial-push-remote", "north-bound-peer"),
@@ -21268,7 +21418,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 116] = [
+const OWN_ZENOH: [OwnValue; 117] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21786,6 +21936,11 @@ const OWN_ZENOH: [OwnValue; 116] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "get-tells-cut-short",
+        "on",
+        <GetTellsCutShort as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-final-every-peer-link",
         "off",
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
@@ -21954,6 +22109,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("initial-push-remote", "north-bound-peer"),

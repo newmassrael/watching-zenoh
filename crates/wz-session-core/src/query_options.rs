@@ -330,9 +330,6 @@ pub struct QueryOptionsOf<'a> {
     /// are written so that lent parameters are not copied to append it
     /// (`with_parameters_lent_anyke`). The parameters the get sends are [`Self::sent_parameters`].
     anyke: bool,
-    /// How the get tells its caller that its deadline passed before its answer did: see
-    /// [`Self::with_deadline_told`].
-    deadline_told: crate::reply_sink::DeadlineTold,
 }
 
 /// The options a holder keeps past the call they were made for: every slot its own
@@ -372,7 +369,6 @@ impl<'a> QueryOptionsOf<'a> {
             expose_timestamp,
             remote_inclusion,
             anyke: _,
-            deadline_told,
         } = self;
         QueryOptionsOf {
             allowed_destination,
@@ -401,7 +397,6 @@ impl<'a> QueryOptionsOf<'a> {
             expose_timestamp,
             remote_inclusion,
             anyke: false,
-            deadline_told,
         }
     }
 
@@ -471,20 +466,6 @@ impl<'a> QueryOptionsOf<'a> {
     /// See [`Self::with_remote_inclusion`].
     pub fn remote_inclusion(&self) -> bool {
         self.remote_inclusion
-    }
-
-    /// Tell the caller that the get's deadline passed as `told` says: zenoh's timeout reply
-    /// before the end (the default, upstream zenoh's and zenoh-c's behaviour), or the end alone, as
-    /// zenoh-pico's get ends. The engine that asks the get keeps it in the get's row, and reads it
-    /// where the deadline ends the get.
-    pub fn with_deadline_told(mut self, told: crate::reply_sink::DeadlineTold) -> Self {
-        self.deadline_told = told;
-        self
-    }
-
-    /// See [`Self::with_deadline_told`].
-    pub fn deadline_told(&self) -> crate::reply_sink::DeadlineTold {
-        self.deadline_told
     }
 
     /// Pin the query-side locality predicate.
@@ -1259,7 +1240,6 @@ impl<'a> QueryOptionsOf<'a> {
             #[cfg(feature = "link-report")]
             link_report: self.link_report,
             expose_timestamp: self.expose_timestamp,
-            deadline_told: self.deadline_told,
             #[cfg(feature = "pubsub-ts-stack")]
             own_ts_stack: self.ts_stack.as_ref(),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1349,7 +1329,6 @@ impl QueryAsk<'_> {
             expose_timestamp: self.expose_timestamp,
             remote_inclusion: false,
             anyke: false,
-            deadline_told: self.deadline_told,
         }
     }
 }
@@ -1395,25 +1374,6 @@ mod tests {
     #[test]
     fn a_build_without_link_report_states_no_report() {
         assert!(!QueryOptionsOf::get().states_link_report());
-    }
-
-    /// Options that say nothing tell a deadline by reply, and how a get tells it survives the copy
-    /// an engine keeps past the call, whether the options were lent or owned. Turned red by
-    /// `into_owned` dropping the field, or by a default that is not upstream zenoh's.
-    #[test]
-    fn how_a_deadline_is_told_is_kept_by_the_options_an_engine_keeps() {
-        use crate::reply_sink::DeadlineTold;
-        assert_eq!(QueryOptions::get().deadline_told(), DeadlineTold::Reply);
-        let silent = QueryOptions::get().with_deadline_told(DeadlineTold::Silent);
-        assert_eq!(silent.deadline_told(), DeadlineTold::Silent);
-        assert_eq!(
-            silent.to_owned_options().deadline_told(),
-            DeadlineTold::Silent
-        );
-        let lent = QueryOptionsOf::get()
-            .with_payload_lent(b"a=1")
-            .with_deadline_told(DeadlineTold::Silent);
-        assert_eq!(lent.into_owned().deadline_told(), DeadlineTold::Silent);
     }
 
     /// The peers' branch owes one Final a peer when the destination admits peers and none when
@@ -1731,7 +1691,6 @@ mod tests {
             .with_target_peer([0xc3, 0x01])
             .with_node_fallback(crate::peer_target::NodeFallback::Groups)
             .with_expose_timestamp(false)
-            .with_deadline_told(crate::reply_sink::DeadlineTold::Silent)
             .with_target(QueryTarget::AllComplete)
             .with_consolidation(ConsolidationMode::Monotonic)
             .with_timeout_ms(1_234)
@@ -1777,7 +1736,6 @@ mod tests {
                     opts.target_peer,
                     opts.node_fallback,
                     opts.expose_timestamp(),
-                    opts.deadline_told(),
                 )
             };
             assert_eq!(states(&kept), states(&opts), "{opts:?}");

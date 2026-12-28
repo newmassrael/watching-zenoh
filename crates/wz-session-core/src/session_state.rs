@@ -493,14 +493,12 @@ mod tests {
     fn the_gets_past_their_deadline_time_out_and_the_others_stand() {
         use crate::query_mode::ConsolidationMode;
         use crate::reply_acceptance::ReplyAcceptance;
-        use crate::reply_sink::DeadlineTold;
         use crate::session_tables::{GetFate, GetKind, PendingGetAsk, PendingGetHandle};
         let ask = |deadline| PendingGetAsk {
             kind: GetKind::Query,
             accept: ReplyAcceptance::Any,
             mode: ConsolidationMode::None,
             deadline,
-            told: DeadlineTold::Reply,
         };
         let end = |state: &SessionState<WithGets>, get: PendingGetHandle| {
             state.tables().kept_pending_get(get).map(|row| row.fate())
@@ -537,14 +535,12 @@ mod tests {
     fn after_the_gets_time_out_the_due_time_is_the_earliest_standing_deadline() {
         use crate::query_mode::ConsolidationMode;
         use crate::reply_acceptance::ReplyAcceptance;
-        use crate::reply_sink::DeadlineTold;
         use crate::session_tables::{GetFate, GetKind, LegEnded, PendingGetAsk, PendingGetHandle};
         let ask = |deadline| PendingGetAsk {
             kind: GetKind::Query,
             accept: ReplyAcceptance::Any,
             mode: ConsolidationMode::None,
             deadline,
-            told: DeadlineTold::Reply,
         };
         let end = |state: &SessionState<WithGets>, get: PendingGetHandle| {
             state.tables().kept_pending_get(get).map(|row| row.fate())
@@ -555,7 +551,7 @@ mod tests {
         let late = state.tables_mut().begin_get(ask(120), ()).unwrap().handle;
         let middle = state.tables_mut().begin_get(ask(80), ()).unwrap().handle;
         assert_eq!(
-            state.tables_mut().settle_get_issue(answered, &[]),
+            state.tables_mut().settle_get_issue(answered, &[], false),
             Some(LegEnded::Over),
             "CONTROL: a get that owes nothing ends answered"
         );

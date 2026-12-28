@@ -1433,7 +1433,7 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
     each_seed(|seed| {
         let sim = Sim::new(seed);
         use wz_capi_port::ReplyCallback;
-        use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+        use wz_session_core::reply_sink::ReplyRef;
 
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
@@ -1453,7 +1453,7 @@ fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscr
             &wz_capi_port::GetOrder::plain(
                 "demo/ls/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+                wz_capi_port::GetOf::tokens(0),
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -1499,7 +1499,7 @@ fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         use wz_capi_port::ReplyCallback;
-        use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+        use wz_session_core::reply_sink::ReplyRef;
         use wz_session_core::wire_dialect::WireDialect;
         use wz_session_core::WhatAmI;
 
@@ -1540,7 +1540,7 @@ fn a_pico_peers_initial_tokens_reach_every_subscriber_before_a_get_asks_it() {
             &wz_capi_port::GetOrder::plain(
                 "demo/liveliness/alive",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+                wz_capi_port::GetOf::tokens(0),
             ),
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {

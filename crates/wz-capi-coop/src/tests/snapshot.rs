@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::{GetOf, Refusal, ReplyCallback, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
-use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyRef};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 #[cfg(any(feature = "listen", not(feature = "get-to-peer")))]
 use wz_session_core::session_zid::SessionZid;
 
@@ -40,25 +40,14 @@ impl Drop for Ends {
 }
 
 /// Ask which tokens are alive on `keyexpr`, under `token` when there is one, its legs recorded in
-/// what is returned. Its deadline is told by reply.
+/// what is returned.
 pub(super) fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &Session<L, C>,
     keyexpr: &str,
     timeout_ms: u32,
     token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
-    ask_told(engine, keyexpr, timeout_ms, DeadlineTold::Reply, token)
-}
-
-/// [`ask`], its deadline told as `told` says.
-fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &Session<L, C>,
-    keyexpr: &str,
-    timeout_ms: u32,
-    told: DeadlineTold,
-    token: Option<TokenRef>,
-) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
-    ask_of(engine, keyexpr, GetOf::tokens(timeout_ms, told), token)
+    ask_of(engine, keyexpr, GetOf::tokens(timeout_ms), token)
 }
 
 /// [`ask`] of the node `node` alone.
@@ -70,7 +59,6 @@ pub(super) fn ask_node<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let of = GetOf::Tokens {
         timeout_ms: 0,
-        told: DeadlineTold::Reply,
         target_peer: Some(node),
     };
     ask_of(engine, keyexpr, of, None)
@@ -465,7 +453,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
         let engine = sim.open(sim.config().under(limits));
         settle(&sim, &router, &engine, Command::MuteInterests);
         let before = router.seen(|s| s.interests);
-        let (issued, _first) = ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Reply, None);
+        let (issued, _first) = ask(&engine, "demo/snap/a", 300, None);
         assert_eq!(
             issued,
             Ok(1),
@@ -475,7 +463,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
             router.seen(|s| s.interests) == before + 1
         });
 
-        let (refused, second) = ask_told(&engine, "demo/snap/b", 300, DeadlineTold::Reply, None);
+        let (refused, second) = ask(&engine, "demo/snap/b", 300, None);
         assert_eq!(
             refused,
             Err(Refusal::TableFull),
@@ -586,23 +574,23 @@ fn a_snapshot_nobody_answers_ends_at_its_deadline() {
     });
 }
 
-/// A snapshot told of its deadline silently, as a zenoh-pico liveliness get is, ends at its
-/// deadline with the drop of its callback alone: no reply, the timeout's included. The CONTROL is
-/// the leg halfway, still open, and the Interest, which went out; the snapshot told by reply is
-/// `a_snapshot_nobody_answers_ends_at_its_deadline`. Run in the simulated world, whose clock the
-/// test moves, so the verdict reads no wall clock. Turned red by the snapshot's row begun without
-/// the `told` it was asked with, or by the deliveries beginning a call for a timeout they do not
-/// hand, which holds the retired row and its callback for good.
+/// A snapshot of a session whose `get-tells-cut-short` is off ends at its deadline with the drop of
+/// its callback alone: no reply, the timeout's included. The CONTROL is the leg halfway, still
+/// open, and the Interest, which went out; the same snapshot under the default is
+/// `a_snapshot_nobody_answers_ends_at_its_deadline`. Turned red by the hand-out telling a snapshot
+/// its timeout without reading the session's policy.
 #[test]
 fn a_snapshot_told_silently_ends_at_its_deadline_with_no_reply() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let config = sim.config();
+        let policy = super::get::telling_no_cut(&config);
+        let engine = sim.open_under(config, policy);
         settle(&sim, &router, &engine, Command::MuteInterests);
         let before = router.seen(|s| s.interests);
         let asked = sim.clock().now_us();
-        let (issued, leg) = ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Silent, None);
+        let (issued, leg) = ask(&engine, "demo/snap/a", 300, None);
         assert_eq!(issued, Ok(1));
         sim.steps_with_time(&engine, 10, "half the deadline", || {
             sim.clock().now_us() - asked >= 150_000
@@ -704,7 +692,10 @@ fn a_snapshot_ends_with_its_link() {
             took_us < 1_000_000,
             "the leg ended {took_us} us after the Close, not with the link"
         );
-        assert!(leg.lock().unwrap().replies.is_empty());
+        assert_eq!(
+            super::get::errors_after(&leg.lock().unwrap().replies),
+            (0, vec![&b"Link ended"[..]])
+        );
     });
 }
 
@@ -822,7 +813,6 @@ mod under_a_document {
 
     use super::*;
     use crate::open_plan::{CoopBuild, CoopChoices, PlannedOpen};
-    use crate::tests::warnings;
     use crate::InterestTimeout;
 
     /// How far the clock moves between two looks at the snapshot, in milliseconds.
@@ -905,66 +895,32 @@ mod under_a_document {
         (took, errors)
     }
 
-    /// A snapshot nobody answers ends with no reply once the document's wait has passed, upstream's
-    /// ten seconds where the document states none, and by its own timeout, which it is told of,
-    /// where that comes first or with it. The CONTROLs are a peer that answers, whose Final ends
-    /// it at once, and a session opened with no document, whose snapshot waits its whole timeout.
-    /// Turned red by `issue_order` leaving the session's bound unread, ending a snapshot by it with a
-    /// timeout told, or taking it where the snapshot's own timeout is no later. The log is warned
-    /// of the silent ends alone, each once with the wait that passed; turned red by
-    /// `retire_gets_by` warning of none, or of an end its caller is told of.
+    /// A snapshot nobody answers ends once the document's wait has passed, upstream's ten seconds
+    /// where the document states none, or by its own timeout where that comes first or with it, and
+    /// is told of the end by one timeout whichever ended it. The CONTROLs are a peer that answers,
+    /// whose Final ends it at once, told nothing, and a session opened with no document, whose
+    /// snapshot waits its whole timeout. Turned red by `issue_order` leaving the session's bound
+    /// unread, ending a snapshot by it untold, or taking it where the snapshot's own timeout is no
+    /// later.
     #[test]
-    fn a_snapshot_nobody_answers_ends_silently_at_the_documents_wait() {
-        const TOLD: &[&[u8]] = &[b"Timeout"];
-        const SILENT: &[&[u8]] = &[];
+    fn a_snapshot_nobody_answers_is_told_its_timeout_at_the_documents_wait() {
         let two_seconds = ", routing: { interests: { timeout: 2000 } }";
-        warnings::keep();
         each_seed(|seed| {
-            warnings::take();
             let (took, errors) = ended(seed, stated_by(two_seconds), 60_000, false);
             assert_eq!((took, errors.len()), (0, 0), "CONTROL: a peer that answers");
-            assert_eq!(warnings::take(), [""; 0], "CONTROL: a peer that answers");
-            for (case, bound, timeout_ms, at_ms, told) in [
-                ("CONTROL: no document", None, 60_000, 60_000, TOLD),
-                (
-                    "a wait stated",
-                    stated_by(two_seconds),
-                    60_000,
-                    2_000,
-                    SILENT,
-                ),
-                ("a wait unstated", stated_by(""), 60_000, 10_000, SILENT),
-                (
-                    "a timeout before it",
-                    stated_by(two_seconds),
-                    1_000,
-                    1_000,
-                    TOLD,
-                ),
-                (
-                    "a timeout with it",
-                    stated_by(two_seconds),
-                    2_000,
-                    2_000,
-                    TOLD,
-                ),
+            for (case, bound, timeout_ms, at_ms) in [
+                ("CONTROL: no document", None, 60_000, 60_000),
+                ("a wait stated", stated_by(two_seconds), 60_000, 2_000),
+                ("a wait unstated", stated_by(""), 60_000, 10_000),
+                ("a timeout before it", stated_by(two_seconds), 1_000, 1_000),
+                ("a timeout with it", stated_by(two_seconds), 2_000, 2_000),
             ] {
                 let (took, errors) = ended(seed, bound, timeout_ms, true);
                 assert!(
                     (at_ms..=at_ms + LOOKS_MS).contains(&took),
                     "{case}: ended after {took} ms"
                 );
-                assert_eq!(errors, told, "{case}");
-                let warned = warnings::take();
-                if told == SILENT {
-                    assert_eq!(warned.len(), 1, "{case}: {warned:?}");
-                    assert!(
-                        warned[0].ends_with(&format!(" within {at_ms} ms")),
-                        "{case}: {warned:?}"
-                    );
-                } else {
-                    assert_eq!(warned, [""; 0], "{case}");
-                }
+                assert_eq!(errors, [b"Timeout"], "{case}");
             }
         });
     }

@@ -8,7 +8,6 @@ use crate::key_arena::KeySpace;
 use crate::limits::SessionLimits;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
-use crate::reply_sink::DeadlineTold;
 use crate::row_callback::{CClosure, RowCall};
 use crate::session_tables::GetsOwner;
 use crate::sink::RowAccess;
@@ -50,17 +49,27 @@ called_while_held!(FrameEnds);
 #[derive(Default)]
 struct Ender {
     marks: Vec<GetFate>,
+    /// Whether it tells no get that it was cut short (`get-tells-cut-short` off).
+    silent: bool,
 }
 
 impl EndsGets<Calls> for Ender {
     fn mark(&mut self, _: &ReplyCallback<Calls>, end: GetFate) {
         self.marks.push(end);
     }
+
+    fn tells_cut(&self) -> bool {
+        !self.silent
+    }
 }
 
 impl EndsGets<Latched> for Ender {
     fn mark(&mut self, _: &ReplyCallback<Latched>, end: GetFate) {
         self.marks.push(end);
+    }
+
+    fn tells_cut(&self) -> bool {
+        !self.silent
     }
 }
 
@@ -80,7 +89,6 @@ fn begin_owned(tables: &mut Tables, owner: u32) -> PendingGetHandle {
             accept: ReplyAcceptance::Any,
             mode: ConsolidationMode::None,
             deadline: u64::MAX,
-            told: DeadlineTold::Reply,
         })
         .unwrap()
         .fill(
@@ -109,7 +117,10 @@ fn an_owners_standing_gets_are_counted_apart_from_its_ended_ones() {
         [count(&tables, 7), count(&tables, 8), count(&tables, 9)],
         [2, 1, 0]
     );
-    assert_eq!(tables.settle_get_issue(last, &[]), Some(LegEnded::Over));
+    assert_eq!(
+        tables.settle_get_issue(last, &[], false),
+        Some(LegEnded::Over)
+    );
     assert_eq!(gets_of(&tables, 7).len(), 2, "CONTROL: its row stays");
     assert_eq!([count(&tables, 7), count(&tables, 8)], [1, 1]);
 }
@@ -975,7 +986,6 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
                 accept: ReplyAcceptance::Matching("g"),
                 mode: ConsolidationMode::None,
                 deadline: 10,
-                told: DeadlineTold::Reply,
             },
             latched(4),
         )
@@ -4518,7 +4528,6 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
                 accept: ReplyAcceptance::Matching("k"),
                 mode: ConsolidationMode::Latest,
                 deadline: 100,
-                told: DeadlineTold::Reply,
             },
             7,
         )
@@ -4532,7 +4541,6 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 50,
-                told: DeadlineTold::Reply,
             },
             8,
         )
@@ -4596,7 +4604,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     );
     assert_eq!(tables.next_get_deadline(), None, "no get stands");
     assert_eq!(
-        tables.settle_get_issue(first.handle, &[]),
+        tables.settle_get_issue(first.handle, &[], false),
         None,
         "an ended get has no leg"
     );
@@ -4616,62 +4624,62 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     assert!(tables.pending_get(first.request()).is_none());
 }
 
-/// A get its deadline ended is handed zenoh's timeout reply when it is told by reply, and nothing
-/// when it is told silently; none is handed one once its answer ended it. The row keeps how it is
-/// told. Turned red by `TakenGet::timeout_reply` reading anything but the fate and the row's
-/// column, or by `begin_get` not writing it.
+/// A get that ended short of a Final it was owed is handed the reply that says why, once: zenoh's
+/// timeout where its deadline ended it, the end of a link where a face it was asked of was lost,
+/// though another face sent its Final after. One whose Finals all came, and one whose leg moved to
+/// another face that sent its own, is handed none, and neither is any get by an ender that tells
+/// none. Turned red by `TakenGet::cut_reply` reading anything but the get's end and its ender, or
+/// by a loss that leaves no mark on a get another face still owes (`GetRow::cut`).
 #[test]
-fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() {
-    let mut tables = of_build::<Calls>();
-    let mut begin = |told| {
-        tables
-            .begin_get(
-                PendingGetAsk {
-                    kind: GetKind::Query,
-                    accept: ReplyAcceptance::Any,
-                    mode: ConsolidationMode::None,
-                    deadline: 50,
-                    told,
-                },
-                9,
-            )
-            .unwrap()
-    };
-    let replied = begin(DeadlineTold::Reply);
-    let silent = begin(DeadlineTold::Silent);
-    let answered = begin(DeadlineTold::Reply);
-    assert_eq!(
-        tables
-            .pending_get(silent.request())
-            .map(|(_, row)| row.deadline_told()),
-        Some(DeadlineTold::Silent)
-    );
-    assert_eq!(
-        tables.settle_get_issue(answered.handle, &[]),
-        Some(LegEnded::Over)
-    );
-    assert!(tables.time_out_get(replied.handle));
-    assert!(tables.time_out_get(silent.handle));
-    let claim = tables.take_ended_gets().expect("the gets ended");
-    let (mut cursor, mut told) = (0, Vec::new());
-    while let Some(taken) =
-        tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut Ender::default())
-    {
-        let reply = taken.timeout_reply(request_of(taken.handle));
-        if let Some(reply) = &reply {
-            assert_eq!(reply.payload, b"Timeout");
+fn a_get_cut_short_is_handed_the_reply_that_says_why_and_no_other_is() {
+    use crate::get_legs::LegOwes;
+    let ends = |silent| {
+        let mut tables = of_build::<Calls>();
+        let mut begin = |owner| begun_get(&mut tables, GetKind::Query, owner).handle;
+        let (late, lost, whole, moved) = (begin(1), begin(2), begin(3), begin(4));
+        for at in [3, 5] {
+            assert!(tables.owe_leg(lost, at, LegOwes::Final));
+            assert!(tables.owe_leg(whole, at + 1, LegOwes::Final));
         }
-        told.push((taken.handle, reply.map(|reply| reply.rid)));
-    }
+        assert!(tables.owe_leg(moved, 3, LegOwes::Final));
+        assert!(tables.owe_leg(moved, 7, LegOwes::Final));
+        assert_eq!(
+            tables.settle_leg(moved, LegSettle::Moved { at: 3 }),
+            Some(LegEnded::Owed)
+        );
+        assert!(tables.time_out_get(late));
+        tables.lose_face_legs(3);
+        assert_eq!(tables.answer_leg(lost, 5), Some(LegEnded::Over));
+        assert_eq!(tables.answer_leg(moved, 7), Some(LegEnded::Over));
+        assert_eq!(tables.answer_leg(whole, 4), Some(LegEnded::Owed));
+        assert_eq!(tables.answer_leg(whole, 6), Some(LegEnded::Over));
+        let claim = tables.take_ended_gets().expect("the gets ended");
+        let mut ender = Ender {
+            silent,
+            ..Ender::default()
+        };
+        let (mut cursor, mut said) = (0, Vec::new());
+        while let Some(taken) = tables.take_get(GetsPicked::Claim(claim), &mut cursor, &mut ender) {
+            let rid = request_of(taken.handle);
+            let reply = taken.cut_reply(rid).map(|reply| {
+                assert_eq!((reply.rid, reply.encoding), (rid, Some((2, None))));
+                reply.payload.to_vec()
+            });
+            said.push((taken.handle == late, taken.handle == lost, reply));
+        }
+        said
+    };
+    let lost = crate::session_tables::get_row::MAY_TELL_CUT.then(|| b"Link ended".to_vec());
     assert_eq!(
-        told,
+        ends(false),
         [
-            (replied.handle, Some(replied.request())),
-            (silent.handle, None),
-            (answered.handle, None),
-        ],
-        "a get told by reply is handed the timeout, one told silently or answered none"
+            (true, false, Some(b"Timeout".to_vec())),
+            (false, true, lost),
+            (false, false, None),
+            (false, false, None),
+        ]
     );
+    assert!(ends(true).iter().all(|(_, _, reply)| reply.is_none()));
 }
 
 /// Retiring the earliest get never loses the next one's due: the due it leaves is a lower bound,
@@ -4690,7 +4698,6 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
                     accept: ReplyAcceptance::Any,
                     mode: ConsolidationMode::None,
                     deadline,
-                    told: DeadlineTold::Reply,
                 },
                 callback,
             )
@@ -4739,7 +4746,6 @@ fn a_get_owes_the_legs_asked_of_it_and_ends_at_the_last_final() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             1,
         )
@@ -4752,7 +4758,7 @@ fn a_get_owes_the_legs_asked_of_it_and_ends_at_the_last_final() {
     assert!(tables.owe_leg(get.handle, 0, LegOwes::Final));
     assert!(tables.owe_leg(get.handle, 1, LegOwes::Final));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[]),
+        tables.settle_get_issue(get.handle, &[], false),
         Some(LegEnded::Owed),
         "read once its legs are asked, it stands while they owe"
     );
@@ -4778,7 +4784,6 @@ fn a_get_stands_until_it_ends_or_is_retired() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 100,
-                told: DeadlineTold::Reply,
             },
             1,
         )
@@ -4790,7 +4795,6 @@ fn a_get_stands_until_it_ends_or_is_retired() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 50,
-                told: DeadlineTold::Reply,
             },
             2,
         )
@@ -4835,7 +4839,6 @@ fn a_gets_gate_admits_its_key_and_every_err() {
                 accept: ReplyAcceptance::Matching("a/b"),
                 mode: ConsolidationMode::None,
                 deadline: 0,
-                told: DeadlineTold::Reply,
             },
             1,
         )
@@ -4847,7 +4850,6 @@ fn a_gets_gate_admits_its_key_and_every_err() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 0,
-                told: DeadlineTold::Reply,
             },
             2,
         )
@@ -4873,7 +4875,6 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 0,
-                told: DeadlineTold::Reply,
             },
             1,
         )
@@ -4891,7 +4892,6 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 0,
-                told: DeadlineTold::Reply,
             },
             2,
         )
@@ -4927,7 +4927,6 @@ fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
         accept: ReplyAcceptance::Matching("k"),
         mode: ConsolidationMode::None,
         deadline: 100,
-        told: DeadlineTold::Reply,
     };
     let reserved = tables.reserve_get(&ask()).unwrap().begun();
     assert_eq!(
@@ -4960,7 +4959,6 @@ fn a_filled_get_is_the_row_its_request_finds() {
             accept: ReplyAcceptance::Matching("k"),
             mode: ConsolidationMode::Latest,
             deadline: 100,
-            told: DeadlineTold::Reply,
         })
         .unwrap();
     let reserved = slot.begun();
@@ -5004,7 +5002,6 @@ fn a_full_get_table_refuses_and_hands_the_callback_back() {
                 accept: ReplyAcceptance::Matching("k"),
                 mode: ConsolidationMode::None,
                 deadline: 0,
-                told: DeadlineTold::Reply,
             },
             5,
         )
@@ -5026,7 +5023,6 @@ fn a_get_retired_while_its_call_ran_is_let_go_once_the_call_ended() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             latched(1),
         )
@@ -5056,7 +5052,10 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     let mut tables = of_build::<Calls>();
     let mut begin = |owner| begin_owned(&mut tables, owner);
     let (first, other, last) = (begin(7), begin(8), begin(7));
-    assert_eq!(tables.settle_get_issue(last, &[]), Some(LegEnded::Over));
+    assert_eq!(
+        tables.settle_get_issue(last, &[], false),
+        Some(LegEnded::Over)
+    );
     assert_eq!(
         gets_of(&tables, 7),
         [(first, GetFate::Standing), (last, GetFate::Answered)],
@@ -5087,7 +5086,10 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     let mut tables = of_build::<Calls>();
     let mut begin = |owner| begin_owned(&mut tables, owner);
     let (first, other, last) = (begin(7), begin(8), begin(7));
-    assert_eq!(tables.settle_get_issue(last, &[]), Some(LegEnded::Over));
+    assert_eq!(
+        tables.settle_get_issue(last, &[], false),
+        Some(LegEnded::Over)
+    );
     let claim = tables.take_ended_gets().expect("a get ended");
     let mut ender = Ender::default();
     let mut retired = Vec::new();
@@ -5099,8 +5101,8 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     ) {
         assert!(get.callback.is_some(), "no call runs");
         assert!(
-            get.timeout_reply(request_of(get.handle)).is_none(),
-            "a pick's take hands no timeout"
+            get.cut_reply(request_of(get.handle)).is_none(),
+            "a pick's take hands no error"
         );
         assert!(get.call.is_none(), "and begins no call");
         #[cfg(feature = "storage-profile")]
@@ -5144,7 +5146,6 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             latched(1),
         )
@@ -5221,7 +5222,6 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
                 accept: ReplyAcceptance::Any,
                 mode: latest,
                 deadline: 0,
-                told: DeadlineTold::Reply,
             },
             1,
         )
@@ -5234,7 +5234,6 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
                 accept: ReplyAcceptance::Any,
                 mode: latest,
                 deadline: 0,
-                told: DeadlineTold::Reply,
             },
             2,
         )
@@ -5312,7 +5311,6 @@ fn a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names() {
                     accept: ReplyAcceptance::Any,
                     mode: ConsolidationMode::Latest,
                     deadline: 0,
-                    told: DeadlineTold::Reply,
                 },
                 1,
             )
@@ -5360,7 +5358,6 @@ fn a_retired_get_hands_back_every_row_it_held() {
                     accept: ReplyAcceptance::Any,
                     mode: ConsolidationMode::Latest,
                     deadline: u64::MAX,
-                    told: DeadlineTold::Reply,
                 },
                 callback,
             )
@@ -5403,11 +5400,11 @@ fn a_retired_get_hands_back_every_row_it_held() {
 }
 
 /// A take of a claim hands each ended get back by value where no call of it runs, with what it
-/// held lent whole and, for a get told by reply, its deadline's reply, each get marked once with
+/// held lent whole and the reply that says what cut it short, each get marked once with
 /// how it stood, the first saying another follows and the last none. The CONTROL is the rows the
 /// get holds before the take. Turned red by a take that retires a get before it lent what it held
-/// (the chain left on the row by `SessionTables::take_get`), one that hands a timeout to a get
-/// told silently, a lent row freed before it is given back, or a give back that keeps it.
+/// (the chain left on the row by `SessionTables::take_get`), one that hands a lost
+/// get a timeout, a lent row freed before it is given back, or a give back that keeps it.
 #[cfg(feature = "storage-profile")]
 #[test]
 fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
@@ -5417,7 +5414,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
         tables.held.lend(lend).len()
     }
     let mut tables = keys_open(latched_tables());
-    let mut begin = |told, n| {
+    let mut begin = |n| {
         let get = tables
             .begin_get(
                 PendingGetAsk {
@@ -5425,7 +5422,6 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
                     accept: ReplyAcceptance::Any,
                     mode: ConsolidationMode::Latest,
                     deadline: 10,
-                    told,
                 },
                 latched(n),
             )
@@ -5434,18 +5430,17 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
         assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final));
         get
     };
-    let replied = begin(DeadlineTold::Reply, 1);
-    let silent = begin(DeadlineTold::Silent, 2);
+    let (late, lost) = (begin(1), begin(2));
     for key in ["k/0", "k/1"] {
         let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
         assert!(matches!(
-            tables.admit_reply(replied, GetKind::Query, ASKED_AT, &reply),
+            tables.admit_reply(late, GetKind::Query, ASKED_AT, &reply),
             ReplyAdmitted::Held
         ));
     }
     assert_eq!(held(&mut tables), 2, "CONTROL: a row a key held");
-    assert!(tables.time_out_get(replied));
-    assert!(tables.time_out_get(silent));
+    assert!(tables.time_out_get(late));
+    tables.lose_face_legs(ASKED_AT);
     let claim = tables.take_ended_gets().expect("both gets ended");
     let mut ender = Ender::default();
     let mut cursor = 0;
@@ -5456,7 +5451,7 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
             "no call of it runs, so its callback is in hand"
         );
         assert!(get.call.is_none(), "and no call is begun");
-        if get.handle == replied {
+        if get.handle == late {
             assert_eq!(
                 held(&mut tables),
                 2,
@@ -5464,41 +5459,38 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
             );
         }
         let keys = lent_keys(&get.held);
-        // What zenoh's reply of a timeout carries: the text, under `zenoh/string` with no schema.
-        let timeout = get
-            .timeout_reply(request_of(get.handle))
-            .map(|reply| reply.payload == b"Timeout" && reply.encoding == Some((2, None)));
-        taken.push((get.handle, get.end, get.told, keys, timeout, get.more));
+        let why = get
+            .cut_reply(request_of(get.handle))
+            .map(|reply| reply.payload.to_vec());
+        taken.push((get.handle, get.end, keys, why, get.more));
         tables.give_held_back(get.held);
     }
     assert_eq!(
         taken,
         [
             (
-                replied,
+                late,
                 GetFate::TimedOut,
-                DeadlineTold::Reply,
                 std::vec![
                     std::string::String::from("k/0"),
                     std::string::String::from("k/1")
                 ],
-                Some(true),
+                Some(b"Timeout".to_vec()),
                 true
             ),
             (
-                silent,
-                GetFate::TimedOut,
-                DeadlineTold::Silent,
+                lost,
+                GetFate::Lost,
                 Vec::new(),
-                None,
+                Some(b"Link ended".to_vec()),
                 false
             ),
         ],
-        "what the get held in order, then the timeout of the get told by reply alone"
+        "what the get held in order, then why it ended"
     );
     assert_eq!(
         ender.marks,
-        [GetFate::TimedOut, GetFate::TimedOut],
+        [GetFate::TimedOut, GetFate::Lost],
         "each marked once"
     );
     assert_eq!(held(&mut tables), 0, "every row the gets held is free");
@@ -5527,7 +5519,6 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
                     accept: ReplyAcceptance::Any,
                     mode: ConsolidationMode::Latest,
                     deadline: u64::MAX,
-                    told: DeadlineTold::Reply,
                 },
                 latched(n),
             )
@@ -5559,8 +5550,8 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         "a call runs, so the get leaves after its calls"
     );
     assert!(
-        taken.timeout_reply(request_of(get)).is_some(),
-        "a get told by reply"
+        taken.cut_reply(request_of(get)).is_some(),
+        "its deadline ended it"
     );
     assert!(!taken.more, "the claim's one get");
     assert_eq!(lent_keys(&taken.held), ["k/0", "k/1"]);
@@ -5608,7 +5599,6 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
                 accept: ReplyAcceptance::Matching("a/b"),
                 mode: ConsolidationMode::None,
                 deadline: 10,
-                told: DeadlineTold::Reply,
             },
             latched(4),
         )
@@ -5621,7 +5611,6 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::Latest,
                 deadline: 10,
-                told: DeadlineTold::Reply,
             },
             latched(5),
         )
@@ -5709,7 +5698,6 @@ fn a_responses_id_names_its_query() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             1,
         )
@@ -5734,7 +5722,6 @@ fn a_responses_id_never_names_a_snapshot() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             2,
         )
@@ -5769,7 +5756,6 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 10,
-                told: DeadlineTold::Reply,
             },
             latched(4),
         )
@@ -5782,7 +5768,6 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 10,
-                told: DeadlineTold::Reply,
             },
             latched(5),
         )
@@ -5843,7 +5828,6 @@ fn an_answer_is_awaited_from_the_faces_that_owe_a_standing_query_its_final() {
                     accept: ReplyAcceptance::Any,
                     mode: ConsolidationMode::None,
                     deadline: 10,
-                    told: DeadlineTold::Reply,
                 },
                 latched(4),
             )
@@ -5882,7 +5866,6 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 10,
-                told: DeadlineTold::Reply,
             },
             latched(4),
         )
@@ -5949,7 +5932,6 @@ fn a_reply_is_admitted_through_the_tables_one_key_gate() {
                     accept: ReplyAcceptance::Any,
                     mode: ConsolidationMode::None,
                     deadline: 10,
-                    told: DeadlineTold::Reply,
                 },
                 latched(n),
             )
@@ -6010,7 +5992,6 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
                 accept: ReplyAcceptance::Matching(&long),
                 mode: ConsolidationMode::None,
                 deadline: 0,
-                told: DeadlineTold::Reply,
             },
             6,
         )
@@ -7257,7 +7238,6 @@ fn gets_of_both_kinds_share_one_bound() {
                     accept: ReplyAcceptance::Any,
                     mode: ConsolidationMode::None,
                     deadline: u64::MAX,
-                    told: DeadlineTold::Reply,
                 },
                 callback,
             )
@@ -7332,7 +7312,6 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             1,
         )
@@ -7344,7 +7323,7 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
         "the face's leg is counted in the snapshot's row"
     );
     assert_eq!(
-        tables.settle_get_issue(snapshot, &[]),
+        tables.settle_get_issue(snapshot, &[], false),
         Some(LegEnded::Owed),
         "read once its leg is asked, it stands"
     );
@@ -7381,7 +7360,6 @@ fn a_build_without_snapshots_holds_no_snapshot() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             1,
         )
@@ -7516,7 +7494,6 @@ fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 10,
-                told: DeadlineTold::Reply,
             },
             5,
         )
@@ -7542,7 +7519,6 @@ fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 10,
-                told: DeadlineTold::Reply
             },
             5
         )
@@ -13400,7 +13376,10 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     assert_eq!(tables.take_ended_gets(), None, "and is taken once");
     for (get, answered) in [(gets[0], true), (gets[2], false), (gets[4], true)] {
         if answered {
-            assert_eq!(tables.settle_get_issue(get, &[]), Some(LegEnded::Over));
+            assert_eq!(
+                tables.settle_get_issue(get, &[], false),
+                Some(LegEnded::Over)
+            );
         } else {
             assert!(tables.time_out_get(get));
         }
@@ -15471,7 +15450,6 @@ fn begun_get(tables: &mut Tables, kind: GetKind, callback: u32) -> GetBegun {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             callback,
         )
@@ -15505,7 +15483,7 @@ fn a_groups_leg_is_owed_the_members_its_write_counts() {
     assert!(tables.owe_legs(get.handle, &[1 << issue]));
     assert!(tables.owe_leg(get.handle, group, LegOwes::Members(2)));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[1 << issue]),
+        tables.settle_get_issue(get.handle, &[1 << issue], false),
         Some(LegEnded::Owed),
         "the issue's own leg goes, the group's stays"
     );
@@ -15668,17 +15646,21 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
         "the other group's count is its own"
     );
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[1 << 11]),
+        tables.settle_get_issue(get.handle, &[1 << 11], false),
         Some(LegEnded::Owed),
         "a group's leg is taken back whole, the link's still owed"
     );
     assert_eq!(legs(&tables), Some(1), "the link's leg is left");
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[1 << 4]),
+        tables.settle_get_issue(get.handle, &[1 << 4], false),
         Some(LegEnded::Over),
         "the get's end, read once it owes nothing"
     );
-    assert_eq!(tables.settle_get_issue(get.handle, &[]), None, "read once");
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[], false),
+        None,
+        "read once"
+    );
 }
 
 /// An issue owes its links' legs in one write and, done with a hold, takes back in one write those
@@ -15702,7 +15684,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
     assert_eq!(legs(&tables), Some(3), "a Final of each face its bits set");
     assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2)));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[(1 << 3) | (1 << 9)]),
+        tables.settle_get_issue(get.handle, &[(1 << 3) | (1 << 9)], false),
         Some(LegEnded::Owed),
         "a face and a group taken back, two faces still owed"
     );
@@ -15714,7 +15696,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
     );
     assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Owed));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[1 << 5]),
+        tables.settle_get_issue(get.handle, &[1 << 5], false),
         Some(LegEnded::Over),
         "the last leg taken back, the end read in the same write"
     );
@@ -15722,14 +15704,36 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         tables.pending_get(get.request()).map(|(_, row)| row.fate()),
         Some(GetFate::Answered)
     );
-    assert_eq!(tables.settle_get_issue(get.handle, &[]), None, "read once");
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[], false),
+        None,
+        "read once"
+    );
     assert!(
         !tables.owe_legs(get.handle, &[1 << 2]),
         "an ended get takes none"
     );
+
+    // One of the links it went to ended under the request: the get is cut short of that peer's
+    // answer, whether another still owes one as it is taken back or none does.
+    for left in [0, 1 << 5] {
+        let get = begun_get(&mut tables, GetKind::Query, 2);
+        assert!(tables.owe_legs(get.handle, &[(1 << 3) | left]));
+        let settled = tables.settle_get_issue(get.handle, &[1 << 3], true);
+        if left != 0 {
+            assert_eq!(settled, Some(LegEnded::Owed));
+            assert_eq!(tables.answer_leg(get.handle, 5), Some(LegEnded::Over));
+        } else {
+            assert_eq!(settled, Some(LegEnded::Over));
+        }
+        assert_eq!(
+            tables.pending_get(get.request()).map(|(_, row)| row.fate()),
+            Some(GetFate::Lost)
+        );
+    }
 }
 
-/// A face's loss ends its leg of every standing get, the last ending a get answered, and a
+/// A face's loss ends its leg of every standing get, the last ending a get lost, and a
 /// group's loss ends exactly its own count, another group's left standing. Turned red by
 /// `lose_face_legs` passing over a get past the first, or by a group's loss taking another
 /// group's count.
@@ -15754,7 +15758,7 @@ fn a_faces_loss_ends_its_legs_and_no_others() {
     };
     assert_eq!(
         end(&tables, &one),
-        Some(GetFate::Answered),
+        Some(GetFate::Lost),
         "its one leg was that face's"
     );
     assert_eq!(legs(&tables, &two), Some(5), "the groups still owe 3 and 2");
@@ -15764,7 +15768,7 @@ fn a_faces_loss_ends_its_legs_and_no_others() {
     tables.lose_face_legs(7);
     assert_eq!(
         end(&tables, &two),
-        Some(GetFate::Answered),
+        Some(GetFate::Lost),
         "the last group's loss ends it"
     );
 }
@@ -15880,7 +15884,6 @@ fn a_snapshot_is_refused_once_the_entity_ids_are_spent() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             2,
         )
@@ -15965,7 +15968,6 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: u64::MAX,
-                told: DeadlineTold::Reply,
             },
             latched(2),
         )
@@ -15994,7 +15996,7 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
 
     assert!(tables.owe_leg(get.handle, 1, crate::get_legs::LegOwes::Final));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[]),
+        tables.settle_get_issue(get.handle, &[], false),
         Some(LegEnded::Owed)
     );
     assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Over));
@@ -16683,7 +16685,6 @@ fn a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone() {
                 accept: ReplyAcceptance::Any,
                 mode: ConsolidationMode::None,
                 deadline: 0,
-                told: DeadlineTold::Reply,
             },
             1,
         )

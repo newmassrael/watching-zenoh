@@ -157,8 +157,8 @@ impl<Abi: EngineCallbacks> GetCall<Abi> {
 }
 
 /// A get an end of gets took out of the tables, as the end's walk of the one hand-out hands it once
-/// the session's lock is let go of (`Session::call_pinned`): what it held, lent whole, then its
-/// timeout, through its row in hand or through the call begun on its row where one of it ran.
+/// the session's lock is let go of (`Session::call_pinned`): what it held, lent whole, then that it
+/// was cut short, through its row in hand or through the call begun on its row where one of it ran.
 pub(crate) type TakenGet<Abi> =
     wz_session_core::session_tables::TakenGet<super::CoopRows<Abi>, crate::RowPolicy>;
 
@@ -187,9 +187,9 @@ fn hand_taken<Abi: EngineCallbacks>(
     }
 }
 
-/// Hand an ended get what it held, then its timeout ([`hand_taken`]), through `call` where one was
-/// begun as it was taken, which its maker took out of `taken` to end: nothing for a get its end
-/// stopped.
+/// Hand an ended get what it held, then that it was cut short ([`hand_taken`]), through `call` where
+/// one was begun as it was taken, which its maker took out of `taken` to end: nothing for a get its
+/// end stopped.
 pub(crate) fn hand_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>, call: Option<&GetCall<Abi>>) {
     if !hands_ended(taken, call) {
         return;
@@ -202,7 +202,7 @@ pub(crate) fn hand_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>, call: Opti
             .held
             .each(|reply| hand_taken::<Abi>(taken, call, &reply.record(rid)))
     };
-    if let Some(reply) = taken.timeout_reply(rid) {
+    if let Some(reply) = taken.cut_reply(rid) {
         hand_taken::<Abi>(taken, call, &reply);
     }
 }
@@ -306,7 +306,7 @@ mod tests {
 
     use wz_capi_port::ReplyCallback;
     use wz_session_core::query_mode::ConsolidationMode;
-    use wz_session_core::reply_sink::{timeout_reply, DeadlineTold, ReplyRef};
+    use wz_session_core::reply_sink::{timeout_reply, ReplyRef};
     use wz_session_core::row_callback::Latched;
     use wz_session_core::session_tables::{GetFate, GetRow};
 
@@ -327,7 +327,6 @@ mod tests {
             ConsolidationMode::None,
             Default::default(),
             u64::MAX,
-            DeadlineTold::Silent,
             true,
             Latched::new(GetSink::new(
                 callback,
@@ -429,7 +428,7 @@ mod tests {
             )
             .expect("an index half that is not zero"),
             end: row.fate(),
-            told: DeadlineTold::Reply,
+            told: true,
             expose: row.exposes(),
             callback: Some(row.into_callback()),
             held: wz_session_core::reply_hold::HeldLentChain::none(),

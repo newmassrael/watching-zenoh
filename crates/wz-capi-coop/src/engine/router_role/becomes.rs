@@ -310,7 +310,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             for &at in &owing {
-                let _ = tables.settle_leg(get, LegSettle::Lost { at });
+                let _ = tables.settle_leg(get, LegSettle::Moved { at });
             }
             let left = Duration::from_micros(until.saturating_sub(now_us));
             let faces: Vec<_> = owing.iter().map(|&at| RouterFaceId(at as u64)).collect();

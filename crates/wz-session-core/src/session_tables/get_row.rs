@@ -3,8 +3,8 @@
 
 //! A pending get's one row ([`GetRow`]): every column the session keeps of a get while it waits
 //! on it, as zenoh-pico keeps a pending query in one record (`_z_pending_query_t`): its gate,
-//! consolidation, legs, deadline, how it stands or was stopped (cancelled, refused, or closed with
-//! its session), whether a reply is handed with its timestamp, what completes each reply's
+//! consolidation, legs, deadline, how it stands, ended or was stopped (cancelled, refused, or closed
+//! with its session), whether a reply is handed with its timestamp, what completes each reply's
 //! timestamp stack, and the callback, which is the ABI's record alone. A call of the callback is
 //! begun on the whole row ([`GetRow::begin`]), so what it reads of the get it reads here.
 
@@ -14,7 +14,6 @@ use super::GetKind;
 use crate::atomic::{AtomicU8, Ordering};
 use crate::bounded::KeyBacking;
 use crate::query_mode::ConsolidationMode;
-use crate::reply_sink::DeadlineTold;
 use crate::row_callback::{Latched, LatchedRow, RowCall, RowLatch};
 
 /// Whom a get is asked for: what an end of one owner's gets finds them by, compared whole and
@@ -78,7 +77,7 @@ pub const GET_ROW_FEATURES: u8 = cfg!(feature = "liveliness-get") as u8
 pub enum GetFate {
     /// Its legs still owe Finals, and its deadline has not passed.
     Standing = 0,
-    /// Every leg's Final came, or no leg is left to send one.
+    /// Every face it was asked of sent its Final, or no leg is left to send one.
     Answered = 1,
     /// Its deadline passed first: its callback is owed a timeout after what it held.
     TimedOut = 2,
@@ -88,7 +87,22 @@ pub enum GetFate {
     Refused = 4,
     /// Its session closed under it: nothing more is handed.
     Closed = 5,
+    /// No leg is left to send a Final, and a face it was asked of ended owing its own: its callback
+    /// is owed the word that its link ended after what it held.
+    Lost = 6,
 }
+
+/// The byte of a standing get that a face it was asked of left owing its Final: read as standing,
+/// so the get goes on for the others, and as [`GetFate::Lost`] once none is left.
+const CUT: u8 = 7;
+
+/// Whether a get of this build may tell its caller that it ended short of a Final
+/// (`get-tells-cut-short`): what a build that never does keeps nothing for.
+pub(super) const MAY_TELL_CUT: bool = {
+    use crate::policy::GetTellsCutShort;
+    use crate::policy_binding::PolicyValue;
+    <GetTellsCutShort as PolicyValue>::DOMAIN.contains_index(GetTellsCutShort::On as usize)
+};
 
 impl GetFate {
     /// The fate whose byte is `byte`; a byte no fate writes reads as standing.
@@ -99,22 +113,33 @@ impl GetFate {
             3 => Self::Cancelled,
             4 => Self::Refused,
             5 => Self::Closed,
+            6 => Self::Lost,
             _ => Self::Standing,
         }
     }
 
-    /// Whether a get of this fate still hands what it holds: one that stands, or one its answer or
-    /// its deadline ended, and not one that was stopped.
+    /// Whether a get of this fate still hands what it holds: one that stands, or one its answer, its
+    /// deadline or a face's end ended, and not one that was stopped.
     pub const fn hands(self) -> bool {
-        matches!(self, Self::Standing | Self::Answered | Self::TimedOut)
+        matches!(
+            self,
+            Self::Standing | Self::Answered | Self::TimedOut | Self::Lost
+        )
     }
 
-    /// Whether a get of this fate may be given `next`: an answer or a deadline ends only a
-    /// standing get, a stop ends any get not stopped already, and nothing makes a get stand again.
+    /// Whether a get of this fate ended with no stop of its caller's and short of a Final of a face
+    /// it was asked of: its replies may not be all there are.
+    pub const fn cut_short(self) -> bool {
+        matches!(self, Self::TimedOut | Self::Lost)
+    }
+
+    /// Whether a get of this fate may be given `next`: an answer, a deadline or a face's end ends
+    /// only a standing get, a stop ends any get not stopped already, and nothing makes a get stand
+    /// again.
     const fn takes(self, next: Self) -> bool {
         match next {
             Self::Standing => false,
-            Self::Answered | Self::TimedOut => matches!(self, Self::Standing),
+            Self::Answered | Self::TimedOut | Self::Lost => matches!(self, Self::Standing),
             Self::Cancelled | Self::Refused | Self::Closed => self.hands(),
         }
     }
@@ -136,11 +161,21 @@ impl FateCell {
     fn set(&self, fate: GetFate) {
         self.0.store(fate as u8, Ordering::Release);
     }
+
+    /// The fate a standing get ends with once no leg is left: answered, or lost where a face of it
+    /// ended owing its Final.
+    fn over(&self) -> GetFate {
+        if MAY_TELL_CUT && self.0.load(Ordering::Relaxed) == CUT {
+            GetFate::Lost
+        } else {
+            GetFate::Answered
+        }
+    }
 }
 
 /// A get the session waits on, every column of it in one row: the key its replies must
 /// intersect, how they are consolidated over every leg, which faces still owe their Final, when
-/// it ends unanswered, how it stands, how its caller is told of its deadline, whether a reply is
+/// it ends unanswered, how it stands, whether a reply is
 /// handed with its timestamp, whom it was asked for, and the callback. The request id its legs carry is its handle's
 /// ([`super::request_of`]), so the row keeps none.
 pub struct GetRow<Key, Cb, L> {
@@ -153,7 +188,6 @@ pub struct GetRow<Key, Cb, L> {
     /// Its deadline in the driver's clock, `u64::MAX` for a get that waits with none.
     pub(super) until: u64,
     pub(super) fate: FateCell,
-    pub(super) told: DeadlineTold,
     /// Whether a reply is handed with its timestamp (`entity-timestamp-opt-in`), read once as the
     /// get is asked.
     pub(super) expose: bool,
@@ -188,7 +222,6 @@ impl<Key: fmt::Debug, Cb: fmt::Debug, L: fmt::Debug> fmt::Debug for GetRow<Key, 
             .field("owed", &self.owed)
             .field("until", &self.until)
             .field("fate", &self.fate.get())
-            .field("told", &self.told)
             .field("expose", &self.expose)
             .field("owner", &self.owner)
             .field("callback", &self.callback)
@@ -197,8 +230,8 @@ impl<Key: fmt::Debug, Cb: fmt::Debug, L: fmt::Debug> fmt::Debug for GetRow<Key, 
 }
 
 impl<Key, Cb, L> GetRow<Key, Cb, L> {
-    /// A standing query's row: its gate, consolidation, legs owed, deadline, how its deadline is
-    /// told, whether its replies show their timestamps, and its callback. It names no snapshot's
+    /// A standing query's row: its gate, consolidation, legs owed, deadline, whether its replies
+    /// show their timestamps, and its callback. It names no snapshot's
     /// Interest, holds no reply, takes every face's answers and completes no stack until told
     /// otherwise.
     pub fn new(
@@ -206,7 +239,6 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         mode: ConsolidationMode,
         owed: L,
         until: u64,
-        told: DeadlineTold,
         expose: bool,
         callback: Cb,
     ) -> Self {
@@ -216,7 +248,6 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             owed,
             until,
             fate: FateCell::standing(),
-            told,
             expose,
             #[cfg(feature = "liveliness-get")]
             interest: 0,
@@ -321,9 +352,17 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
         took
     }
 
-    /// How its caller is told that its deadline ended it.
-    pub fn deadline_told(&self) -> DeadlineTold {
-        self.told
+    /// A face the standing get was asked of ended owing it a Final, with the session held: what the
+    /// get reads of its end once its last leg is gone ([`Self::over`]).
+    pub(super) fn cut(&self) {
+        if MAY_TELL_CUT {
+            self.fate.0.store(CUT, Ordering::Relaxed);
+        }
+    }
+
+    /// The fate a standing get with no leg left ends with, a face lost on the way read off its byte.
+    pub(super) fn over(&self) -> GetFate {
+        self.fate.over()
     }
 
     /// Whether a reply is handed with its timestamp.
@@ -418,7 +457,6 @@ mod tests {
             ConsolidationMode::Latest,
             OwedLegs::default(),
             100,
-            DeadlineTold::Silent,
             true,
             7,
         )
@@ -432,7 +470,6 @@ mod tests {
         assert_eq!(row.gate(), Some("a/*"));
         assert_eq!(row.mode(), ConsolidationMode::Latest);
         assert_eq!(row.deadline(), 100);
-        assert_eq!(row.deadline_told(), DeadlineTold::Silent);
         assert!(row.exposes());
         assert!(row.is_query());
         assert!(!row.is_of(GetKind::Snapshot));
@@ -504,10 +541,38 @@ mod tests {
             GetFate::Cancelled,
             GetFate::Refused,
             GetFate::Closed,
+            GetFate::Lost,
         ] {
             assert_eq!(GetFate::of(fate as u8), fate);
         }
         assert_eq!(GetFate::of(u8::MAX), GetFate::Standing);
+    }
+
+    /// A get a face left owing its Final stands on for its other faces and ends lost, not answered;
+    /// a deadline that passes first ends it timed out, and a stop is written over either. The
+    /// CONTROL is the get no face left. Turned red by a cut that ends the get where others still
+    /// owe, or by an end that does not read it.
+    #[test]
+    fn a_get_a_face_left_owing_its_final_ends_lost() {
+        let whole = row(None);
+        assert_eq!(whole.over(), GetFate::Answered, "CONTROL: no face left it");
+        let left = row(None);
+        left.cut();
+        assert_eq!(left.fate(), GetFate::Standing);
+        if !MAY_TELL_CUT {
+            assert_eq!(left.over(), GetFate::Answered);
+            return;
+        }
+        assert_eq!(left.over(), GetFate::Lost);
+        assert!(left.give_fate(GetFate::Lost));
+        assert!(left.fate().hands() && left.fate().cut_short());
+        assert!(!left.give_fate(GetFate::TimedOut));
+        assert!(left.give_fate(GetFate::Cancelled));
+        assert!(!left.fate().cut_short());
+        let due = row(None);
+        due.cut();
+        assert!(due.give_fate(GetFate::TimedOut));
+        assert_eq!(due.fate(), GetFate::TimedOut);
     }
 
     #[test]

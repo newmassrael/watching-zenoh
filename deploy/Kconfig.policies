@@ -4425,6 +4425,42 @@ config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_GET_TELLS_CUT_SHORT
+	bool "get-tells-cut-short"
+	default y
+	help
+	  Whether a get that ended before every node it asked had ended its answer tells
+	  its program so. On, its callback is called once more, with an error reply,
+	  after every reply that came and before the get's end: "Timeout" where the
+	  deadline ended it, as zenoh does, and "Link ended" where a link it was asked
+	  on ended, by the peer's close or by a failure, still owing the end of its
+	  answer. A liveliness get is told so too. Off, as in zenoh-pico, the end comes
+	  alone and a program that counts what came cannot tell a cut answer from a
+	  whole one. A get the program ended itself, by its cancellation token, its
+	  querier's undeclaration or the session's close, is told by its end alone
+	  under either value.
+	  Upstream: Calls a get's callback with an error reply, Timeout, before the
+	  get's end where its deadline ended it, after the replies it held
+	  (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`), a
+	  liveliness get's too (`zenoh/src/api/session.rs` @
+	  `Timeout on liveliness query {}! Send error and close.`).
+
+config WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_OFF
+	bool "get-tells-cut-short allows off" if WZ_POLICY_GET_TELLS_CUT_SHORT
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_ON
+	bool "get-tells-cut-short allows on" if !WZ_POLICY_GET_TELLS_CUT_SHORT
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK
 	bool "initial-final-every-peer-link"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

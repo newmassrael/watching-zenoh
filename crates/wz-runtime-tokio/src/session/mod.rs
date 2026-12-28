@@ -6188,7 +6188,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         &self,
         on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
-        told: wz_session_core::reply_sink::DeadlineTold,
     ) -> crate::reply_sink::BoxedReplySink {
         use crate::reply_sink::BoxedReplySink;
         let cell: wz_session_core::deferred_fire::DeferredListenerCell<R, BoxedReplySink> =
@@ -6215,9 +6214,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 sink.on_final(rid)
             });
         };
-        // The staging sink is the one the registry keeps and sweeps, so it is the one that tells
-        // the get's deadline as its caller chose.
-        BoxedReplySink::new(staged_reply, staged_final).with_deadline_told(told)
+        BoxedReplySink::new(staged_reply, staged_final)
     }
 
     /// R239 — issue a query on `keyexpr` and route replies to
@@ -6472,7 +6469,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             };
             let sink = wz_session_core::reply_sink::ConsolidatingSink::new(
                 opts.resolved_consolidation(),
-                self.deferred_reply_sink(on_reply, on_final, opts.deadline_told()),
+                self.deferred_reply_sink(on_reply, on_final),
                 self.policy.consolidation_tie(),
             );
             // `pubsub-ts-stack`: a reply of an instrumented query is completed as it reaches the
@@ -10016,7 +10013,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     on_reply(reply);
                 }
             };
-            let sink = self.deferred_reply_sink(on_reply, on_final, options.deadline_told);
+            let sink = self.deferred_reply_sink(on_reply, on_final);
             // A get the registry refuses is registered nowhere and its Interest is not emitted.
             R::with_mutex_mut(&self.observer, |observer| {
                 observer

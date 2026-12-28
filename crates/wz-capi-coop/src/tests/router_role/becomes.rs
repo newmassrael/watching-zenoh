@@ -976,7 +976,6 @@ fn a_query_out_as_the_first_client_comes_is_answered_and_ends() {
 #[cfg(all(feature = "query", feature = "liveliness-get"))]
 #[test]
 fn a_liveliness_get_out_as_the_first_client_comes_is_answered_and_ends() {
-    use wz_session_core::reply_sink::DeadlineTold;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (hub, at) = becoming_hub(&sim);
@@ -984,11 +983,7 @@ fn a_liveliness_get_out_as_the_first_client_comes_is_answered_and_ends() {
         a.send(Command::HoldToken(7, "demo/alive/a"));
         sim.turns_to_rest();
         a.freeze();
-        let get = asking(
-            &hub,
-            "demo/alive/**",
-            wz_capi_port::GetOf::tokens(60_000, DeadlineTold::Reply),
-        );
+        let get = asking(&hub, "demo/alive/**", wz_capi_port::GetOf::tokens(60_000));
         let _c = client_beside(&sim, at);
         sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
         assert_eq!(*get.lock().unwrap(), (vec![], false), "CONTROL: not yet");

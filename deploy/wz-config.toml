@@ -13067,6 +13067,39 @@ its lease runs out.
 zenoh-pico = "off"
 
 [[policy]]
+id = "get-tells-cut-short"
+kind = "bool"
+kconfig = "WZ_POLICY_GET_TELLS_CUT_SHORT"
+default = "on"
+defect = "z_get 0 scene-ended-before-every-final"
+upstream = "Calls a get's callback with an error reply, Timeout, before the get's end where its deadline ended it, after the replies it held (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`), a liveliness get's too (`zenoh/src/api/session.rs` @ `Timeout on liveliness query {}! Send error and close.`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: what the program's callback is called with changes, and no byte a peer receives does.
+wire = "none"
+on_node = "session"
+since = 2
+help = '''
+Whether a get that ended before every node it asked had ended its answer tells
+its program so. On, its callback is called once more, with an error reply,
+after every reply that came and before the get's end: "Timeout" where the
+deadline ended it, as zenoh does, and "Link ended" where a link it was asked
+on ended, by the peer's close or by a failure, still owing the end of its
+answer. A liveliness get is told so too. Off, as in zenoh-pico, the end comes
+alone and a program that counts what came cannot tell a cut answer from a
+whole one. A get the program ended itself, by its cancellation token, its
+querier's undeclaration or the session's close, is told by its end alone
+under either value.
+'''
+
+[policy.original_default]
+# zenoh-pico drops the query its deadline ended, whose dropper is the one call
+# (`vendor/zenoh-pico/src/session/query.c` @
+# `_Z_INFO("Dropping query because of timeout");`).
+zenoh-pico = "off"
+
+[[policy]]
 id = "initial-final-every-peer-link"
 kind = "bool"
 kconfig = "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK"
@@ -13625,6 +13658,7 @@ link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
 close-tells-peers = "on"
+get-tells-cut-short = "on"
 initial-final-every-peer-link = "off"
 endpoint-pair-rule = "pico"
 peer-asks-peers-entities = "when-a-router"
@@ -13749,6 +13783,7 @@ link-activation = "at-open"
 retraction-naming = "declared"
 entity-key-declaration = "zenoh-pico"
 close-tells-peers = "on"
+get-tells-cut-short = "on"
 initial-final-every-peer-link = "on"
 endpoint-pair-rule = "pico"
 peer-asks-peers-entities = "when-a-router"
