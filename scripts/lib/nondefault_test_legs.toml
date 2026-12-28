@@ -7257,6 +7257,11 @@
 "wz-capi-pico:process_pool::tests:::a6e132d1 config-document" = ""
 "wz-capi-pico:process_pool::tests:::a6e132d1 shared-key-ids" = ""
 
+# Two threads that wait for the pools' room and one that gives some back (`process_pool::tests::`),
+# under the model checker's every schedule (`wz-host-sync`'s `model`).
+"wz-capi-pico:process_pool::tests::two_waiting_threads:e3927ecf" = "wz-capi-pico|hook|process_pool::tests::two_waiting_threads|"
+"wz-capi-pico:process_pool::tests::two_waiting_threads:e3927ecf model" = ""
+
 # One write to a set of nodes (`publication-targets`): the set read and admitted, the base of each
 # options struct, and a hub's writes to sets of the nodes that dialled it (`publication::sessions::`).
 "wz-capi-pico:publication:::05441e88" = "wz-capi-pico|hook|publication::|"

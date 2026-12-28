@@ -721,18 +721,22 @@ const MEMORY_PATIENCE_MS: u64 = if cfg!(test) { 20 } else { 10_000 };
 /// As [`RefusedTake::again`]'s.
 #[cfg(feature = "multi-thread")]
 unsafe fn wait_for_memory(channel: &Channel, refused: &RefusedTake) -> Settled {
-    let room = crate::process_pool::HeldRoomWait::begin();
+    let room = crate::process_pool::HELD_ROOM.wait();
     loop {
-        let seen = room.seen();
-        if channel.state.lock().closed {
-            return Settled::Closed;
-        }
-        let may_come = crate::process_pool::room_may_come();
-        // SAFETY: the caller's.
-        match unsafe { refused.again() } {
-            Z_OK => return Settled::Taken(0),
-            Z_ERR_SYSTEM_OUT_OF_MEMORY if may_come => {}
-            _ => return Settled::Lost(1),
+        let (seen, settled) = room.ask(|| {
+            if channel.state.lock().closed {
+                return Some(Settled::Closed);
+            }
+            let may_come = crate::process_pool::room_may_come();
+            // SAFETY: the caller's.
+            match unsafe { refused.again() } {
+                Z_OK => Some(Settled::Taken(0)),
+                Z_ERR_SYSTEM_OUT_OF_MEMORY if may_come => None,
+                _ => Some(Settled::Lost(1)),
+            }
+        });
+        if let Some(settled) = settled {
+            return settled;
         }
         let told = room.past(seen, MEMORY_PATIENCE_MS);
         if !told && channel.state.lock().items.is_empty() {
@@ -960,7 +964,7 @@ unsafe fn close(slot: *mut c_void) -> ZResult {
     channel.not_full.notify_all();
     // A push that waits for memory waits on no condition of the channel's.
     #[cfg(feature = "multi-thread")]
-    crate::process_pool::tell_room();
+    crate::process_pool::HELD_ROOM.tell();
     Z_OK
 }
 
@@ -1808,15 +1812,18 @@ mod refused_take_tests {
         static HELD: std::sync::atomic::AtomicPtr<crate::abi::z_owned_bytes_t> =
             std::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
         static ASKED: AtomicUsize = AtomicUsize::new(0);
-        /// Refuses twice, the program's drop of what it holds falling between the second refusal
-        /// and the wait that follows it.
+        /// Refuses twice, another thread of the program dropping what it holds between the second
+        /// refusal and the wait that follows it.
         unsafe fn keeps_at_the_third(dst: *mut u8, src: *const c_void, into: LayIn<'_>) -> ZResult {
             if ASKED.fetch_add(1, Ordering::Relaxed) == 2 {
                 return keeps(dst, src, into);
             }
             if ASKED.load(Ordering::Relaxed) == 2 {
-                let held = HELD.load(Ordering::Relaxed);
-                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(held));
+                let program = std::thread::spawn(|| {
+                    let held = HELD.load(Ordering::Relaxed);
+                    crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(held));
+                });
+                program.join().expect("the program's thread");
             }
             Z_ERR_SYSTEM_OUT_OF_MEMORY
         }

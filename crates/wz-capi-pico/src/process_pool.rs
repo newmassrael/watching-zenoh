@@ -2947,46 +2947,113 @@ pub(crate) fn give_back(place: NonNull<u8>) -> bool {
             .is_some_and(|pools| pools.give_back(place))
     });
     #[cfg(feature = "multi-thread")]
-    tell_room();
+    HELD_ROOM.gave_back();
     given
 }
 
-/// How many threads wait for the pools' room ([`HeldRoomWait`]), so a give-back with none reads one
-/// word past the pools' lock.
+/// The room of the process's pools, as the pushes that wait for it are told of it.
 #[cfg(feature = "multi-thread")]
-static ROOM_WAITERS: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static HELD_ROOM: HeldRoom = HeldRoom::new();
 
-/// How often room was told of ([`tell_room`]), which a thread that waits reads before it asks the
-/// pools, so room made after that is never missed.
+/// What tells the threads that wait for room of the pools that some was given back.
+///
+/// A take a waiting thread makes again may hold a slot and then find no bytes for it: what it gives
+/// back is what it took, so counting that as room would have the thread wake itself and never wait.
+/// It is not counted. No other waiting thread misses anything by it, as they ask one at a time
+/// ([`HeldRoomWait::ask`]), so none was refused for what another's ask held meanwhile; every other
+/// thread's give-back is counted.
 #[cfg(feature = "multi-thread")]
-static ROOM_TOLD: StaticMutex<usize> = StaticMutex::new(0);
+pub(crate) struct HeldRoom {
+    /// How many threads wait, so a give-back with none reads one word past the pools' lock.
+    waiters: AtomicUsize,
+    /// The thread whose ask is under way ([`wz_platform::os::current_word`]), or 0.
+    asking: AtomicUsize,
+    /// Held by the thread that asks.
+    turn: StaticMutex<()>,
+    /// How often room was told of, which a thread reads before it asks the pools, so room made after
+    /// that is never missed.
+    told: StaticMutex<usize>,
+    came: StaticCondvar,
+}
 
 #[cfg(feature = "multi-thread")]
-static ROOM: StaticCondvar = StaticCondvar::new();
+impl HeldRoom {
+    pub(crate) const fn new() -> Self {
+        Self {
+            waiters: AtomicUsize::new(0),
+            asking: AtomicUsize::new(0),
+            turn: StaticMutex::new(()),
+            told: StaticMutex::new(0),
+            came: StaticCondvar::new(),
+        }
+    }
+
+    /// A wait for room of these pools: every give-back from here on tells of its room, and one before
+    /// is found by the ask this thread makes next, under the lock the give-back let go of.
+    pub(crate) fn wait(&'static self) -> HeldRoomWait {
+        self.waiters.fetch_add(1, Ordering::Relaxed);
+        HeldRoomWait(self)
+    }
+
+    /// Something was given back to the pools.
+    #[inline(always)]
+    pub(crate) fn gave_back(&'static self) {
+        if self.waiters.load(Ordering::Relaxed) != 0 {
+            self.tell_others();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tell_others(&'static self) {
+        // Relaxed: the word is this thread's own only where this thread wrote it.
+        if self.asking.load(Ordering::Relaxed) != wz_platform::os::current_word() {
+            self.tell();
+        }
+    }
+
+    /// Have each thread that waits ask again, whoever tells it: a channel one waits for closed.
+    pub(crate) fn tell(&'static self) {
+        if self.waiters.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut told = self.told.get().lock();
+        *told = told.wrapping_add(1);
+        drop(told);
+        self.came.get().notify_all();
+    }
+}
 
 /// A thread's wait for a slot or a block of the pools to be given back.
 #[cfg(feature = "multi-thread")]
-pub(crate) struct HeldRoomWait(());
+pub(crate) struct HeldRoomWait(&'static HeldRoom);
 
 #[cfg(feature = "multi-thread")]
 impl HeldRoomWait {
-    /// Every give-back from here on tells of its room: one before it is found by the take this
-    /// thread makes next, under the lock the give-back let go of.
-    pub(crate) fn begin() -> Self {
-        ROOM_WAITERS.fetch_add(1, Ordering::Relaxed);
-        Self(())
-    }
-
-    /// The count [`Self::past`] is asked past, read before the take it follows.
-    pub(crate) fn seen(&self) -> usize {
-        *ROOM_TOLD.get().lock()
+    /// What `take` answers of the pools, asked while no other waiting thread asks, and the count
+    /// [`Self::past`] is asked past, read before it.
+    pub(crate) fn ask<T>(&self, take: impl FnOnce() -> T) -> (usize, T) {
+        /// The ask's end, however `take` ends.
+        struct Asked(&'static AtomicUsize);
+        impl Drop for Asked {
+            fn drop(&mut self) {
+                self.0.store(0, Ordering::Relaxed);
+            }
+        }
+        let _turn = self.0.turn.get().lock();
+        self.0
+            .asking
+            .store(wz_platform::os::current_word(), Ordering::Relaxed);
+        let _asked = Asked(&self.0.asking);
+        let seen = *self.0.told.get().lock();
+        (seen, take())
     }
 
     /// Wait until room was told of since `seen`: `false` where `ms` milliseconds pass with none.
     pub(crate) fn past(&self, seen: usize, ms: u64) -> bool {
-        let mut told = ROOM_TOLD.get().lock();
+        let mut told = self.0.told.get().lock();
         while *told == seen {
-            let (held, ran_out) = ROOM.get().wait_timeout_ms(told, ms);
+            let (held, ran_out) = self.0.came.get().wait_timeout_ms(told, ms);
             told = held;
             if ran_out {
                 return *told != seen;
@@ -2999,28 +3066,8 @@ impl HeldRoomWait {
 #[cfg(feature = "multi-thread")]
 impl Drop for HeldRoomWait {
     fn drop(&mut self) {
-        ROOM_WAITERS.fetch_sub(1, Ordering::Relaxed);
+        self.0.waiters.fetch_sub(1, Ordering::Relaxed);
     }
-}
-
-/// Have each thread that waits for room ([`HeldRoomWait`]) ask again: something was given back, or a
-/// channel one waits for closed.
-#[cfg(feature = "multi-thread")]
-#[inline(always)]
-pub(crate) fn tell_room() {
-    if ROOM_WAITERS.load(Ordering::Relaxed) != 0 {
-        wake_for_room();
-    }
-}
-
-#[cfg(feature = "multi-thread")]
-#[cold]
-#[inline(never)]
-fn wake_for_room() {
-    let mut told = ROOM_TOLD.get().lock();
-    *told = told.wrapping_add(1);
-    drop(told);
-    ROOM.get().notify_all();
 }
 
 /// Whether the program holds any element or payload whose drop would give room back.
@@ -5351,6 +5398,103 @@ mod tests {
         };
         assert!(memory.reserves_zeroed(), "the system's fresh pages");
         assert_eq!(Ok(layout.size()), region_bytes(plan, Tail::taken()));
+    }
+
+    /// What a waiting thread gives back of its own ask wakes no wait; what is given back beside an
+    /// ask, and a channel's close within one, do. Turned red by an ask's give-back counted as room
+    /// (`HeldRoom::tell_others`), which has the thread ask again and again and never wait.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_waiting_threads_own_give_back_is_no_room() {
+        let room: &'static HeldRoom =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(HeldRoom::new()));
+        let wait = room.wait();
+        let (seen, ()) = wait.ask(|| room.gave_back());
+        assert!(!wait.past(seen, 1), "the ask's own");
+        room.gave_back();
+        assert!(wait.past(seen, 1), "given back past the ask");
+        let (seen, ()) = wait.ask(|| room.tell());
+        assert!(wait.past(seen, 1), "closed within the ask");
+    }
+
+    /// Two threads that each need a slot and a block, and one that gives back a block and then
+    /// both, in every schedule within the model checker's bound: each takes both in the end, with no
+    /// give-back missed (a wait that runs out), and asks no more often than something was given back
+    /// by another. The last block comes with the last slot, so a take that finds a slot and no block
+    /// is met. Turned red by an ask's own give-back counted as room, and by asks made at once whose
+    /// give-backs are not.
+    #[cfg(all(feature = "multi-thread", feature = "model", feature = "os-host"))]
+    #[test]
+    fn two_waiting_threads_miss_no_room_and_never_ask_for_their_own() {
+        use alloc::boxed::Box;
+
+        /// Free slots and free blocks.
+        struct Toy {
+            free: Lock<(usize, usize)>,
+            room: HeldRoom,
+        }
+
+        /// A slot, then a block: the slot goes back where there is no block.
+        fn take(toy: &'static Toy) -> bool {
+            let slot = toy.free.with(|(slots, _)| {
+                let some = *slots > 0;
+                *slots -= usize::from(some);
+                some
+            });
+            if !slot {
+                return false;
+            }
+            let block = toy.free.with(|(_, blocks)| {
+                let some = *blocks > 0;
+                *blocks -= usize::from(some);
+                some
+            });
+            if !block {
+                toy.free.with(|(slots, _)| *slots += 1);
+                toy.room.gave_back();
+            }
+            block
+        }
+
+        /// The first take, and the asks of the wait after it: how many there were.
+        fn push(toy: &'static Toy) -> usize {
+            if take(toy) {
+                return 0;
+            }
+            let wait = toy.room.wait();
+            let mut asks = 0;
+            loop {
+                let (seen, taken) = wait.ask(|| take(toy));
+                asks += 1;
+                if taken {
+                    return asks;
+                }
+                assert!(
+                    wait.past(seen, 10_000),
+                    "room was given back and not told of"
+                );
+            }
+        }
+
+        wz_host_sync::model::check(|| {
+            let toy: &'static Toy = Box::leak(Box::new(Toy {
+                free: Lock::new((1, 0)),
+                room: HeldRoom::new(),
+            }));
+            // Three give-backs of the program, and one of the other thread's first take.
+            let pushes = move || assert!(push(toy) <= 5, "asked for its own give-back");
+            let one = wz_host_sync::spawn_fn(pushes).expect("a thread of the model");
+            let other = wz_host_sync::spawn_fn(pushes).expect("a thread of the model");
+            toy.free.with(|(_, blocks)| *blocks += 1);
+            toy.room.gave_back();
+            toy.free.with(|(_, blocks)| *blocks += 1);
+            toy.room.gave_back();
+            toy.free.with(|(slots, _)| *slots += 1);
+            toy.room.gave_back();
+            one.join();
+            other.join();
+            assert_eq!(toy.free.with(|free| *free), (0, 0));
+        });
     }
 
     /// A region of `plan` over a host's fresh pages, and the bytes of it that are resident.
