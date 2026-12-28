@@ -3406,6 +3406,8 @@
 "wz-capi-coop:tests::late_rows:::64f22dc4 listen" = ""
 "wz-capi-coop:tests::late_rows:::64f22dc4 memory-rows" = ""
 "wz-capi-coop:tests::late_rows:::64f22dc4 push" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 query" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 queryable" = ""
 
 # The keep-alives of a session sent beside its read (`paced-window`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):

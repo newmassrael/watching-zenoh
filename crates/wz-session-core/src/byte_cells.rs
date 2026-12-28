@@ -1699,6 +1699,79 @@ mod tests {
         drop(again);
     }
 
+    /// A counted table whose memory waits lends the buffers that are committed first, commits a chunk
+    /// where none of them is free, and is dry only while the system has none to give for the next: a
+    /// claim made once it has takes one. Turned red by a claim that reads the head of a buffer that
+    /// waits, by one that commits while a buffer is free, or by a refusal that stands for good.
+    #[cfg(wz_rows_late)]
+    #[test]
+    fn a_counted_table_commits_a_buffer_as_a_claim_first_comes_to_it() {
+        use wz_heap::late_commit::{LateBlock, LateRef, OpenCommit, SharedRef, CHUNK, PAGE};
+        std::thread_local! {
+            static DOOR: Cell<(bool, usize)> = const { Cell::new((true, 0)) };
+        }
+        unsafe fn door(_at: NonNull<u8>, bytes: usize) -> bool {
+            let (gives, given) = DOOR.get();
+            if gives {
+                DOOR.set((gives, given + bytes));
+            }
+            gives
+        }
+        #[repr(C, align(4096))]
+        struct Pages([u8; 64 * PAGE]);
+        const COUNT: usize = 40;
+        let size = PAGE - CELL_HEAD;
+        let mut memory = std::boxed::Box::new(Pages([0; 64 * PAGE]));
+        let base = NonNull::from(&mut memory.0).cast::<u8>();
+        let account = LateBlock::new(door);
+        // SAFETY: the block and the account outlive the walk and what it hands back.
+        let rows = unsafe {
+            let mut walk = OpenCommit::new(base, 0, LateRef::new(NonNull::from(&account)));
+            let rows = walk
+                .column_of_many(0, PAGE, COUNT, 2)
+                .expect("the door answers");
+            assert!(walk.finish(64 * PAGE));
+            rows
+        };
+        // SAFETY: the cells are zero, the column the count was made for, and both outlive the table.
+        let table = unsafe {
+            let mut table = CountedByteCells::<Cell<bool>>::within(base, COUNT, size)
+                .expect("buffers of bytes");
+            table.leave(SharedRef::new(NonNull::from(&rows)));
+            table
+        };
+        let opened = DOOR.get().1;
+        let mut held: std::vec::Vec<_> =
+            (0..2).map(|_| table.claim().expect("committed")).collect();
+        assert_eq!(DOOR.get().1, opened, "nothing committed for the first two");
+        assert!(!table.is_dry(), "the system was not asked yet");
+
+        DOOR.set((false, opened));
+        assert!(table.claim().is_none(), "the system gives none");
+        assert!(table.is_dry());
+        held.pop();
+        assert!(!table.is_dry(), "one was given back");
+        held.push(table.claim().expect("the one given back"));
+
+        DOOR.set((true, opened));
+        held.push(table.claim().expect("the system gives again"));
+        assert_eq!(
+            DOOR.get().1,
+            opened + CHUNK,
+            "a chunk for the first past them"
+        );
+        while let Some(more) = table.claim() {
+            held.push(more);
+        }
+        assert_eq!((held.len(), table.in_use()), (COUNT, COUNT));
+        assert!(table.is_dry());
+        let starts: std::collections::BTreeSet<_> = held
+            .iter()
+            .map(|buffer| buffer.head.as_ptr() as usize)
+            .collect();
+        assert_eq!(starts.len(), COUNT, "no two holders share one");
+    }
+
     /// A claimed buffer's room is its cell's past the head, a whole number of heads, where its
     /// length is not one: a payload block's head reads it by the mask it reads its own room by,
     /// and the buffer lends its length alone. Turned red by a claim that writes the buffer's length
