@@ -91,7 +91,7 @@ fn heard(router: &StandIn) -> usize {
 /// router the session dialled and for a peer that dialled it, of a lease of a second and of the
 /// default one. The CONTROL is the peer before the close, which had read none.
 /// Turned red by a close that lets go of its peer once the peer's stack has every byte
-/// (`StreamFlow::read_out_by_us` in `wz-runtime-coop`): the KeepAlive is answered with a reset, and
+/// (`StreamFlow::done_by_us` in `wz-runtime-coop`): the KeepAlive is answered with a reset, and
 /// the peer's stack throws the puts away.
 #[test]
 fn a_peer_that_speaks_before_it_reads_loses_no_put_to_the_close() {
@@ -254,7 +254,7 @@ fn a_close_waits_for_a_peer_whose_callback_is_slow() {
 /// peer that dialled it, both of the default lease. The CONTROL is the puts, which the peer had read
 /// before the close.
 /// Turned red by a close that waits out a silence beside a peer that ended its stream
-/// (`StreamFlow::read_out_by_us` in `wz-runtime-coop`).
+/// (`StreamFlow::done_by_us` in `wz-runtime-coop`).
 #[test]
 fn a_close_beside_an_idle_peer_takes_no_time() {
     const MOST_WAITS: usize = 4;

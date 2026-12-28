@@ -627,9 +627,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
  * peer of each of its stream links to the end of its stream first: the sockets
  * lie in the block, and one let go of with input unread is reset, which takes
  * from the peer what it had not read. A peer that does not end its stream is
- * waited for as the limit LINK_CLOSE_LINGER_US says (10 seconds by default);
- * one that is another session of the thread that drops this one cannot end it
- * meanwhile, so the drop takes that long.
+ * waited for as the limit LINK_CLOSE_LINGER_US says (at most 10 seconds by
+ * default, whatever it still takes); one that is another session of the thread
+ * that drops this one cannot end it meanwhile, so the drop takes that long.
  *
  * THE MEMORY is one of two. A region, the len bytes at base, on
  * ZEXT_MEMORY_ALIGN: one block lies in it at a time, and a block it has no

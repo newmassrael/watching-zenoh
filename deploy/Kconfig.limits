@@ -1248,18 +1248,19 @@ config WZ_LIMIT_LINK_CLOSE_LINGER_US
 	range 0 4294967295
 	default 10000000
 	help
-	  How long, in microseconds, a stream link's close waits for its peer once its
-	  own sending half has ended behind the last byte: for the peer to end its own
-	  stream, or, once the peer's stack has every byte, for it to say nothing for
-	  the lease it advertised, which is all a peer says of how long it is silent. A
+	  The most, in microseconds, a stream link's close waits for its peer, counted
+	  from where the close began and whatever is left for the peer to take: 10
+	  seconds as built. It ends sooner once the peer ended its own stream, or said
+	  nothing and took nothing for the lease it advertised, which is all a peer says
+	  of how long it is silent. Links that close together share the one time, which a
+	  reader of another thread that is in a callback then counts from its return. A
 	  peer that read the close ends its stream at once, save a zenoh-pico peer that
 	  dialled this node: it keeps its socket and says nothing more, as one that is
 	  behind does, so the close waits for it so long.
 	  A connection let go of is reset by the peer's next send, which throws away the
 	  bytes this end's stack still holds for the peer and, on Windows, those the
-	  peer's program has not read yet. The close never waits less than one keep-alive
-	  interval there, and 0 keeps that interval alone. A close that gives
-	  up tells it as the link's loss. A link the session
+	  peer's program has not read yet. 0 waits one keep-alive interval in its
+	  place. A close that gives up tells it as the link's loss. A link the session
 	  ends by itself, its peer silent past the lease, gone or refused, waits for no
 	  end of its peer: the thread that closes it reads the session's other links.
 	  Upstream's TCP link lingers 10 seconds at its close (TCP_LINGER_TIMEOUT).

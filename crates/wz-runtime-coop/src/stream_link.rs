@@ -2342,8 +2342,8 @@ fn seal_lean(bytes: &mut [u8], start: usize) -> Option<usize> {
 /// How long a service turn waits for room to write, in microseconds.
 const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 
-/// How long a link's close waits for its peer's end once its sending half has ended, in
-/// microseconds (`StreamFlow::close_turn`).
+/// The most a link's close waits for its peer from its first turn, in microseconds
+/// (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
 /// Tell the library's log that a close let go of its link before the link's peer ended its stream.
@@ -14294,7 +14294,7 @@ mod tests {
         /// the link ended in order. While the stack holds bytes for it the length does not begin, and
         /// the turn answers when it ends. The CONTROL is the turn a microsecond before, which waits.
         /// Turned red by a close that lets go of a peer once its stack has every byte, or waits for
-        /// its end past its silence (`StreamFlow::read_out_by_us`), or counts the silence from
+        /// its end past its silence (`StreamFlow::done_by_us`), or counts the silence from
         /// before the acknowledgement.
         #[cfg(feature = "codec-close")]
         #[test]
