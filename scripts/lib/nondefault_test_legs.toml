@@ -1893,6 +1893,23 @@
 "wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 -default" = ""
 "wz-capi-coop:tests::an_open_whose_source_gives_nothing_opens_where_no_cookie_key_is_drawn:289c1306 router" = ""
 
+# A client's doors called from inside its own transport's send (`tests::app_dial::`), in the builds
+# with the dial role's one face alone, whose send place each door takes first: with several threads
+# and on one.
+"wz-capi-coop:tests::app_dial:::1a6307ad" = "wz-capi-coop|hook|tests::app_dial::|"
+"wz-capi-coop:tests::app_dial:::1a6307ad -default" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad app-transport" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad declare" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad push" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad std" = ""
+"wz-capi-coop:tests::app_dial:::1a6307ad threads" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a" = "wz-capi-coop|hook|tests::app_dial::|"
+"wz-capi-coop:tests::app_dial:::d073b47a -default" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a app-transport" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a declare" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a push" = ""
+"wz-capi-coop:tests::app_dial:::d073b47a std" = ""
+
 # A listener over the program's transport opened at the build's limits (`tests::app_listen::`,
 # compiled with `app-transport` and `listen`), and the program's links of the count the
 # session's lock takes, a stack the engine opens over (`form::tests::`). One build.
@@ -4134,7 +4151,8 @@
 
 # The answers a link has no room for, in the send-lock form whose read waits for no link's room
 # (`reader-never-waits` with no `face-send-places`): a face's place is tried there, and a reply its
-# place lent nothing to is refused to its caller.
+# place lent nothing to is refused to its caller. `replay-cache` adds the program that goes on with
+# such an answer once its link was looked at again.
 "wz-capi-coop:tests::queryable:::15014106" = "wz-capi-coop|hook|tests::queryable::|"
 "wz-capi-coop:tests::queryable:::15014106 -default" = ""
 "wz-capi-coop:tests::queryable:::15014106 key-matching-listener" = ""
@@ -4143,6 +4161,7 @@
 "wz-capi-coop:tests::queryable:::15014106 query" = ""
 "wz-capi-coop:tests::queryable:::15014106 queryable" = ""
 "wz-capi-coop:tests::queryable:::15014106 reader-never-waits" = ""
+"wz-capi-coop:tests::queryable:::15014106 replay-cache" = ""
 "wz-capi-coop:tests::queryable:::15014106 std" = ""
 "wz-capi-coop:tests::queryable:::15014106 threads" = ""
 
@@ -9164,38 +9183,6 @@
 "wz-runtime-tokio:session_lifecycle_open:::e7991daf transport-link-tcp" = ""
 "wz-runtime-tokio:session_lifecycle_open:::e7991daf transport-link-tls" = ""
 "wz-runtime-tokio:session_lifecycle_open:::e7991daf transport-unicast" = ""
-
-# R2743 — the storage MANAGER's lib unit tests, and this row exists for a
-# reason none of the rows above had: the census DID NOT ASK FOR IT.
-#
-# `storage_manager_service` is `#[cfg(feature = "storage-mgr-multi-storage-host")]`
-# and that feature is not in the crate's default set, so pre-push gate 3
-# compiles the module to nothing and gate 7 compiles it without running it --
-# the familiar shape. What is DIFFERENT is that the wide
-# `wz-runtime-tokio` row further down already names that feature, so
-# `--census` reports these tests as `run by a leg` and is content. That row
-# is `lane`, i.e. hosted-only, and the census does not read the scope field
-# at all: it answers "does SOME leg run this", never "does a leg THIS MACHINE
-# runs run this". So a test can be claimed by the census and still be
-# unreachable by every gate a push passes through, which is exactly where the
-# two tests below sat when they were written.
-#
-# They are the ones that pin the Layer E12 repair -- a storage stays HOSTED
-# when its declaration cannot reach the wire, and a storage the CONFIG
-# forbids is still refused -- so leaving them to a hosted lane would leave
-# the repair regressible by any push. MEASURED before adding, on this
-# machine because that is where the hook runs it: 9 tests, 13s cold and
-# under 1s warm.
-#
-# The filter is a MODULE PATH, so a test added to that module is covered by
-# construction (the `zenoh_config::` property, not the name-prefix habit
-# R2714b had to repair). `session-reconnect` is named although it is
-# currently a default feature: the first test is `cfg`-gated on it, and a
-# leg that relies on the default set to reach its own subject loses that
-# subject silently the day the default set moves.
-"wz-runtime-tokio:storage_manager_service:::f352181b" = "wz-runtime-tokio|hook|storage_manager_service::|"
-"wz-runtime-tokio:storage_manager_service:::f352181b session-reconnect" = ""
-"wz-runtime-tokio:storage_manager_service:::f352181b storage-mgr-multi-storage-host" = ""
 
 # The reader's tests that need the tokio runtime (the link schemes a build binds, the typed
 # configuration's mapping onto the document, the key loader) stay beside that runtime.

@@ -127,20 +127,26 @@ unsafe fn token_state(
         return Z_ERR_NULL;
     };
     let row = token.row();
-    // An engine that answers nothing is asked whether its session closed only then: a session that
-    // answers stands.
+    // An engine that answers nothing is asked why only then: a session that answers stands.
     // SAFETY: the engine reads its tables and its links, and calls nothing.
     let read = unsafe {
         token.read_engine(|engine| {
-            wz_capi_port::SessionApi::token_state(engine, row)
-                .ok_or_else(|| wz_capi_port::SessionApi::is_closed(engine))
+            wz_capi_port::SessionApi::token_state(engine, row).ok_or_else(|| {
+                if engine.is_in_program_call() {
+                    Some(Z_ERR_TRANSPORT_TX_FAILED)
+                } else if wz_capi_port::SessionApi::is_closed(engine) {
+                    None
+                } else {
+                    Some(ZEXT_ERR_UNSUPPORTED)
+                }
+            })
         })
     };
     match read {
         Some(Ok(state)) => out.put_in_line(|| token_state_of(state)),
-        Some(Err(false)) => return ZEXT_ERR_UNSUPPORTED,
+        Some(Err(Some(code))) => return code,
         // A session gone is one closed before it.
-        Some(Err(true)) | None => out.put(&zext_liveliness_token_state_t {
+        Some(Err(None)) | None => out.put(&zext_liveliness_token_state_t {
             phase: ZEXT_TOKEN_CLOSED,
             ..UNTOLD
         }),

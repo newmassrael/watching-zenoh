@@ -1688,7 +1688,10 @@ choice WZ_POLICY_HANDSHAKE_STRAY_MESSAGE
 	  `fail` ends the attempt and closes the link with INVALID, as upstream does.
 	  `ignore` drops the message before anything is taken from it and the step goes
 	  on waiting, under the deadline it already had: nothing a peer sends extends an
-	  establishment. Under `ignore` an Init or Open that reaches an established
+	  establishment. The message the step awaits, refused for what it carries (that
+	  OpenSyn, or an InitAck past what the InitSyn offered), ends the attempt under
+	  `ignore` too over a link that brings each message once (a stream), where its
+	  peer sends no other. Under `ignore` an Init or Open that reaches an established
 	  session is dropped as well, and is not counted as a sign of the peer's life for
 	  the lease, nor does it change anything the session negotiated.
 	  `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step
