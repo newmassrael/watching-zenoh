@@ -57,9 +57,18 @@ says nothing more loses nothing.
 A live peer speaks within its lease: zenoh-pico each third of it, zenoh each quarter. It says the lease
 and not the part, so the silence is measured against the rarest known, a third, with half of that again
 for a KeepAlive that comes late: half the lease, 5 s of the default 10. A peer that hangs with every
-byte holds a close that long; one that reads its Close ends its stream and is let go of at once. Two
-losses are left, on a Windows peer alone: a program that speaks again after it was silent for longer,
-and one still behind when the linger is over.
+byte holds a close that long; one that reads its Close ends its stream and is let go of at once.
+
+One healthy peer reads the Close, keeps its stream and never speaks again: a zenoh-pico peer that
+dialled, whose socket its session's link owns and not its record of the node it lost. On the wire it
+is a peer that has not read the Close yet. So beside a peer that dialled this node the silence is
+listened to only where half its lease is a second at most (`STAYING_PEER_QUIET_US`); past that the
+close lets go once the peer's stack has every byte.
+
+Three losses are left, on a Windows peer and on any whose program reads no more once a send of its own
+failed: a program that speaks again after it was silent for
+longer, one still behind when the linger is over, and one that dialled with a lease of more than two
+seconds and is behind when the session closes.
 
 What each stack answers, and so where the linger (`LINK_CLOSE_LINGER_US`) is left:
 

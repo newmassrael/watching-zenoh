@@ -1189,11 +1189,13 @@ config WZ_LIMIT_LINK_CLOSE_LINGER_US
 	  How long, in microseconds, a stream link's close waits for its peer once its
 	  own sending half has ended behind the last byte: for the peer to end its own
 	  stream, or, once the peer's stack has every byte, for it to say nothing for
-	  half the lease it advertised, longer than a live peer is silent. A connection
-	  let go of is reset by the peer's next send, which throws away the bytes this
-	  end's stack still holds for the peer and, on Windows, those the peer's program
-	  has not read yet. The close never waits less than one keep-alive interval
-	  there, and 0 keeps that interval alone. A close that gives
+	  half the lease it advertised, longer than a live peer is silent. A peer that
+	  dialled this node may keep its stream open and say nothing once it read the
+	  close, so it is listened to so only where half its lease is a second at most.
+	  A connection let go of is reset by the peer's next send, which throws away the
+	  bytes this end's stack still holds for the peer and, on Windows, those the
+	  peer's program has not read yet. The close never waits less than one keep-alive
+	  interval there, and 0 keeps that interval alone. A close that gives
 	  up tells it as the link's loss. A link the session
 	  ends by itself, its peer silent past the lease, gone or refused, waits for no
 	  end of its peer: the thread that closes it reads the session's other links.

@@ -839,7 +839,7 @@ fn a_close_lets_go_of_a_peer_that_has_every_byte_and_was_silent_for_half_its_lea
     );
     const LEASE_MS: u64 = 10_000;
     const QUIET_US: u64 = LEASE_MS * 1_000 / 2;
-    link.set_lease(LEASE_MS);
+    link.set_lease(LEASE_MS, false);
     far.write_all(b"unread").expect("the peer's send");
     link.close(CloseWait::PeerEnd);
     assert_eq!(link.lost(), None, "CONTROL: the peer is left to the reader");

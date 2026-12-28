@@ -5455,6 +5455,7 @@ impl Sim {
             net: self.net.clone(),
             clock: self.clock(),
             seed: self.seed,
+            lease_ms: ROUTER_LEASE_MS,
         }
     }
 
@@ -6979,10 +6980,17 @@ pub(super) struct Dialler {
     net: Net,
     clock: SetClock,
     seed: u64,
+    lease_ms: u64,
 }
 
 #[cfg(feature = "listen")]
 impl Dialler {
+    /// The stand-ins it begins from here on advertise `lease_ms`.
+    #[cfg(feature = "push")]
+    pub(super) fn leasing(self, lease_ms: u64) -> Dialler {
+        Dialler { lease_ms, ..self }
+    }
+
     /// [`Sim::tcp_stand_in_dialling_with`].
     pub(super) fn tcp(
         &self,
@@ -7013,7 +7021,7 @@ impl Dialler {
                 whatami,
                 role: SessionRole::Initiator,
                 catch_all,
-                lease_ms: ROUTER_LEASE_MS,
+                lease_ms: self.lease_ms,
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
@@ -7053,7 +7061,7 @@ impl Dialler {
                 whatami,
                 role: SessionRole::Initiator,
                 catch_all: CatchAll::None,
-                lease_ms: ROUTER_LEASE_MS,
+                lease_ms: self.lease_ms,
             },
             Arc::new(Mutex::new(Seen::default())),
             SeededEntropy(self.seed ^ STAND_IN_STREAM),
