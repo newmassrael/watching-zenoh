@@ -370,7 +370,7 @@ fn lend_where_read<'f>(
     cursor: &mut SceCursor<'f>,
     lend: impl FnOnce(
         &mut SceReader<'f>,
-        &mut crate::ext_admit::ChainAdmission<'f>,
+        &mut crate::ext_admit::ReadHook<'_, 'f>,
     ) -> Result<(), crate::parse_error::InboundParseError>,
 ) -> Result<(), crate::parse_error::InboundParseError> {
     use crate::ext_admit::{ChainAdmission, ExtCarrier};
