@@ -25164,7 +25164,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owes_answers)]
             &|faces| self.puts_looked(faces),
             #[cfg(wz_owes_answers)]
-            &|faces| self.ask_puts(faces),
+            &|faces, at_once| self.ask_puts(faces, at_once),
             #[cfg(wz_owes_answers)]
             &|faces, sender| self.leave_puts(faces, sender),
             #[cfg(wz_owes_answers)]

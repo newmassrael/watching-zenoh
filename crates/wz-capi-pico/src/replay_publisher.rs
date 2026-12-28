@@ -1026,15 +1026,18 @@ impl Shared {
         mut pieces: Option<&mut Option<SegmentSender>>,
     ) -> bool {
         let to = Owed::Link(answer);
+        // Where in the frame a put was refused last, in the run of a cache that is dropped.
+        let mut refused = None;
         loop {
-            let next = {
+            let (next, closes) = {
                 let mut cache = locked(&self.cache);
                 let Some(cache) = cache.as_mut() else {
                     lane.let_go();
                     return true;
                 };
+                let closes = cache.is_closing();
                 match cache.next_owed(to, room) {
-                    Some(next) => next,
+                    Some(next) => (next, closes),
                     None if self.out_of_time.load(Ordering::Acquire) => {
                         return Self::let_go_short(cache, lane, answer);
                     }
@@ -1061,8 +1064,15 @@ impl Shared {
             let frame = room.get(..next.len).unwrap_or_default();
             let put = self.put_by(pieces.as_deref_mut(), frame, waited.flatten(), true, 0);
             if let Err((ZEXT_ERR_BUSY, cut)) = &put {
-                if !self.out_of_time.load(Ordering::Acquire) {
+                // The session may have refused it for the count of the run's puts alone, for the sake
+                // of what is asked meanwhile: nothing more is recorded now, so the run ends as it is.
+                let at = Some(cut.map(|cut| cut.sent));
+                let again = closes && core::mem::replace(&mut refused, at) != at;
+                if again || !self.out_of_time.load(Ordering::Acquire) {
                     lane.waits.set(Some(*cut));
+                    if again {
+                        continue;
+                    }
                     return false;
                 }
                 if let Some(cache) = locked(&self.cache).as_mut() {
@@ -1074,6 +1084,7 @@ impl Shared {
             if let Some(cache) = locked(&self.cache).as_mut() {
                 cache.owed_went(to, &next, put.is_ok());
             }
+            refused = None;
         }
     }
 

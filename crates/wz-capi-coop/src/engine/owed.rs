@@ -205,9 +205,13 @@ pub(super) const ROOM: usize = if cfg!(feature = "replay-cache") {
 /// undispatched, and its wait has no end but the link's.
 #[cfg(wz_owes_answers)]
 const PUTS: usize = ROOM << 1;
+/// The bit of a face's mark set beside [`PUTS`] where the put waits for a look alone, its link's room
+/// being none it lacked: no wait for that room brings the look. Set and taken with that one.
+#[cfg(wz_owes_answers)]
+const AT_ONCE: usize = PUTS << 1;
 /// Where the bit past the debts' lies ([`AMID`]).
 #[cfg(wz_owes_answers)]
-const AMID_SHIFT: u32 = 10 + LEFT.is_some() as u32 + 2 * cfg!(feature = "replay-cache") as u32;
+const AMID_SHIFT: u32 = 10 + LEFT.is_some() as u32 + 3 * cfg!(feature = "replay-cache") as u32;
 #[cfg(all(wz_holds_chains, not(wz_owes_answers)))]
 const AMID_SHIFT: u32 = 9;
 /// The bit of a face's mark set while its link owes its peer the end of the declarations it is
@@ -375,6 +379,13 @@ impl Debts {
     #[inline(always)]
     pub(super) fn puts_wait(self) -> bool {
         self.0 & PUTS != 0
+    }
+
+    /// Whether such a put waits for the look alone ([`AT_ONCE`]).
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    #[inline(always)]
+    pub(super) fn puts_at_once(self) -> bool {
+        self.0 & AT_ONCE != 0
     }
 
     /// Whether an answer of the face is left to send, within its wait for room or past it.
@@ -921,17 +932,23 @@ impl OwedAnswers {
         self.unset(mark, ROOM)
     }
 
-    /// Mark `mark`'s face as one a put waits for to come again, counted as [`Self::ask_room`] counts
-    /// one.
+    /// Mark `mark`'s face as one a put waits for to come again, for a look alone where `at_once`, counted
+    /// as [`Self::ask_room`] counts one.
     #[cfg(feature = "replay-cache")]
-    pub(super) fn ask_puts(&self, mark: &OwesMark) {
-        self.marking(|| mark.note(PUTS));
+    pub(super) fn ask_puts(&self, mark: &OwesMark, at_once: bool) {
+        let bits = if at_once { PUTS | AT_ONCE } else { PUTS };
+        self.marking(|| mark.note(bits));
     }
 
     /// Take the mark [`Self::ask_puts`] set: the face was looked at, or its link went.
     #[cfg(feature = "replay-cache")]
     pub(super) fn take_puts(&self, mark: &OwesMark) {
-        let _ = self.unset(mark, PUTS);
+        if mark.word().puts_wait() {
+            let was = mark.take(PUTS | AT_ONCE);
+            if was & PUTS != 0 {
+                self.unmarked(was, PUTS);
+            }
+        }
     }
 
     /// Whether any face is marked as owing: what a look for one asks first.
@@ -1316,9 +1333,11 @@ mod tests {
         };
         owed.take_puts(&mark);
         assert_eq!(stands(), (false, false, false, 0), "CONTROL: a new mark");
-        owed.ask_puts(&mark);
-        owed.ask_puts(&mark);
+        owed.ask_puts(&mark, false);
+        assert!(!mark.word().puts_at_once());
+        owed.ask_puts(&mark, true);
         assert_eq!(stands(), (true, true, false, 1));
+        assert!(mark.word().puts_at_once());
         owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
         assert_eq!(stands(), (true, true, true, 1), "one face");
         owed.pop_refused(&mark);
@@ -1326,6 +1345,7 @@ mod tests {
         owed.take_puts(&mark);
         owed.take_puts(&mark);
         assert_eq!(stands(), (false, false, false, 0));
+        assert!(!mark.word().puts_at_once(), "taken together");
     }
 
     /// A face with a Final left past its wait is visited by the look and counted once for it, beside

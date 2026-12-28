@@ -363,7 +363,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * group and no subscriber of the session. It waits for no room and is not
  * dropped for want of it, and answers ZEXT_ERR_BUSY where there is none, as does
  * every one of the run after it; run then returns, and comes again once the
- * session looked at the link again, first making the same put again. None of
+ * session looked at the link again, first making the same put again. So does one
+ * past the 16th put of a run, though its link has room, so that a run with ever
+ * more to put holds up nothing the session reads: made again in the same run
+ * that put is sent, and 15 after it. None of
  * them holds the turn of another up, and none counts to the 32 queries below.
  *
  * It runs: once the answer is over, awaits then having ZEXT_AFTER_ANSWER_ENDED

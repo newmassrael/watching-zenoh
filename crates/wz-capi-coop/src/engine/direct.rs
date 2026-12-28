@@ -10155,7 +10155,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 crate::atomic::fence(Ordering::SeqCst);
                 if self.engine.answered.asks() {
-                    self.engine.answers_owed.ask_puts(&self.face.words.owes);
+                    let mark = &self.face.words.owes;
+                    self.engine.answers_owed.ask_puts(mark, false);
                 }
             }
             state
@@ -17824,6 +17825,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.words.owes.end_link();
         }
         self.arm_pump(face, due_us);
+        #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+        if self.answered.asks() {
+            self.puts_come_again(face, debts);
+        }
         Some(ended || told.moves_link() || debts.link_over() || Self::placing_left(face))
     }
 
@@ -19043,22 +19048,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the puts of a run that puts, which found no room on `faces`, come again once each was
-    /// looked at (`answered::Answered::run`).
+    /// looked at (`answered::Answered::run`): by the read's next step where `at_once`, whatever room
+    /// the links have.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
-    pub(super) fn ask_puts(&self, faces: &super::answered::PutFaces) {
+    pub(super) fn ask_puts(&self, faces: &super::answered::PutFaces, at_once: bool) {
         self.on_put_faces(faces, |face| {
-            self.answers_owed.ask_puts(&face.words.owes);
+            self.answers_owed.ask_puts(&face.words.owes, at_once);
+            // Before the face is made due: a step that read its mark before this and arms its pump
+            // finds the mark there (`Self::puts_come_again`).
+            crate::atomic::fence(Ordering::SeqCst);
             // Woken as the end of its link's declarations leaves, which the put waits for
             // (`Self::note_owing`).
             #[cfg(wz_holds_chains)]
             if face.words.owes.word().amid() {
                 return;
             }
-            // A read that waits for this link's room already comes by itself.
-            if !face.site.facts().read().waits_for_room {
+            // A read that waits for this link's room already comes by itself, once there is some: a
+            // link that had it all along may tell of none.
+            if at_once || !face.site.facts().read().waits_for_room {
                 self.wake_face(face);
             }
         });
+    }
+
+    /// Have `face`, whose step just armed its pump, stepped again at once where a put waits for its
+    /// look alone, or where one came to wait since the step read what the face owes, `debts`: its
+    /// asker made the pump due (`Self::ask_puts`), which the step may have written over.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    #[cold]
+    #[inline(never)]
+    fn puts_come_again(&self, face: &DirectFace<L, C, Abi>, debts: owed::Debts) {
+        crate::atomic::fence(Ordering::SeqCst);
+        let now = face.words.owes.word();
+        if now.puts_wait() && (now.puts_at_once() || !debts.puts_wait()) {
+            self.arm_pump_earlier(face, 0);
+        }
     }
 
     /// Whether each of `faces` was looked at since `Self::ask_puts`.

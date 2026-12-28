@@ -1299,6 +1299,11 @@ impl<'a> ReplayPublisher<'a> {
         self.closing = true;
     }
 
+    /// Whether nothing more is recorded ([`Self::close`]).
+    pub fn is_closing(&self) -> bool {
+        self.closing
+    }
+
     /// The answers whose links are passed over, a bit each.
     pub fn standing(&self) -> u32 {
         self.standing

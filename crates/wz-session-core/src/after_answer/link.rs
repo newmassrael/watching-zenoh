@@ -33,7 +33,8 @@ use crate::wire_id::RequestId;
 
 /// Its run is asked for ([`AnswerWaits::run_again`]), or the room it waited for was looked for.
 const AGAIN: u32 = 1;
-/// A put of its last run found its link with no room: it waits for a look at that link.
+/// A put of its last run found its link with no room, or was past the run's count: it waits for a look
+/// at that link.
 const WAITS: u32 = 1 << 1;
 /// Its link may keep a chain of that put, cut at a fragment.
 const RESUMES: u32 = 1 << 2;
@@ -48,9 +49,9 @@ const LAST: u32 = 1 << 6;
 /// Its number among the nodes that stand lies above the bits before.
 const NUMBERED: u32 = 8;
 
-/// How many puts a run makes before one is refused for the others' sake: its program may be given more
-/// to send faster than its link is sent it, and the thread the run is on may be the one that reads what
-/// the session's peers ask.
+/// How many puts a run makes before one is refused for the others' sake ([`LinkRun::begins`]): its
+/// program may be given more to send faster than its link is sent it, and the thread the run is on may
+/// be the one that reads what the session's peers ask.
 pub const MOST_PUTS: u32 = 16;
 
 /// What a C program lends for one query of a link: a node with [`LINK`](super::LINK) in its number,
@@ -271,6 +272,10 @@ pub struct LinkRun {
     node: AfterLink,
     /// A put of the run found the link with no room, so none is made behind it.
     lacked: Cell<bool>,
+    /// The puts begun since the last one refused for their count.
+    begun: Cell<u32>,
+    /// The last put was refused for the count, which its link did not hold up.
+    paused: Cell<bool>,
     /// The put under way found no one there to take it.
     missed: Cell<bool>,
     /// The link may keep a chain of a put the run has not made again.
@@ -307,6 +312,25 @@ impl LinkRun {
         self.node.number()
     }
 
+    /// Begin a put of the run: `false` where it is sent nowhere now, being behind one the link had no
+    /// room for, or past [`MOST_PUTS`]. The count refuses one put and begins anew, so a program that
+    /// makes it again in the same run, giving up what does not go in it, is held up by the link alone.
+    pub fn begins(&self) -> bool {
+        if self.lacked.get() {
+            return false;
+        }
+        let paused = self.begun.get() == MOST_PUTS;
+        self.paused.set(paused);
+        let begun = self.begun.get().saturating_add(1);
+        self.begun.set(if paused { 0 } else { begun });
+        !paused
+    }
+
+    /// Whether the run comes again for its count, not for the room of its link, which may have some.
+    pub fn paused(&self) -> bool {
+        self.paused.get() && !self.lacked.get()
+    }
+
     /// Whether a put of the run found the link with no room.
     pub fn lacked(&self) -> bool {
         self.lacked.get()
@@ -341,10 +365,10 @@ impl LinkRun {
         !self.lacked.get() && self.resumes.replace(false)
     }
 
-    /// Whether the run waits for its link's room, to be asked for before the run ends
-    /// ([`AnswerWaits::end_link`]).
+    /// Whether the run waits for a look at its link, to be asked for before the run ends
+    /// ([`AnswerWaits::end_link`]): for its room, or for its count ([`Self::paused`]).
     pub fn waits(&self) -> bool {
-        self.lacked.get() && !self.node.is_released() && !self.is_last()
+        (self.lacked.get() || self.paused.get()) && !self.node.is_released() && !self.is_last()
     }
 
     /// Whether the link may keep a chain that no put of the node will go on with.
@@ -560,6 +584,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 gives_up: AtomicU32::new(0),
             },
             lacked: Cell::new(false),
+            begun: Cell::new(0),
+            paused: Cell::new(false),
             missed: Cell::new(false),
             resumes: Cell::new(node.is(RESUMES)),
         };
@@ -588,8 +614,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         self.push(&run.node);
     }
 
-    /// The run ended: its node stands on, waiting for its link's room where a put of the run found
-    /// none, unless the run let go of it or was its last.
+    /// The run ended: its node stands on, waiting for a look at its link where a put of the run found no
+    /// room there or was past its count, unless the run let go of it or was its last.
     pub fn end_link(&mut self, run: &LinkRun) {
         self.unlink(&run.node.after);
         if run.node.is_released() || run.is_last() {
@@ -598,9 +624,10 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         // SAFETY: nothing let go of the program's node, so it stands (`Self::keep_link`).
         let node = unsafe { &*run.node.peer.get() };
         let state = run.node.state.get() & !RUNS;
-        node.state.set(if run.lacked() {
-            // The run its room brings is the one it was asked for meanwhile.
-            state & !AGAIN | WAITS | RESUMES
+        node.state.set(if run.waits() {
+            // The run the look brings is the one it was asked for meanwhile.
+            let chain = run.lacked() || run.resumes.get();
+            state & !AGAIN | WAITS | if chain { RESUMES } else { 0 }
         } else {
             state
         });
@@ -1064,6 +1091,57 @@ mod tests {
         waits.links_looked(&|_| true);
         assert!(!run_one(&mut waits, &[5], &[1], quiet));
         assert_eq!(ran.get(), 1);
+    }
+
+    /// A run refuses one put past its count, and comes again once its link was looked at, however often it
+    /// is asked for before, with no chain of a put to go on with; a program that makes the put again in
+    /// the same run goes on, and one that lets go of its node leaves nothing. The CONTROL is a run of the
+    /// count and no more. Turned red by a run that ends only once its program has nothing to send, by one
+    /// that comes again on the same look, or by a refusal taken for a link with no room.
+    #[test]
+    fn a_run_makes_so_many_puts_and_comes_again() {
+        let ran = Cell::new(0);
+        let node = node(&ran, Awaited::Over);
+        let at = NonNull::from(&node);
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &node, of(1, 5)), Ok(()));
+        let puts = |run: &LinkRun| {
+            for _ in 0..MOST_PUTS {
+                assert!(run.begins());
+                run.made();
+            }
+            assert!(!run.waits() && !run.paused(), "CONTROL");
+        };
+        assert!(run_one(&mut waits, &[5], &[], |waits, run| {
+            puts(run);
+            assert_eq!(waits.run_again(at), Ok(()));
+            assert!(!run.begins());
+            assert!(run.waits() && run.paused() && !run.lacked() && !run.leaves_a_chain());
+        }));
+        assert_eq!(waits.run_again(at), Ok(()));
+        assert!(!run_one(&mut waits, &[5], &[], quiet), "not looked at yet");
+        waits.links_looked(&|_| true);
+        assert!(run_one(&mut waits, &[5], &[], |_, run| {
+            assert!(!run.take_chain(), "no put of it was cut");
+            puts(run);
+            assert!(!run.begins());
+            puts(run);
+        }));
+        assert!(!run_one(&mut waits, &[5], &[], quiet), "nothing was left");
+        assert_eq!(waits.run_again(at), Ok(()));
+        assert!(run_one(&mut waits, &[5], &[], |_, run| {
+            puts(run);
+            assert!(!run.begins());
+            run.lacks();
+            assert!(
+                run.waits() && !run.paused(),
+                "its room is what it waits for"
+            );
+            assert!(!run.begins(), "behind it");
+            assert!(node.let_go_here(HERE) && !run.waits());
+        }));
+        assert!(waits.is_empty());
+        assert_eq!(ran.get(), 3);
     }
 
     /// A run asked for from inside the run comes once after it. Turned red by an asking the end of the

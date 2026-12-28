@@ -71,7 +71,8 @@ pub(super) enum PutBegins {
     /// [`Answered::end_put_to_link`].
     #[cfg(wz_owes_answers)]
     ToLink,
-    /// The run's last put waits for its links, so this one, behind it, is sent nowhere.
+    /// The run's last put waits for its links, so this one, behind it, is sent nowhere; nor is one past
+    /// the count of a run that stands for a link ([`LinkRun::begins`]).
     #[cfg(wz_owes_answers)]
     Behind,
 }
@@ -246,7 +247,8 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
 
     /// Run each node of a query `over` answers for, once for the query, asked with whether the node
     /// waits for its room and not for its end. A run that puts and found links with no room has `ask`
-    /// mark their faces, and runs again once `looked` answers that each was looked at. One that came
+    /// mark their faces, and runs again once `looked` answers that each was looked at; so does one that
+    /// made its count of puts, which `ask` is told, as its link's room brings no such look. One that came
     /// again and did not make that put has `leave` let go of what the links keep of it. `call` calls the
     /// program with each. A node that stands for a link runs as `link` says, asked for and left by the
     /// same calls. Called with nothing of the session held.
@@ -255,7 +257,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         over: &dyn Fn(bool, QueryRow) -> bool,
         call: &dyn Fn(AfterRun),
         #[cfg(wz_owes_answers)] looked: &dyn Fn(&PutFaces) -> bool,
-        #[cfg(wz_owes_answers)] ask: &dyn Fn(&PutFaces),
+        #[cfg(wz_owes_answers)] ask: &dyn Fn(&PutFaces, bool),
         #[cfg(wz_owes_answers)] leave: &dyn Fn(&PutFaces, u64),
         #[cfg(wz_owes_answers)] link: &LinkAsk<'_>,
     ) {
@@ -298,7 +300,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             let again = match self.run_ended() {
                 // Asked before the node waits: a look that comes first is read at the next turn here.
                 Some((faces, true)) => {
-                    ask(&faces);
+                    ask(&faces, false);
                     true
                 }
                 Some((faces, false)) => {
@@ -324,7 +326,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         &self,
         link: &LinkAsk<'_>,
         call: &dyn Fn(AfterRun),
-        ask: &dyn Fn(&PutFaces),
+        ask: &dyn Fn(&PutFaces, bool),
         leave: &dyn Fn(&PutFaces, u64),
     ) -> bool {
         let mut nodes = self.nodes.lock();
@@ -344,7 +346,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         let on = one_face(run.at().0);
         if run.waits() {
             // Asked before the node waits, as a run that puts asks for the links of its put.
-            ask(&on);
+            ask(&on, run.paused());
         } else if run.leaves_a_chain() {
             leave(&on, link_sender(run.number()));
         }
@@ -454,7 +456,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             if !filter.is_some_and(|filter| run.puts(filter)) {
                 return PutBegins::Ordinary;
             }
-            if run.lacked() {
+            if !run.begins() {
                 return PutBegins::Behind;
             }
             self.in_put.store(true, Ordering::Relaxed);
@@ -721,7 +723,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                         lost: &|_, _, _| {},
                     },
                     &Abi::run_after,
-                    &|_| {},
+                    &|_, _| {},
                     &|_, _| {},
                 ) {
                     continue;
@@ -791,7 +793,7 @@ mod tests {
                 #[cfg(wz_owes_answers)]
                 &|_| true,
                 #[cfg(wz_owes_answers)]
-                &|_| unreachable!("no run of the table puts"),
+                &|_, _| unreachable!("no run of the table puts"),
                 #[cfg(wz_owes_answers)]
                 &|_, _| unreachable!("no run of the table puts"),
                 #[cfg(wz_owes_answers)]
