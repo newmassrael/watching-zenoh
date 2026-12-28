@@ -353,8 +353,7 @@ mod searches {
                     )
                     .expect("a row is free");
                 // As its querier's get reads it.
-                let _ = engine.write_filter_holds_back(filter);
-                filter
+                (filter, engine.write_filter_holds_back(filter))
             };
             let filters = scope(|threads| {
                 let reader = threads.spawn(|| {
@@ -367,10 +366,10 @@ mod searches {
                 reader.join();
                 filters
             });
-            let before = told.lock().unwrap().len();
             sim.rest(&engine);
-            into.lock().unwrap().insert(before);
-            for (at, filter) in filters.into_iter().enumerate() {
+            let shut = filters.iter().filter(|(_, shut)| *shut).count();
+            into.lock().unwrap().insert(shut);
+            for (at, (filter, _)) in filters.into_iter().enumerate() {
                 assert!(!engine.write_filter_active(filter), "filter {at} matches");
                 assert!(!engine.write_filter_holds_back(filter), "filter {at} sends");
             }
@@ -380,7 +379,7 @@ mod searches {
         });
         assert!(
             met.lock().unwrap().len() > 1,
-            "CONTROL: {:?} told as the threads ended",
+            "CONTROL: {:?} filters shut as they were declared",
             met.lock().unwrap()
         );
     }
