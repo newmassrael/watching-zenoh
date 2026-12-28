@@ -100,9 +100,10 @@ use crate::e2e::{
 };
 use crate::ext_interface::{
     zext_after_answer_link_t, zext_after_answer_t, zext_interface_after_answer,
-    zext_interface_declare_history_queryable, ZEXT_AFTER_ANSWER_CUT, ZEXT_AFTER_ANSWER_ENDED,
-    ZEXT_AFTER_ANSWER_LEFT, ZEXT_AFTER_ANSWER_LINK, ZEXT_AFTER_ANSWER_OVER,
-    ZEXT_AFTER_ANSWER_OVER_SHORT, ZEXT_AFTER_ANSWER_PUTS, ZEXT_AFTER_ANSWER_ROOM,
+    zext_interface_declare_history_queryable, ZEXT_AFTER_ANSWER_AGAIN, ZEXT_AFTER_ANSWER_CUT,
+    ZEXT_AFTER_ANSWER_ENDED, ZEXT_AFTER_ANSWER_LEFT, ZEXT_AFTER_ANSWER_LINK,
+    ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT, ZEXT_AFTER_ANSWER_PUTS,
+    ZEXT_AFTER_ANSWER_ROOM,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
@@ -433,19 +434,33 @@ impl Lane {
         unsafe { AtomicU32::from_ptr(addr_of_mut!((*self.node.get()).gives_up)) }
     }
 
-    /// Name the node itself to the session: ask for one more run of it, or let go of it.
-    fn call(&self) -> ZResult {
-        // SAFETY: a node of a lane, whose publisher the program keeps declared until the cache is
-        // dropped.
-        unsafe { zext_interface_after_answer(core::ptr::null(), self.node.get().cast()) }
+    /// Ask for one more run of the node, by a struct of its own: the node may be let go of, and stand
+    /// for another answer, before the session looks for it, and says nothing of who asks. What that
+    /// answer is run for then finds what it is owed, or nothing.
+    fn call(&self, publisher: *const z_loaned_publisher_t) -> ZResult {
+        let mut ask = zext_after_answer_link_t {
+            after: awaiting(after_link, ZEXT_AFTER_ANSWER_AGAIN),
+            publisher,
+            link: 0,
+            reserved_words: [0; 4],
+            reserved: [core::ptr::null_mut(); 2],
+            passes_from: 0,
+            gives_up: 0,
+        };
+        ask.after.context = self.node.get().cast();
+        // SAFETY: a struct of this call, that names a node of a lane and a publisher the program keeps
+        // declared until the cache is dropped.
+        unsafe { zext_interface_after_answer(core::ptr::null(), addr_of_mut!(ask).cast()) }
     }
 
-    /// Let go of the node: the link is passed over for it no more.
+    /// Let go of the node, in its run or as the cache goes: the link is passed over for it no more.
     fn let_go(&self) -> ZResult {
         // That bit alone, as the rest is the session's too.
         self.awaits()
             .fetch_and(!ZEXT_AFTER_ANSWER_LINK, Ordering::Relaxed);
-        self.call()
+        // SAFETY: a node of a lane, whose publisher the program keeps declared until the cache is
+        // dropped.
+        unsafe { zext_interface_after_answer(core::ptr::null(), self.node.get().cast()) }
     }
 }
 
@@ -959,7 +974,7 @@ impl Shared {
         for answer in each_answer(due) {
             if let Some(lane) = self.lanes.get(answer) {
                 // Refused where the link went meanwhile, whose last run says so.
-                let _ = lane.call();
+                let _ = lane.call(&self.publisher);
             }
         }
     }
@@ -1040,7 +1055,7 @@ impl Shared {
                 if let Some(cache) = locked(&self.cache).as_mut() {
                     cache.hands_out_anew(to);
                 }
-                let _ = lane.call();
+                let _ = lane.call(&self.publisher);
                 return false;
             }
             let frame = room.get(..next.len).unwrap_or_default();
@@ -1090,7 +1105,7 @@ impl Shared {
             for answer in each_answer(owed()) {
                 if let Some(lane) = self.lanes.get(answer) {
                     // Refused where the link went meanwhile, whose last run says so.
-                    let _ = lane.call();
+                    let _ = lane.call(&self.publisher);
                 }
             }
             // Another thread that is in the run makes the one asked for, but none that waits for this.

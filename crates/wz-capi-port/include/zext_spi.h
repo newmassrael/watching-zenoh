@@ -101,6 +101,10 @@ extern "C" {
  * is a put of its publisher left to those that stand for links. Added in minor
  * version 15 */
 #define ZEXT_AFTER_ANSWER_LEFT 64u
+/* alone in the awaits of such a struct, which then waits for nothing: the call
+ * asks for one more run of the struct in its context. Added in minor version
+ * 15 */
+#define ZEXT_AFTER_ANSWER_AGAIN 128u
 
 /* ================================================ types */
 
@@ -369,17 +373,23 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * library and its puts refused, after which the library lets go of it by itself
  * and touches it no more. No two runs of one are under way at once.
  *
- * A NULL query names the struct itself. With ZEXT_AFTER_ANSWER_LINK in awaits
- * the call asks for one more run, made on this thread before it returns, or by
- * whoever runs it now, or once its link has room; publisher is read for it.
- * With that one bit cleared, the rest of awaits left as it is, the call lets go
- * of the struct: as it returns Z_OK the link is passed over no more for it, and
+ * With ZEXT_AFTER_ANSWER_AGAIN alone in the awaits of a second struct and a NULL
+ * query, the call asks for one more run of the struct that context points at,
+ * made on this thread before it returns, or by whoever runs it now, or once its
+ * link has room; publisher is read of the second struct, and nothing of the one
+ * named, which may be let go of or stand for a later query meanwhile: that one
+ * is run once more then. Nothing is kept of the second struct past the call.
+ * With a query it is Z_EINVAL.
+ *
+ * A NULL query and a struct that was taken lets go of it, with
+ * ZEXT_AFTER_ANSWER_LINK cleared in its awaits and the rest left as it is, and is
+ * Z_EINVAL with the bit set: as it returns Z_OK the link is passed over no more for it, and
  * the library touches it no more. Made by its own run, on that run's thread,
  * it takes no lock and calls nothing of the program's, and what run puts after
  * is put as outside a run; made elsewhere it reads publisher as well, and
  * answers ZEXT_ERR_BUSY while another thread runs it, which leaves it as it is.
  * Either call answers ZEXT_ERR_ENTITY_UNKNOWN where the struct stands no more,
- * and the first where its passes_from is zero yet, which runs nothing.
+ * and the asking where its passes_from is zero yet, which runs nothing.
  * ZEXT_ERR_UNSUPPORTED, with link zero, refuses the link of a query no link
  * brought, and that of a session whose puts a router sends.
  *

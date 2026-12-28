@@ -367,7 +367,8 @@ fn a_run_that_always_has_more_to_put_lets_its_link_be_read() {
                 engine.release_query(second);
                 sim.rest(engine);
                 assert_eq!(sim.clock().now_us(), started, "nothing was waited for");
-                let sent: Vec<_> = (1..=PUTS).rev().map(|at| at.to_be_bytes().into()).collect();
+                let sent = (1..=PUTS).rev().map(|at| at.to_be_bytes().to_vec());
+                let sent: Vec<_> = sent.collect();
                 assert!(world.heard() == sent, "{door:?} {congestion:?}");
                 assert_eq!(program.runs(), program.came_back() + 1);
                 assert_eq!(

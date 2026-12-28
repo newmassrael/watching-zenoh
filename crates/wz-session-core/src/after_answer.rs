@@ -70,6 +70,11 @@ pub const ENDED: u32 = 32;
 /// passes over the links nodes stand for ([`WriteAsks::left_to_nodes`](crate::publish_options::WriteAsks::left_to_nodes)).
 pub const LEFT: u32 = 64;
 
+/// The number of a struct that waits for nothing: the call that names it asks for one more run of the
+/// node it names ([`AnswerWaits::run_again`]). The node says nothing of the asking: whoever lets go of
+/// it writes it meanwhile, and its program may have it stand for another query by then.
+pub const AGAIN: u32 = 128;
+
 /// Set in the number of a node with [`LINK`] as it is taken and never cleared by the library, so a call
 /// that names the node by itself knows the long struct it lies in, whatever its caller cleared.
 pub const HELD: u32 = 1 << 31;

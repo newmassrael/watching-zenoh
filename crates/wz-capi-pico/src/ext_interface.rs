@@ -448,6 +448,10 @@ pub const ZEXT_AFTER_ANSWER_ENDED: u32 = wz_capi_port::ENDED;
 /// `publisher` left to the structs that stand for links (`ZEXT_AFTER_ANSWER_LINK`).
 #[cfg(feature = "replay-cache")]
 pub const ZEXT_AFTER_ANSWER_LEFT: u32 = wz_capi_port::LEFT;
+/// `awaits` of a `zext_after_answer_link_t` that waits for nothing: the call asks for one more run of
+/// the struct in its `context` (`ZEXT_AFTER_ANSWER_LINK`).
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_AGAIN: u32 = wz_capi_port::AGAIN;
 
 /// What runs once an answer is over, and what of it the library keeps while it waits
 /// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest. Added
@@ -561,10 +565,15 @@ const _: () = {
 /// `ZEXT_AFTER_ANSWER_LINK` cleared by the library, its puts refused, after which the library lets go of it by itself and touches it no more. No two runs of one
 /// are under way at once.
 ///
-/// A null `query` names no answer, but the struct itself. With `ZEXT_AFTER_ANSWER_LINK` in `awaits` it
-/// asks for one more run, on this thread before the call returns or by whoever runs it now or once
-/// its link has room; its `publisher` is read for that. `Z_ERR_ENTITY_UNKNOWN` where it stands no
-/// more, and where its `passes_from` is zero yet, which runs nothing. With that one bit cleared, the rest of `awaits` left as it is, the struct is let go of: as the
+/// With `ZEXT_AFTER_ANSWER_AGAIN` alone in the `awaits` of a second struct and a null `query`, the call
+/// asks for one more run of the struct its `context` points at, on this thread before the call returns
+/// or by whoever runs it now or once its link has room. The `publisher` is read of the second struct,
+/// and nothing of the one named, which may be let go of or stand for a later query meanwhile: that one
+/// is run once more then. `Z_ERR_ENTITY_UNKNOWN` where it stands no more, and where its `passes_from`
+/// is zero yet, which runs nothing; `Z_EINVAL` with a `query`.
+///
+/// A null `query` and a struct that was taken lets go of it, with `ZEXT_AFTER_ANSWER_LINK` cleared in
+/// its `awaits` and the rest left as it is, and is `Z_EINVAL` with the bit set: as the
 /// call returns `Z_OK` the link is passed over no more for it, and the library touches it no more.
 /// Made by its own run, on that run's thread, that call takes no lock and calls nothing of the
 /// program's, and what the run puts after is put as outside a run. Made elsewhere it reads
@@ -619,6 +628,10 @@ pub unsafe extern "C" fn zext_interface_after_answer(
             // SAFETY: the caller's: a struct that awaits this is the longer one, with a moved payload.
             return unsafe { put_left(query.is_some(), &*node.as_ptr().cast()) };
         }
+        if awaits == ZEXT_AFTER_ANSWER_AGAIN {
+            // SAFETY: the caller's: a struct that awaits this is the longer one.
+            return unsafe { run_again(query.is_some(), &*node.as_ptr().cast()) };
+        }
         if run.is_none() {
             return Z_ERR_NULL;
         }
@@ -669,6 +682,28 @@ unsafe fn put_left(asked: bool, put: &zext_after_answer_link_t) -> ZResult {
     unsafe { crate::pubsub::publisher_put_left(put.publisher, payload, number, report) }
 }
 
+/// [`zext_interface_after_answer`] of a struct with `ZEXT_AFTER_ANSWER_AGAIN`: one more run of the struct
+/// in its context, of which nothing is read here, refused where the call names a query (`asked`).
+///
+/// # Safety
+/// `ask.publisher` is null or a live loan.
+#[cfg(feature = "replay-cache")]
+unsafe fn run_again(asked: bool, ask: &zext_after_answer_link_t) -> ZResult {
+    if asked {
+        return Z_EINVAL;
+    }
+    let node = core::ptr::NonNull::new(ask.after.context.cast::<wz_capi_port::AfterLink>());
+    // SAFETY: the caller's.
+    let publisher = unsafe { crate::write_filter::filtered_at(ask.publisher.cast()) };
+    let (Some(node), Some(publisher)) = (node, publisher) else {
+        return Z_ERR_NULL;
+    };
+    let Some(engine) = publisher.engine() else {
+        return crate::result::Z_ERR_ENTITY_UNKNOWN;
+    };
+    kept_code(wz_capi_port::SessionApi::link_again(&*engine, node))
+}
+
 /// [`zext_interface_after_answer`] of the first field of a `zext_after_answer_link_t`, whose `run` is set.
 ///
 /// # Safety
@@ -685,8 +720,13 @@ unsafe fn after_answer_link(
     let kept = unsafe { node.as_ref() };
     let stands = awaits & ZEXT_AFTER_ANSWER_LINK != 0;
     // Nothing else is read before this: the run that lets go of it holds what guards the publisher.
-    if query.is_none() && !stands && kept.let_go_here(<Engine as SessionApi>::run_thread()) {
-        return Z_OK;
+    if query.is_none() {
+        if stands {
+            return Z_EINVAL;
+        }
+        if kept.let_go_here(<Engine as SessionApi>::run_thread()) {
+            return Z_OK;
+        }
     }
     // SAFETY: the caller's.
     let publisher = unsafe { crate::write_filter::filtered_at(kept.publisher()) };
@@ -697,11 +737,7 @@ unsafe fn after_answer_link(
         let Some(engine) = publisher.engine() else {
             return crate::result::Z_ERR_ENTITY_UNKNOWN;
         };
-        return kept_code(if stands {
-            SessionApi::link_again(&*engine, node)
-        } else {
-            SessionApi::let_go_of_link(&*engine, node)
-        });
+        return kept_code(SessionApi::let_go_of_link(&*engine, node));
     };
     if !stands || wz_capi_port::Awaited::from_number(awaits).is_none() {
         return Z_EINVAL;
@@ -924,6 +960,165 @@ pub unsafe extern "C" fn zext_interface_run_in_callback(
     Z_OK
 }
 
+/// A struct that stands for a link over a session of the simulated world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "multi-thread",
+    feature = "peer",
+    feature = "query",
+    feature = "queryable",
+    feature = "replay-cache",
+    feature = "session-step",
+    feature = "time-base"
+))]
+mod link_struct_tests {
+    use super::*;
+    use crate::result::Z_ERR_ENTITY_UNKNOWN;
+    use crate::sim_world::World;
+    use crate::{
+        z_closure_query, z_closure_query_move, z_closure_reply, z_closure_reply_move,
+        z_declare_publisher, z_declare_queryable, z_get, z_get_options_default, z_publisher_loan,
+        z_publisher_move, z_session_loan, z_undeclare_publisher, z_view_keyexpr_from_str,
+        z_view_keyexpr_loan,
+    };
+    use core::sync::atomic::AtomicBool;
+
+    /// What the queryable's callback reads, and that it came.
+    struct Scene {
+        publisher: *const crate::pubsub::z_loaned_publisher_t,
+        ran: AtomicU32,
+        came: AtomicBool,
+    }
+
+    /// The run of the struct: one more.
+    unsafe extern "C" fn ran(context: *mut c_void) {
+        // SAFETY: the scene, which outlives its session.
+        let scene = unsafe { &*context.cast::<Scene>() };
+        scene.ran.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Has a struct stand for the link of the query, asks for a run of it whose bit of a link was
+    /// cleared for its answer before, as a late asking finds it, and lets go of it.
+    unsafe extern "C" fn stands(
+        query: *const crate::query::z_loaned_query_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the scene, as above; the structs are of this call, which lets go of the one it has
+        // the session take; every field of them may be zero.
+        unsafe {
+            let scene = &*context.cast::<Scene>();
+            let mut node: zext_after_answer_link_t = core::mem::zeroed();
+            node.after.run = Some(ran);
+            node.after.context = context;
+            node.after.awaits = ZEXT_AFTER_ANSWER_PUTS | ZEXT_AFTER_ANSWER_LINK;
+            node.publisher = scene.publisher;
+            let node = addr_of_mut!(node);
+            assert_eq!(zext_interface_after_answer(query, node.cast()), Z_OK);
+            let word = |at: *mut u32| AtomicU32::from_ptr(at);
+            let awaits = word(addr_of_mut!((*node).after.awaits));
+            let passes_from = word(addr_of_mut!((*node).passes_from));
+            let first = node.cast::<zext_after_answer_t>();
+            let mut ask: zext_after_answer_link_t = core::mem::zeroed();
+            ask.after.context = node.cast();
+            ask.after.awaits = ZEXT_AFTER_ANSWER_AGAIN;
+            ask.publisher = scene.publisher;
+            let mut asks = |query| zext_interface_after_answer(query, addr_of_mut!(ask).cast());
+            let lets_go = || zext_interface_after_answer(core::ptr::null(), first);
+            assert_eq!(lets_go(), Z_EINVAL, "its bit says that it stands");
+            awaits.fetch_and(!ZEXT_AFTER_ANSWER_LINK, Ordering::Relaxed);
+            assert_eq!(asks(core::ptr::null()), Z_ERR_ENTITY_UNKNOWN, "no number");
+            passes_from.store(1, Ordering::Relaxed);
+            assert_eq!(scene.ran.load(Ordering::Relaxed), 0, "CONTROL");
+            assert_eq!(asks(core::ptr::null()), Z_OK);
+            assert_eq!(scene.ran.load(Ordering::Relaxed), 1);
+            assert_eq!(asks(query), Z_EINVAL);
+            assert_eq!(lets_go(), Z_OK, "it stood still");
+            assert_eq!(lets_go(), Z_ERR_ENTITY_UNKNOWN);
+            assert_eq!(asks(core::ptr::null()), Z_ERR_ENTITY_UNKNOWN);
+            assert_eq!(scene.ran.load(Ordering::Relaxed), 1);
+            scene.came.store(true, Ordering::Release);
+        }
+    }
+
+    unsafe extern "C" fn unheard(_: *mut crate::get::z_loaned_reply_t, _: *mut c_void) {}
+
+    /// Asking for a run of a struct lets go of none, whatever its own `awaits` says as the asking comes:
+    /// it is run, and stands until it is let go of. Turned red by an asking read off the struct it is
+    /// of, which one let go of meanwhile and taken for a later query would take away.
+    #[test]
+    fn asking_for_a_run_lets_go_of_no_struct() {
+        // SAFETY: every pointer is to a live owned value of this frame, and the scene outlives both
+        // sessions; every field of an owned value may be zero.
+        unsafe {
+            let world = World::new();
+            let listener = world.listening();
+            let session = z_session_loan(listener.place());
+            let mut key: crate::z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut key, c"demo/stands".as_ptr()),
+                Z_OK
+            );
+            let key = z_view_keyexpr_loan(&key);
+            let mut publisher = core::mem::zeroed();
+            let options = core::ptr::null();
+            assert_eq!(
+                z_declare_publisher(session, &mut publisher, key, options),
+                Z_OK
+            );
+            let scene = Scene {
+                publisher: z_publisher_loan(&publisher),
+                ran: AtomicU32::new(0),
+                came: AtomicBool::new(false),
+            };
+            let context = core::ptr::from_ref(&scene).cast_mut().cast::<c_void>();
+            let mut asked = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut asked, Some(stands), None, context),
+                Z_OK
+            );
+            let mut queryable = core::mem::zeroed();
+            let declared = z_declare_queryable(
+                session,
+                &mut queryable,
+                key,
+                z_closure_query_move(&mut asked),
+                core::ptr::null(),
+            );
+            assert_eq!(declared, Z_OK);
+            let dialler = world.dialling();
+            world.turns_to_rest();
+            let mut reply = core::mem::zeroed();
+            assert_eq!(
+                z_closure_reply(&mut reply, Some(unheard), None, context),
+                Z_OK
+            );
+            let mut get = core::mem::zeroed();
+            z_get_options_default(&mut get);
+            let got = z_get(
+                z_session_loan(dialler.place()),
+                key,
+                c"".as_ptr(),
+                z_closure_reply_move(&mut reply),
+                &mut get,
+            );
+            assert_eq!(got, Z_OK);
+            world.turns_until("the query to come", || scene.came.load(Ordering::Acquire));
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK
+            );
+            assert_eq!(
+                crate::z_undeclare_queryable(crate::z_queryable_move(&mut queryable)),
+                Z_OK
+            );
+            world.end([dialler, listener]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1075,7 +1270,7 @@ mod tests {
                 (query, ZEXT_AFTER_ANSWER_LINK, Z_EINVAL),
                 (query, NODE | ZEXT_AFTER_ANSWER_ROOM, Z_EINVAL),
                 (query, ZEXT_AFTER_ANSWER_PUTS | wz_capi_port::HELD, Z_EINVAL),
-                (core::ptr::null(), NODE, Z_ERR_NULL),
+                (core::ptr::null(), NODE, Z_EINVAL),
                 (
                     core::ptr::null(),
                     ZEXT_AFTER_ANSWER_PUTS | wz_capi_port::HELD,
