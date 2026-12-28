@@ -1220,7 +1220,7 @@ mod held {
                 (Z_CONFIG_MODE_KEY, c"client"),
                 (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
             ];
-            let nodes = [(); APART + 1].map(|()| {
+            let nodes = [(); APART + 2].map(|()| {
                 let at = streams.next_session();
                 let node = streams.open_with(&world, &mut config(), &dials);
                 (at, node.expect("a peer opens"))
@@ -1255,7 +1255,9 @@ mod held {
             );
             assert_eq!(declared, Z_OK);
             world.for_ms(100);
-            let gets = nodes.each_ref().map(|(at, node)| {
+            // The last reads on, so there is one a frame goes to.
+            let [asks @ .., _] = &nodes;
+            let gets = asks.each_ref().map(|(at, node)| {
                 streams.stop_reading(answers, *at, true);
                 ask(node)
             });
@@ -1272,11 +1274,11 @@ mod held {
                 std::ptr::null_mut(),
             );
             assert_eq!((put, own.heard.get()), (Z_OK, 0), "CONTROL: it is held");
-            for (at, _) in &nodes {
-                streams.stop_reading(answers, *at, false);
-            }
             zext_replay_publisher_drop(zext_replay_publisher_move(own.cache));
             assert_eq!(own.heard.get(), 1, "handed it by the drop");
+            for (at, _) in asks {
+                streams.stop_reading(answers, *at, false);
+            }
             world.until("the gets to end", || {
                 gets.iter().all(|asked| asked.lock().unwrap().done)
             });
