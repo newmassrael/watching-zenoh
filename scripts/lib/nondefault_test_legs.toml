@@ -4959,6 +4959,20 @@
 "wz-capi-coop:tests::told_at_once:::e0f31c71 std" = ""
 "wz-capi-coop:tests::told_at_once:::e0f31c71 threads" = ""
 
+# What a write is answered that one of its links took and another did not, where each face has a send
+# place of its own (`face-send-places`): the link stands or is gone, found in a wait or in the pause
+# of an admission retry.
+"wz-capi-coop:tests::took_in_part:::5295080a" = "wz-capi-coop|hook|tests::took_in_part::|"
+"wz-capi-coop:tests::took_in_part:::5295080a admission-retry" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a face-send-places" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a link-report" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a listen" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a local-subscriber" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a publish-reached-targets" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a publish-target" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a query" = ""
+"wz-capi-coop:tests::took_in_part:::5295080a queryable" = ""
+
 # The rate and size limits and the QoS overwrite of a session's traffic policy
 # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
 # limited on its own, a limit naming another link protocol leaving the face unlimited, a put
@@ -5074,13 +5088,17 @@
 "wz-capi-coop:tests::unasked:::954c16eb std" = ""
 "wz-capi-coop:tests::unasked:::954c16eb threads" = ""
 
-# The same where each face has a send place of its own.
+# The same where each face has a send place of its own, with what each link counts of the puts it
+# dropped (`transport-stats`).
 "wz-capi-coop:tests::unasked:::ffc859e8" = "wz-capi-coop|hook|tests::unasked::|"
+"wz-capi-coop:tests::unasked:::ffc859e8 app-transport" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 link-facts" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 listen" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 liveliness" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 liveliness-get" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 query" = ""
 "wz-capi-coop:tests::unasked:::ffc859e8 queryable" = ""
+"wz-capi-coop:tests::unasked:::ffc859e8 transport-stats" = ""
 
 # The walk that looks its node up over the simulated network's scouting group, its node's
 # answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node

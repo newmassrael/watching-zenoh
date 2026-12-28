@@ -1227,12 +1227,13 @@ pub enum FanoutError {
     /// of this publish or one before it), or its session ended on such a loss and the group is
     /// not joined again. Nothing of the publish left on that group, and nothing will until it
     /// is joined again, so a caller told it sent is told what is not so. Where another face or
-    /// group took the publish it is answered as sent, as a held conduit's drop is.
+    /// group took the publish it is answered as sent, as a held conduit's drop is, but for one that
+    /// waited for a link that was lost ([`Self::TookInPart`]).
     LinkLost,
-    /// The publish may not be dropped, a link took it, and another that still stands did not: no
-    /// room for it within its wait, or its send refused there. Every link it was made for is owed
-    /// such a publish, so its caller is told, though what took it keeps it: one that is made again
-    /// is sent to those a second time. The session is kept, and its own subscribers are handed the
+    /// A link took the publish and another it was made for did not: one that still stands, with no
+    /// room for a publish that may not be dropped within its wait, or its send refused there; or
+    /// one that was lost, or whose session closed, as any publish waited for it. Its caller is
+    /// told, though what took it keeps it: one that is made again is sent to those a second time. The session is kept, and its own subscribers are handed the
     /// publish as they are one every link took.
     TookInPart,
     /// The publish was made by a run that puts what waited for an answer
