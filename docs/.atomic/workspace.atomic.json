@@ -5048,6 +5048,26 @@
         "A test of a write taken in part assumes a write is sent before one waits, which a send that waits in place does not do; no leg runs it there",
         "The counts of the transport, read in a build whose faces share one send lock, take a face's place with that lock not held: a debug build stops there"
       ]
+    },
+    "Round 8520": {
+      "decision_summary": "zext_interface_after_answer, handed a query and a struct whose awaits has bit 31 set, read past the struct's end and could stop the program. The library sets that bit in a zext_after_answer_link_t as it takes one, so that a call that lets go of it, which names no query, knows the longer struct though its program cleared ZEXT_AFTER_ANSWER_LINK. The door took the bit for the longer struct's in every call, and read its publisher before it refused. A call with a query and that bit without ZEXT_AFTER_ANSWER_LINK is now refused with Z_EINVAL before anything past the shorter struct is read, as the header says of every awaits that names nothing. Letting go of a struct is as before. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/ext_interface.rs: the refusal is made at the door, in the place of the same question behind the read of the publisher; a test of four values of awaits in a struct at the end of its page"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-pico with replay-cache, tests of ext_interface: exit 0, 21 passed; its test of a struct that is asked for a run and let go of: exit 0, 1 passed",
+        "The new test without the refusal: exit 101, the process ended by SIGSEGV",
+        "cargo check -p wz-capi-pico in a multi-threaded and a single-threaded form of the shipped library: exit 0",
+        "cargo clippy --all-targets -D warnings of wz-capi-pico with replay-cache: exit 0",
+        "land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "Not judged: the size of the images, the shipped Windows and 32-bit forms, the program that found it over a session of its own"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A call with no query and bit 31 set by a program in the shorter struct is read as the one that lets go of a longer one: the two are told apart by nothing the call holds"
+      ]
     }
   },
   "inventory_entries": {
