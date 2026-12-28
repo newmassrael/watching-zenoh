@@ -5765,21 +5765,24 @@ fn a_reply_beside_a_running_call_waits_for_its_end() {
             .is_none(),
         "its replies are handed before its end"
     );
-    let waited = tables.take_waiting().expect("three replies wait");
-    assert_eq!(waited.handle, get);
     let mut keys = Vec::new();
-    // SAFETY: the tables are not reached while the rows are read, nor the rows after.
-    unsafe {
-        waited.held.each(|row| {
-            keys.push(std::string::String::from(
-                row.record(request_of(get)).keyexpr,
-            ))
-        });
-        waited.held.give_back();
+    while let Some(waited) = tables.take_waiting() {
+        assert_eq!(waited.handle, get);
+        assert!(tables.take_waiting().is_none(), "one call at a time");
+        let before = keys.len();
+        // SAFETY: the tables are not reached while the rows are read, nor the rows after.
+        unsafe {
+            waited.held.each(|row| {
+                keys.push(std::string::String::from(
+                    row.record(request_of(get)).keyexpr,
+                ))
+            });
+            waited.held.give_back();
+        }
+        assert_eq!(keys.len(), before + 1, "a reply a call");
+        let _ = ended(waited.call);
     }
     assert_eq!(keys, ["k/1", "k/2", "k/3"]);
-    assert!(tables.take_waiting().is_none(), "none is taken twice");
-    let _ = ended(waited.call);
     let left = tables.take_left_gets().expect("its end was left");
     let taken = tables
         .take_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
@@ -5839,10 +5842,14 @@ fn a_reply_with_no_room_to_wait_is_told_of_at_the_gets_end() {
             Ends::TimedOut => assert!(tables.time_out_get(get)),
         }
         let _ = ended(running);
-        let waited = tables.take_waiting().expect("the replies that had room");
-        // SAFETY: no row is read.
-        unsafe { waited.held.give_back() };
-        let _ = ended(waited.call);
+        let mut waited = 0;
+        while let Some(one) = tables.take_waiting() {
+            // SAFETY: no row is read.
+            unsafe { one.held.give_back() };
+            let _ = ended(one.call);
+            waited += 1;
+        }
+        assert_eq!(waited, crate::reply_hold::HELD_ROWS, "those that had room");
         let claim = tables.take_ended_gets().expect("the get ended");
         let taken = tables
             .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())

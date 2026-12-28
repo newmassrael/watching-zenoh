@@ -2211,6 +2211,15 @@ mod searches {
         (engine, held, seen)
     }
 
+    /// Read `engine` four times, whatever each read finds.
+    fn a_few_reads(sim: &Sim, engine: &IpEngine) {
+        let mut reads = 0;
+        sim.reads_until(engine, "four reads", || {
+            reads += 1;
+            reads > 4
+        });
+    }
+
     /// Answer the kept query `held` with `own`.
     fn answer_own(session: &IpEngine, held: QueryRow) {
         session
@@ -2239,9 +2248,10 @@ mod searches {
             let session: &IpEngine = &engine;
             scope(|threads| {
                 let replier = threads.spawn(move || answer_own(session, held));
-                sim.reads_until(&engine, "every reply", || seen.replies().len() == 3);
+                a_few_reads(sim, &engine);
                 replier.join();
             });
+            sim.reads_until(&engine, "every reply", || seen.replies().len() == 3);
             let mut handed: Vec<_> = seen.replies().into_iter().map(|(_, value)| value).collect();
             handed.sort();
             assert_eq!(handed, [b"own".to_vec(), b"v".to_vec(), b"v".to_vec()]);
@@ -2257,7 +2267,7 @@ mod searches {
 
     /// A link left behind a get's call is read on by the get's deadline, and lets the session's close
     /// go on, each made on a third thread while the call stands, every schedule of the three: the call
-    /// returns only once that end is under way. CONTROL: one was left in some schedule of each. Turned
+    /// returns only once the get's end is over. CONTROL: one was left in some schedule of each. Turned
     /// red by an end that reads no link on (`Session::hand_ended_gets`), and, as a deadlock, by a read
     /// that waits for the call.
     #[test]
@@ -2276,7 +2286,6 @@ mod searches {
                     })
                 };
                 let session: &IpEngine = &engine;
-                let ended = AtomicBool::new(false);
                 scope(|threads| {
                     let replier = threads.spawn(move || answer_own(session, held));
                     running.park();
@@ -2285,18 +2294,18 @@ mod searches {
                             SessionDrive::close(session);
                         } else {
                             session.time_out_every_get();
-                            ended.store(true, Ordering::SeqCst);
                         }
                     });
-                    sim.reads_until(&engine, "the end", || {
-                        ended.load(Ordering::SeqCst) || session.is_closing()
-                    });
-                    if !closes {
+                    a_few_reads(sim, &engine);
+                    if closes {
+                        go.unpark();
+                        ending.join();
+                    } else {
+                        ending.join();
                         assert_eq!(session.links_behind(), 0, "read on beside the call");
+                        go.unpark();
                     }
-                    go.unpark();
                     replier.join();
-                    ending.join();
                 });
                 ever.fetch_add(
                     engine.takes.answers_left.load(Ordering::SeqCst),
@@ -2347,11 +2356,7 @@ mod searches {
                     router.freeze();
                     for _ in 0..8 {
                         sim.advance_ms(LEASE_MS / 2);
-                        let mut looks = 0;
-                        sim.reads_until(&engine, "a few looks", || {
-                            looks += 1;
-                            looks > 4
-                        });
+                        a_few_reads(sim, &engine);
                     }
                     assert_eq!(engine.faces_up(), usize::from(replies > 0), "{replies}");
                     go.unpark();
