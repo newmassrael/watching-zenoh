@@ -4566,7 +4566,18 @@ mod asked {
     #[test]
     fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
         use std::sync::atomic::Ordering::Relaxed;
-        use std::sync::mpsc::channel;
+
+        use wz_host_sync::Parker;
+
+        /// Lets go of the place as it is dropped, however the closure that holds it ends, so the
+        /// thread that holds the place never outlives it.
+        struct LetsGo<'a>(&'a Parker);
+
+        impl Drop for LetsGo<'_> {
+            fn drop(&mut self) {
+                self.0.unpark();
+            }
+        }
 
         each_seed(|seed| {
             let turns = Turns::new(seed);
@@ -4584,19 +4595,20 @@ mod asked {
             });
             members_know_each_other(&turns, &first, &second);
 
+            let (held, released) = (Parker::new(), Parker::new());
             let seen = std::thread::scope(|threads| {
-                let (holds, held) = channel();
-                // Dropped as this closure ends, however it ends, so the holder never outlives it.
-                let (let_go, released) = channel::<()>();
+                let let_go = LetsGo(&released);
                 let engine: &WorldMember = &second;
-                let holder = threads.spawn(move || {
-                    engine.holding_the_group_place(|| {
-                        holds.send(()).expect("the test waits for the hold");
-                        let _ = released.recv();
-                    })
+                let holder = threads.spawn(|| {
+                    let answer = engine.holding_the_group_place(|| {
+                        held.unpark();
+                        released.park();
+                    });
+                    // Woken too where there was no place to hold, which the join below tells.
+                    held.unpark();
+                    answer
                 });
-                held.recv()
-                    .expect("the second's group row holds its send part");
+                held.park();
 
                 let waits = second.takes.group_step_waits.load(Relaxed);
                 // Two of the first's beacons: the second reads the first of them, whose JOIN
