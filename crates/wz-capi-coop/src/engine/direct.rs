@@ -21057,7 +21057,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // no room had decided it.
                 Ok(None) if !first_pass => {
                     let sent = send(FaceTx { wire: None });
-                    self.lost_in_wait(&wait);
+                    self.lost_in_wait(wait);
                     return sent;
                 }
                 Ok(None) => return Ok(0),
