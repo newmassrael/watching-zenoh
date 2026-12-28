@@ -230,12 +230,13 @@ fn told_as_the_peer_leaves(
         .expect("CONTROL: a call waits for room");
     let left_at = left_at.get().expect("the peer left in that call");
     let after_us = sim.clock().now_us().saturating_sub(left_at);
-    // A session its program reads finds its link's end by the next read; one read beside the call
-    // found it there.
+    // A session its program reads finds its link's end by the next read, or in the call by the
+    // write that failed, and tells a get's callback of it by a read of the program either way; one
+    // read beside the call found and told it there.
     #[cfg(any(not(feature = "threads"), wz_in_place))]
     if told == Told::Sent {
-        sim.reads_until(&engine, "the program's read to find the link's end", || {
-            engine.faces_up() == 0
+        sim.reads_until(&engine, "the program's read to tell the link's end", || {
+            engine.faces_up() == 0 && heard.as_ref().is_none_or(has_ended)
         });
     }
     (
@@ -243,6 +244,17 @@ fn told_as_the_peer_leaves(
         after_us,
         heard.is_none_or(|heard| says_the_rest(told, &heard)),
     )
+}
+
+/// Whether the callback `heard` is of has ended.
+#[cfg(all(feature = "query", any(not(feature = "threads"), wz_in_place)))]
+fn has_ended(heard: &Heard) -> bool {
+    heard().0
+}
+
+#[cfg(all(not(feature = "query"), any(not(feature = "threads"), wz_in_place)))]
+fn has_ended(heard: &Heard) -> bool {
+    match *heard {}
 }
 
 /// Whether `heard` was told once that its link ended where its get was taken, and nothing where the
