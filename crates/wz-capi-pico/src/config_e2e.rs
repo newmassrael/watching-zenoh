@@ -778,9 +778,9 @@ mod tests {
         SessionE2e::make(&statement(node), clock).expect("the table is made")
     }
 
-    /// A session on a time base of the program's judges the silence of a stream by the program's
-    /// time: one that passed the profile's timeout while the host's clock moved next to nothing is
-    /// told with its length, and its supervisor's deadline passes with that time too. Turned red by a
+    /// A session on a time base of the program's tells the silence a frame ends by the program's
+    /// time, however little the host's clock moved, and its supervisor's deadline passes with that
+    /// time too. Turned red by a
     /// judge, or a supervisor, made on the host's clock.
     #[cfg(all(feature = "time-base", feature = "e2e-supervision"))]
     #[test]
@@ -817,15 +817,15 @@ mod tests {
         let judged = |payload: &[u8]| {
             let frame = put(&src, "demo/e2e/a", payload).expect("protected");
             let verdict = dst.judge(&received("demo/e2e/a", &frame)).expect("judged");
-            (verdict.timeout, verdict.silence_ms)
+            verdict.silence_ms
         };
         assert_eq!(losses(), 0, "CONTROL: the first poll activates");
-        assert!(!judged(b"v").0, "CONTROL: a first frame ends no silence");
+        assert_eq!(judged(b"v"), None, "CONTROL: a first frame ends no silence");
         now_ms.fetch_add(30, Ordering::SeqCst);
         assert_eq!(losses(), 0, "at the deadline of three periods");
         now_ms.fetch_add(30, Ordering::SeqCst);
         assert_eq!(losses(), 1, "past it");
-        assert_eq!(judged(b"w"), (true, Some(60)), "a silence past the timeout");
+        assert_eq!(judged(b"w"), Some(60), "the silence the next frame ends");
     }
 
     /// What the table hands a put of `payload` on `key` to send, or its refusal.

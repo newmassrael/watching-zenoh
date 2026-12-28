@@ -170,6 +170,8 @@ fn a_close_whose_wait_a_hold_outlasts_is_told_to_the_peer_by_the_holder() {
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
         sim.rest(&engine);
+        #[cfg(wz_close_waits_place)]
+        sim.no_wake_comes();
         let (held, closed) = (Parker::new(), Parker::new());
         scope(|threads| {
             let holder = threads.spawn(|| {
