@@ -346,7 +346,7 @@ fn a_read_that_keeps_questions_for_the_end_waits_for_its_next_turn() {
 
 /// Over datagrams, whose session keeps no question, the read goes on amid the declarations, and a
 /// question is left in its datagram until their end left, then answered whole. The CONTROL is that
-/// the datagram waits. Turned red by a read that stops with nothing asked
+/// the datagram behind it waits at the socket. Turned red by a read that stops with nothing asked
 /// (`Session::reads_stop_for_room`), which would leave the peer's declarations to a full socket, or
 /// by a question handed before the end (`DirectSink::leaves_request`).
 #[test]
@@ -359,11 +359,19 @@ fn a_question_over_datagrams_waits_in_its_datagram_for_the_end() {
         assert_eq!(waiting(), 0, "seed {seed:#x}: read amid the declarations");
         world.late.send(Command::Query(7, HISTORY));
         world.sim.rest(&world.engine);
+        world.late.send(Command::Query(8, HISTORY));
+        let mut steps = 0;
+        let what = "steps with the read stopped";
+        world.sim.steps_until(&world.engine, 0, what, || {
+            steps += 1;
+            steps > 20
+        });
         assert!(!world.ended(), "CONTROL: asked amid the declarations");
-        assert!(waiting() > 0, "CONTROL: seed {seed:#x}: left where it came");
+        assert!(waiting() > 0, "CONTROL: seed {seed:#x}: the read stopped");
         assert_eq!(world.answers(), [""; 0], "seed {seed:#x}: before the end");
         world.to_the_end();
-        assert_eq!(world.answers(), ["reply", "reply", "final"], "{seed:#x}");
+        let answers = ["reply", "reply", "final", "reply", "reply", "final"];
+        assert_eq!(world.answers(), answers, "seed {seed:#x}");
         assert_eq!(world.engine.queries_refused(), 0, "seed {seed:#x}");
     });
 }
