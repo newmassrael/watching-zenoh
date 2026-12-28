@@ -2126,6 +2126,45 @@ fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
     }
 }
 
+/// An initiator answered under its own zid closes the link as one to itself, and its open is told
+/// by that reason. The CONTROL is the same InitAck to a node of another zid, which its step takes.
+/// Turned red by an answer admitted without its zid read against the session's, or refused as one
+/// that does not read.
+#[test]
+fn an_init_ack_of_the_initiators_own_zid_closes_as_a_link_to_itself() {
+    use wz_session_core::close_reason::CloseReason;
+    use wz_session_core::session_init_params::SessionInitParams;
+    use wz_session_wire_fixtures::{craft_initack_wire, FIXTURE_LISTENER_ZID};
+
+    for itself in [true, false] {
+        let mut params = fixture_session_init_params();
+        if itself {
+            params = SessionInitParams {
+                zid: FIXTURE_LISTENER_ZID.into(),
+                ..params
+            };
+        }
+        let (_recorder, actions, mut engine) = recording_setup_of(params);
+        drive_to_sent_init_syn(&mut engine);
+        let wire = craft_initack_wire(&[0xC0, 0x01]);
+        let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
+        assert_eq!(
+            matches!(outcome, DriverLoopOutcome::InitOfOwnZid),
+            itself,
+            "{outcome:?}"
+        );
+        assert_eq!(
+            (engine.get_current_state(), actions.close_reason()),
+            if itself {
+                (S::Closing, Some(CloseReason::ConnectionToSelf))
+            } else {
+                (S::GotInitAck, None)
+            }
+        );
+    }
+}
+
 // ── R311y823 B (the NEGATIVE half of the pair): an InitAck enlarging a BODY
 //               size parameter still closes INVALID. Same state, same
 //               teardown arm, same wire assertion -- only the family differs.
