@@ -23297,9 +23297,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Run `held` while this thread holds the send place of the face at row `at` of the face
     /// table, as a send holds it, after the session's send lock where the faces share it: what a
-    /// test of a publish that finds one face's place held runs beside one. `None`, with `held` not run, past the table or while the place holds no link.
-    /// Compiled where its tests run (`tests::listen`, `tests::multilink_join`): a debug build on
-    /// `std`'s locks, which keeps the bar `held` runs under.
+    /// test of a publish that finds one face's place held runs beside one, and one of a listing of
+    /// the faces. `None`, with `held` not run, past the table or while the place holds no link.
+    /// Compiled where its tests run (`tests::listen`, `tests::multilink_join`, `tests::faces`): a
+    /// debug build on `std`'s locks, which keeps the bar `held` runs under.
     #[cfg(all(
         test,
         feature = "std",
@@ -23307,7 +23308,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "listen",
         any(
             all(feature = "query", feature = "queryable"),
-            all(wz_joins_apart, feature = "connectivity")
+            all(wz_joins_apart, feature = "connectivity"),
+            all(feature = "told-link-facts", feature = "session-extqos")
         ),
         debug_assertions,
         any(wz_face_places, all(feature = "interest-answer", wz_place_waits))

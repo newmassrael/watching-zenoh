@@ -427,6 +427,52 @@ fn a_watcher_is_told_what_the_link_of_the_face_said() {
     });
 }
 
+/// The listing of the faces says what a link said beyond its row while a send holds the link's place,
+/// as it says it with the place free: the band and the class the dialled endpoint stated. CONTROL: the
+/// listing made with the place free. Turned red by a listing that asks the link itself, which its
+/// place's holder keeps from answering, so the band is told as every priority.
+#[cfg(all(
+    feature = "threads",
+    feature = "told-link-facts",
+    feature = "session-extqos",
+    feature = "push",
+    feature = "listen",
+    debug_assertions,
+    any(wz_face_places, all(feature = "interest-answer", wz_place_waits))
+))]
+#[test]
+fn the_faces_are_listed_whole_beside_a_send_on_a_link() {
+    use super::transport_mode::{dialler, listener};
+    fn qos() -> crate::tests::Stated {
+        super::client_config().with(|config| CoopConfig {
+            transport_mode: Some(crate::SessionTransport::Qos),
+            ..config
+        })
+    }
+    let listed = |faces: Vec<FaceSnapshot>| {
+        let [face] = faces.as_slice() else {
+            panic!("one client, one face: {faces:?}");
+        };
+        (face.links[0].priorities, face.links[0].reliable)
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listening, endpoint) = listener(&sim, qos());
+        let _client = dialler(
+            &sim,
+            &listening,
+            &format!("{endpoint}?prio=1-7;rel=1"),
+            qos(),
+        );
+        let said = (Some((1, 7)), Some(true));
+        assert_eq!(listed(listening.face_snapshots()), said, "CONTROL");
+        let beside = (0..crate::arena::MAX_FACE_SETS)
+            .find_map(|at| listening.holding_the_send_place_of(at, || listening.face_snapshots()))
+            .expect("the client's face holds a link");
+        assert_eq!(listed(beside), said);
+    });
+}
+
 /// Walking the faces a row at a time allocates nothing: a row and the texts it names are copied
 /// out in place under the session's lock, and handed out whole. Turned red by a walk that
 /// builds the face's snapshot or a list of them, which the control below shows allocates.
