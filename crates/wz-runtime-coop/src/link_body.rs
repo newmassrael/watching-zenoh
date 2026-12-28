@@ -410,6 +410,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
+    #[cfg(not(feature = "keeps-rest"))]
+    fn ended_a_wait(&self) -> bool {
+        on_flow!(self, flow => flow.ended_a_wait())
+    }
+
     #[cfg(wz_bands_share_ring)]
     fn tx_held_back(&self) -> bool {
         on_flow!(self, flow => flow.tx_held_back())
