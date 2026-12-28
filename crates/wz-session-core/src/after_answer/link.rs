@@ -332,6 +332,12 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         }
     }
 
+    /// Whether a node stands for the link of the generation `link` at `place`.
+    pub fn stands_for(&self, place: u32, link: u64) -> bool {
+        self.links()
+            .any(|node| !node.is_released() && (node.place.get(), node.link.get()) == (place, link))
+    }
+
     /// Whether a node that gave its answer up stands for the link of `query`.
     pub(super) fn link_gave_up(&self, query: WaitedQuery) -> bool {
         self.links()

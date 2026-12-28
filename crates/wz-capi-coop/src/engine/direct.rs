@@ -18185,7 +18185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// owes, a piece of a message as well as a whole one, or from when a wait ended with bytes
     /// acknowledged that were not as it began (`SessionDatagramLink::acked_by_peer`): a link whose
     /// peer reads slowly has as long for all of it as it takes, and one whose peer reads nothing has
-    /// one wait.
+    /// one wait. A link a node stands for waits for as long as it lives (`answered::Answered::stands_at`).
     #[cfg(wz_owes_answers)]
     fn owed_until(
         &self,
@@ -18193,6 +18193,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         read: &RowRead<L, C, Abi>,
         now_us: u64,
     ) -> u64 {
+        #[cfg(feature = "replay-cache")]
+        if self.answered.stands_at(face.words.row, face.generation()) {
+            face.end_owed_wait();
+            return u64::MAX;
+        }
         #[cfg(wz_runtime_link_owes)]
         if pump_of(read).is_some_and(|pump| SessionDatagramLink::took_owed(pump.link())) {
             face.end_owed_wait();

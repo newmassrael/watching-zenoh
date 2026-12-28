@@ -359,6 +359,15 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         self.asks.load(Ordering::Relaxed)
     }
 
+    /// Whether a node stands for the link of the generation `generation` at place `at`: what that is
+    /// owed holds up no other's sends, so no clock ends its wait.
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn stands_at(&self, at: usize, generation: u64) -> bool {
+        self.asks()
+            && u32::try_from(at).is_ok_and(|at| self.nodes.lock().stands_for(at, generation))
+    }
+
     /// Whether the calling thread is in a run that puts.
     fn runs_here(&self) -> bool {
         self.run_on.load(Ordering::Relaxed) == this_thread()

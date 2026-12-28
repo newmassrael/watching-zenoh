@@ -83,7 +83,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::lent::Lent;
 use wz_app_frame::segment_sender::{Cut, Rollover, SegmentSender, SplitError};
-use wz_host_sync::ThreadsMutexGuard;
+use wz_host_sync::{Instant, ThreadsMutexGuard};
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     each_answer, Answer, AnswerLine, CreateRefused, Dispatch, EveryFrameWent, Lanes, LinedUp, Next,
@@ -435,6 +435,20 @@ struct Release<'a> {
     /// [`Lane::waits`], of the frame every link is owed.
     waits: Option<Option<Cut>>,
 }
+
+/// Who puts what every link is owed.
+enum Sends {
+    /// A run that comes again where a link has no room.
+    Run,
+    /// A call of the program.
+    Call,
+    /// The drop of the cache, from when on.
+    Last(Instant),
+}
+
+/// How long the puts of a drop may wait for the links' room, all of them together, but for the one
+/// that waits as this ends.
+const LAST_SENDS_MS: u128 = 1_000;
 
 /// A query kept past its callback: its final leaves once this lets go of it, which it does for a
 /// [`Settled`] alone, so none leaves as an answer's that was given up without the session told so.
@@ -810,7 +824,12 @@ impl Shared {
             let Some(mut release) = self.release.try_lock() else {
                 return false;
             };
-            if self.send_held(&mut release, in_run, thread) {
+            if !in_run && release.waits.is_some() {
+                // The run that comes again knows which links have the frame already.
+                return false;
+            }
+            let by = if in_run { Sends::Run } else { Sends::Call };
+            if self.send_held(&mut release, by, thread) {
                 return true;
             }
             if in_run {
@@ -821,8 +840,9 @@ impl Shared {
     }
 
     /// Put each frame every link is owed, as [`Self::release_held`] says, by `thread`, the calling
-    /// one. A frame no link takes is given up, and counted.
-    fn send_held(&self, release: &mut Release<'_>, in_run: bool, thread: usize) -> bool {
+    /// one. A frame no link takes is given up, and counted. The last sends give up a frame that some
+    /// links took in a run, which no other put sends to the rest alone.
+    fn send_held(&self, release: &mut Release<'_>, by: Sends, thread: usize) -> bool {
         self.releasing.store(thread, Ordering::Release);
         let comes = loop {
             let next = match locked(&self.cache).as_mut() {
@@ -833,14 +853,24 @@ impl Shared {
                 break false;
             };
             let cut = release.waits.take().filter(|_| next.again).flatten();
+            let gives_up = next.again && matches!(by, Sends::Last(_));
             let frame = release.room.get(..next.len).unwrap_or_default();
-            let put = self.put(frame, cut, true);
-            if let (Err((ZEXT_ERR_BUSY, cut)), true) = (&put, in_run && !self.is_gone()) {
+            let put = if gives_up {
+                Err((Z_EINVAL, None))
+            } else {
+                self.put(frame, cut, true)
+            };
+            if let (Err((ZEXT_ERR_BUSY, cut)), Sends::Run, false) = (&put, &by, self.is_gone()) {
                 release.waits = Some(*cut);
                 break true;
             }
             if let Some(cache) = locked(&self.cache).as_mut() {
                 cache.owed_went(Owed::All, &next, put.is_ok());
+            }
+            if let (Err(_), Sends::Last(from)) = (&put, &by) {
+                if !gives_up && from.elapsed().as_millis() >= LAST_SENDS_MS {
+                    break false;
+                }
             }
         };
         self.releasing.store(0, Ordering::Release);
@@ -949,7 +979,8 @@ impl Shared {
 
     /// Let go of the cache, after which nothing of the program's storage is read or written, nor
     /// anything put on its publisher. What a link is owed is sent first, since nothing sends it later,
-    /// as far as its link has room, behind an answer or not. The thread that sends it is waited for,
+    /// as far as its link has room, behind an answer or not: to each link once, and no more once puts a
+    /// link had no room for took [`LAST_SENDS_MS`] together. The thread that sends it is waited for,
     /// unless it is this one, inside a put of its own, which reads nothing once that put returns. The
     /// thread that sends an answer is waited for the same way. The answers not sent whole are given up
     /// by who has the turn, or takes it once the session has room.
@@ -965,7 +996,11 @@ impl Shared {
         let standing = if self.releasing.load(Ordering::Acquire) == thread {
             take()
         } else {
-            self.send_held(&mut locked(&self.release), false, thread);
+            self.send_held(
+                &mut locked(&self.release),
+                Sends::Last(Instant::now()),
+                thread,
+            );
             self.ask_due();
             let _release = locked(&self.release);
             take()

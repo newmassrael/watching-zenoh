@@ -467,6 +467,58 @@ fn a_link_that_reads_nothing_holds_up_its_own_puts_alone() {
     });
 }
 
+/// The answer to a link a node stands for waits for its room for as long as the link lives, and is then
+/// whole. The CONTROL is the same answer once the node was let go of, whose wait the session's policy
+/// ends. Turned red by a wait that ends though no other send waits behind it
+/// (`answered::Answered::stands_at`).
+#[cfg(feature = "listen")]
+#[test]
+fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
+    let wait_us = crate::tests::client_config().tx_queue.wait_before_close_us;
+    each_seed(|seed| {
+        for stands in [true, false] {
+            let two = Two::new(seed, Door::Plain, CongestionControl::Drop);
+            let (sim, engine) = (&two.sim, &two.engine);
+            let program = Beside::on(engine, two.publisher);
+            let node = program.node();
+            let _closes = Closes(engine);
+            sim.withhold_room(two.nodes[0].1);
+            // SAFETY: it stands until the session is closed.
+            assert_eq!(
+                unsafe { program.stands(engine, two.rows[0], &node) },
+                Ok(())
+            );
+            let mut made = 0;
+            while made < 1000 {
+                let parts = wz_session_core::query_sink::AnswerParts::keyed(HISTORY, &[0x5a; 512]);
+                let from = wz_session_core::query_sink::ReplyFrom::default();
+                let reply = engine.reply_query(two.rows[0], HISTORY, &(&parts).into(), from);
+                if reply.is_err() {
+                    break;
+                }
+                made += 1;
+            }
+            assert!(made < 1000, "CONTROL: the link is full");
+            if !stands {
+                assert_eq!(engine.let_go_of_link(NonNull::from(&node)), Ok(()));
+            }
+            let from_us = sim.clock().now_us();
+            sim.steps_with_time(engine, 100, "three waits", || {
+                sim.clock().now_us() - from_us > 3 * wait_us
+            });
+            assert_eq!(engine.answers_expired() == 0, stands, "seed {seed:#x}");
+            if stands {
+                program.lets_go.set(true);
+                engine.release_query(two.rows[0]);
+                sim.give_room(two.nodes[0].1);
+                sim.rest(engine);
+                let (replies, _, finals) = crate::tests::queryable::heard_of(&two.nodes[0].0, 9);
+                assert_eq!((replies, finals), (made, 1));
+            }
+        }
+    });
+}
+
 /// The link a node stands for going runs the node a last time, each of its puts told that the link is
 /// lost and sent to no other, and the link dialled in its place is sent the next put by itself. Turned
 /// red by a node that waits for a link that is gone, by a put of its last run told sent, or by a place
