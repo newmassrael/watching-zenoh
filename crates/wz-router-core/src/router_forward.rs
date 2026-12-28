@@ -589,6 +589,10 @@ const PEERS_REGION: Region = Region::default_south(WhatAmI::Peer);
 /// shares.
 const LOCAL_FACE: FaceId = ReservedFace::Local.id();
 
+/// The payload of the Err that answers a query the node has no room to wait for the ends of
+/// ([`FaceRouter::refused_queries`]).
+const QUERY_REFUSED: &[u8] = b"too many queries waited for";
+
 /// How a data message leaves this node: the reliability of the frame that carries
 /// it, the band that frame is sent in, whether it is sent express, and the faces it is
 /// held back from. They travel together through every data egress, so they are one value
@@ -5942,7 +5946,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
 
     /// How many queries this node has not routed because it waited for the ends of as many
     /// branches as its limits ([`Self::with_limits`]) allow. Each such query was sent nowhere and
-    /// its asker was sent its end. Only rises.
+    /// its asker was answered with an error and its end. Only rises.
     pub fn refused_queries(&self) -> usize {
         self.refusals.queries.get()
     }
@@ -15292,7 +15296,7 @@ impl<
 
     /// Open the query `request` asks, whose replies go back as `to` says and which goes out by
     /// `most` branches at most. `None` where the node's limits leave no room for them: the query
-    /// is not sent anywhere, its asker is sent its end, and it is counted
+    /// is not sent anywhere, its asker is told why and sent its end, and it is counted
     /// ([`FaceRouter::refused_queries`]).
     ///
     /// Each branch's deadline is the Query's own carried ext_timeout when
@@ -15322,15 +15326,34 @@ impl<
                 wz_session_core::diag_warn!(
                     "router: node={} did not route the query {} of face {:?}: it goes to {most} \
                      and the node waits for the ends of as many as MAX_FACES, MAX_PENDING_FINALS \
-                     and MAX_PENDING_QUERIES allow; its asker is sent its end; {so_far} so far",
+                     and MAX_PENDING_QUERIES allow; its asker is answered with an error; \
+                     {so_far} so far",
                     self.own_zid,
                     to.rid,
                     to.face
                 );
             }
+            self.tell_refused(to, reliable);
             self.end_query(to, reliable);
         }
         opened
+    }
+
+    /// Tell the asker `to` names why its query was sent nowhere, ahead of its end, which alone it
+    /// would read as an answer of nothing: an Err that names no key and no node, as the one a
+    /// silent branch is answered with names no key
+    /// (`synthesize_expired_query_returns` in `crate::linkstate_routes`).
+    #[cold]
+    fn tell_refused(&self, to: QueryReturn, reliable: bool) {
+        use wz_session_core::response_build::{build_response_err_empty, relay_response};
+        let Ok(err) = build_response_err_empty(to.rid, QUERY_REFUSED)
+            .and_then(|err| relay_response(&err, to.rid, to.qos, None))
+        else {
+            return;
+        };
+        self.send_to_face(to.face, reliable, || {
+            NetworkMessage::Response(Box::new(err.clone()))
+        });
     }
 
     /// The local query id of one more branch of `fan`, sent out by `out_face`: `None` for one that
@@ -34228,6 +34251,16 @@ mod tests {
         }
     }
 
+    /// The payload of the Err `response` carries, `None` for a reply.
+    fn err_payload(response: &ResponseOwned) -> Option<&[u8]> {
+        match &response.body {
+            wz_session_core::wire::ResponseOwnedVariant::CodecZenohErr(err) => {
+                Some(err.payload.as_slice())
+            }
+            _ => None,
+        }
+    }
+
     /// The node's own face asks a query: it reaches the queryable of a client face under an id of
     /// the router's, and the replies and the final come back to the face under the id the face
     /// gave, as events of its sink.
@@ -35036,10 +35069,12 @@ mod tests {
     }
 
     /// A query whose branches do not all find a row is sent to none of its queryables: its asker,
-    /// a face or the node's own session, is sent its end at once, and it is counted. The CONTROL is
+    /// a face or the node's own session, is told why by an Err and sent its end at once, and it is
+    /// counted. The CONTROL is
     /// the query before it, which takes every row, and the one after its branches have ended.
     /// Upstream has no such number (`docs/upstream-parity.md`, section 7). Turned red by a query
-    /// sent to as many queryables as there are rows, one that ends in silence, and one not counted.
+    /// sent to as many queryables as there are rows, one that ends in silence or with its end alone,
+    /// which its asker reads as an answer of nothing, and one not counted.
     #[test]
     fn a_query_past_the_nodes_limits_is_ended_at_once_and_counted() {
         let fwd = RouterForwarder::new(zid(0x01)).with_limits(&three_branches_at_most());
@@ -35079,7 +35114,11 @@ mod tests {
             request_with_target(2, "demo/q", QueryTarget::All),
         );
         assert_eq!((asked(), pending()), (vec![0, 0, 0], 3), "sent to none");
-        assert_eq!(responses_sent(&sink_querier), ["Final 2"]);
+        assert_eq!(responses_sent(&sink_querier), ["Reply 2", "Final 2"]);
+        assert_eq!(
+            err_payload(&forwarded_response(&sink_querier.frame_bytes(0))),
+            Some(QUERY_REFUSED)
+        );
         assert_eq!(fwd.refused_queries(), 1);
 
         let own = wz_session_core::request_build::build_request_query(
@@ -35093,10 +35132,18 @@ mod tests {
             (vec![0, 0, 0], 3),
             "nor the node's own"
         );
-        assert_eq!(
-            *heard.lock().unwrap(),
-            [LocalFaceEvent::ReplyFinal { request_id: 7 }]
-        );
+        {
+            let heard = heard.lock().unwrap();
+            let [LocalFaceEvent::Reply(told), LocalFaceEvent::ReplyFinal { request_id: 7 }] =
+                &heard[..]
+            else {
+                panic!("the node's own face hears why and its end: {heard:?}");
+            };
+            assert_eq!(
+                (told.request_id, err_payload(told)),
+                (7, Some(QUERY_REFUSED))
+            );
+        }
         assert_eq!(fwd.refused_queries(), 2);
 
         // A query no queryable answers needs no row, and one whose queryables are all free again
