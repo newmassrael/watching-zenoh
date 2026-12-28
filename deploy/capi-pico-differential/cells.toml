@@ -2813,6 +2813,13 @@
 "z_open 0 scene-unreadable-link-timeout" = "stronger crates/wz-integration-tests/tests/system/files/pico_link_timeout_twice_and_diff.rs::a_link_timeout_is_kept_or_its_endpoint_refused"
 "z_open 0 scene-unreadable-number" = "stronger crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs::a_scouts_config_numbers_are_read_whole_or_refused"
 "z_open 0 scene-unresolved-host" = "pico-defect `vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `if (getaddrinfo(s_address, s_port, &hints, &ep->_iptcp) != 0) {` against `vendor/zenoh-pico/docs/config.rst` @ `Zenoh-Pico tries them until one succeeds or the configured timeout expires.` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::an_unresolved_host_is_a_failed_open_a_later_try_may_change"
+
+# An InitAck that states no sizes says 65535. A zenoh-pico built with that batch answers so whatever it
+# was offered: it takes its batch back to the offer after it judged whether to state one
+# (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @
+# `if ((msg._body._init._batch_size != _Z_DEFAULT_UNICAST_BATCH_SIZE) ||`). zenoh-pico refuses that answer,
+# its own peer's, with -101; wz opens over the smaller of the two batches.
+"z_open 0 scene-unstated-batch" = "pico-defect `vendor/zenoh-pico/src/transport/unicast/transport.c` @ `if (iam._body._init._batch_size <= param->_batch_size) {` against `io/zenoh-transport/src/unicast/establishment/open.rs` @ `state.transport.batch_size = state.transport.batch_size.min(init_ack.batch_size);` by crates/wz-integration-tests/tests/system/files/pico_open_answers_twice_and_diff.rs::an_answer_that_states_no_batch_opens_on_wz_alone"
 "z_open 1 gravestone" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_open 1 junk" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_open 1 live" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
