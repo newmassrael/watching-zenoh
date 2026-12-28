@@ -118,8 +118,8 @@ use wz_runtime_coop::faces::SiteSend;
 #[cfg(wz_runtime_link_owes)]
 use wz_runtime_coop::faces::WriteMark;
 use wz_runtime_coop::faces::{
-    FaceSite, LentLink, LinkEnd, PeerSite, PlacedLink, ReadFacts, ReadTurn, SendParts, SiteWire,
-    WireParts,
+    EndpointRole, FaceSite, LentLink, LinkEnd, MadeOn, PeerSite, PlacedLink, ReadFacts, ReadTurn,
+    SendParts, SiteWire, WireParts,
 };
 use wz_runtime_coop::link_cells::FaceParts;
 use wz_runtime_coop::pump_rows::PumpRows;
@@ -9682,7 +9682,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let transport = &state.engine.transport;
         // The node the dial is made for, as its link's handshake is told it (`Session::made_on`).
         let node = state.engine.found_node();
-        transport.life_times(transport.endpoints.dial_text(row), node.as_ref())
+        transport.life_times(
+            transport.endpoints.on(EndpointRole::Dial, row),
+            node.as_ref(),
+        )
     }
 
     #[cfg(feature = "connectivity")]
@@ -15392,15 +15395,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.direct.hold_group(at_place);
             self.arm_life(face, 0);
             // The group's row goes to the tasks of the path its endpoint belongs to, as a link's
-            // does. The endpoint is read from the group's plan, the session's one copy of its
-            // text.
+            // does.
             #[cfg(feature = "link-tasks")]
-            self.paths.place(
-                at_place,
-                groups_of(&core.faces)
-                    .plan(at)
-                    .map(|plan| plan.locator().endpoint()),
-            );
+            self.paths.place(at_place, Some(EndpointAt::Group(at)));
             drop(locked);
             held.end();
         }
@@ -18938,7 +18935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The text of the endpoint the link `made` for the face at `at` was dialled to or taken on, read
+    /// The endpoint the link `made` for the face at `at` was dialled to or taken on, its text read
     /// where the session keeps it, and the node it was dialled for, whose zid its InitAck must
     /// carry (`DialNamed::dialled_for`; `found` is the lookup's). The endpoint is the one the
     /// life's row names unless the dial named one apart: the life stands at the dial that made the
@@ -18949,23 +18946,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         texts: &'s wz_runtime_coop::faces::EndpointTexts<crate::StatePolicy>,
         (at, made): (usize, MadeLink),
         found: Option<wz_runtime_coop::faces::NodeZid>,
-    ) -> (Option<&'s str>, Option<wz_runtime_coop::faces::NodeZid>) {
+    ) -> (Option<MadeOn<'s>>, Option<wz_runtime_coop::faces::NodeZid>) {
         match made {
             MadeLink::Dialled => match faces.face(at) {
                 Some(place) => {
                     let row = place.life.endpoint_row();
                     match place.dial.as_ref() {
                         Some(dial) => (
-                            Some(dial.endpoint_text(row, texts)),
+                            Some(dial.reaches(row, texts)),
                             dial.name().dialled_for(found),
                         ),
-                        None => (Some(texts.dial_text(row)), found),
+                        None => (Some(texts.on(EndpointRole::Dial, row)), found),
                     }
                 }
                 None => (None, None),
             },
             #[cfg(feature = "listen")]
-            MadeLink::Taken(port) => (port.map(|row| texts.listen_text(row)), None),
+            MadeLink::Taken(port) => (port.map(|row| texts.on(EndpointRole::Listen, row)), None),
         }
     }
 
@@ -19017,7 +19014,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (face.at(), made),
                 None,
             )
-            .0,
+            .0
+            .map(|on| on.at),
         );
         // The one value of the link's parameters, written in the kernel's place of the row, which
         // the room's last session left holding nothing, the endpoint's statements written over it

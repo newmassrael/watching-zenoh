@@ -709,21 +709,19 @@ pub(crate) fn session_stacks(
     })
 }
 
-/// The statements a session opened from `cfg` holds, or the code `z_open` answers, judged against
-/// the config before anything is bound or dialled: `_Z_ERR_CONFIG_INVALID_VALUE` for a statement
-/// whose endpoint the config neither dials nor listens on, and for the program's transport stated
-/// for a link of a config handed none; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for
-/// the session's copy. What a statement is judged by against the session's width, batch and a
+/// Whether a session may open with what `cfg` states of its links, or the code `z_open` answers,
+/// judged against the config before anything is bound or dialled: `_Z_ERR_CONFIG_INVALID_VALUE` for
+/// a statement whose endpoint the config neither dials nor listens on, and for the program's
+/// transport stated for a link of a config handed none. What a statement is judged by against the session's width, batch and a
 /// group's cap is the engine's, which knows each link's layer and refuses at its open before
 /// anything is bound or dialled. A config that states nothing opens as it always has.
 #[inline(always)]
-pub(crate) fn admit_at_open(
-    cfg: &ConfigState,
-    open: &OpenConfig<'_>,
-) -> Result<LinkStatements, ZResult> {
+pub(crate) fn admit_at_open(cfg: &ConfigState, open: &OpenConfig<'_>) -> Result<(), ZResult> {
     match cfg.beside() {
-        Some(beside) if !beside.link_settings.is_empty() => admit_stated(cfg, open),
-        _ => Ok(LinkStatements::new()),
+        Some(beside) if !beside.link_settings.is_empty() => {
+            admit_stated(cfg, &beside.link_settings, open)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -731,10 +729,11 @@ pub(crate) fn admit_at_open(
 // Out of line: a statement is some 200 bytes and a path's more, and the open's other tables are
 // admitted under a frame that holds none.
 #[inline(never)]
-fn admit_stated(cfg: &ConfigState, open: &OpenConfig<'_>) -> Result<LinkStatements, ZResult> {
-    let Some(statements) = cfg.beside().map(|beside| &beside.link_settings) else {
-        return Ok(LinkStatements::new());
-    };
+fn admit_stated(
+    cfg: &ConfigState,
+    statements: &LinkStatements,
+    open: &OpenConfig<'_>,
+) -> Result<(), ZResult> {
     // A group a row of the config joins is a link of the session as the keys' are.
     #[cfg(feature = "session-groups")]
     let joined = |locator: &str| {
@@ -759,9 +758,7 @@ fn admit_stated(cfg: &ConfigState, open: &OpenConfig<'_>) -> Result<LinkStatemen
     if cfg.transport.is_none() && statements.states_carrier(LinkCarrier::Program) {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
-    statements
-        .try_clone()
-        .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -772,6 +769,7 @@ mod tests {
     use crate::result::{Z_EINVAL, Z_OK};
     use crate::session::{open_config, read_open, OpenRefused, ReadEndpoints};
     use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::transport_refusal::EndpointAt;
 
     /// The endpoints the tests' configs dial and listen on. Synthetic.
     const DIAL: &CStr = c"tcp/192.0.2.1:7447";
@@ -814,8 +812,12 @@ mod tests {
             .map_or(&NOTHING, |beside| &beside.link_settings)
     }
 
+    /// What a session that dials `locator` holds of what `cfg` states of its link.
     fn held(cfg: &ConfigState, locator: &CStr) -> LinkSettings {
-        stated_by(cfg).of(locator.to_str().ok())
+        let at = EndpointAt::Dial(0);
+        let rows = [(at, locator.to_str().expect("UTF-8"))];
+        let bound = stated_by(cfg).bind(rows.into_iter());
+        bound.expect("the heap has room").of(Some(at))
     }
 
     /// A config that dials `DIAL`, and listens on `LISTEN` when `listens`.
@@ -835,7 +837,7 @@ mod tests {
     }
 
     /// What the open admits of `cfg`'s statements under the default policies.
-    fn admitted(cfg: &ConfigState) -> Result<LinkStatements, ZResult> {
+    fn admitted(cfg: &ConfigState) -> Result<(), ZResult> {
         let open = open_config(cfg).expect("a mode pico has a role for");
         admit_at_open(cfg, &open)
     }
@@ -1092,7 +1094,8 @@ mod tests {
     #[test]
     fn the_open_refuses_a_statement_it_cannot_honour() {
         let cfg = config(false);
-        assert_eq!(admitted(&cfg).map(|held| held.is_empty()), Ok(true));
+        assert_eq!(admitted(&cfg), Ok(()));
+        assert!(stated_by(&cfg).is_empty());
         assert_eq!(read(&cfg), Ok(()));
 
         let mut cfg = config(false);
@@ -1124,9 +1127,10 @@ mod tests {
         );
         // The engine judges it against the layer it opens the link in, before anything is dialled
         // (`files::link_settings::cooperative::an_open_that_cannot_honour_a_statement_dials_nothing`).
+        assert_eq!(admitted(&cfg), Ok(()));
         assert_eq!(
-            admitted(&cfg).map(|held| held.of(DIAL.to_str().ok())),
-            Ok(LinkSettings::default().with_initial_sn(Some(past)))
+            held(&cfg, DIAL),
+            LinkSettings::default().with_initial_sn(Some(past))
         );
         assert_eq!(read(&cfg), Ok(()));
         assert_eq!(
@@ -1153,11 +1157,7 @@ mod tests {
         for named in [LISTEN, second] {
             let mut cfg = listening();
             assert_eq!(state(&mut cfg, named, &raw), Z_OK);
-            assert_eq!(
-                admitted(&cfg).map(|held| held.is_empty()),
-                Ok(false),
-                "{named:?}"
-            );
+            assert_eq!(admitted(&cfg), Ok(()), "{named:?}");
         }
         let mut cfg = listening();
         assert_eq!(state(&mut cfg, c"tcp/192.0.2.9:7447", &raw), Z_OK);
@@ -1307,10 +1307,7 @@ mod tests {
         );
         assert_eq!(held(&cfg, LISTEN), LinkSettings::default());
         let path = stated_by(&cfg).path("pair").expect("the path");
-        assert_eq!(
-            path.members().collect::<Vec<_>>(),
-            [LISTEN.to_str().unwrap()]
-        );
+        assert_eq!(path.members(), [LISTEN.to_str().unwrap()]);
         assert_eq!(path.tasks(), PathTasks::default());
 
         let before = stated_by(&cfg).clone();
@@ -1969,17 +1966,15 @@ mod tests {
             ZEXT_LINK_CARRIER_CONFIG,
         );
         assert_eq!(state(&mut cfg, LISTEN, &raw), Z_OK);
-        {
-            let held = admitted(&cfg).expect("the cooperative engine opens what is stated");
-            assert_eq!(
-                held.of(LISTEN.to_str().ok()),
-                LinkSettings::default()
-                    .with_sn_resolution(Some(SnResolution::Bits16))
-                    .with_initial_sn(Some(5))
-                    .with_carrier(LinkCarrier::Config)
-            );
-            assert_eq!(held.of(DIAL.to_str().ok()), LinkSettings::default());
-        }
+        assert_eq!(admitted(&cfg), Ok(()));
+        assert_eq!(
+            held(&cfg, LISTEN),
+            LinkSettings::default()
+                .with_sn_resolution(Some(SnResolution::Bits16))
+                .with_initial_sn(Some(5))
+                .with_carrier(LinkCarrier::Config)
+        );
+        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
     }
 
     /// The stack a link rides: the program's transport stated for a config handed none is refused

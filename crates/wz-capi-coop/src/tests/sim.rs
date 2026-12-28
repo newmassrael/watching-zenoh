@@ -7970,10 +7970,13 @@ fn opened_stating(
 ) -> (Result<EngineHold<DialEngine>, crate::OpenError>, u64, Dials) {
     let dials = Dials::new();
     dials.plan(plan);
-    let config = sim.config().with(|config| CoopConfig {
+    let mut config = sim.config().with(|config| CoopConfig {
         open_timeout_ms: 300,
         ..config
     });
+    // Stated for the text the config writes, of which the session's row keeps what its link reads.
+    let written = format!("{}#unheard=1", config.dials()[0]);
+    config.set_dial([written]);
     let mut statements = wz_session_core::link_settings::LinkStatements::new();
     statements
         .state(&config.dials()[0], stated)

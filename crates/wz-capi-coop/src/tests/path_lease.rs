@@ -27,14 +27,15 @@ const UNDIALLED: &str = "udp/10.0.0.9:7447";
 /// instant ends no tick again. The first tick may have spoken in the bring-up; the three after it
 /// are silent. CONTROL: the turn of a path whose endpoint no link stands at, made at each of the
 /// same instants, sends nothing, and owes its next within the tick. Turned red by a turn that
-/// reaches no link of its path, one that reaches a link outside it (`PathTasks::of_row` in
-/// `Session::path_lease_turn`), or a link placed with no path (`PathTasks::place`).
+/// reaches no link of its path, one that reaches a link outside it (`PathTaskTable::of_row` in
+/// `Session::path_lease_turn`), or a link placed with no path (`PathTaskTable::place`).
 #[test]
 fn path_lease_turn_sends_the_keep_alives_of_its_paths_link_alone() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let dialled = format!("udp/{STAND_IN_AT}");
+        // Bundled by the text the config writes, of which the session's row keeps what the link reads.
+        let dialled = format!("udp/{STAND_IN_AT}#unheard=1");
         let lease = PathTasks {
             lease_apart: true,
             ..PathTasks::default()
