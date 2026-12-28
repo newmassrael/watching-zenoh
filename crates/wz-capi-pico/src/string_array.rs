@@ -307,15 +307,12 @@ impl StringArrayState {
     }
 
     /// Whether the strings are another object's (`Self::lent`).
-    #[cfg(any(feature = "scout", feature = "scout-mcu", test))]
     fn is_lent(&self) -> bool {
-        matches!(self.reads, Reads::Lent { .. })
-    }
-
-    /// Whether the strings are another object's: never, in a build that does not scout.
-    #[cfg(not(any(feature = "scout", feature = "scout-mcu", test)))]
-    fn is_lent(&self) -> bool {
-        false
+        match self.reads {
+            Reads::Owned { .. } => false,
+            #[cfg(any(feature = "scout", feature = "scout-mcu", test))]
+            Reads::Lent { .. } => true,
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -1043,6 +1040,28 @@ mod tests {
             assert_eq!(entries(&state), strings.map(|s| s.as_bytes().to_vec()));
             z_string_array_drop(z_string_array_move(&mut owned));
         }
+    }
+
+    /// A push moves an array to a wider block when the block it lies in has no room for one more entry,
+    /// and at no other time, and an array let go of gives back every block it took: its own, the
+    /// narrower ones it left and each entry's. Turned red by a block with room left, or one filled past
+    /// its end, and by an array whose drop leaves its entries held.
+    #[test]
+    fn an_array_fills_each_block_it_takes_and_gives_every_one_back() {
+        crate::bytes::block_tests::blocks_of_an_arena(1 << 16, |_| {
+            let mut array = HeldArray(None);
+            let mut moves = 0;
+            for held in 0..40 {
+                let room = array.0.as_ref().map_or(0, Block::room);
+                let fits = room >= HeldArray::ENTRIES_AT + (held + 1) * size_of::<Block>();
+                let at = array.handle();
+                assert!(array.push(b"entry", Kept::Copy).is_ok(), "{held}");
+                assert_eq!(array.handle() == at, fits, "entry {held}, room {room}");
+                moves += usize::from(!fits);
+            }
+            assert_eq!(array.len(), 40);
+            assert!((2..40).contains(&moves), "CONTROL: {moves}");
+        });
     }
 
     /// Pools with no block free leave a new array null; a push then adds nothing and answers the

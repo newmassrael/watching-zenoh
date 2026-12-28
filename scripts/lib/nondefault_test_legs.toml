@@ -2313,6 +2313,15 @@
 "wz-capi-coop:tests::close_told:::029c0ae0 query" = ""
 "wz-capi-coop:tests::close_told:::029c0ae0 queryable" = ""
 
+# The same, on a session over a time base the program moves: a close's wait for the holder of a send
+# place ends as that time passes.
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570" = "wz-capi-coop|hook|tests::close_told::a_close_waits_for_a_holder|"
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 listen" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 model" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 query" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
+
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68" = "wz-capi-coop|hook|tests::closure_drops::searches::a_start_inside_a_callback|"
@@ -5874,6 +5883,12 @@
 "wz-capi-pico:config_e2e::tests:::2fa46d4d config-e2e" = ""
 "wz-capi-pico:config_e2e::tests:::2fa46d4d e2e-supervision" = ""
 
+# The same table on a time base the program gave the config, which its judges and its supervisor read.
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b" = "wz-capi-pico|hook|config_e2e::tests::a_sessions_judges|"
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b config-e2e" = ""
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b e2e-supervision" = ""
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b time-base" = ""
+
 # The same build is a library without the send's behaviours zenoh-pico's transport does not
 # have, as the zenoh-pico preset builds it: a count of `TX_EXPIRY_CLOSE_AFTER` its key states is
 # refused, the run of expiries being one of them (`config_limits::`). The key itself is a
@@ -6685,6 +6700,32 @@
 "wz-capi-pico:files::querier_get_moved_parts:::5a1be054 object-pool" = ""
 "wz-capi-pico:files::querier_get_moved_parts:::5a1be054 session-step" = ""
 "wz-capi-pico:files::querier_get_moved_parts:::5a1be054 time-base" = ""
+
+# The replay cache's doors in the library of one thread (`single-thread`), whose sends take
+# another path of the engine; the leg after it runs them in the one of many threads.
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad" = "wz-capi-pico|lane|files::replay_cache_doors::|"
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad -default" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad advanced" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad app-transport" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad config-drive" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad config-policy" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad connectivity" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad link-tcp" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad link-udp" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad liveliness" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad liveliness-get" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad multicast-transport" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad object-pool" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad os-host" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad peer" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad query" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad queryable" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad replay-cache" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad scout" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad session-step" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad single-thread" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad time-base" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad unstable-api" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de" = "wz-capi-pico|lane|files::replay_cache_doors::|"
 "wz-capi-pico:files::replay_cache_doors:::875ca7de -default" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de advanced" = ""
@@ -7274,6 +7315,18 @@
 "wz-capi-pico:publisher_metadata:::31722f2c publisher-metadata" = ""
 "wz-capi-pico:publisher_metadata:::31722f2c session-step" = ""
 "wz-capi-pico:publisher_metadata:::31722f2c time-base" = ""
+
+# The same change where a write states levels of its own (`publish-retry`), the build whose puts
+# with metadata go from a plan.
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:c72c1e49" = "wz-capi-pico|hook|publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again|"
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:c72c1e49 app-transport" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:c72c1e49 config-drive" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:c72c1e49 config-limits" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:c72c1e49 connectivity" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:c72c1e49 publish-retry" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:c72c1e49 publisher-metadata" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:c72c1e49 session-step" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:c72c1e49 time-base" = ""
 "wz-capi-pico:publisher_record:::3d7ebc6a" = "wz-capi-pico|hook|publisher_record::|"
 "wz-capi-pico:publisher_record:::3d7ebc6a publisher-metadata" = ""
 

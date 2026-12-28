@@ -2546,14 +2546,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         Ok(())
     }
 
-    /// Whether a Put on this session may be sent from borrowed bytes: nothing judges it (an
-    /// egress policy reads the owned message) and nothing rewrites its key on the way out (a
-    /// routing namespace prefixes the owned message's). The question a caller of
-    /// `publish_plain_declared` asks before it takes that road.
-    pub fn plain_put_lane_open(&self) -> bool {
-        !self.egress_policy_active() && !Tp::rewrites_originated_keys(&self.transport)
-    }
-
     /// R2702 — whether the §5.16 egress chain admits `msg`, sent on a frame of the given
     /// reliability, from THIS session. The verdict body is shared with the ingress twin; see
     /// [`Self::acl_admits_on`]. A session with no egress policy reads nothing of the message.
@@ -6070,83 +6062,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         Ok(self
             .actions()
             .send_network_message_reserved(msg, reliable, express, priority, permit)?)
-    }
-
-    /// Send a plain Put on a key this session declared, to the peer, and nothing else: the
-    /// message of a publisher whose options are fixed for the stream
-    /// ([`PublishOptions::plain_put_params`]), without the per-message work the general
-    /// [`Self::publish_aliased`] does for options that may differ each time (a clone of them,
-    /// the timestamp resolution, a metadata bundle, the loopback leg).
-    ///
-    /// The caller owns what that work decided: that this session does not stamp what it
-    /// publishes ([`Self::stamps_publishes`]) and that no subscriber of this session wants the
-    /// Put ([`Self::has_local_delivery_for`]); a put for which either holds takes the general
-    /// publish.
-    ///
-    /// A build that does not send plain Puts from borrowed bytes never has the parameters to
-    /// call this with ([`PublishOptions::plain_put_params`] answers `None` there), and a session
-    /// whose lane is closed ([`Self::plain_put_lane_open`]) is not asked; both answer with a
-    /// refusal and not a send.
-    pub fn publish_plain_declared(
-        &self,
-        keyexpr: &str,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        payload: &[u8],
-        params: &PlainPutParams,
-    ) -> Result<(), PublishError> {
-        // A session whose lane is closed is refused here, as a build that has no such path is:
-        // this send never builds the message an egress policy reads or a namespace rewrites, so
-        // letting it through would be sending around either. The caller (the C API's plain lane)
-        // asks `Self::plain_put_lane_open` first and takes the general publish; this is the lock
-        // on the door.
-        if self.egress_policy_active() {
-            return Err(PublishError::ExceedsCapacity);
-        }
-        #[cfg(feature = "codec-push")]
-        {
-            // `keyexpr` is the whole key the declaration names; the bundle names it by that
-            // declaration from its own record.
-            let actions = self.actions();
-            match actions
-                .named_by(keyexpr, mapping_id)
-                .and_then(|key| actions.send_plain_put_qos(key, payload, params.qos, params.send))
-            {
-                Some(sent) => Ok(sent?),
-                None => Err(PublishError::ExceedsCapacity),
-            }
-        }
-        #[cfg(not(feature = "codec-push"))]
-        {
-            let _ = (keyexpr, mapping_id, payload, params);
-            Err(PublishError::ExceedsCapacity)
-        }
-    }
-
-    /// Whether this session stamps what it publishes with its node clock, which makes every
-    /// Put it sends carry a timestamp and so not a plain one.
-    pub fn stamps_publishes(&self) -> bool {
-        #[cfg(feature = "pubsub-timestamp")]
-        {
-            self.node_hlc.is_stamping()
-        }
-        #[cfg(not(feature = "pubsub-timestamp"))]
-        {
-            false
-        }
-    }
-
-    /// Whether a subscriber of this session wants a Put on `keyexpr`: the answer the
-    /// loopback leg of a publish acts on.
-    pub fn has_local_delivery_for(&self, keyexpr: &str) -> bool {
-        #[cfg(feature = "pubsub-allow-loop")]
-        {
-            self.has_local_subscriber(keyexpr)
-        }
-        #[cfg(not(feature = "pubsub-allow-loop"))]
-        {
-            let _ = keyexpr;
-            false
-        }
     }
 }
 

@@ -6,11 +6,12 @@
 //! address has it.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use timespec::timespec_of;
-use waits_on_pairs::{wait, wake_one};
-#[cfg(target_vendor = "apple")]
+use waits_on_pairs::{wait, wait_for, wake_one};
 use wz_host_sync::monotonic_ns;
+use wz_host_test_support::stall::lasted_at_least;
 
 #[path = "../../../src/unix/timespec.rs"]
 mod timespec;
@@ -51,4 +52,14 @@ fn a_word_sleeps_on_its_pair_until_it_changes_and_is_woken() {
 #[test]
 fn a_wait_on_a_pair_ends_at_its_deadline() {
     wait(&AtomicU32::new(0), 0, Some(1));
+}
+
+/// A wait for an interval on a word nothing changes says its time ran out only once it did. Turned
+/// red, as a hang, by a wait that never says so, and by one that says so too soon.
+#[test]
+fn a_wait_on_a_pair_for_an_interval_says_its_time_ran_out_once_it_did() {
+    let word = AtomicU32::new(0);
+    lasted_at_least("a wait on a pair", Duration::from_millis(1), || {
+        while !wait_for(&word, 0, 1_000_000) {}
+    });
 }

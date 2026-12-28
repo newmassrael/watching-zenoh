@@ -15,6 +15,8 @@ use std::thread::JoinHandle;
 use crate::EngineHold;
 use wz_capi_port::SessionDrive;
 #[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
+use wz_host_test_support::stall::until;
+#[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
 use wz_session_core::sink::SampleRef;
 
 /// A call the test hands a session's thread.
@@ -93,20 +95,6 @@ impl<E: SessionDrive> Drop for OwnThread<E> {
     }
 }
 
-/// Wait, for at most ten seconds, until `done`: each session reads on its own thread, so the test
-/// only asks.
-#[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !done() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
-
 /// A subscriber of `session` on `pattern`, and what `read` takes of each sample it hears.
 #[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
 fn hearing<E, T>(
@@ -178,7 +166,7 @@ mod listen {
     #[cfg(feature = "link-admission")]
     use super::super::{admitting, open_with_under};
     use super::super::{client_config, config_zid, open_with, Engine};
-    use super::{eventually, hearing, payload, put, OwnThread};
+    use super::{hearing, payload, put, until, OwnThread};
     use crate::CoopConfig;
     use wz_session_core::WhatAmI;
 
@@ -314,12 +302,12 @@ mod listen {
         let heard = hearing(&listener, "demo/l/**", payload);
         let first = client(&endpoint, 0xc1);
         let second = client(&endpoint, 0xc2);
-        eventually("the listener to hold both faces", || {
+        until("the listener to hold both faces", || {
             faces_up(&listener) == 2
         });
         put(&first, "demo/l/x", b"from-first");
         put(&second, "demo/l/x", b"from-second");
-        eventually("the listener to hear both", || {
+        until("the listener to hear both", || {
             heard.lock().unwrap().len() == 2
         });
         let mut payloads = heard.lock().unwrap().clone();
@@ -327,9 +315,9 @@ mod listen {
         assert_eq!(payloads, [b"from-first".to_vec(), b"from-second".to_vec()]);
 
         drop(first);
-        eventually("the lost client's face to go", || faces_up(&listener) == 1);
+        until("the lost client's face to go", || faces_up(&listener) == 1);
         put(&second, "demo/l/x", b"after-the-first");
-        eventually("the listener to hear the client left", || {
+        until("the listener to hear the client left", || {
             heard
                 .lock()
                 .unwrap()
@@ -351,7 +339,7 @@ mod listen {
         const READS: usize = 50;
         let (listener, endpoint) = listening(0xa1, |_| {});
         let _client = client(&endpoint, 0xc1);
-        eventually("the listener to hold the client's face", || {
+        until("the listener to hold the client's face", || {
             faces_up(&listener) == 1
         });
         let (quiet, looked) = listener.call(|engine| {
@@ -404,7 +392,7 @@ mod listen {
         let second = client(&endpoint, 0xc2);
         let heard_first = hearing(&first, "demo/all/**", payload);
         let heard_second = hearing(&second, "demo/all/**", payload);
-        eventually("the listener to hold both faces", || {
+        until("the listener to hold both faces", || {
             faces_up(&listener) == 2
         });
         let (legs, reached) = listener.call(|engine| engine.legs_of_a_publish());
@@ -415,7 +403,7 @@ mod listen {
             "one leg where the faces share one send place, one for each face where each has its own"
         );
         put(&listener, "demo/all/x", b"to-every-face");
-        eventually("both clients to hear the listener's put", || {
+        until("both clients to hear the listener's put", || {
             [&heard_first, &heard_second].iter().all(|heard| {
                 heard
                     .lock()
@@ -439,7 +427,7 @@ mod listen {
         let (listener, endpoint) = listening(0xa1, |_| {});
         let _first = client(&endpoint, 0xc1);
         let _second = client(&endpoint, 0xc2);
-        eventually("the listener to hold both faces", || {
+        until("the listener to hold both faces", || {
             faces_up(&listener) == 2
         });
         let (reached, held) = listener.call(|engine| {
@@ -471,7 +459,7 @@ mod listen {
         let policy = admitting();
         let (listener, endpoint) = listening_under(0xa1, policy);
         let dialler = client_under(&endpoint, 0xc1, policy);
-        eventually("the first link", || {
+        until("the first link", || {
             faces_up(&listener) == 1 && faces_up(&dialler) == 1
         });
         let again = endpoint.clone();
@@ -479,7 +467,7 @@ mod listen {
             dialler.call(move |engine| engine.attach_face(&again).is_ok()),
             "the second dial reaches the port"
         );
-        eventually("the second link to be decided", || {
+        until("the second link to be decided", || {
             faces_up(&listener) == 1 && faces_up(&dialler) == 1
         });
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -490,7 +478,7 @@ mod listen {
         );
         let heard = hearing(&listener, "demo/one/**", payload);
         put(&dialler, "demo/one/x", b"over-the-one");
-        eventually("the listener to hear the dialler", || {
+        until("the listener to hear the dialler", || {
             heard
                 .lock()
                 .unwrap()
@@ -511,7 +499,7 @@ mod listen {
     fn a_second_dial_to_a_node_of_one_thread_is_a_face_of_its_own_without_the_admission() {
         let (listener, endpoint) = listening(0xa1, |_| {});
         let dialler = client(&endpoint, 0xc1);
-        eventually("CONTROL: the first link, one face at each end", || {
+        until("CONTROL: the first link, one face at each end", || {
             faces_up(&listener) == 1 && faces_up(&dialler) == 1
         });
         let again = endpoint.clone();
@@ -519,7 +507,7 @@ mod listen {
             dialler.call(move |engine| engine.attach_face(&again).is_ok()),
             "the second dial reaches the port"
         );
-        eventually("the second link to come up at both ends", || {
+        until("the second link to come up at both ends", || {
             faces_up(&listener) == 2 && faces_up(&dialler) == 2
         });
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -530,7 +518,7 @@ mod listen {
         );
         let heard = hearing(&listener, "demo/two/**", payload);
         put(&dialler, "demo/two/x", b"over-both");
-        eventually("the listener to hear the dialler", || {
+        until("the listener to hear the dialler", || {
             heard.lock().unwrap().iter().any(|got| got == b"over-both")
         });
     }
@@ -546,7 +534,7 @@ mod listen {
     fn a_connection_past_max_faces_is_closed_by_a_listener_of_one_thread() {
         let (full, endpoint) = listening(0xa1, |config| config.max_faces = 1);
         let held = client(&endpoint, 0xc1);
-        eventually("the one face to be up", || faces_up(&full) == 1);
+        until("the one face to be up", || faces_up(&full) == 1);
         let mut over = connect(&endpoint);
         assert!(
             closed_by_peer(&mut over, Duration::from_secs(3)),
@@ -557,7 +545,7 @@ mod listen {
 
         let (roomy, endpoint) = listening(0xa2, |config| config.max_faces = 2);
         let _held = client(&endpoint, 0xc2);
-        eventually("the one face to be up", || faces_up(&roomy) == 1);
+        until("the one face to be up", || faces_up(&roomy) == 1);
         let mut kept = connect(&endpoint);
         assert!(
             !closed_by_peer(&mut kept, Duration::from_millis(300)),
@@ -588,7 +576,7 @@ mod listen {
             "past the bound the listener closes it"
         );
         let _client = client(&endpoint, 0xc1);
-        eventually("a client to be taken in the row it let go of", || {
+        until("a client to be taken in the row it let go of", || {
             faces_up(&listener) == 1
         });
     }
@@ -603,19 +591,19 @@ mod listen {
         let (listener, endpoint) = listening(0xa1, |config| config.max_faces = 1);
         let heard = hearing(&listener, "demo/r/**", payload);
         let first = client(&endpoint, 0xc1);
-        eventually("the first face", || faces_up(&listener) == 1);
+        until("the first face", || faces_up(&listener) == 1);
         put(&first, "demo/r/x", b"from-first");
-        eventually("CONTROL: the first client heard", || {
+        until("CONTROL: the first client heard", || {
             heard.lock().unwrap().iter().any(|got| got == b"from-first")
         });
         drop(first);
-        eventually("the first face to go", || faces_up(&listener) == 0);
+        until("the first face to go", || faces_up(&listener) == 0);
         let second = client(&endpoint, 0xc2);
-        eventually("the second face, in the first one's row", || {
+        until("the second face, in the first one's row", || {
             faces_up(&listener) == 1
         });
         put(&second, "demo/r/x", b"from-second");
-        eventually("the second client heard", || {
+        until("the second client heard", || {
             heard
                 .lock()
                 .unwrap()
@@ -638,7 +626,7 @@ mod shared_key_ids {
     use wz_session_core::WhatAmI;
 
     use super::super::{client_config, config_zid, Engine, LOOPBACK};
-    use super::{eventually, hearing, OwnThread};
+    use super::{hearing, until, OwnThread};
     use crate::{CoopConfig, EngineHold, OpenKeyIds};
 
     /// A session of `config` holding a dictionary of a key and a key below it, which names keys
@@ -702,7 +690,7 @@ mod shared_key_ids {
                     .dial(vec![endpoint]),
             )
         });
-        eventually("the listener to hold the client's face", || {
+        until("the listener to hold the client's face", || {
             listener.call(|engine| engine.faces_up()) == 1
         });
         client.call(|engine| {
@@ -724,7 +712,7 @@ mod shared_key_ids {
                 )
                 .expect("a put the link carries");
         });
-        eventually("the listener to hear both puts", || {
+        until("the listener to hear both puts", || {
             heard.lock().unwrap().len() == 2
         });
         assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha", "lab/rig/gamma"]);
@@ -742,7 +730,7 @@ mod group {
     use wz_session_core::publish_options::PublishOptions;
 
     use super::super::group_stack::{member_config, open_member, Network, GROUP};
-    use super::{eventually, hearing, payload, put, OwnThread};
+    use super::{hearing, payload, put, until, OwnThread};
 
     /// Two members of one thread, each on a thread of its own, learn each other by their JOINs,
     /// which each one's reads beacon and take, and a put of the first crosses the group; the second,
@@ -766,7 +754,7 @@ mod group {
             (1, 1),
             "each session asked its stack to join the group once"
         );
-        eventually("each member to list the other", || {
+        until("each member to list the other", || {
             first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]
                 && second.call(|engine| engine.group_member_zids()) == [vec![1u8; 4]]
         });
@@ -777,7 +765,7 @@ mod group {
 
         let heard = hearing(&second, "demo/group/**", payload);
         put(&first, "demo/group/a", b"over-the-group");
-        eventually("the second member to hear the put", || {
+        until("the second member to hear the put", || {
             heard
                 .lock()
                 .unwrap()
@@ -787,7 +775,7 @@ mod group {
         // A put reaches the group once, whatever faces it is sent on beside the group: a second put,
         // heard in the first member's order after every copy of the first, closes the count.
         put(&first, "demo/group/b", b"after-it");
-        eventually("the second member to hear the second put", || {
+        until("the second member to hear the second put", || {
             heard.lock().unwrap().iter().any(|got| got == b"after-it")
         });
         assert_eq!(
@@ -807,7 +795,7 @@ mod group {
             1,
             "the closed session's stack left the group"
         );
-        eventually("the first member to lose the second", || {
+        until("the first member to lose the second", || {
             first.call(|engine| engine.group_member_zids()).is_empty()
         });
     }
@@ -966,12 +954,12 @@ mod group {
         });
         let id = crate::tests::held_mapping(&held);
         let second = mapped(2);
-        eventually("each member to list the other", || {
+        until("each member to list the other", || {
             first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]
                 && second.call(|engine| engine.group_member_zids()) == [vec![1u8; 4]]
         });
         let heard = hearing(&second, "demo/mapped/**", payload);
-        eventually("a put by the declaration to reach the second", || {
+        until("a put by the declaration to reach the second", || {
             first.call(move |engine| {
                 engine
                     .publish_on_wire_all(
@@ -1009,7 +997,7 @@ mod group {
         };
         let first = member(1);
         let second = member(2);
-        eventually("each member to list the other", || {
+        until("each member to list the other", || {
             first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]
                 && second.call(|engine| engine.group_member_zids()) == [vec![1u8; 4]]
         });
@@ -1021,16 +1009,16 @@ mod group {
         );
 
         network.cut(2);
-        eventually(
+        until(
             "the second member's stack to be asked to join again",
             || network.joins_of(2) == 2,
         );
-        eventually("each member to list the other again", || {
+        until("each member to list the other again", || {
             first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]
                 && second.call(|engine| engine.group_member_zids()) == [vec![1u8; 4]]
         });
         let heard = hearing(&second, "demo/group/**", payload);
-        eventually("a put to cross the group joined again", || {
+        until("a put to cross the group joined again", || {
             put(&first, "demo/group/b", b"after-the-loss");
             heard
                 .lock()
@@ -1161,7 +1149,7 @@ mod group {
         };
         let first = member(1);
         let second = member(2);
-        eventually("each member to list the other", || {
+        until("each member to list the other", || {
             first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]
                 && second.call(|engine| engine.group_member_zids()) == [vec![1u8; 4]]
         });
@@ -1177,11 +1165,11 @@ mod group {
         assert_eq!(places, [1], "the transport's group at its fixed place");
 
         network.cut(2);
-        eventually(
+        until(
             "the second member's stack to be asked to join again",
             || network.joins_of(2) == 2,
         );
-        eventually("each member to list the other again", || {
+        until("each member to list the other again", || {
             first.call(|engine| engine.group_member_zids()) == [vec![2u8; 4]]
                 && second.call(|engine| engine.group_member_zids()) == [vec![1u8; 4]]
         });

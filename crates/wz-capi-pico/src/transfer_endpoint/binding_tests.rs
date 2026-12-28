@@ -202,6 +202,12 @@ unsafe extern "C-unwind" fn state(context: *mut c_void, config: *mut z_loaned_co
         ),
         Z_OK
     );
+    // The binding's own subscribers are the session's, and are handed its puts.
+    #[cfg(feature = "local-subscriber")]
+    assert_eq!(
+        zext_config_set_policy(config, c"local-subscriber".as_ptr(), c"on".as_ptr()),
+        Z_OK
+    );
     if statement.peer {
         assert_eq!(
             zp_config_insert(config, crate::Z_CONFIG_MODE_KEY, c"peer".as_ptr()),
@@ -593,9 +599,10 @@ fn a_bound_receiver_whose_link_never_has_room_ends_stalled() {
     }
 }
 
-/// What a put came to, as its report and its links' say: taken or held back is sent, no room on a
-/// link that is up is put later, and no link, or a refusal no wait ends, is unreachable. A refused
-/// put's outcome is one for a full link and for none: its links' reports tell the two apart.
+/// What a put came to, as its report and its links' say: taken for a link that was there is sent,
+/// no room on a link that is up is put later, and no link, or a refusal no wait ends, is
+/// unreachable. A refused put's outcome is one for a full link and for none, and a taken one's one
+/// for a link and for a subscriber of the session's own alone: its links' reports tell them apart.
 #[test]
 fn a_put_is_settled_by_what_its_reports_say() {
     use super::port::came_of;
@@ -604,17 +611,23 @@ fn a_put_is_settled_by_what_its_reports_say() {
         ZEXT_SEND_SENT,
     };
     use wz_app_frame::transfer_endpoint::Outcome;
-    for (outcome, no_room, came) in [
-        (ZEXT_SEND_SENT, false, Outcome::Sent),
-        (ZEXT_SEND_HELD_BACK, false, Outcome::Sent),
-        (ZEXT_SEND_DROPPED, false, Outcome::Later),
-        (ZEXT_SEND_DROPPED, true, Outcome::Later),
-        (ZEXT_SEND_REFUSED, true, Outcome::Later),
-        (ZEXT_SEND_REFUSED, false, Outcome::Unreachable),
-        (ZEXT_SEND_NO_ROUTE, false, Outcome::Unreachable),
-        (u8::MAX, false, Outcome::Unreachable),
+    for (outcome, linked, no_room, came) in [
+        (ZEXT_SEND_SENT, true, false, Outcome::Sent),
+        (ZEXT_SEND_SENT, true, true, Outcome::Sent),
+        (ZEXT_SEND_SENT, false, false, Outcome::Unreachable),
+        (ZEXT_SEND_HELD_BACK, true, false, Outcome::Sent),
+        (ZEXT_SEND_DROPPED, false, false, Outcome::Later),
+        (ZEXT_SEND_DROPPED, true, true, Outcome::Later),
+        (ZEXT_SEND_REFUSED, true, true, Outcome::Later),
+        (ZEXT_SEND_REFUSED, true, false, Outcome::Unreachable),
+        (ZEXT_SEND_NO_ROUTE, false, false, Outcome::Unreachable),
+        (u8::MAX, true, false, Outcome::Unreachable),
     ] {
-        assert_eq!(came_of(outcome, no_room), came, "{outcome} {no_room}");
+        assert_eq!(
+            came_of(outcome, linked, no_room),
+            came,
+            "{outcome} {linked} {no_room}"
+        );
     }
 }
 

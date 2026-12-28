@@ -7,9 +7,14 @@
 //! lock is a lock of its own beside it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+#[cfg(all(
+    feature = "push",
+    any(feature = "listen", all(feature = "group", feature = "app-transport"))
+))]
+use wz_host_test_support::stall::until as eventually;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
@@ -94,14 +99,9 @@ fn an_operation_waits_for_the_send_lock_and_the_session_lock_stays_free() {
             "the declaration is made once the send lock is let go"
         );
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !router.seen(|s| s.declares >= 2) {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for CONTROL: the router to see the second subscriber"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wz_host_test_support::stall::until("CONTROL: the router to see the second subscriber", || {
+        router.seen(|s| s.declares >= 2)
+    });
     SessionDrive::close(&*engine);
 }
 
@@ -231,75 +231,26 @@ fn a_reads_turn_at_the_send_lock_is_bounded_by_the_sessions_own_value() {
     assert_eq!(bounded(stated), (build as u64 + 1) * NS_PER_MS);
 }
 
-/// How long a scenario of the send-lock form may run before the test calls it stalled: a guard
-/// against a send lock taken again on its own thread or never let go, never a verdict of speed.
+/// Run `scenario` on a thread of its own to its end: one that a send lock taken again on its own
+/// thread, or never let go of, stops is named by the wait (`stall::until`). A panic in the scenario
+/// is the test's.
 #[cfg(all(
     feature = "push",
     any(feature = "listen", all(feature = "group", feature = "app-transport"))
 ))]
-const STALL: Duration = Duration::from_secs(30);
-
-/// Run `scenario` on a thread of its own and wait for it at most [`STALL`]: a scenario that a
-/// send lock held for ever stops fails the test by name rather than hanging it. A panic in the
-/// scenario is the test's.
-#[cfg(all(
-    feature = "push",
-    any(feature = "listen", all(feature = "group", feature = "app-transport"))
-))]
-fn within(what: &str, scenario: impl FnOnce() + Send + 'static) {
-    use std::sync::mpsc::RecvTimeoutError;
-
-    let (done, ended) = std::sync::mpsc::channel();
-    let runner = std::thread::spawn(move || {
-        scenario();
-        let _ = done.send(());
-    });
-    match ended.recv_timeout(STALL) {
-        Ok(()) => runner.join().expect("the scenario ends"),
-        Err(RecvTimeoutError::Disconnected) => {
-            if let Err(panic) = runner.join() {
-                std::panic::resume_unwind(panic);
-            }
-        }
-        Err(RecvTimeoutError::Timeout) => panic!("STALL: {what} did not end within {STALL:?}"),
+fn to_its_end(what: &str, scenario: impl FnOnce() + Send + 'static) {
+    let runner = std::thread::spawn(scenario);
+    eventually(what, || runner.is_finished());
+    if let Err(panic) = runner.join() {
+        std::panic::resume_unwind(panic);
     }
 }
 
-/// Wait until `done`, which the sessions' read tasks bring about, for at most ten seconds.
-#[cfg(all(
-    feature = "push",
-    any(feature = "listen", all(feature = "group", feature = "app-transport"))
-))]
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-/// Wait for `count`, which the sessions' read tasks raise, to reach `want`, for at most ten
-/// seconds. One that falls short names how far it came and how long before the deadline it last
-/// moved, so a wait whose count stopped early (a send stalled in the session) is told apart from
-/// one still rising when the deadline came (a slow host).
+/// Wait for `count`, which the sessions' read tasks raise, to reach `want`, and no more.
 #[cfg(all(feature = "push", feature = "listen"))]
 fn arrives(what: &str, want: usize, mut count: impl FnMut() -> usize) {
-    let start = Instant::now();
-    let (mut last, mut moved) = (count(), start);
-    while last < want {
-        let now = Instant::now();
-        assert!(
-            now < start + Duration::from_secs(10),
-            "timed out waiting for {what}: {last} of {want}, none more in the last {} ms",
-            now.duration_since(moved).as_millis()
-        );
-        std::thread::sleep(Duration::from_millis(1));
-        let seen = count();
-        if seen != last {
-            (last, moved) = (seen, Instant::now());
-        }
-    }
-    assert_eq!(last, want, "{what}: no more than were sent");
+    let came = eventually(what, || Some(count()).filter(|seen| *seen >= want));
+    assert_eq!(came, want, "{what}: no more than were sent");
 }
 
 /// A listener's read and its program's puts in the send-lock form, over loopback.
@@ -315,7 +266,7 @@ mod listener {
     use wz_session_core::WhatAmI;
 
     use super::super::{client_config, config_zid, open_with, Engine};
-    use super::{eventually, within};
+    use super::{eventually, to_its_end};
     use crate::CoopConfig;
 
     /// How many samples `engine`'s subscriber on `key` heard.
@@ -352,12 +303,12 @@ mod listener {
     /// declarations and the puts, and hears the peer's: the look that places the link the read took
     /// (`begin_handshake`) and the replay a later look carries out each take the
     /// send lock, beside the program's sends that take it before the session's lock. The CONTROL
-    /// is each side hearing the other. Turned red, by name within the stall, by a path that takes
+    /// is each side hearing the other. Turned red, or stopped at its wait, by a path that takes
     /// the send lock again on the thread that holds it (`look` keeping it across the replay's turn it carries out),
     /// or by a hold of it never let go.
     #[test]
     fn a_listener_takes_and_answers_a_peer_while_its_program_puts() {
-        within("a listener taking a peer while its program puts", || {
+        to_its_end("a listener taking a peer while its program puts", || {
             let listener = open_with(
                 client_config()
                     .with(|config| CoopConfig {
@@ -423,7 +374,7 @@ mod one_writer {
     use wz_session_core::WhatAmI;
 
     use super::super::{client_config, config_zid, open_with, Engine};
-    use super::{arrives, eventually, within};
+    use super::{arrives, eventually, to_its_end};
     use crate::CoopConfig;
     use crate::EngineHold;
 
@@ -524,7 +475,7 @@ mod one_writer {
     fn the_puts_of_several_threads_and_the_reads_keep_alives_reach_the_peer_whole() {
         const THREADS: u8 = 3;
         const PUTS: u8 = 20;
-        within("puts of several threads beside keep-alives", || {
+        to_its_end("puts of several threads beside keep-alives", || {
             let (listener, endpoint) = listener();
             let (client, heard) = client(0xe2, &endpoint);
             eventually("the listener to hear the client's subscriber", || {
@@ -578,7 +529,7 @@ mod one_writer {
     /// red by an answer written outside `EventSink::sends`: the lockset check fails it.
     #[test]
     fn the_answer_to_a_peers_close_is_sent_as_the_programs_puts_are() {
-        within("a client's answer to its peer's Close", || {
+        to_its_end("a client's answer to its peer's Close", || {
             let (listener, endpoint) = listener();
             let heard = hearing(&listener);
             let (client, _) = client(0xe3, &endpoint);
@@ -605,7 +556,7 @@ mod one_writer {
     fn a_handshake_numbers_its_link_apart_from_the_puts_beside_it() {
         const CLIENTS: u8 = 4;
         const HEARD: usize = 50;
-        within("clients taken while the program puts", || {
+        to_its_end("clients taken while the program puts", || {
             let (listener, endpoint) = listener();
             let stop = AtomicBool::new(false);
             std::thread::scope(|scope| {
@@ -652,7 +603,7 @@ mod keep_alive {
     use wz_session_core::WhatAmI;
 
     use super::super::{client_config, config_zid, open_with, Engine};
-    use super::{eventually, within};
+    use super::{eventually, to_its_end};
     use crate::CoopConfig;
     use crate::EngineHold;
 
@@ -699,7 +650,7 @@ mod keep_alive {
     /// finds it held each time.
     #[test]
     fn sends_with_no_gap_between_them_leave_the_idle_peer_its_keep_alives() {
-        within("a keep-alive among sends with no gap", || {
+        to_its_end("a keep-alive among sends with no gap", || {
             let (listener, client) = pair();
             let from = std::time::Instant::now();
             for _ in 0..2 * LEASE_MS / STALL_MS {
@@ -728,7 +679,7 @@ mod keep_alive {
     /// not taking the lock), whose CONTROL stands, or by one that never takes its turn.
     #[test]
     fn a_keep_alive_behind_a_stalled_send_stays_within_the_peers_lease() {
-        within("a keep-alive behind stalled sends", || {
+        to_its_end("a keep-alive behind stalled sends", || {
             let (listener, client) = pair();
             for _ in 0..2 * LEASE_MS / STALL_MS {
                 listener.holding_the_send_lock(|| {
@@ -1117,7 +1068,7 @@ mod group {
     use wz_session_core::sink::SampleRef;
 
     use super::super::group_stack::{member_config, open_member, Engine, Network, GROUP};
-    use super::{eventually, within};
+    use super::{eventually, to_its_end};
 
     /// How many samples `engine`'s subscriber on `key` heard.
     fn counting(engine: &Engine, key: &str) -> Arc<AtomicUsize> {
@@ -1153,11 +1104,11 @@ mod group {
     /// JOIN and is heard by it, and hears it: the group's read (`Session::group_turn`), its answer to a
     /// member (`answer_member`) and every send on the group's row (`Session::group_row_place`)
     /// take the send lock beside the program's sends. The CONTROL is each member hearing the
-    /// other. Turned red, by name within the stall, by a path that takes the send lock again on
+    /// other. Turned red, or stopped at its wait, by a path that takes the send lock again on
     /// the thread that holds it, or by a hold of it never let go.
     #[test]
     fn a_member_answers_a_joining_member_while_its_program_puts() {
-        within("a member answering a join while its program puts", || {
+        to_its_end("a member answering a join while its program puts", || {
             let network = Arc::new(Network::default());
             let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
             let heard_by_first = counting(&first, "demo/two/**");
@@ -1213,7 +1164,7 @@ mod prepared {
         client_config, config_zid, open, open_with, until, way_on_host, CatchAll, Engine, Router,
     };
     use super::listener::counting;
-    use super::{arrives, eventually, quiet, within};
+    use super::{arrives, eventually, quiet, to_its_end};
     use crate::{CoopConfig, EngineHold};
 
     /// How many bare puts each thread makes.
@@ -1280,12 +1231,12 @@ mod prepared {
 
     /// The bare puts of two publishers, each publisher's on a thread of its own, all reach the
     /// peer, and some of them as their take prepared them: a prepared put and a take beside it
-    /// hold the send lock in turn. Turned red, by name within the stall, by a prepared put that
+    /// hold the send lock in turn. Turned red, or stopped at its wait, by a prepared put that
     /// sends with no hold of the send lock while another send holds it (a push lost or a link's
     /// frame broken), by one that keeps the lock, or by none sent as prepared.
     #[test]
     fn the_bare_puts_of_two_publishers_on_two_threads_each_reach_the_peer() {
-        within("two publishers putting on two threads", || {
+        to_its_end("two publishers putting on two threads", || {
             let (listener, heard, engine) = over_tcp();
             let params = blocking();
             let (_first_hold, first) = another_way(&engine, "demo/a", params);
@@ -1337,7 +1288,7 @@ mod prepared {
     /// chain kept for a name no send brings back, so each put waits its whole `wait_before_close`.
     #[test]
     fn chains_cut_on_a_full_link_go_on_under_their_name() {
-        within("chains cut on a full link", || {
+        to_its_end("chains cut on a full link", || {
             let gate = Arc::new(AtomicBool::new(true));
             let listener = open_with(
                 client_config()
@@ -1450,12 +1401,12 @@ mod prepared {
     /// another key, all reach the peer: each of those holds moves the session's subscribers a
     /// plan stands on and forgets what was prepared, under the send lock, so a put is sent as
     /// prepared before such a hold or by a take after it. The CONTROL is the other thread having
-    /// declared while the puts were made. Turned red, by name within the stall, by a prepared put
+    /// declared while the puts were made. Turned red, or stopped at its wait, by a prepared put
     /// read while such a hold writes its slot and sent from words of two takes (a push lost or
     /// malformed).
     #[test]
     fn the_bare_puts_beside_declarations_that_move_their_plan_each_reach_the_peer() {
-        within("puts beside declarations that move their plan", || {
+        to_its_end("puts beside declarations that move their plan", || {
             let (listener, heard, engine) = over_tcp();
             let params = blocking();
             let (_hold, filter) = another_way(&engine, "demo/x", params);
@@ -1494,11 +1445,11 @@ mod prepared {
 
     /// A close made while a publisher's bare puts are sent as prepared ends, and so does the
     /// thread that puts: a put after it is sent nowhere, answered as on a closed session. Turned
-    /// red, by name within the stall, by a prepared put that holds the send lock across the close
+    /// red, or stopped at its wait, by a prepared put that holds the send lock across the close
     /// or sends on a link the close ended, or by a put of a closed session that reports a send.
     #[test]
     fn a_close_beside_bare_puts_sent_as_prepared_ends_them() {
-        within("a close beside prepared puts", || {
+        to_its_end("a close beside prepared puts", || {
             let router = Router::start(CatchAll::None);
             let engine = open(&router);
             let params = blocking();
@@ -1645,7 +1596,7 @@ mod runs {
 
     use super::super::{client_config, config_zid, open_with, Engine};
     use super::listener::counting;
-    use super::{arrives, eventually, within};
+    use super::{arrives, eventually, to_its_end};
     use crate::{CoopConfig, EngineHold};
 
     /// How many puts the client writes in one batch window: many frames of the test's links
@@ -1735,7 +1686,7 @@ mod runs {
     /// the lock for each Push, or by one that does not name it and hands a Push in a run.
     #[test]
     fn a_batch_of_one_publishers_puts_is_read_as_runs_where_the_build_names_them() {
-        within("a batch of one publisher's puts", || {
+        to_its_end("a batch of one publisher's puts", || {
             let listener = listener();
             let heard = counting(&listener, "demo/run");
             let client = client_of(&listener);
@@ -1803,7 +1754,7 @@ mod runs {
     fn an_undeclaration_beside_a_runs_open_call_waits_with_both_locks_free() {
         /// The call the callback holds open.
         const AT: usize = 20;
-        within("an undeclaration beside a run's open call", || {
+        to_its_end("an undeclaration beside a run's open call", || {
             let listener = listener();
             let (calls, last_repeats) =
                 (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -1910,7 +1861,7 @@ mod runs {
     fn a_put_from_a_runs_call_takes_the_send_lock_under_the_read_slot_alone() {
         /// Every how many calls the callback puts.
         const EVERY: usize = 10;
-        within("a put from a run's call", || {
+        to_its_end("a put from a run's call", || {
             let listener = listener();
             let (calls, unranked) = (
                 Arc::new(AtomicUsize::new(0)),

@@ -98,7 +98,10 @@ typedef uint8_t zext_link_role_t;
  * library numbers the links by the row they came from, the kind of a link
  * read off its slot: the link to the endpoint in row r of the list the
  * session connects to is ZEXT_LINK_SLOT_DIAL(r), whichever row of the list a
- * walk of it reached; the port in row n of the list the session listens on is
+ * walk of it reached (a configuration document's connect/endpoints keep their
+ * order, the first in row 0; of the addresses inserted one by one with
+ * zp_config_insert and Z_CONFIG_CONNECT_KEY the one inserted last is in
+ * row 0); the port in row n of the list the session listens on is
  * ZEXT_LINK_SLOT_LISTENER(n) (the links that port takes share it); and the
  * multicast group in row k of the list of groups the session joins is
  * ZEXT_LINK_SLOT_GROUP(k). Each kind's slots are as many as the build's limit

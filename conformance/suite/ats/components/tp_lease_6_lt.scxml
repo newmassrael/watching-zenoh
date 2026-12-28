@@ -6,10 +6,9 @@
 <!--
   The lower tester of TP-LEASE-6, in CF-UC-IUT-DIALS: it opens the session the client dials with an
   OpenAck of a lease of two seconds, sends one KeepAlive when half of it has passed, and nothing more.
-  The lease begins anew with the KeepAlive, so the client must not end the link before two seconds
-  have passed since it. When it must have ended the link no text of the protocol says: one that asks
-  once in each lease whether something came since it last asked ends it within two leases of the last
-  message, and t_late, whose time stands here alone, allows that.
+  The lease begins anew with the KeepAlive, so the client must end the link when two seconds have
+  passed since it, and not before. One that asks once in each lease whether something came since it
+  last asked ends it a second late, which t_late does not allow.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -108,7 +107,7 @@
     <onentry>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendKeepAlive"/>
       <sce:start-timer timer="t_early" durationexpr="(2000 - X_TIMER_TOLERANCE_MS) / 1000"/>
-      <sce:start-timer timer="t_late" durationexpr="(2 * 2000 + X_TIMER_TOLERANCE_MS) / 1000"/>
+      <sce:start-timer timer="t_late" durationexpr="(2000 + X_TIMER_TOLERANCE_MS) / 1000"/>
     </onentry>
     <transition sce:receive="link"/>
     <transition sce:receive="ac" target="resetting">
@@ -126,7 +125,7 @@
     </transition>
     <transition sce:receive="link"/>
     <transition sce:timeout="t_late" target="resetting">
-      <sce:setverdict value="fail" reason="'the link outlived two leases since the KeepAlive'"/>
+      <sce:setverdict value="fail" reason="'the link outlived the lease that began with the KeepAlive'"/>
     </transition>
   </state>
   <xi:include href="../states/closing.scxml"/>

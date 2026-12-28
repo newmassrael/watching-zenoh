@@ -1551,7 +1551,7 @@ fn until_stepped(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
 /// face counted, no service of the session's bookkeeping and no look at the link's life. So is a
 /// declaration told once the replay is done. CONTROLS: the peer is told each, each turn is counted
 /// as one of the replay's, and the replay waits on a later turn after the first. Turned red by a
-/// write of a turn that counts it as a move of the links (`Replays::tell_owing`), a ledger due by
+/// write of a turn that counts it as a move of the links (`Replays::tell_owed`), a ledger due by
 /// the replay's next turn (`Timing::settle_ledger`), or a paced turn a look takes
 /// (`Session::take_replay_turn`).
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
@@ -1598,7 +1598,7 @@ fn a_paced_turn_is_its_faces_alone() {
 
 /// The end of a transfer its link refused, owed by a face whose replay is done, is written by the
 /// face's read and counted as no reach of the face. CONTROL: the peer is told it. Turned red by a
-/// write that leaves it owed, or counts it (`Replays::tell_owing`).
+/// write that leaves it owed, or counts it (`Replays::tell_owed`).
 #[cfg(all(feature = "std", not(wz_told_at_once), wz_initial_final))]
 #[test]
 fn an_end_owed_by_a_face_whose_replay_is_done_is_told_and_counts_no_reach() {
@@ -1674,7 +1674,7 @@ fn the_faces_owed_are_the_same_read_in_one_walk_or_place_by_place() {
 /// A listening session's table has places no face holds; once every face is marked owed, the walk
 /// takes the mark of each of them and keeps the router's face's, which the write takes. CONTROL:
 /// the table has a place no face holds. Turned red by a walk that leaves the mark of a place with
-/// no face (`owes_nothing` in `Replays::owing_changes`).
+/// no face (`owes_nothing` in `Replays::owing_faces`).
 #[cfg(all(feature = "std", feature = "listen", not(wz_told_at_once)))]
 #[test]
 fn a_walk_of_the_faces_owed_takes_the_marks_of_places_with_no_face() {

@@ -1371,7 +1371,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-activation",
         "WZ_POLICY_LINK_ACTIVATION",
-        &["at-open", "at-first-run"],
+        &["at-open", "at-first-run", "dials-at-first-run"],
         "at-open",
     ),
     (
