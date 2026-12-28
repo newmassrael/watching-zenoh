@@ -57,6 +57,7 @@
     <data id="ended" sce:type="bool" expr="false"/>
     <data id="oversized" sce:type="bool" expr="false"/>
     <data id="whole" sce:type="bool" expr="false"/>
+    <data id="beside" sce:type="bool" expr="false"/>
   </datamodel>
   <xi:include href="../states/greeting.scxml"/>
   <state id="opening">
@@ -141,6 +142,10 @@
       <sce:setverdict value="fail"
                       reason="'a batch is larger than the batch size a Join without one states'"/>
     </transition>
+    <transition cond="whole &amp;&amp; !beside" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the put came without its attachment, and so has room in one batch'"/>
+    </transition>
     <transition cond="whole" target="resetting">
       <sce:stop-timer timer="t_answer"/>
       <sce:setverdict value="fail"
@@ -177,6 +182,11 @@
           <foreach array="transport.arm.messages" item="network">
             <if cond="network.arm.arm === network_message_arm_tag.push">
               <assign location="whole" expr="true"/>
+              <if cond="network.arm.body.arm.arm === data_body_arm_tag.put">
+                <if cond="network.arm.body.arm.extensions !== null">
+                  <assign location="beside" expr="true"/>
+                </if>
+              </if>
             </if>
           </foreach>
         </if>

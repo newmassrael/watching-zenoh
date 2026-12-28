@@ -338,7 +338,7 @@ faults! {
     NoUpperTester,
     /// Its first Frame is not of the sequence number its OpenSyn states.
     NumbersFromOther,
-    /// It goes on after the largest sequence number of 8 bits.
+    /// It goes on after the largest sequence number.
     NumbersPastLast,
     /// It numbers what it sends of all priorities as one channel.
     NumbersPrioritiesTogether,
@@ -398,6 +398,10 @@ faults! {
     RepeatsNumber,
     /// It gives every Request the id of its first.
     RepeatsRequestId,
+    /// It numbers its Requests past the largest id of 8 bits where the session has those.
+    RequestsPastShort,
+    /// It numbers its Requests from 300 on, whatever ids the session has.
+    NumbersRequestsWide,
     /// It sends a Push back on the face it came from.
     RoutesBack,
     /// It sends on to the first of the faces that match, and to no other.
@@ -577,17 +581,20 @@ struct Implementation {
     /// the keys it matches begin with.
     interests: Vec<(u8, u8, String)>,
     /// The sequence number of the next Frame or Fragment it sends of each priority.
-    numbered: [u8; PRIORITIES],
+    numbered: [u32; PRIORITIES],
     /// As `numbered`, of the next Fragment of an implementation that counts them apart.
-    cut: [u8; PRIORITIES],
+    cut: [u32; PRIORITIES],
     /// The largest sequence number of its session.
     largest: u64,
-    /// The initial sequence number it states in a session of 8 bits.
+    /// The initial sequence number it states in a session of 8 bits. It states one as far from the
+    /// largest in a session of 16 bits.
     begins: u8,
     /// The largest batch its peer takes.
     peer_takes: usize,
     /// Its link keeps message boundaries, so a batch has no length before it.
     in_datagrams: bool,
+    /// Whether the session has request ids of 8 bits.
+    short_ids: bool,
     /// Whether both sides of the session stated the patch 1.
     patched: bool,
     /// Whether both sides of the session offered channels of priorities.
@@ -705,8 +712,8 @@ struct Query {
 /// A get of the made implementation.
 struct Get {
     handle: u8,
-    /// The first of the two bytes of its Request's id.
-    id: u8,
+    /// The id of its Request.
+    id: u16,
     /// The test links whose Requests of it have not ended.
     owed: Vec<&'static str>,
 }
@@ -873,13 +880,9 @@ impl Implementation {
         *numbered = match self.fault {
             Fault::RepeatsNumber => number,
             Fault::NumbersPastLast => number + 1,
-            _ => (number + 1) & 0x7f,
+            _ => (number + 1) & u32::try_from(self.largest & 0xffff_ffff).unwrap(),
         };
-        match number {
-            0..0x80 => vec![number],
-            // Past the largest of 8 bits, as the integer it is.
-            _ => vec![number, 1],
-        }
+        written_number(number.try_into().unwrap())
     }
 
     /// Sends `messages` of the priority 5.
@@ -907,7 +910,8 @@ impl Implementation {
         let says = priority != DATA && self.fault != Fault::LeavesPriorityUnsaid;
         let said = [SAID, u8::try_from(priority).unwrap()];
         let said: &[u8] = if says { &said } else { &[] };
-        let head = 2 + said.len();
+        let number = written_number(self.numbered[priority].try_into().unwrap());
+        let head = 1 + number.len() + said.len();
         if head + messages.len() <= self.peer_takes || self.fault == Fault::IgnoresSize {
             let number = self.number(priority);
             let header = if says { 0x25 | EXTENDED } else { 0x25 };
@@ -1720,12 +1724,16 @@ impl Implementation {
                     assert_eq!(of[0], 0x19, "a timeout of two bytes");
                     u16::from_be_bytes([of[1], of[2]])
                 });
-                // Ids of two bytes, from 300 on.
                 let after = match self.fault {
                     Fault::RepeatsRequestId => 0,
-                    _ => u8::try_from(self.gets.len()).unwrap(),
+                    _ => u16::try_from(self.gets.len()).unwrap(),
                 };
-                let id = 0xac + after;
+                // Near the largest of 8 bits where the session has those, else of two bytes.
+                let id = match (self.short_ids, self.fault) {
+                    (false, _) | (_, Fault::NumbersRequestsWide) => 300 + after,
+                    (true, Fault::RequestsPastShort) => 250 + after,
+                    (true, _) => (250 + after) & 0xff,
+                };
                 self.gets.push(Get {
                     handle: self.handle,
                     id,
@@ -1741,7 +1749,8 @@ impl Implementation {
                 for link in self.links.clone() {
                     self.link = link;
                     let (flags, key) = self.names(now, key);
-                    let head = [0x1c | extended | flags, id, 0x02];
+                    let head =
+                        [&[0x1c | extended | flags], &written_number(id.into())[..]].concat();
                     self.frames(now, &[&head[..], &key, &timed, &query].concat());
                 }
             }
@@ -2002,12 +2011,12 @@ impl Implementation {
         reached
     }
 
-    /// The handle of the get a Response is of whose Request's id starts with the byte `id`.
-    fn asked(&self, id: u8) -> Option<u8> {
+    /// The handle of the get a Response is of whose Request's id is `id`.
+    fn asked(&self, id: u64) -> Option<u8> {
         let of = self.gets.iter().find(|get| match self.fault {
             Fault::GivesFirstGet => !get.owed.is_empty(),
-            Fault::TakesLateReply => get.id == id,
-            _ => get.id == id && !get.owed.is_empty(),
+            Fault::TakesLateReply => u64::from(get.id) == id,
+            _ => u64::from(get.id) == id && !get.owed.is_empty(),
         });
         of.map(|get| get.handle)
     }
@@ -2020,14 +2029,14 @@ impl Implementation {
         const CONSOLIDATED: u8 = 0x20;
         const REPLY_CONSOLIDATED: u8 = REPLY | CONSOLIDATED;
         const PUT: u8 = 0x01;
-        assert_eq!(message[2], 0x02, "the id of a Request");
-        let Some(handle) = self.asked(message[1]) else {
+        let (id, rest) = read_number(&message[1..]);
+        let Some(handle) = self.asked(id) else {
             return;
         };
         let (key, body) = match message[0] & NAMED {
-            0 => (None, &message[4..]),
+            0 => (None, &rest[1..]),
             _ => {
-                let (key, body) = message[5..].split_at(usize::from(message[4]));
+                let (key, body) = rest[2..].split_at(usize::from(rest[1]));
                 (Some(String::from_utf8(key.to_vec()).unwrap()), body)
             }
         };
@@ -2455,8 +2464,9 @@ impl Implementation {
             RESPONSE => self.takes_response(message, now),
             RESPONSE_FINAL if self.fault == Fault::NeverEnds => {}
             RESPONSE_FINAL => {
-                assert_eq!(message[2..], [0x02], "the id of a Request");
-                if let Some(handle) = self.asked(message[1]) {
+                let (id, rest) = read_number(&message[1..]);
+                assert!(rest.is_empty(), "the id of a Request");
+                if let Some(handle) = self.asked(id) {
                     let mut gets = self.gets.iter_mut();
                     let get = gets.find(|get| get.handle == handle).unwrap();
                     get.owed.retain(|of| *of != self.link);
@@ -2657,8 +2667,11 @@ impl Implementation {
         let cookie = zid + 4;
         self.peer_takes = usize::from(u16::from_le_bytes([message[zid + 1], message[zid + 2]]));
         self.largest = (1 << [7, 14, 28, 63][usize::from(resolution & 0x03)]) - 1;
-        if self.largest == 0x7f {
-            self.numbered = [self.begins; PRIORITIES];
+        self.short_ids = resolution >> 2 & 0x03 == 0;
+        // Near the largest number, where a case follows what it sends to it.
+        if self.largest <= 0x3fff {
+            let largest = u32::try_from(self.largest).unwrap();
+            self.numbered = [largest - 0x7f + u32::from(self.begins); PRIORITIES];
             self.cut = self.numbered;
         }
         assert_eq!(usize::from(message[cookie - 1]), COOKIE);
@@ -2694,12 +2707,13 @@ impl Implementation {
             Fault::OtherLease => &[0x02, 0x03],
             _ => &[0x02, 0x90, 0x4e],
         };
-        let first: &[u8] = match self.fault {
-            Fault::OpensPastLast => &[self.numbered[DATA] | 0x80, 1],
-            Fault::OpensPastShort => &[0x80, 0x80, 1],
-            _ => &[self.numbered[DATA]],
+        let begins = u64::from(self.numbered[DATA]);
+        let first = match self.fault {
+            Fault::OpensPastLast => written_number((begins + self.largest + 1).try_into().unwrap()),
+            Fault::OpensPastShort => vec![0x80, 0x80, 1],
+            _ => written_number(begins.try_into().unwrap()),
         };
-        self.puts(now, &[open, first, &[COOKIE as u8], &cookie].concat());
+        self.puts(now, &[open, &first, &[COOKIE as u8], &cookie].concat());
         if self.fault == Fault::NumbersFromOther {
             self.numbered = self.numbered.map(|number| number + 1);
         }
@@ -3241,10 +3255,11 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         named: Vec::new(),
         numbered: [5; PRIORITIES],
         cut: [5; PRIORITIES],
-        largest: 0,
+        largest: 0x7f,
         begins,
         peer_takes: 0,
         in_datagrams: false,
+        short_ids: false,
         patched: false,
         of_priorities: false,
         declared: Vec::new(),
@@ -3625,15 +3640,22 @@ fn a_lease_whose_threefold_cannot_be_told_or_waited_for_is_judged_in_no_way() {
 #[test]
 fn an_id_of_a_request_past_the_agreed_resolution_fails() {
     let mut pics = pics("pico");
-    let mut verdict = |bits: &str| {
+    let mut verdict = |bits: &str, fault: Fault| {
         pics.insert("T-RID-RES".to_string(), PicsAnswer::Value(bits.to_string()));
         let prepared = prepare("TP-REQ-2", &pics, &environment()).unwrap();
-        recorded_of(&prepared, Fault::None).0
+        recorded_of(&prepared, fault).0
     };
-    // The made implementation's id is 300.
-    for (bits, expected) in [("8", Verdict::Fail), ("16", Verdict::Pass)] {
-        let result = verdict(bits);
-        assert_eq!(result.verdict, expected, "{bits}: {:#?}", result.log);
+    for (bits, fault, expected) in [
+        ("8", Fault::None, Verdict::Pass),
+        ("8", Fault::NumbersRequestsWide, Verdict::Fail),
+        ("16", Fault::NumbersRequestsWide, Verdict::Pass),
+    ] {
+        let result = verdict(bits, fault);
+        assert_eq!(
+            result.verdict, expected,
+            "{bits} {fault:?}: {:#?}",
+            result.log
+        );
     }
 }
 

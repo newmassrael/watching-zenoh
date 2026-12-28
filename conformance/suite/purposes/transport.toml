@@ -185,6 +185,19 @@ when = "The UT opens a client session, and the LT answers with an InitAck that h
 then = "The implementation sends an OpenSyn."
 
 [[purpose]]
+id = "TP-INIT-17"
+asks = [
+    { of = "B-INIT-8", words = ["For each of the two resolutions", "and the session runs at the value the InitAck states."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY-END"]
+with = "A session is established whose InitAck states request ids of 8 bits."
+when = "The UT gets a/b up to 257 times, each time once the LT has ended the Request of the get before with a ResponseFinal and the UT has indicated its end, until the id of a Request is less than that of the one before."
+then = "The id of every Request is at most 255."
+
+
+[[purpose]]
 id = "TP-OPEN-1"
 asks = [
     { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },
@@ -898,6 +911,18 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
 with = "A session is established, and the UT has declared a subscriber on a/b."
 when = "The LT sends a Push on a/b in a Frame whose QoS extension is of the value 381, the priority 5 with the reserved bits 3 to 6 and 8 set."
 then = "The UT indicates the sample of the Push."
+
+[[purpose]]
+id = "TP-SN-12"
+asks = [
+    { of = "B-SN-1", words = ["On each channel ... on the same channel, and 0 after the largest.", "2^14 - 1 for 16 bits,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established whose InitAck states sequence numbers of 16 bits, or of the 8 bits the InitSyn states where it states those, and a batch size of 64 bytes, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts 2000 bytes on a/b with congestion control block, again and again, each time once the LT has read the last Fragment of the put before."
+then = "Each Frame and each Fragment the LT reads on a channel is of the number after the one before it, a Fragment is of 0 after the largest number of the resolution, and the Fragments of one put follow those of another."
+
 
 [[purpose]]
 id = "TP-FRAG-1"
