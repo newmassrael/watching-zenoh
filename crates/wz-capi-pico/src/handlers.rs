@@ -1804,8 +1804,9 @@ mod refused_take_tests {
     #[cfg(feature = "multi-thread")]
     #[test]
     fn a_fifo_out_of_memory_takes_the_element_once_something_is_given_back() {
-        static HELD: std::sync::Mutex<Option<crate::abi::z_owned_bytes_t>> =
-            std::sync::Mutex::new(None);
+        /// What the program holds: a value of the test's own frame.
+        static HELD: std::sync::atomic::AtomicPtr<crate::abi::z_owned_bytes_t> =
+            std::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
         static ASKED: AtomicUsize = AtomicUsize::new(0);
         /// Refuses twice, the program's drop of what it holds falling between the second refusal
         /// and the wait that follows it.
@@ -1814,8 +1815,8 @@ mod refused_take_tests {
                 return keeps(dst, src, into);
             }
             if ASKED.load(Ordering::Relaxed) == 2 {
-                let mut held = HELD.lock().unwrap().take().expect("held until now");
-                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut held));
+                let held = HELD.load(Ordering::Relaxed);
+                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(held));
             }
             Z_ERR_SYSTEM_OUT_OF_MEMORY
         }
@@ -1825,7 +1826,7 @@ mod refused_take_tests {
             let mut held = core::mem::zeroed();
             let made = crate::bytes::z_bytes_copy_from_buf(&mut held, [7; 64].as_ptr(), 64);
             assert_eq!(made, Z_OK);
-            *HELD.lock().unwrap() = Some(held);
+            HELD.store(&raw mut held, Ordering::Relaxed);
             assert_eq!(_z_fifo_mt_init(fifo.as_mut_ptr(), 4), Z_OK);
             let at = fifo.as_mut_ptr().cast::<c_void>();
             let sent = send(5, keeps_at_the_third, _z_fifo_mt_push, at, Some(release));
