@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A silent udp peer's link ends at its lease while new sources ask, and a living one stands.
+'''
+changes = '''
+- a new source that waits for a shared udp port is no input of another link, so it holds no lease
+- a link that could not read (a dry pool, a port not read to its end) has its lease judged at a next look, 10 ms on, and is not counted heard
+- a source not taken yet leaves a port's last room to the links already taken, so its links read on
+- a held port tells its links of no source, so a wait names the links that share its socket
+'''
+verification = '''
+- wz-capi-coop heard_to_end: 4 tests in one thread, 3 with every feature; wz-runtime-coop: 5 named tests
+- an end-to-end run of the restarted node and of new sources beside a living peer, with and without threads
+'''
+carry = '''
+- None.
+'''
