@@ -97,7 +97,7 @@ const PLACE_CELLS: usize = if cfg!(wz_face_joins) { 2 } else { 1 };
 
 /// The cells of the rows of the members of the groups a session joins, as the build fixes them.
 #[cfg(feature = "group")]
-const MEMBER_CELLS: usize = crate::arena::GROUP_FACES * group::GROUP_MEMBERS;
+const MEMBER_CELLS: usize = crate::arena::GROUP_FACES * crate::arena::GROUP_MEMBERS;
 /// See the form of a build that joins groups.
 #[cfg(not(feature = "group"))]
 const MEMBER_CELLS: usize = 0;
@@ -122,7 +122,7 @@ const MEMBER_SEAT: u32 = 1 << 31;
 // member's seat keeps its group's place in, and the fixed rows of a member table below its bits.
 const _: () = assert!(crate::arena::MAX_FACE_SETS <= 1 << (31 - MEMBER_ROW_BITS));
 #[cfg(feature = "group")]
-const _: () = assert!(group::GROUP_MEMBERS <= 1 << MEMBER_ROW_BITS);
+const _: () = assert!(crate::arena::GROUP_MEMBERS <= 1 << MEMBER_ROW_BITS);
 // The seats lent are as many as the queue holds at most.
 const _: () = assert!(FACE_SEATS <= wz_session_core::face_plane::MOST_SEATS);
 
@@ -1201,7 +1201,7 @@ mod seat_tests {
                     #[cfg(feature = "group")]
                     RowAt::Member(place, 0),
                     #[cfg(feature = "group")]
-                    RowAt::Member(place, group::GROUP_MEMBERS + 7),
+                    RowAt::Member(place, crate::arena::GROUP_MEMBERS + 7),
                 ]
             })
             .collect();

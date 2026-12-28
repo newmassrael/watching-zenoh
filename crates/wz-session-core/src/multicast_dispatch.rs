@@ -282,31 +282,33 @@ impl MulticastConfig {
     }
 
     /// How many members a table of `fixed` rows that grows as `Grow` says may hold under this
-    /// config at once: the fixed rows where no cap is stated, so a table grows only to a cap a
+    /// config at once: its rows, the fixed ones and the spare ones laid out past them
+    /// ([`TableGrowth::SPARE`]), where no cap is stated, so a table grows only to a cap a
     /// configuration asked for; a stated cap as it is in a table that grows
-    /// ([`TableGrowth::GROWS`]), and the lesser of it and the fixed rows otherwise, which
+    /// ([`TableGrowth::GROWS`]), and the lesser of it and those rows otherwise, which
     /// [`MulticastDispatcher::stated_cap_fits`] refuses rather than leave the table holding fewer
     /// than the configuration says. What a table kept beside the members, one for each of them,
     /// is bounded by too.
     pub fn member_cap<Grow: TableGrowth>(&self, fixed: usize) -> usize {
+        let rows = fixed.saturating_add(Grow::SPARE);
         match self.max_sessions {
-            None => fixed,
+            None => rows,
             Some(stated) if Grow::GROWS => stated,
-            Some(stated) => stated.min(fixed),
+            Some(stated) => stated.min(rows),
         }
     }
 
     /// Whether a table of `fixed` rows that grows as `Grow` says holds the cap this config
-    /// states: `Err` when the config asks for more members than the fixed rows and the table does
+    /// states: `Err` when the config asks for more members than its rows and the table does
     /// not grow, which no host can honour by any means but a larger build. A config that states no
     /// cap, or a table that grows, fits. The one rule of [`MulticastDispatcher::stated_cap_fits`]
     /// and of a host that judges a group before it joins it.
     pub fn cap_fits<Grow: TableGrowth>(&self, fixed: usize) -> Result<(), MaxSessionsBeyondTable> {
+        let rows = fixed.saturating_add(Grow::SPARE);
         match self.max_sessions {
-            Some(stated) if !Grow::GROWS && stated > fixed => Err(MaxSessionsBeyondTable {
-                stated,
-                rows: fixed,
-            }),
+            Some(stated) if !Grow::GROWS && stated > rows => {
+                Err(MaxSessionsBeyondTable { stated, rows })
+            }
             _ => Ok(()),
         }
     }
@@ -979,7 +981,8 @@ pub struct MulticastDispatcher<
     session: SessionFsmMulticastMachine<SessionBinding>,
     peers: PeerRows<PeerSlot<W>, MAX_PEERS, Grow>,
     /// The row of each member by the address its datagrams come from, kept by a table that grows
-    /// and an empty type in one that does not, which scans its few rows. Every datagram is
+    /// and an empty type in one that does not, which scans its few rows and finds one of its spare
+    /// rows by their links. Every datagram is
     /// attributed through [`Self::find_by_src`], so a grown table answers it without walking a
     /// thousand rows.
     by_src: Grow::Index<SocketAddr>,
@@ -2359,6 +2362,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 };
                 peer.admit(src, zid, baseline, qos_next_sns, now_ms);
                 self.by_src.admitted(src, idx);
+                self.peers.relink(|peer| peer.src.map(source_hash));
                 self.members = self.members.saturating_add(1);
                 self.hold_lapse(baseline.lease_ms, now_ms);
                 (idx, JoinOutcome::Admitted)
@@ -2873,8 +2877,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         crate::reassembly_dispatch::FirstAfterGap::of_policy(self.config.first_after_gap.get())
     }
 
-    /// The row of the member at `src`: by the index of a table that grows, and by a scan of the
-    /// rows of one that does not.
+    /// The row of the member at `src`: by the index of a table that grows, by a scan of the fixed
+    /// rows of one that does not, and by the links of its spare rows.
     // One body: the scan compares an address of either family against every row, and each of the
     // receive's handlers that names a member by its source inlined a copy of it.
     #[inline(never)]
@@ -2908,18 +2912,37 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                     .get(idx)
                     .is_some_and(|peer| peer.matches_src(src))
             }),
-            None => self.scan_by_src(src),
+            None => self
+                .peers
+                .find(|| source_hash(src), |peer| peer.matches_src(src)),
         };
         if let Some(idx) = found {
             self.last_row.store(idx as u64, Ordering::Relaxed);
         }
         found
     }
+}
 
-    /// The row of the member at `src`, found by walking the rows.
-    fn scan_by_src(&self, src: SocketAddr) -> Option<usize> {
-        self.peers.iter().position(|p| p.matches_src(src))
-    }
+/// The rows of a table of spare ones ([`TableGrowth::SPARE`]) whose members' messages rejoin beside
+/// one another whatever channels each numbers its fragments on: the members of a table laid out
+/// whole. More of them rejoin where each is in one channel.
+#[cfg(feature = "reassembly")]
+pub const SPARE_ROWS_REJOINING: usize = 32;
+
+/// What a member that sends from `src` is found under in a table's links (`PeerRows::find`): the words
+/// of its address and its port added, so nodes numbered one after another, and programs of one node
+/// on ports of their own, each fall apart.
+fn source_hash(src: SocketAddr) -> u32 {
+    let host = match src.ip() {
+        core::net::IpAddr::V4(ip) => u32::from(ip),
+        core::net::IpAddr::V6(ip) => ip.segments().chunks(2).fold(0u32, |sum, words| {
+            let word = words
+                .iter()
+                .fold(0u32, |word, half| (word << 16) | u32::from(*half));
+            sum.wrapping_add(word)
+        }),
+    };
+    host.wrapping_add(u32::from(src.port()))
 }
 
 /// How many times this thread looked a member's row up by its address
@@ -3227,15 +3250,22 @@ pub(crate) struct MemberFragment<'a> {
 
 // Each row holds its member's buffers, where the table's rows keep them; a table that adds rows
 // past its fixed ones claims as many more as the group admits members, which the session's stated
-// pool bounds.
+// pool bounds. A buffer is as long as the longest message, so a table of spare rows claims the buffers
+// of the first members of them that rejoin at once, whichever they are.
 #[cfg(feature = "reassembly")]
 impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow> crate::chain_staging::ChainClaims
     for MulticastDispatcher<MAX_PEERS, Grow, W>
 {
     const AT_ONCE: Option<usize> = if Grow::GROWS && W::Chains::CHAINS > 0 {
         None
+    } else if Grow::SPARE < SPARE_ROWS_REJOINING {
+        MAX_PEERS
+            .saturating_add(Grow::SPARE)
+            .checked_mul(W::Chains::CHAINS)
     } else {
-        MAX_PEERS.checked_mul(W::Chains::CHAINS)
+        MAX_PEERS
+            .saturating_add(SPARE_ROWS_REJOINING)
+            .checked_mul(W::Chains::CHAINS)
     };
 }
 
@@ -5060,6 +5090,131 @@ mod tests {
             "the JOIN turned away at the cap was not read for its terms"
         );
         assert_eq!(d.active_peers(), 1);
+    }
+
+    /// A table of spare rows admits as many members as it lays rows out for with no cap stated, turns
+    /// away and counts the one past them, finds each by the address it sends from, and gives the row of
+    /// one that left to the next. Turned red by a cap that reads the fixed rows alone, or by a member
+    /// admitted without its rows being linked.
+    #[test]
+    fn a_table_of_spare_rows_holds_every_row_and_turns_the_next_member_away() {
+        use crate::table_growth::SpareTable;
+        const ROWS: u8 = 40;
+        let src = |n: u8| SocketAddr::from(([10, 0, 0, n], 7447));
+        let mut d =
+            running_table::<0, SpareTable<{ ROWS as usize }>>(MulticastConfig::new(5_000), NoKeys);
+        assert_eq!((d.member_cap(), d.rows()), (usize::from(ROWS), 0));
+        let mut join = |d: &mut MulticastDispatcher<0, _>, n: u8| {
+            d.ingest_join([0x10 + n].into(), src(n), sn0(), 0)
+        };
+        for n in 0..ROWS {
+            assert_eq!(join(&mut d, n), JoinOutcome::Admitted, "member {n}");
+        }
+        for n in 0..ROWS {
+            assert_eq!(d.peer_index_by_src(src(n)), Some(usize::from(n)));
+        }
+        let turned_away = JoinOutcome::Refused(JoinRefuse::PeerTableFull);
+        assert_eq!(join(&mut d, ROWS), turned_away);
+        assert_eq!(
+            (d.join_refusals(), d.peer_index_by_src(src(ROWS))),
+            (1, None)
+        );
+        assert!(d.close_by_src(src(7)));
+        assert_eq!(d.peer_index_by_src(src(7)), None);
+        assert_eq!(join(&mut d, ROWS), JoinOutcome::Admitted);
+        assert_eq!(
+            d.peer_index_by_src(src(ROWS)),
+            Some(7),
+            "the row given back"
+        );
+        assert_eq!(d.peer_index_by_src(src(8)), Some(8));
+        assert_eq!(d.stop(), RELEASE_LINK);
+        assert_eq!(d.rows(), 0, "no row outlives the link");
+    }
+
+    /// A cap stated past the spare rows is refused by the table's rows, and one of as many holds.
+    #[test]
+    fn a_stated_cap_is_judged_by_the_spare_rows_too() {
+        use crate::table_growth::SpareTable;
+        let stated = |cap| {
+            MulticastConfig::new(5_000)
+                .with_max_sessions(Some(cap))
+                .cap_fits::<SpareTable<3>>(1)
+        };
+        assert_eq!(stated(4), Ok(()));
+        let refused = MaxSessionsBeyondTable { stated: 5, rows: 4 };
+        assert_eq!(stated(5), Err(refused));
+    }
+
+    /// Making a table of spare rows writes none of them, so a row no member took is an address alone
+    /// in pages the system gives as they are written. Turned red by a table that makes its rows with
+    /// it.
+    #[test]
+    fn a_table_of_spare_rows_is_made_with_none_of_them_written() {
+        use crate::table_growth::SpareTable;
+        type Table = MulticastDispatcher<0, SpareTable<64>>;
+        const UNWRITTEN: u8 = 0xA5;
+        let mut place = MaybeUninit::<Table>::uninit();
+        let at = place.as_mut_ptr().cast::<u8>();
+        // SAFETY: `at` is the first byte of a place of this many bytes.
+        unsafe { at.write_bytes(UNWRITTEN, core::mem::size_of::<Table>()) };
+        let table = Table::new_in_place(&mut place, MulticastConfig::new(5_000));
+        assert_eq!(table.rows(), 0);
+        let at = core::ptr::from_mut(table).cast::<u8>();
+        let unwritten = (0..core::mem::size_of::<Table>())
+            // SAFETY: a byte of the place, each written above.
+            .filter(|byte| unsafe { at.add(*byte).read() } == UNWRITTEN)
+            .count();
+        // SAFETY: `new_in_place` made the table, which nothing reads after.
+        unsafe { place.assume_init_drop() };
+        let rows = 64 * core::mem::size_of::<PeerSlot<core::cell::Cell<u64>>>();
+        assert!(unwritten >= rows, "{unwritten} bytes of {rows} of rows");
+    }
+
+    /// The buffers a table claims at once are one for each channel of each member it lays out whole,
+    /// and of the first members of a table of spare rows that rejoin at once.
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn a_table_of_spare_rows_claims_the_buffers_of_the_members_that_rejoin_at_once() {
+        use crate::chain_staging::ChainClaims;
+        use crate::table_growth::SpareTable;
+
+        /// A row that claims two buffers.
+        struct Two;
+        impl crate::member_row::MemberColumn for Two {
+            const EMPTY: Self = Self;
+            const CHAINS: usize = 2;
+        }
+        type TwoRow = crate::member_row::RowWithChains<core::cell::Cell<u64>, Two>;
+        const fn claims<const N: usize, Grow: TableGrowth>() -> Option<usize> {
+            <MulticastDispatcher<N, Grow, TwoRow> as ChainClaims>::AT_ONCE
+        }
+        let channels = 2;
+        assert_eq!(claims::<40, FixedTable>(), Some(40 * channels));
+        assert_eq!(claims::<0, SpareTable<20>>(), Some(20 * channels));
+        let at_once = Some(SPARE_ROWS_REJOINING * channels);
+        assert_eq!(claims::<0, SpareTable<32>>(), at_once);
+        assert_eq!(claims::<0, SpareTable<1000>>(), at_once);
+    }
+
+    /// Nodes numbered one after another, and programs of one node on ports of their own, are found
+    /// under hashes of their own.
+    #[test]
+    fn the_nodes_of_a_group_hash_apart() {
+        let hash = |ip: [u8; 4], port| source_hash(SocketAddr::from((ip, port)));
+        assert_eq!(
+            hash([10, 0, 1, 0], 7447).wrapping_sub(hash([10, 0, 0, 255], 7447)),
+            1
+        );
+        assert_eq!(
+            hash([10, 0, 0, 1], 7448).wrapping_sub(hash([10, 0, 0, 1], 7447)),
+            1
+        );
+        let v6 = |last: u16| {
+            let ip = core::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 1, 2, 3, last);
+            source_hash(SocketAddr::from((ip, 7447)))
+        };
+        assert_eq!(v6(0x100).wrapping_sub(v6(0xff)), 1);
     }
 
     /// A table that grows takes members past its fixed rows up to the stated cap, refuses the one

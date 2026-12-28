@@ -4716,11 +4716,11 @@ const ALIAS_LIMITS: PoolLimit = PoolLimit {
 /// The aliases the face of a group holds where each member's keyexprs are its own
 /// (`multicast-declarations`, on a group whose session keeps them:
 /// `GroupDeclarations::keeps_members_keyexprs`): `MAX_MEMBER_KEYEXPRS` for each of the
-/// `MAX_GROUP_MEMBERS` members, so the session's pool reserves at its open what every member may
+/// [`GROUP_MEMBERS`] members, so the session's pool reserves at its open what every member may
 /// declare and none runs out after. The face of any other group holds one peer's.
 #[cfg(feature = "multicast-declarations")]
 pub(crate) const GROUP_FACE_ALIASES: usize =
-    caps::MAX_GROUP_MEMBERS.saturating_mul(caps::MAX_MEMBER_KEYEXPRS);
+    GROUP_MEMBERS.saturating_mul(caps::MAX_MEMBER_KEYEXPRS);
 
 /// The aliases `faces` faces hold together at most, `face` each, `groups` of them a group's
 /// `GROUP_FACE_ALIASES` where that is more.
@@ -5013,6 +5013,27 @@ pub(crate) type HandedTable = wz_session_core::handed::HandedLegs<FACE_SLOT_WORD
 /// One publish a session keeps for its other faces, in a row its arena lends.
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS, LinkCellFlag>;
+
+/// The members each group of a session holds, a row of its member table each: all of
+/// `MAX_GROUP_MEMBERS` where the rows lie in the host's pages, of which an untouched row is an address,
+/// and what a table that is memory from the open on holds elsewhere
+/// (`caps::INLINE_GROUP_MEMBERS`).
+#[cfg(any(feature = "group", feature = "link-settings"))]
+pub(crate) const GROUP_MEMBERS: usize = MADE_MEMBERS
+    .saturating_add(<crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::SPARE);
+
+/// The rows of a group's member table made with it: none where each is made as a member takes it.
+#[cfg(any(feature = "group", feature = "link-settings"))]
+pub(crate) const MADE_MEMBERS: usize =
+    if <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::SPARE > 0 {
+        0
+    } else {
+        caps::INLINE_GROUP_MEMBERS
+    };
+
+// A group of no row would turn every node away.
+#[cfg(any(feature = "group", feature = "link-settings"))]
+const _: () = assert!(GROUP_MEMBERS > 0, "MAX_GROUP_MEMBERS is at least 1");
 
 /// The groups a session's plan counts at most: none in a build that joins no group; one, the
 /// session's transport, in a build whose session holds one group or its links, as zenoh-pico's

@@ -7026,7 +7026,7 @@ id = "MAX_GROUP_MEMBERS"
 kconfig = "WZ_LIMIT_MAX_GROUP_MEMBERS"
 kind = "bound"
 driven = "remote"
-default = 32
+default = 1000
 storage = "capacity"
 scope = "session"
 binding_heap = "build"
@@ -7037,7 +7037,10 @@ The members a session holds of each multicast group it joined, each the
 row of a peer whose JOIN it heard: the row a connectivity reader reads the
 member's transport and link from, and the member table of the group's
 session. A JOIN from one more member is not admitted while every row is
-held, and is heard again once a member is lost.
+held, which the log says, and is heard again once a member is lost. A
+session in a host's pages reserves the rows' addresses and writes none: a
+row is memory once a member takes it. One whose block is memory from its
+open on (a static block, a heap's) holds 32 where this is more than 256.
 '''
 
 [limit.pico]
@@ -7046,7 +7049,11 @@ reason = "zenoh-pico keeps the peers of a group on its heap, bounded by no const
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the rows of a group's members: its multicast transport keeps each peer on the heap, and the count a profile states for a group's sessions is a quota within these rows, not their capacity; the default is the member table the cooperative engine's group session already held."
+reason = "No key of upstream's configuration bounds the rows of a group's members: its multicast transport keeps each peer on the heap, and the count a profile states for a group's sessions is a quota within these rows, not their capacity; the default is as many as that count admits where a configuration states none (`DEFAULT_CONFIG.json5` @ `max_sessions: 1000,`)."
+
+[limit.no_os]
+value = 32
+reason = "A microcontroller's image reserves each group's member table whether a member comes or not, about 190 bytes a row: 32 rows are the 6 KB the image already held, and a node past them is turned away until a member leaves."
 
 [[limit]]
 id = "MAX_SESSION_GROUPS"

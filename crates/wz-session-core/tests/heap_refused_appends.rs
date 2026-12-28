@@ -211,7 +211,7 @@ fn a_row_is_placed_at_its_index_or_handed_back() {
 /// growing with `reserve`, which ends the process on the refusal.
 #[test]
 fn a_grown_row_the_heap_has_no_room_for_is_not_added() {
-    let mut rows: Vec<u32> = GrownRows::empty();
+    let mut rows: Vec<u32> = Vec::new();
     // SAFETY: each `init` writes a whole row.
     assert_eq!(
         unsafe {

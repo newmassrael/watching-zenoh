@@ -235,6 +235,9 @@ pub trait ChainStore<F: CellFlag = Cell<bool>> {
     fn chains(source: &Self::Source) -> Self::Chains;
     /// The staging of one link's own buffers, over `source`.
     fn own_chains(source: &Self::Source) -> Self::OwnChains;
+    /// The staging the members of one group claim their buffers of, over `source`: at most `chains`
+    /// among them all, each member's own bounded by its channels.
+    fn member_chains(source: &Self::Source, chains: usize) -> Self::OwnChains;
 }
 
 /// The chain buffers of a table a session's arena lent, which its Routers share, and the most
@@ -271,6 +274,10 @@ impl<F: CellFlag> ChainStore<F> for Lent {
 
     fn own_chains(source: &LentChainTable<F>) -> SessionChains<F, PEER_CHANNELS> {
         SessionChains::over(&source.cells, source.chains)
+    }
+
+    fn member_chains(source: &LentChainTable<F>, chains: usize) -> SessionChains<F, PEER_CHANNELS> {
+        SessionChains::shared(&source.cells, chains)
     }
 }
 
@@ -350,6 +357,10 @@ impl<F: CellFlag> ChainStore<F> for OnUse {
 
     fn own_chains(source: &HeapChains<F>) -> OwnSessionChains<F, PEER_CHANNELS> {
         OwnSessionChains::over(&source.cells, source.chains)
+    }
+
+    fn member_chains(source: &HeapChains<F>, chains: usize) -> OwnSessionChains<F, PEER_CHANNELS> {
+        OwnSessionChains::shared(&source.cells, chains)
     }
 }
 

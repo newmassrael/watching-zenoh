@@ -36,7 +36,6 @@ use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
 use wz_session_core::bounded::{At, Laid, Lent, UnmadeTable};
 use wz_session_core::bounded::{BoundedVec, KeyBacking};
-use wz_session_core::caps;
 use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
 use wz_session_core::face_read::{FaceRead, ReadInput};
@@ -129,13 +128,14 @@ use super::registry::{FaceId, HeldFace};
 use super::replay::{AnswerProgress, Delta, MemberAsk, MemberReplies, OwedAnswer};
 use super::room_wait::GroupsSent;
 
-/// The fixed rows of each group's member table (`MAX_GROUP_MEMBERS`). Where what the peers add is
-/// held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held is turned
-/// away, as a group whose `max_sessions` is reached turns one away, so that what a group holds is
+/// The rows of each group's member table made with it (`MAX_GROUP_MEMBERS`, or none where each is made
+/// as a member takes it: `crate::arena::GROUP_MEMBERS` is how many the table holds). Where what the
+/// peers add is held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held
+/// is turned away, as a group whose `max_sessions` is reached turns one away, so that what a group holds is
 /// what it was given when it was joined, and zenoh-pico states no cap; where it grows, the table
 /// adds rows past them up to the group's `max_sessions`, as upstream's multicast transport holds
 /// its peers in a map.
-pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
+const MADE_MEMBERS: usize = crate::arena::MADE_MEMBERS;
 
 /// A group's member table: the session core's dispatcher of the group's session, its peer rows the
 /// members it admitted. One table for both forms of the session, so a holder reads either alike,
@@ -143,7 +143,7 @@ pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 /// session's watchers of its faces are told, which each row keeps in its told column
 /// (`wz_session_core::face_plane::MemberChanges`).
 type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<
-    GROUP_MEMBERS,
+    MADE_MEMBERS,
     crate::PeerGrowth,
     MemberColumns,
 >;
@@ -173,11 +173,8 @@ type MemberToldColumn = ();
 /// Where a group's member table lies for as long as the session does: in the group's row of the
 /// session's table of groups ([`GroupSlot`]), built there once and renewed for each session after
 /// (`TablePlace`), so no session of the group takes its kilobytes of the heap.
-type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<
-    GROUP_MEMBERS,
-    crate::PeerGrowth,
-    MemberColumns,
->;
+type MemberPlace =
+    wz_session_core::multicast_dispatch::TablePlace<MADE_MEMBERS, crate::PeerGrowth, MemberColumns>;
 
 /// What a group's index of its members hashes the addresses they send from under: the keys the
 /// session draws once from its entropy source at its open (`crate::PeerGrowth`'s, nothing where
@@ -297,7 +294,9 @@ impl<
                 MemberRejoin::new(
                     <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore<
                         crate::arena::LinkCellFlag,
-                    >>::own_chains(chains),
+                    >>::member_chains(
+                        chains, GROUP_CHAINS.unwrap_or(usize::MAX)
+                    ),
                 ),
             ));
         }
@@ -2128,7 +2127,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // A cap the member table cannot hold is refused by its name before the stack is asked to
         // join, as the table built from the same config would refuse to bring the group up.
         if MulticastConfig::of_group(params, true)
-            .cap_fits::<crate::PeerGrowth>(GROUP_MEMBERS)
+            .cap_fits::<crate::PeerGrowth>(MADE_MEMBERS)
             .is_err()
         {
             *place = None;
@@ -4002,7 +4001,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         run: RunRow<'_>,
     ) -> Option<u64>
     where
-        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+        X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
     {
         let Self {
             transport,
@@ -4048,7 +4047,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         hand: &mut E,
     ) -> Option<usize>
     where
-        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+        X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
         E: EventSink,
     {
@@ -4093,7 +4092,7 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// Whether the session ended.
     fn walk_ends<X>(&mut self, chains: &mut X, run: RunRow<'_>) -> bool
     where
-        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+        X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
     {
         let Some(outcome) = self.step.as_ref().and_then(SessionStep::ended) else {
             return false;
@@ -4121,7 +4120,7 @@ impl<T: GroupTransport> GroupPlace<T> {
         run: RunRow<'_>,
     ) -> (bool, usize)
     where
-        X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+        X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
         E: EventSink,
     {
@@ -6351,7 +6350,7 @@ mod place_tests {
             events: &mut dyn EventSink,
         ) -> Option<MulticastOutcome>
         where
-            X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
+            X: GroupChains<MADE_MEMBERS, crate::PeerGrowth, MemberColumns, Resume = GroupResume>,
         {
             let Placed { place, row } = placed;
             // A step of these tests has no time to wait: its run reads no clock and waits for

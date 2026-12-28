@@ -83,6 +83,65 @@ fn every_node_of_a_group_of_a_hundred_is_heard() {
     assert_eq!(heard, every);
 }
 
+/// As many nodes as the group's member table has rows for are each heard. One more is turned away and
+/// the log says so, once however often it announces itself again before the next doubling, by the limit
+/// it was past and the node's id; and once a member leaves it is heard. Turned red by a table of fewer
+/// rows than the build's limit, or by a node dropped with nothing said.
+#[cfg(feature = "query")]
+#[test]
+fn a_node_past_the_member_table_is_told_in_the_log_until_a_member_leaves() {
+    use super::warnings;
+    use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+
+    const ROWS: usize = crate::arena::GROUP_MEMBERS;
+    if <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::GROWS {
+        // The group states no cap past the rows made with the table, which the build's limit is not.
+        return;
+    }
+    warnings::keep();
+    let turns = Turns::new(SEED);
+    let network = Arc::new(Network::default());
+    let session = turns
+        .open(&network, 1, member_config(1, GROUP))
+        .expect("the member joins");
+    let heard = subscribe(&session, KEY);
+    for node in 0..ROWS {
+        hand_in_from(&network, 1, &from(node), &beacon_and_put(node));
+        turns.turn();
+    }
+    turns.until("every node with a row", || {
+        heard.lock().unwrap().len() == ROWS
+    });
+    assert_eq!(warnings::take(), [""; 0], "CONTROL: every node has a row");
+
+    for _ in 0..3 {
+        hand_in_from(&network, 1, &from(ROWS), &beacon_and_put(ROWS));
+        turns.for_ms(20);
+    }
+    assert_eq!(heard.lock().unwrap().len(), ROWS, "no row for one more");
+    let told = warnings::take();
+    assert_eq!(told.len(), 2, "the first and the doubling: {told:?}");
+    let [high, low] = u16::try_from(ROWS)
+        .expect("a node of the test")
+        .to_be_bytes();
+    for named in [
+        "MAX_GROUP_MEMBERS".to_owned(),
+        format!("group {GROUP}, member 7{low:02x}{high:02x}07:"),
+    ] {
+        assert!(told[0].contains(&named), "{named} in {told:?}");
+    }
+
+    let mut close = [0u8; 8];
+    let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+    hand_in_from(&network, 1, &from(0), &close[..len]);
+    turns.for_ms(20);
+    hand_in_from(&network, 1, &from(ROWS), &beacon_and_put(ROWS));
+    turns.until("the node turned away", || {
+        heard.lock().unwrap().last() == Some(&number(ROWS))
+    });
+    assert_eq!(warnings::take(), [""; 0]);
+}
+
 /// The messages of several members, each cut into fragments that come between one another's, all
 /// rejoin, as zenoh-pico's member entries each hold a buffer of their own. Turned red by a group
 /// whose members share the buffers of one.

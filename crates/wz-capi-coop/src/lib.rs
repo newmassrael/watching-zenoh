@@ -223,10 +223,16 @@ mod faces_lend_tests {
 /// get's rows are the registry's, of its policy (`RowPolicy`).
 pub(crate) type StatePolicy = wz_session_core::bounded::Lent;
 /// How what a remote peer adds to the session is held past the rows the build fixes: a peer past
-/// them refused; or, with `grow-with-peers`, rows grown on the allocator past them up to the bound
-/// the session states, whatever policy the tables are of.
-#[cfg(not(feature = "grow-with-peers"))]
+/// them refused, the rows all made with their table; the rows made each as a member takes it, where
+/// the table lies in the host's pages, which an untouched row takes none of (`host-pages`); or, with
+/// `grow-with-peers`, rows grown on the allocator past them up to the bound the session states,
+/// whatever policy the tables are of.
+#[cfg(not(any(feature = "grow-with-peers", feature = "host-pages")))]
 type GrowthPastRows = wz_session_core::table_growth::FixedTable;
+/// See the form of a build whose tables are memory from the open on.
+#[cfg(all(feature = "host-pages", not(feature = "grow-with-peers")))]
+type GrowthPastRows =
+    wz_session_core::table_growth::SpareTable<{ wz_session_core::caps::MAX_GROUP_MEMBERS }>;
 /// See the form of a build that holds what the peers add to the build's rows.
 #[cfg(feature = "grow-with-peers")]
 type GrowthPastRows = wz_session_core::table_growth::GrowingTable;
@@ -249,6 +255,12 @@ pub(crate) trait ChainGrowth {
 
 /// The chains held to the build's rows take their buffers as the tables take their memory.
 impl ChainGrowth for wz_session_core::table_growth::FixedTable {
+    type Policy = StatePolicy;
+}
+
+/// The chains of a table whose rows are laid out and made as they are taken are held to the build's
+/// rows too.
+impl<const SPARE: usize> ChainGrowth for wz_session_core::table_growth::SpareTable<SPARE> {
     type Policy = StatePolicy;
 }
 

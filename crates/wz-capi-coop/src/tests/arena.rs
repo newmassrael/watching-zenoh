@@ -2391,14 +2391,20 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_its_claims_and_the_sna
 }
 
 /// A group's member rows declare the chain buffers they claim at once, one for each channel of each
-/// member row (`MAX_GROUP_MEMBERS`), or the larger of that and a Router's where the session may hold one,
+/// member row (`arena::GROUP_MEMBERS`), or of the 32 first that rejoin where the rows are more, or the
+/// larger of that and a Router's where the session may hold one,
 /// and a session claims them for the groups its plan makes a place for (`arena::group_rows`), not
 /// for each group its config names. Turned red by a declaration other than what the rows hold, or
 /// by claims counted for a group past `GROUP_FACES`, which the open refuses.
 #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
 #[test]
 fn a_sessions_chain_claims_count_the_groups_its_plan_makes_rows_for() {
-    let rows = caps::MAX_GROUP_MEMBERS * wz_session_core::sn::PEER_CHANNELS;
+    let rejoining = if cfg!(feature = "host-pages") {
+        crate::arena::GROUP_MEMBERS.min(32)
+    } else {
+        crate::arena::GROUP_MEMBERS
+    };
+    let rows = rejoining * wz_session_core::sn::PEER_CHANNELS;
     let each = if cfg!(feature = "reassembly-router") {
         rows.max(wz_runtime_coop::reassembly_rx::SESSION_CHAIN_BUFFERS)
     } else {
@@ -5054,7 +5060,7 @@ fn a_groups_face_counts_every_members_aliases_in_the_pool() {
     );
     assert_eq!(
         GROUP_FACE_ALIASES,
-        caps::MAX_GROUP_MEMBERS * caps::MAX_MEMBER_KEYEXPRS
+        crate::arena::GROUP_MEMBERS * caps::MAX_MEMBER_KEYEXPRS
     );
 }
 

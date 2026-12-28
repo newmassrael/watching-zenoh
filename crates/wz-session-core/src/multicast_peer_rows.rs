@@ -50,7 +50,9 @@ impl<T, const N: usize, G: TableGrowth> PeerRows<T, N, G> {
         unsafe {
             let fixed = &mut *addr_of_mut!((*at).fixed).cast::<MaybeUninit<InlineRows<T, N>>>();
             InlineRows::init_in(fixed, init);
-            addr_of_mut!((*at).grown).write(<G::Rows<T> as GrownRows<T>>::empty());
+            G::Rows::<T>::empty_in(
+                &mut *addr_of_mut!((*at).grown).cast::<MaybeUninit<G::Rows<T>>>(),
+            );
             &mut *at
         }
     }
@@ -92,6 +94,23 @@ impl<T, const N: usize, G: TableGrowth> PeerRows<T, N, G> {
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> + '_ {
         let Self { fixed, grown } = self;
         fixed.iter_mut().chain(grown.rows_mut().iter_mut())
+    }
+
+    /// The row `is` answers: the fixed ones walked, then the grown ones by the `hash` they were
+    /// last linked under where they keep links ([`GrownRows::find`]).
+    pub(crate) fn find(
+        &self,
+        hash: impl FnOnce() -> u32,
+        is: impl Fn(&T) -> bool,
+    ) -> Option<usize> {
+        let fixed = self.fixed.iter().position(&is);
+        fixed.or_else(|| self.grown.find(hash, is).map(|at| at.saturating_add(N)))
+    }
+
+    /// A row took a member: the grown rows linked anew under what `hash` answers of each
+    /// ([`GrownRows::relink`]).
+    pub(crate) fn relink(&mut self, hash: impl Fn(&T) -> Option<u32>) {
+        self.grown.relink(hash);
     }
 
     /// Add a row past the last, written in its own cell by `init`, and return its index; `None`,

@@ -29,6 +29,10 @@ pub trait TableGrowth {
     /// rather than refused.
     const GROWS: bool;
 
+    /// The rows laid out with the table past its fixed ones, each made only as a member takes it: a
+    /// table that does not grow holds as many members as its fixed rows and these.
+    const SPARE: usize = 0;
+
     /// The rows past the fixed ones.
     type Rows<T>: GrownRows<T>;
 
@@ -87,6 +91,29 @@ impl TableGrowth for GrowingTable {
         entropy: &mut E,
     ) -> Result<Self::IndexKeys, EntropyUnavailable> {
         crate::table_hasher::TableHasher::draw(entropy)
+    }
+}
+
+/// A table that lays `SPARE` rows out past its fixed ones and makes each only as a member takes it: a
+/// host whose table lies in pages the system gives as they are first written holds as many members as
+/// a group has, and a row no member took is an address alone. Its members are found by the hash of
+/// their addresses in links kept beside the rows ([`SpareRows`]), so a member's datagram costs no walk
+/// of a thousand rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpareTable<const SPARE: usize>;
+
+impl<const SPARE: usize> TableGrowth for SpareTable<SPARE> {
+    const GROWS: bool = false;
+    const SPARE: usize = SPARE;
+    type Rows<T> = SpareRows<T, SPARE>;
+    type IndexKeys = NoKeys;
+    type Index<K: Hash + Eq> = NoIndex<K>;
+
+    #[inline]
+    fn draw_index_keys<E: EntropySource + ?Sized>(
+        _entropy: &mut E,
+    ) -> Result<NoKeys, EntropyUnavailable> {
+        Ok(NoKeys)
     }
 }
 
@@ -164,8 +191,10 @@ impl<T, const N: usize> InlineRows<T, N> {
 
 /// The rows a table holds past its fixed ones ([`TableGrowth::Rows`]).
 pub trait GrownRows<T> {
-    /// No grown row.
-    fn empty() -> Self;
+    /// Write a table of no grown row in `place`, no place of a row it may hold written with it.
+    fn empty_in(place: &mut MaybeUninit<Self>)
+    where
+        Self: Sized;
 
     /// The grown rows in index order.
     fn rows(&self) -> &[T];
@@ -183,12 +212,27 @@ pub trait GrownRows<T> {
 
     /// Let every grown row go.
     fn shed(&mut self);
+
+    /// The first grown row `is` answers, among those last linked under `hash` ([`Self::relink`])
+    /// where the rows keep links, and among all of them where they keep none.
+    #[inline]
+    fn find(&self, hash: impl FnOnce() -> u32, is: impl Fn(&T) -> bool) -> Option<usize> {
+        let _ = hash;
+        self.rows().iter().position(is)
+    }
+
+    /// A row took a member: link every grown row anew under what `hash` answers of it, `None` for a
+    /// row that holds none. Nothing where the rows keep no links.
+    #[inline]
+    fn relink(&mut self, hash: impl Fn(&T) -> Option<u32>) {
+        let _ = hash;
+    }
 }
 
 impl<T> GrownRows<T> for [T; 0] {
     #[inline]
-    fn empty() -> Self {
-        []
+    fn empty_in(place: &mut MaybeUninit<Self>) {
+        place.write([]);
     }
 
     #[inline]
@@ -212,8 +256,8 @@ impl<T> GrownRows<T> for [T; 0] {
 
 #[cfg(feature = "alloc")]
 impl<T> GrownRows<T> for alloc::vec::Vec<T> {
-    fn empty() -> Self {
-        alloc::vec::Vec::new()
+    fn empty_in(place: &mut MaybeUninit<Self>) {
+        place.write(alloc::vec::Vec::new());
     }
 
     fn rows(&self) -> &[T] {
@@ -242,6 +286,135 @@ impl<T> GrownRows<T> for alloc::vec::Vec<T> {
 
     fn shed(&mut self) {
         *self = alloc::vec::Vec::new();
+    }
+}
+
+/// The links of one row of a [`SpareRows`], each a row's number counted from one, 0 for none.
+#[derive(Clone, Copy)]
+struct RowLinks {
+    /// The first row linked under the hashes that fall to this row's number.
+    first: u32,
+    /// The row linked after this one.
+    next: u32,
+}
+
+/// `SPARE` rows laid out with their table, each made as it is first taken ([`SpareTable`]), and the
+/// links they are found by. A row is linked under its hash's remainder by the rows made, so the links
+/// grow with the rows and none is written before a row is. A remote that chooses addresses of one
+/// remainder has its rows walked, as a list of them is.
+// In this order, so the count lies in the first row's page and the links in pages of their own.
+#[repr(C)]
+pub struct SpareRows<T, const SPARE: usize> {
+    /// The rows made, the first ones: each of them and of their links holds a value.
+    made: u32,
+    rows: [MaybeUninit<T>; SPARE],
+    links: [MaybeUninit<RowLinks>; SPARE],
+}
+
+impl<T, const SPARE: usize> SpareRows<T, SPARE> {
+    /// The links of the rows made.
+    fn links(&self) -> &[RowLinks] {
+        // SAFETY: the first `made` links were written as their rows were made, and `made` is at
+        // most `SPARE`.
+        unsafe {
+            core::slice::from_raw_parts(self.links.as_ptr().cast::<RowLinks>(), self.made as usize)
+        }
+    }
+}
+
+impl<T, const SPARE: usize> Drop for SpareRows<T, SPARE> {
+    fn drop(&mut self) {
+        self.shed();
+    }
+}
+
+impl<T, const SPARE: usize> GrownRows<T> for SpareRows<T, SPARE> {
+    fn empty_in(place: &mut MaybeUninit<Self>) {
+        // SAFETY: the count is a field of `place`. The rows and the links are storage, which hold no
+        // value while the count is 0, so nothing else is written.
+        unsafe { core::ptr::addr_of_mut!((*place.as_mut_ptr()).made).write(0) }
+    }
+
+    fn rows(&self) -> &[T] {
+        // SAFETY: the first `made` rows hold a value, and `made` is at most `SPARE`.
+        unsafe { core::slice::from_raw_parts(self.rows.as_ptr().cast::<T>(), self.made as usize) }
+    }
+
+    fn rows_mut(&mut self) -> &mut [T] {
+        // SAFETY: as in `rows`, borrowed as the table is.
+        unsafe {
+            core::slice::from_raw_parts_mut(self.rows.as_mut_ptr().cast::<T>(), self.made as usize)
+        }
+    }
+
+    unsafe fn grow_with(&mut self, init: impl FnOnce(&mut MaybeUninit<T>)) -> Option<usize> {
+        let at = self.made as usize;
+        let (row, links) = (self.rows.get_mut(at)?, self.links.get_mut(at)?);
+        init(row);
+        links.write(RowLinks { first: 0, next: 0 });
+        // At most `SPARE`, as the row is one of them. An `init` that unwinds leaves the count.
+        self.made = self.made.saturating_add(1);
+        Some(at)
+    }
+
+    fn shed(&mut self) {
+        let made = core::mem::take(&mut self.made) as usize;
+        if core::mem::needs_drop::<T>() {
+            // SAFETY: the first `made` rows held a value, which the count no longer covers, so each
+            // is dropped once, here.
+            unsafe {
+                crate::bounded::drop_rows(
+                    self.rows.as_mut_ptr().cast::<u8>(),
+                    made,
+                    core::mem::size_of::<T>(),
+                    crate::bounded::drop_row::<T>,
+                );
+            }
+        }
+    }
+
+    fn find(&self, hash: impl FnOnce() -> u32, is: impl Fn(&T) -> bool) -> Option<usize> {
+        let (rows, links) = (self.rows(), self.links());
+        let mut linked = links
+            .get(hash().checked_rem(self.made)? as usize)
+            .map(|links| links.first);
+        // Each row is linked once, after those before it, so the walk ends within the rows made.
+        while let Some(at) = linked.and_then(|number| number.checked_sub(1)) {
+            let at = at as usize;
+            if rows.get(at).is_some_and(&is) {
+                return Some(at);
+            }
+            linked = links.get(at).map(|links| links.next);
+        }
+        None
+    }
+
+    fn relink(&mut self, hash: impl Fn(&T) -> Option<u32>) {
+        let made = self.made as usize;
+        // SAFETY: as in `rows` and `links`: the first `made` of each hold a value, the two arrays
+        // are two fields, and both are borrowed as the table is.
+        let (rows, links) = unsafe {
+            (
+                core::slice::from_raw_parts(self.rows.as_ptr().cast::<T>(), made),
+                core::slice::from_raw_parts_mut(self.links.as_mut_ptr().cast::<RowLinks>(), made),
+            )
+        };
+        for links in links.iter_mut() {
+            links.first = 0;
+        }
+        for (number, row) in (1u32..).zip(rows) {
+            let Some(under) = hash(row).and_then(|hash| hash.checked_rem(self.made)) else {
+                continue;
+            };
+            let Some(head) = links.get_mut(under as usize) else {
+                continue;
+            };
+            let next = core::mem::replace(&mut head.first, number);
+            // The row's own number, counted from one.
+            if let Some(own) = links.get_mut(number.wrapping_sub(1) as usize) {
+                own.next = next;
+            }
+        }
     }
 }
 
@@ -337,6 +510,110 @@ impl<K: Hash + Eq> RowIndex<K> for crate::table_hasher::TableMap<K, usize> {
 
     fn members(&self) -> Option<usize> {
         Some(self.len())
+    }
+}
+
+#[cfg(test)]
+mod spare_tests {
+    use super::*;
+
+    /// A row that counts its drops and is found by its number.
+    struct Counted<'a>(u32, &'a core::cell::Cell<usize>);
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.1.set(self.1.get() + 1);
+        }
+    }
+
+    /// Three spare rows are made one by one, a fourth is refused with nothing written, and each that
+    /// was made is dropped once, by the shed or with the table; a shed table makes its rows anew.
+    /// Turned red by a row past the last written, or a drop of a row no member took.
+    #[test]
+    fn spare_rows_are_made_as_they_are_taken_and_dropped_once() {
+        let drops = core::cell::Cell::new(0);
+        let mut place = MaybeUninit::<SpareRows<Counted<'_>, 3>>::uninit();
+        SpareRows::empty_in(&mut place);
+        // SAFETY: `empty_in` made the table.
+        let rows = unsafe { place.assume_init_mut() };
+        // SAFETY: a whole row is written.
+        let mut add = |rows: &mut SpareRows<_, 3>, number| unsafe {
+            rows.grow_with(|cell| {
+                cell.write(Counted(number, &drops));
+            })
+        };
+        assert!(rows.rows().is_empty(), "no row before a member");
+        assert_eq!(add(rows, 1), Some(0));
+        rows.shed();
+        assert_eq!((drops.get(), rows.rows().len()), (1, 0));
+        assert_eq!([add(rows, 2), add(rows, 3)], [Some(0), Some(1)]);
+        assert_eq!(add(rows, 4), Some(2), "the last spare row");
+        assert_eq!(add(rows, 5), None, "one past the last");
+        assert_eq!(rows.rows_mut().len(), 3);
+        // SAFETY: the table is whole and read no more.
+        unsafe { place.assume_init_drop() };
+        assert_eq!(drops.get(), 4);
+    }
+
+    /// Each row linked is found under its hash and no other, whichever rows share its remainder, and
+    /// a row that holds none, or a hash no row has, finds nothing. Turned red by a link that loses the
+    /// rows linked before it, or by one left from the last time the rows were linked.
+    #[test]
+    fn a_spare_row_is_found_by_the_hash_it_was_last_linked_under() {
+        let mut place = MaybeUninit::<SpareRows<u32, 8>>::uninit();
+        SpareRows::empty_in(&mut place);
+        // SAFETY: `empty_in` made the table.
+        let rows = unsafe { place.assume_init_mut() };
+        assert_eq!(rows.find(|| 7, |_| true), None, "no row is made");
+        // Rows of one remainder beside others, 0 for a row that holds none.
+        for row in [8, 16, 3, 0, 24, 11, 5, 40] {
+            // SAFETY: a whole row is written.
+            unsafe {
+                rows.grow_with(|cell| {
+                    cell.write(row);
+                });
+            }
+            rows.relink(|row| (*row != 0).then_some(*row));
+        }
+        let at = |rows: &SpareRows<u32, 8>, key: u32| rows.find(|| key, |row| *row == key);
+        let keys = [8, 16, 3, 24, 11, 5, 40];
+        assert_eq!(
+            keys.map(|key| at(rows, key)),
+            [0, 1, 2, 4, 5, 6, 7].map(Some)
+        );
+        assert_eq!([at(rows, 0), at(rows, 32), at(rows, 4)], [None; 3]);
+        rows.rows_mut()[0] = 9;
+        rows.relink(|row| (*row != 0).then_some(*row));
+        assert_eq!([at(rows, 8), at(rows, 9)], [None, Some(0)]);
+        assert_eq!(at(rows, 40), Some(7));
+    }
+
+    /// A table of spare rows is asked in its links alone: a row not linked under the hash is not
+    /// compared. Turned red by a find that walks the rows.
+    #[test]
+    fn a_find_compares_the_rows_of_its_remainder_alone() {
+        let mut place = MaybeUninit::<SpareRows<u32, 64>>::uninit();
+        SpareRows::empty_in(&mut place);
+        // SAFETY: `empty_in` made the table.
+        let rows = unsafe { place.assume_init_mut() };
+        for row in 0..64 {
+            // SAFETY: a whole row is written.
+            unsafe {
+                rows.grow_with(|cell| {
+                    cell.write(row);
+                });
+            }
+        }
+        rows.relink(|row| Some(*row));
+        let compared = core::cell::Cell::new(0);
+        let found = rows.find(
+            || 63,
+            |row| {
+                compared.set(compared.get() + 1);
+                *row == 63
+            },
+        );
+        assert_eq!((found, compared.get()), (Some(63), 1));
     }
 }
 

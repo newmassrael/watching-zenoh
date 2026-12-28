@@ -465,6 +465,17 @@ pub enum IterationEvent<'a, 'f> {
     /// consumer's match — stays feature-independent; only the producer (the
     /// shared RX dispatch SSOT) is `session-multicast`-gated. `Copy`.
     MulticastPeerArrived(crate::face_table::PeerFacts),
+    /// A node's JOIN was turned away for want of a row in the group's member table
+    /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard
+    /// until a member leaves and it announces itself again. Told only in a build whose log is
+    /// compiled in (`crate::dropped::DroppedLog::WRITES`), whose warning it is, at every such JOIN.
+    /// Ungated, as the others. `Copy`.
+    MulticastPeerRefused {
+        /// The node, by the id its JOIN gave.
+        zid: crate::session_zid::SessionZid,
+        /// How many JOINs the group turned away so, this one included.
+        so_far: u32,
+    },
     /// Item 751 — the group member whose data the NEXT [`IterationEvent::Poll`]
     /// carries. Fired by the multicast RX dispatch immediately before each
     /// `Poll` it fans, for a whole Frame and for a reassembled chain alike.
