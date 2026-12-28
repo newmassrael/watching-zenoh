@@ -2121,6 +2121,18 @@ pub(super) fn turn_beside() {
     WORLD.with(World::moved);
 }
 
+/// Whether this thread's world is being turned: a wait made now is one of the world's own, inside
+/// which it is not turned again.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+pub(super) fn is_turning() -> bool {
+    WORLD.with(|world| world.turning.get())
+}
+
 /// Turn the world until it answered what the session under test just wrote, inside that write
 /// (`Sim::beside_stream_writes`): the answer lies at the session's end before the write returns, as
 /// on a host whose one processor runs the peer first. Nothing beside a write of the world's own turn.
@@ -6830,14 +6842,10 @@ impl Sim {
     /// the window in which a wake made from another thread must be kept for the look. It holds the
     /// world from no rest.
     #[cfg(all(
-        feature = "interest-answer",
         feature = "push",
         feature = "listen",
         feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        debug_assertions,
-        wz_face_places
+        feature = "queryable"
     ))]
     pub(super) fn beside_each_turn(&self, turn: impl Fn() + 'static) -> Beside {
         WORLD.with(|world| {

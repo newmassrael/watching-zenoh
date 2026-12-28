@@ -14684,9 +14684,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn let_go_links_released(&self) {
         let mut wait = HoldersWait::new();
         #[cfg(not(feature = "threads"))]
-        self.let_go_links(&mut wait);
+        self.let_go_links(u64::MAX, &mut wait);
         #[cfg(feature = "threads")]
-        while !self.standing.closes() && !self.let_go_links(&mut wait) {
+        while !self.standing.closes() && !self.let_go_links(u64::MAX, &mut wait) {
             crate::atomic::fence(Ordering::SeqCst);
         }
     }
@@ -14909,7 +14909,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a round (`SessionDatagramLink::read_out_turn`), by the holder of the rows' read slots, which
     /// every read of a link is made under: a row whose peer is still to be read keeps its link for
     /// the next round, so no link's drop reads its peer out alone and the whole waits for the slowest.
-    /// Once the time the close gave is over, one turn ends each.
+    /// Once the time the close gave is over, one turn ends each: `read_us` microseconds here, what the
+    /// drain left of it, and `u64::MAX` where each link's own due alone bounds it.
     ///
     /// Where the program's other sessions run on this thread, one that is open may be the peer, and
     /// ends its stream only as the program steps it: the links left reading are read by the other
@@ -14918,7 +14919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// Whether no row was left to a close under way (`Self::close_row`).
     #[cfg_attr(any(feature = "listen", feature = "group", wz_leaders), inline(never))]
-    pub(crate) fn let_go_links(&self, wait: &mut HoldersWait) -> bool {
+    pub(crate) fn let_go_links(&self, read_us: u64, wait: &mut HoldersWait) -> bool {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
             use wz_runtime_coop::session_drive::{CloseClock, READ_OUT_TICK_US};
@@ -14929,10 +14930,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut clock = CloseClock::default();
             let began_us = self.due.now_us();
             let whole = loop {
-                let now_us = if self.standing.expired() {
+                let since_us = self.due.since_us(began_us, clock.now_us());
+                let now_us = if self.standing.expired() || since_us >= read_us {
                     u64::MAX
                 } else {
-                    self.due.since_us(began_us, clock.now_us())
+                    since_us
                 };
                 let (whole, reads) = self.read_out_round(now_us, !beside, wait);
                 if !reads {
@@ -14955,7 +14957,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The one link's drop reads its peer out.
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        self.close_rows(wait, |_| false)
+        {
+            let _ = read_us;
+            self.close_rows(wait, |_| false)
+        }
+    }
+
+    /// Read what the peers of the links that wrote all they held send, at `now_us` of the drain of
+    /// the others, waiting for none, unless a reader sits in the seat: the drain takes as long as its
+    /// slowest link, and a peer that no one reads meanwhile may be waiting to send before it reads on.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(super) fn read_out_beside_the_drain(&self, now_us: u64) {
+        #[cfg(feature = "threads")]
+        let seat = self.seat.sit_after_a_mark(self);
+        #[cfg(not(feature = "threads"))]
+        let seat = self.seat.sit(self);
+        if seat.is_some() {
+            self.close_rows(&mut HoldersWait::none(), |read| {
+                if let Some(pump) = pump_of(read) {
+                    self.read_out_turn(pump.link(), now_us);
+                }
+                true
+            });
+        }
     }
 
     /// One round of `Self::let_go_links` at `now_us` since its first: whether no row was left to a
@@ -24658,7 +24682,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// inside the step would otherwise wait for its own thread.
     // Out of line where a reader's stand-up reaches it beside the close.
     #[cfg_attr(feature = "threads", inline(never))]
-    pub(super) fn let_go_link(&self, wait: &mut HoldersWait) -> bool {
+    pub(super) fn let_go_link(&self, read_us: u64, wait: &mut HoldersWait) -> bool {
         // Paired with the fence of a reader's stand-up (`seat::Seated`), and of a read's end
         // where reads lead (`Self::read_ends`): either this sit finds the seat free, or that
         // reader reads the session closed.
@@ -24669,7 +24693,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(_seat) = seat else {
             return false;
         };
-        let _ = self.let_go_links(wait);
+        let _ = self.let_go_links(read_us, wait);
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self.takes.seated_let_go.take() {
             run(wz_capi_port::SessionDrive::as_any(self));
@@ -24696,7 +24720,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let began_us = self.due.now_us();
         let (mut left_us, mut waited_us) = (read_us, 0u64);
-        while !self.let_go_link(wait) && left_us > 0 {
+        // A close that gives no time finds the seat free where no reader is in its way, and then reads
+        // the peers out itself, each to its link's own due.
+        let given_us = |left_us: u64| if left_us == 0 { u64::MAX } else { left_us };
+        while !self.let_go_link(given_us(left_us), wait) && left_us > 0 {
             let look_us = left_us.min(READER_LOOK_US);
             super::sleep_us(look_us);
             waited_us = waited_us.saturating_add(look_us);
@@ -24726,7 +24753,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.driven_read_armed() {
                 return;
             }
-            self.let_go_link(&mut HoldersWait::new());
+            self.let_go_link(u64::MAX, &mut HoldersWait::new());
         }
     }
 

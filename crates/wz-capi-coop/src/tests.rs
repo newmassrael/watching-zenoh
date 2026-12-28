@@ -8827,6 +8827,14 @@ mod close_drain;
 // How long a session's close listens to a peer whose stack throws away at a reset what it had.
 #[cfg(all(feature = "listen", feature = "push"))]
 mod close_quiet;
+// What a session's close does with what it took and its links' full streams have not.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+mod close_rest;
 #[cfg(all(
     feature = "listen",
     feature = "push",

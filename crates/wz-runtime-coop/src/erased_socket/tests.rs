@@ -395,7 +395,6 @@ fn each_call_reaches_the_socket_it_was_made_for() {
         !a.holds_sent() && p.holds_sent(),
         "a stream says what its stack holds as its type says"
     );
-    #[cfg(feature = "keeps-rest")]
     assert_eq!(
         (a.peer_counts(), p.peer_counts()),
         (

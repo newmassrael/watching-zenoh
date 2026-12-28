@@ -47,12 +47,16 @@ answers `Reads` with the due it gives its peer: it never reads. Reading the peer
 turn of whoever holds the link's read side (`StreamFlow::read_out_turn`), and with none left it is
 the link's drop, which makes the same turns and holds the link alone.
 
-A peer is read out once it ended its stream, or once this end's stack holds nothing the peer's has not
-acknowledged (`StreamSocket::holds_sent`) and the peer then said nothing for the lease it
-advertised. What a close guards is the bytes its own stack still holds, which a reset throws away, and
-those the peer's stack holds for a program that has not read them yet, which Windows throws away at a
-reset and Linux keeps. A connection let go of is reset only by a send of the peer's, so a peer that
-says nothing more loses nothing.
+One rule lets go of a peer, whatever is left to write or to deliver (`StreamFlow::done_by_us`): it
+ended its stream, or it was silent for the whole lease it advertised, or the close has taken its linger,
+ten seconds from where it began. What the peer sends breaks its silence, and so does what it takes, of
+the link or of what this end's stack holds for it (`StreamSocket::peer_counts`); neither moves the ten
+seconds, so no peer holds a close for longer.
+
+What a close guards is the bytes its own stack still holds, which a reset throws away, and those the
+peer's stack holds for a program that has not read them yet, which Windows throws away at a reset and
+Linux keeps. A connection let go of is reset only by a send of the peer's, so a peer that says nothing
+more loses nothing.
 
 The lease is the one thing a peer says of its silence. How many KeepAlives it makes of one is its own
 setting, which no message carries, and a peer that paces them by a tick, as zenoh-pico does, sends none
@@ -73,9 +77,10 @@ queryables matches with a ResponseFinal in the order it read it
 (`vendor/zenoh-pico/src/session/queryable.c` @ `_z_session_send_reply_final`), where its build has
 queryables. It is one more message on the wire of each such close, and is not sent.
 
-Two losses are left, on a Windows peer and on any whose program reads no more once a send of its own
+Three losses are left. On a Windows peer, and on any whose program reads no more once a send of its own
 failed: a program that speaks again after it was silent for longer, and one still behind when the
-linger is over.
+linger is over. And on every host, what this end still holds for a peer that has not taken it by then,
+whether or not it still reads.
 
 What each stack answers, and so where the linger (`LINK_CLOSE_LINGER_US`) is left:
 
@@ -104,7 +109,9 @@ linger of 10 s for 120.
 | another thread | that reader, as it stands up | the reader, or the due |
 | the closing thread itself, in a callback | the read the callback runs in, as it ends | its own writes alone |
 
-The links are read out side by side (`let_go_links`), so the whole waits for the slowest peer alone.
+The links are read out side by side (`let_go_links`), so the whole waits for the slowest peer alone and
+several that hang cost one linger. A reader of another thread that is in a callback as the close begins
+may add its own: the time is told from where it reads the peers out.
 The close marks the session released **before** it tries the seat, and a reader looks at the mark
 **after** it stood up, with a fence between the two on either side
 (`ReaderSeat::sit_after_a_mark`, `Seated`'s drop): a close that tried first could find the seat
