@@ -2138,6 +2138,35 @@ fn a_get_ends_with_its_link() {
     });
 }
 
+/// A get its peer answered whole is told nothing of the link that ends behind the answer, though the
+/// session has read neither: the replies and the Final are read before the Close they came ahead of.
+/// The CONTROLs are the get, open while its answer and the Close wait to be read, and the session,
+/// ended by the loss. Turned red by a loss that marks a get no leg of which it cut.
+#[test]
+fn a_get_answered_whole_is_told_nothing_of_the_close_behind_its_answer() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let before = router.seen(|s| s.queries);
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1));
+        sim.turns_to_rest();
+        assert_eq!(router.seen(|s| s.queries), before + 1, "CONTROL: asked");
+        router.send(Command::Close);
+        sim.turns_to_rest();
+        assert!(!ended(&leg), "CONTROL: neither is read yet");
+        sim.reads_until(&engine, "the session to end with its link", || {
+            SessionDrive::is_closed(&*engine)
+        });
+        assert!(ended(&leg));
+        assert_eq!(
+            errors_after(&leg.lock().unwrap().replies),
+            (1, Vec::new()),
+            "seed {seed:#x}: its reply, and no error"
+        );
+    });
+}
+
 /// A get whose link goes ends with it where the session outlives the loss and dials its router
 /// again: the read that read the loss hands the end out with the session open. The CONTROL is the
 /// session, open after the loss. Turned red by a loss that leaves the face's legs standing, where
