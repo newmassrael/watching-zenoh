@@ -305,8 +305,6 @@ struct Shared {
     live_segments: ThreadsMutex<Option<SegmentSender>>,
     chunk_bytes: ThreadsMutex<usize>,
     shape: ReplayReplyShape,
-    /// Whether the sends made while an answer runs are held (`replay-serve-holds-sends`).
-    holds_sends: bool,
     /// Whether an answer is under way, and the queries that wait for theirs. Never held while a reply
     /// is sent.
     line: ThreadsMutex<AnswerLine<Kept>>,
@@ -1249,7 +1247,6 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             live_segments: ThreadsMutex::for_threads(None),
             chunk_bytes: ThreadsMutex::for_threads(0),
             shape: policy.reply_shape,
-            holds_sends: policy.serve_holds_sends,
             line: ThreadsMutex::for_threads(AnswerLine::new()),
             turn: ThreadsMutex::for_threads(Turn {
                 area,

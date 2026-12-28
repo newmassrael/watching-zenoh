@@ -118,12 +118,14 @@ typedef uint8_t zext_replay_live_t;
  * subscriber takes, judges both, and a reply that repeats the judge's baseline
  * frame, or is behind it by less than depth, is dropped. A round ends when
  * every query ended, or is abandoned when the progress deadline (from the last
- * reply) or the round deadline passes. Under replay-live-before-answer
- * hold-back, the live samples that arrive before the first round is over are
- * held in the program's store and handed on after its replies; under deliver,
- * as they arrive. A publisher whose queryable a link held before the
- * subscriber was made is asked all the same: the declaration watch tells
- * what each peer holds first.
+ * reply) or the round deadline passes. One whose every query ended, one of them
+ * answered with an error, brought a part of what the publishers hold at most: it
+ * is abandoned too, once. Its publisher is asked again only as it appears
+ * again. Under replay-live-before-answer hold-back, the live samples that arrive
+ * before the first round is over are held in the program's store and handed on
+ * after its replies; under deliver, as they arrive. A publisher whose queryable a
+ * link held before the subscriber was made is asked all the same: the
+ * declaration watch tells what each peer holds first.
  *
  * TIME is milliseconds: the program's own for a publisher's frames (it orders
  * an answer), and for a subscriber 32 bits that wrap, which the library
@@ -341,7 +343,8 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t stale;
   uint64_t held;
   uint64_t table_full;
-  uint64_t abandoned;
+  uint64_t abandoned; /* rounds: a deadline passed, the store of held samples
+                         was full, or a query was answered with an error */
   uint64_t frames_given_up; /* segmented: a piece never came */
   uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
   uint64_t declarations_lost; /* since revision
