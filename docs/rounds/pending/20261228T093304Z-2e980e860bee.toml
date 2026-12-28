@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- the two tests of best-matching stated the end of a get cut short as it was before get-tells-cut-short; they now hold the order and the count: a held reply first, then one Link lost
+- a get answered whole, its peer's Close right behind the answer and neither read yet, is told no error, held by a new test
+- the 27 cells of z_querier_get and its form with a length whose peer never told what it declared are zenoh-pico's defect of the scene scene-untold-peer: wz asks the peer, zenoh-pico lets the closure go in the call; the reason stands once, above that scene's row
+- at the close of a queryable's session upstream's get ends in silence and wz's is told Link lost; the edges test holds each to its own, and the parity table has a row for zenoh and zenoh-c
+- two records, both by the owner's delegate: the zenoh-c family's of a lost link, and the zenoh-pico family's of a filtered write made before its peer told
+'''
+changes = '''
+- Three reds of main, none of them a fault of what the library does: two tests and 27 rows stated answers that landed changes had moved, and one test asked a get cut by a lost link to end as upstream's does, in silence, which its program reads as a whole answer.
+'''
+verification = '''
+- 69 tests of wz-capi-coop's best_matching and get, in the form with listen, liveliness, liveliness-get, query and queryable
+- the named-functions cell test against the real libzenohpico, and the edges test of a get across a close against upstream's crate
+- cargo clippy -D warnings of wz-capi-coop in its default form
+- not run: clippy of the integration and conformance tests, the other edges tests, whose shared door gained an argument, and the citation gate of upstream
+- the new test of an answer read whole was not shown red
+'''
+carry = '''
+- None.
+'''
