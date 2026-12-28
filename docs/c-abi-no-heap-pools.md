@@ -210,8 +210,9 @@ payload, attachment), its Final owed until the hold is dropped; the replies a qu
   dispatch to the drop of the program's hold.
 - Exhausted: `z_get` answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` having sent nothing; a query that
   finds no held-query row is answered with an Err that says why and its Final at once, counted and
-  told in the log (the request is not left without an end); a reply past `MAX_PENDING_REPLIES` is refused to the replier, as the session
-  core does today.
+  told in the log (the request is not left without an end); a reply past `MAX_PENDING_REPLIES`, or one the key
+  arena has no room for, is handed on as it comes instead of held for the latest of its key, and
+  told in the log.
 
 ### 4.5 Peer-written tables
 

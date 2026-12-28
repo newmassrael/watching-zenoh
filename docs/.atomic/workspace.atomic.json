@@ -14031,6 +14031,119 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8444": {
+      "decision_summary": "A get that keeps the latest reply of each key held back at most eight replies, of every get of the session together, each of at most about 1.3 KB; a reply past them was handed on as it came and only counted, so a program was handed an older value of a key beside its newest: ten replies for nine keys, two for one key of 1,500 bytes. zenoh-pico holds them in a list with no such bound. On a host a session now holds up to 1,024 replies (MAX_PENDING_REPLIES) and long ones whole: the first eight rows are those the session is given as it opens, and the other rows and the bytes no row holds lie in the far area of the key arena, addresses until they are used, whose bound KEY_ARENA_BYTES goes from 4 to 16 MiB. Replies leave the keys a quarter of it. A reply there is still no room for is handed on at once and told in the log, its key held for its time alone, so an older one after it is dropped and the last reply handed for a key is its newest. A microcontroller keeps eight rows and its arena.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/reply_hold.rs: the rows and the bytes past a hold's table, the time kept of a reply handed on, the session's own limit held in the table too, the refusal told in the log",
+        "crates/wz-session-core/src/key_arena.rs, bounded.rs: bytes of the arena that are no key's, refused past three quarters of it",
+        "crates/wz-session-core/src/session_tables.rs, session_tables/get_end.rs: the hold lent the session's keys and its limit",
+        "crates/wz-session-core/src/unsent_replies.rs, crates/wz-capi-coop/src/engine/owed.rs: the store of replies a link had no room for counts its own rows, eight as before",
+        "deploy/wz-config.toml and what it generates: MAX_PENDING_REPLIES 1,024 and KEY_ARENA_BYTES 16 MiB on a host, 8 and 11,984 without an operating system",
+        "tools/wz-verify/wz-verify/src/gates/limit_read_gate.rs: the one constant that sizes the rows a hold lays out"
+      ],
+      "verification_bullets": [
+        "On 2771e233b41, main 0351c531b34 merged: land_preflight.py --tip exit 0",
+        "cargo test -p wz-capi-coop, features advanced, ticker, query, queryable, liveliness, push, read-team, listen, the filters of gets, replies, arenas, waits, closes, queryables and the engine: 681 passed, 4 ignored; one example in the text of Session::with_places does not compile, as on main, whose engine.rs is the same",
+        "On 01427fd8f76, before that merge",
+        "cargo clippy --all-targets, default forms of wz-session-core and wz-capi-coop, warnings denied: exit 0 each",
+        "cargo test -p wz-session-core --lib, features storage-profile, log, filters reply_hold, key_arena, session_tables, unsent_replies, limits: 402 passed; among them 1,024 keys held, a reply of 8 MiB held whole, the keys' quarter taken after replies filled the rest",
+        "cargo test -p wz-capi-pico --test wz_capi_pico_it, filter files::get_completion: 7 passed",
+        "On cad47a439df, before a row's borrow was rewritten: cargo test -p wz-capi-coop, features advanced, ticker, query, queryable, liveliness, push, read-team, listen, filters of gets, replies, arenas and tables: 273 passed, 1 ignored; among them 1, 9, 20 and 300 keys and 1,200, 1,500 and 2,500 bytes, each key's older and newer value in both orders, the newer ones of one time",
+        "On df870bf2715, before main was merged: the same test with WZ_LIMIT_PICO_FRAG_MAX_BYTES=262144, 1 and 9 keys of 100,000 bytes: passed",
+        "Pages right after an open: not measured; the rows an open is given are eight as before and the arena past its near blocks is addresses, so none more is expected",
+        "Not run before the landing: the other forms' clippy, the sizes, the page counts, a run against zenoh-pico"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "replies held share about 12 MiB a session, each in one block, so 300 keys of 100,000 bytes are not all held; those past it are handed on and logged",
+        "the longest message a session rejoins is still PICO_FRAG_MAX_BYTES of the build, 4,096 where nothing states it",
+        "a stated MAX_PENDING_REPLIES under eight is now held on a session whose tables are laid out for the build",
+        "a get finds a key by a walk of the replies it holds, as zenoh-pico's list does"
+      ]
+    },
+    "Round 8445": {
+      "decision_summary": "Four late tests ask what the rules they hold now answer, and the code of a listen no link opens has its cell.",
+      "changes_bullets": [
+        "The corpus of a document's limits states the integer that is no bound of a session (4294967295), the count before it and the count after it, and judges a count past a domain by what a statement of it means; every door that reads the corpus asks the three.",
+        "The receive half taken out of a group is ended by a send socket that has ended, and a datagram the host refuses for its destination is the control that ends neither half.",
+        "An open of the pico ABI told to go on past a listener refuses a listen no link of the build opens by the endpoint's own code (-92), where zenoh-pico passes it over and answers -102; the cell z_open 0 scene-an-endpoint-no-link-opens-told-to-go-on judges the two, and the test of a build without the UDP listener expects the code.",
+        "The one row found for a message of no plan is asked in a build without the single-chunk wildcard by what that build matches.",
+        "The group put's search of the all-or-none publish names the calling thread."
+      ],
+      "verification_bullets": [
+        "wz-session-core, all features and the query-reply leg's form: limit_corpus and a_message_of_no_plan_has_its_one_row_found_by_a_walk_to_the_second pass; the corpus's readers of wz-open-plan and zenoh pass.",
+        "wz-runtime-posix (host-multicast, scout-group-socket) a_send_refused_for_good_ends_the_receive_half_taken_out_of_the_group, wz-capi-pico (object-pool) udp_listen_refused, and wz-capi-coop tests::atomic_tx::on_a_group (7) pass.",
+        "wz-integration-tests pico_open_failure_on_wz_capi against the real libzenohpico and wz's library: every case passes, the new cell among them."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8446": {
+      "decision_summary": "A read of the program's own thread that asks for one unit of input passes over the other links and hands them their time alone, and the lease judged in that time read their silence from what the session had taken in, not from what waited at the node. A callback longer than a link's lease, on another link's value, so ended a link whose values lay unread in this node's memory or its kernel, and those values were lost though their senders had been told they were sent. A lease is the peer's silence. A step that hands a link its time with none of its input now asks the link, where its lease ends by then and only there, whether input of it waits unread, a unit or, where its links read into a pool that has no buffer left, what its stack may hold, and counts the peer heard if so. A link whose read stops for room is left to its lease on purpose: its peer takes nothing, and two sessions that stop each other's read have no other end. The other ends of a link were read and kept: a peer's stream end, its CLOSE and its reset are told behind every value that reached the node, in the order they came, and tests now hold each of the three. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/drive.rs: hear_unread counts the peer heard at a lease that ends by the time given where the caller finds input unread; judge_lease is unchanged",
+        "crates/wz-runtime-coop/src/session_drive.rs: LinkSession::hear_unread and LinkRecord::hear_unread ask the link for a unit, which stays the link's, or whether it waits for a buffer of its pool",
+        "crates/wz-capi-coop/src/engine/direct.rs: Session::step_front asks before it serves a link its time alone, but for a link whose read stops for room",
+        "crates/wz-capi-coop/src/tests/heard_to_end.rs is new: the end of a stream, a CLOSE and a reset each behind values a slow callback has not taken, and a read of one unit that passes over a second link for longer than its lease",
+        "crates/wz-capi-coop/src/tests/sim.rs: a stand-in that resets its connection behind what it sent",
+        "docs/zenoh-logic-as-sce-kinds/files.md: the row of the new test file"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop heard_to_end with the engine features of the shipped single-threaded form and std: exit 0, 2 passed. With those of the shipped multi-threaded form and std: exit 0, 1 passed; the read of one unit is a build's without threads",
+        "cargo test -p wz-runtime-coop a_lease_ends_no_link_whose_input_waits_unread, in a form with session-unicast-accept: exit 0, 1 passed. Its control, the same unread unit with nothing heard, ends with its lease",
+        "cargo check -p wz-capi-pico in the shipped single-threaded and multi-threaded forms: exit 0",
+        "cargo clippy --all-targets -D warnings in the default form of wz-session-core, wz-runtime-coop and wz-capi-coop: exit 0",
+        "14 static gates of scripts/lib, the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner, and land_preflight --tip: exit 0",
+        "Not judged: clippy with every feature, the size of the images, and whether the engine's two tests turn red without the change, which was not tried"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A session that reads a batch of samples sends its keep-alives only once the batch is handed, so callbacks that together outlast the peer's lease end the link at the peer; the next step of this item sends the keep-alives due between two samples",
+        "What a sender's kernel still holds when its own side ends the link is lost with the socket; the receiver has no part in it, and the keep-alives beside a callback and the closing side's wait for its peer close that scene",
+        "A link ended by this node to put another in its place, under the settings that replace a peer's link or join a tie, is ended with what its kernel holds unread; these settings are not the default and nothing is changed there",
+        "Whether a new link of the same peer can hand its values ahead of what an old link still holds is not shown by a test"
+      ]
+    },
+    "Round 8447": {
+      "decision_summary": "An advanced subscriber ordered sixteen publishers and held back 1,632 bytes of samples, and a recovery its session had no room for was given up at once. A seventeenth publisher took the row of the one met longest ago, which then took the next one's, so with one publisher past the rows none kept its order: no recovery, no miss and no duplicate was told for any of them. The three belong together, since a publisher that loses a number holds the ones after it back until its get ends, and a session has 24 gets out at once. A host's subscriber now orders 1,024 publishers and holds back 1,048,576 bytes. Sixteen rows stay in the subscriber's own part, and the rest are taken in doubling blocks of the memory it holds samples back in, whose addresses the declaration reserves, so nothing is allocated as publishers are met. A row is never given to another publisher: one met with none left is delivered as it comes, and the log is told at the first such sample and at each doubling. A recovery the table of gets refuses is asked again as a get leaves the table, within the time the get itself would have had; past it, its hole is told as a miss and what waited for it goes on. A build for no operating system keeps sixteen rows and 1,632 bytes.",
+      "changes_bullets": [
+        "MAX_ADVANCED_SOURCES is 1,024 by default and ADVANCED_SUBSCRIBER_PENDING_BYTES 1,048,576, with 16 and 1,632 for a build for no operating system.",
+        "The table of sources lies in the subscriber's part for its first sixteen rows and in blocks of the subscriber's hold-back past them, and lets no source go for a new one.",
+        "A recovery get refused for want of a row is owed by its source, asked again at the engine's word of room, and given up with its miss told once its time is over.",
+        "A sample held back in order is linked at its publisher's end without a walk of the ones held.",
+        "The subscriber's own hold-back of a heap build is made in place in zeroed memory, so it passes over no stack.",
+        "The count that tells the log at each doubling is one type of the diagnostics module, which the caches' arena and the sources' table both use.",
+        "MAX_PENDING_QUERIES stays at 24."
+      ],
+      "verification_bullets": [
+        "On the code before, the new test of the pico library failed with 17 publishers that skip the same number, none of them asked for; on this commit it passes for 17, 40 and 300 publishers whose caches answer round by round, each sample delivered once and in order and each one a cache no longer had told once as a miss.",
+        "The tests named advanced_ of wz-ext-pubsub ran 274, those named advanced of the library of wz-capi-pico ran 48, those named advanced_ of its two-session tests ran 9 and those of its session memory door ran 4, all passing.",
+        "The 4 tests of wz-session-core on the caches' arena and on the count told to the log passed, and the 19 of wz-capi-coop on the session's plan.",
+        "Right after the open and the join a listener holds 28,672 bytes of its block resident, 7 pages, and a dialler 20,480, 5 pages, the same as before; the reserved addresses grow from 13,611,008 to 21,987,328 and from 13,438,976 to 21,815,296.",
+        "Clippy passed with the default features of wz-ext-pubsub, wz-session-core and wz-capi-pico, with five narrower forms of wz-ext-pubsub and with the advanced history of wz-runtime-tokio; some of these runs and of the tests were on a commit that differs from this one in help texts and comments alone.",
+        "The 18 static gates and the tip preflight answered 0.",
+        "Not run: the tests of wz-runtime-tokio, the new test without threads, clippy with every feature, a Windows host, the sizes of the images, and the pages a declaration of an advanced subscriber writes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "At most 24 recoveries of a session are out at once; the others wait for one to end, within the get's own time.",
+        "A publisher keeps its row until the subscriber goes unless the build and the subscriber sweep the ones that went away, so a build of sixteen rows orders the first sixteen publishers met over the subscriber's life.",
+        "A lookup of a publisher walks the rows in order, so a sample of the thousandth costs a walk of a thousand rows.",
+        "On Windows, which charges memory as it is committed, a declaration commits the subscriber's 1,048,576 bytes; this was not measured on a Windows host.",
+        "Where a program lends a subscriber its hold-back, the rows past the sixteenth take room of the lent bytes.",
+        "The images' sizes were not measured before this was handed over."
+      ]
     }
   },
   "inventory_entries": {

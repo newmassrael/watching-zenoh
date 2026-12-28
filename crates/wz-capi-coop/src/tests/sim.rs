@@ -2120,6 +2120,16 @@ pub(super) enum Leaves {
     End,
     /// It resets the stream: what waited at the other end is gone, and a read of it fails.
     Reset,
+    /// It resets the stream, and what reached the other end before is read there still, as a
+    /// host's stack keeps what it had queued: the read past it fails, and so does each write.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    ))]
+    ResetBehind,
 }
 
 /// Have the peer whose stream end is bound at `at` leave its stream as `leaves` says, where no
@@ -2163,6 +2173,17 @@ pub(super) fn leave_stream_beside(at: SocketAddr, leaves: Leaves) {
             if let Some(end) = net.streams.get_mut(&other) {
                 end.inbox.clear();
             }
+            net.end_stream(id);
+        }
+        #[cfg(all(
+            feature = "push",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        ))]
+        Leaves::ResetBehind => {
+            net.reset.insert(other);
             net.end_stream(id);
         }
     }
@@ -3581,7 +3602,11 @@ impl StreamSocket for SimStream {
     ) -> Result<Option<usize>, StreamReset> {
         let mut net = self.net.state();
         net.stream_reads += 1;
-        if net.reset.contains(&self.id) {
+        let queued = net
+            .streams
+            .get(&self.id)
+            .is_some_and(|end| !end.inbox.is_empty());
+        if net.reset.contains(&self.id) && !queued {
             return Err(StreamReset);
         }
         Ok(net.read(self.id, buf))
