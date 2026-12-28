@@ -5898,7 +5898,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The room of a frame carried apart: room in the ring to encode it in, whatever the streams
     /// have published ahead of it, since the connection takes the frame whole and at once. A ring
     /// the streams owe nothing is held only by the frames the session holds lent, which its own
-    /// sends settle, so it has room (`Self::room_for`). The send half is waited for whatever the
+    /// sends settle, so it has room for a message that may join one, and with `lend` only where it
+    /// lends (`Self::room_now`). The send half is waited for whatever the
     /// message, as the streams' question waits for it. A link that has ended answers room, so the
     /// send that follows reports the end; with `lend` the room is taken as it is found.
     fn room_apart(&self, lend: bool) -> (RoomAnswer, Option<TxLent>) {
@@ -5907,12 +5908,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.unwritable() {
             return (free, None);
         }
-        let lent = if lend {
-            tx.region().lend(usize::MAX, self.framing().headroom())
+        let (room, lent) = if lend {
+            let lent = tx.region().lend(usize::MAX, self.framing().headroom());
+            (lent.is_some(), lent)
         } else {
-            None
+            (tx.region().has_room() || !self.owes_held(&tx), None)
         };
-        let room = lent.is_some() || (!lend && tx.region().has_room()) || !self.owes_held(&tx);
         if room {
             (free, lent)
         } else {
@@ -12492,8 +12493,10 @@ mod tests {
     /// A link that owes nothing has room at once however full its stream is, also while the frames
     /// its session holds lent fill its ring, whose open batches take the message or are sent first
     /// and their room lent again, and has room once it has ended, so the send that follows reports
-    /// the end. Turned red by a question of room that waits for the stream, or one that counts the
-    /// frames the session holds lent (`has_room` alone), which answers congested below.
+    /// the end. A frame that asks for bytes of its own has none there until one is back, told so with
+    /// no wait, as no stream gives them. Turned red by a question of room that waits for the stream,
+    /// one that counts the frames the session holds lent (`has_room` alone), which answers congested
+    /// below, or an ask for bytes answered room and lent none.
     #[test]
     fn a_link_that_owes_nothing_has_room_whatever_its_session_holds_lent() {
         let link = trying();
@@ -12518,12 +12521,22 @@ mod tests {
             Priority::DEFAULT,
             RoomWait::Block { wait_us: 5_000_000 },
         );
-        assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+        assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Congested));
         assert!(
             lent.is_none(),
-            "room, and nothing to lend until the session settles its own"
+            "nothing to lend until the session settles its own"
         );
         link.end(LostCause::PeerClosed);
+        let (answer, _) = link.wait_for_room_lent(
+            Reliability::Reliable,
+            Priority::DEFAULT,
+            RoomWait::Drop { wait_us: 1_000 },
+        );
+        assert_eq!(
+            answer,
+            RoomAnswer::at_once(LinkRoom::Free),
+            "an ended link, asked for bytes, has its send report the end too"
+        );
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
             RoomAnswer::at_once(LinkRoom::Free),
@@ -12568,7 +12581,22 @@ mod tests {
             link.pipe().room_waits.borrow().is_empty(),
             "the stream was never asked"
         );
+        let ask = || {
+            link.wait_for_room_lent(
+                Reliability::Reliable,
+                Priority::DEFAULT,
+                RoomWait::Drop { wait_us: 1_000 },
+            )
+        };
+        assert_eq!(
+            ask().0,
+            RoomAnswer::at_once(LinkRoom::Congested),
+            "no bytes for a frame of its own while the batch holds them"
+        );
         link.tx_slot_abort(open.grant.slot);
+        let (answer, lent) = ask();
+        assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+        link.tx_slot_abort(lent.expect("lent once the batch is back").grant.slot);
     }
 
     /// A frame the stream took whole is answered sent though the frame published behind it fails
