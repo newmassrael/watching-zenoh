@@ -985,6 +985,19 @@ fn main() {
     if told_at_once {
         println!("cargo:rustc-cfg=wz_told_at_once");
     }
+    // A link that owes its peer the end of the declarations it was told as it came up
+    // (`wz_initial_final`) begins no chain of fragments before it: a send of one waits with nothing
+    // held, as for its link's room. None where a send waits in its call, whose wait would hold
+    // what the end leaves by.
+    println!("cargo:rustc-check-cfg=cfg(wz_holds_chains)");
+    if set("CARGO_FEATURE_DECLARE")
+        && (interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
+        && send_waits
+        && !one_link
+        && !told_at_once
+    {
+        println!("cargo:rustc-cfg=wz_holds_chains");
+    }
     // Whether a replay may tell its peer something ahead of its turns: a declaration a cache's
     // replay names, or all of them before the peer's Interest is answered.
     if !told_at_once && (set("CARGO_FEATURE_REPLAY_CACHE") || set("CARGO_FEATURE_INTEREST_ANSWER"))
