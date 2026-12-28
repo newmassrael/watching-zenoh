@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The redeclare of one entity counts only the links it is told again on. A link that has just come up is told what the session holds in turns, and one whose telling has not reached the entity yet is told it by that telling, as the header says; the count took every link that was up, so a subscriber redeclared before its turn answered 1 where the header says 0. The count now asks each link's own telling whether the entity still waits in it, before the entity is marked as owed to every link, which would make the two look alike. A link whose telling has passed the entity, or has ended, tells it again and is counted, and what each link is sent is unchanged. The header also says which row of a config's endpoints a dial slot names: a configuration document's endpoints keep their order, the first in row 0, and of the addresses inserted one by one the last inserted is in row 0.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/replay.rs: the links counted for a redeclared entity are those whose own telling does not have it still to come
+- crates/wz-capi-coop/src/tests/declaration_pace.rs: an entity redeclared before, behind and after a paced telling
+- crates/wz-capi-port/include/zext/links.h: the order of the rows a dial slot names, for a document and for inserted addresses
+'''
+verification = '''
+- the new test failed before the change, 1 where 0 is stated, and passes with it
+- wz-capi-coop: 12 tests of the declaration pace and the redeclares in the build that keeps no record of what a peer was told
+- wz-capi-coop: 88 tests of the declaration pace, the redeclares and what is told again in the build that keeps one; a search of two group puts failed there, and fails on a branch without the change too
+- clippy of wz-capi-coop in both builds, all targets: exit 0
+'''
+carry = '''
+- the redeclare of a whole session still counts every link it begins to tell anew
+'''
