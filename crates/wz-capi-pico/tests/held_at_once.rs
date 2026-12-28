@@ -41,12 +41,12 @@ use wz_capi_pico::{
     z_config_default, z_declare_queryable, z_declare_subscriber, z_get, z_get_options_default,
     z_get_options_t, z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t, z_owned_bytes_t,
     z_owned_config_t, z_owned_query_t, z_owned_queryable_t, z_owned_reply_t, z_owned_sample_t,
-    z_owned_subscriber_t, z_put, z_query_drop, z_query_loan, z_query_move, z_query_reply,
-    z_query_take_from_loaned, z_queryable_move, z_reply_drop, z_reply_is_ok, z_reply_loan,
-    z_reply_move, z_reply_ok, z_reply_take_from_loaned, z_sample_drop, z_sample_loan,
-    z_sample_move, z_sample_payload, z_sample_take_from_loaned, z_session_loan, z_subscriber_move,
-    z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, Z_OK,
+    z_owned_subscriber_t, z_put, z_query_consolidation_none, z_query_drop, z_query_loan,
+    z_query_move, z_query_reply, z_query_take_from_loaned, z_queryable_move, z_reply_drop,
+    z_reply_is_ok, z_reply_loan, z_reply_move, z_reply_ok, z_reply_take_from_loaned, z_sample_drop,
+    z_sample_loan, z_sample_move, z_sample_payload, z_sample_take_from_loaned, z_session_loan,
+    z_subscriber_move, z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
 use wz_session_core::caps;
 
@@ -216,6 +216,8 @@ fn a_program_holds_a_thousand_samples_and_a_thousand_replies_at_once() {
         let mut options: z_get_options_t = std::mem::zeroed();
         z_get_options_default(&mut options);
         options.timeout_ms = 600_000;
+        // The replies are of one key, of which any other consolidation hands over the last alone.
+        options.consolidation = z_query_consolidation_none();
         assert_eq!(
             z_get(
                 z_session_loan(&*near),

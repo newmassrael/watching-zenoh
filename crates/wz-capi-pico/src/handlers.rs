@@ -1804,7 +1804,7 @@ mod refused_take_tests {
 
     /// A fifo with no memory for a new element waits for a give-back and takes it then, though none
     /// of its places was full. Turned red by a push that keeps the empty element or gives up at
-    /// once, and by a give-back that tells of no room.
+    /// once, and by a wait that misses what was told between its take and its sleep.
     #[cfg(feature = "multi-thread")]
     #[test]
     fn a_fifo_out_of_memory_takes_the_element_once_something_is_given_back() {
@@ -1812,18 +1812,17 @@ mod refused_take_tests {
         static HELD: std::sync::atomic::AtomicPtr<crate::abi::z_owned_bytes_t> =
             std::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
         static ASKED: AtomicUsize = AtomicUsize::new(0);
-        /// Refuses twice, another thread of the program dropping what it holds between the second
-        /// refusal and the wait that follows it.
+        /// Refuses twice, the drop of what the program holds falling between the second refusal and
+        /// the wait that follows it.
         unsafe fn keeps_at_the_third(dst: *mut u8, src: *const c_void, into: LayIn<'_>) -> ZResult {
             if ASKED.fetch_add(1, Ordering::Relaxed) == 2 {
                 return keeps(dst, src, into);
             }
             if ASKED.load(Ordering::Relaxed) == 2 {
-                let program = std::thread::spawn(|| {
-                    let held = HELD.load(Ordering::Relaxed);
-                    crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(held));
-                });
-                program.join().expect("the program's thread");
+                let held = HELD.load(Ordering::Relaxed);
+                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(held));
+                // The drop of another thread of the program tells of its room.
+                crate::process_pool::HELD_ROOM.tell();
             }
             Z_ERR_SYSTEM_OUT_OF_MEMORY
         }
