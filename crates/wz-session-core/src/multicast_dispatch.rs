@@ -3042,10 +3042,8 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         src,
         reliable,
         sn,
-        more,
         priority,
-        markers,
-        payload,
+        ..
     } = fragment;
     let head = crate::peer_row::RxHead {
         priority,
@@ -3095,15 +3093,10 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         MemberFragment {
             member: peer_idx,
             honours_markers,
-            reliable,
-            sn,
             missing,
-            more,
-            priority,
-            markers,
             first_after_gap,
-            payload,
             sn_mask,
+            fragment,
         },
     );
     // The member the chain is from, copied out of the peer table: it is named to the observer
@@ -3212,9 +3205,9 @@ pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S, P>(
 }
 
 /// One fragment a group member sent, as the members' chains read it once the member's gate
-/// admitted its head: the member's row, whether the member marks its chains, the fragment's head
-/// and payload, how many numbers the gate found missing before it on its channel, and the mask of
-/// the member's sequence-number ring.
+/// admitted its head: the member's row, whether the member marks its chains, how many numbers the
+/// gate found missing before the fragment on its channel, what the group says of a start marker
+/// behind them, the mask of the member's sequence-number ring, and the fragment.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -3226,15 +3219,10 @@ pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S, P>(
 pub(crate) struct MemberFragment<'a> {
     pub(crate) member: usize,
     pub(crate) honours_markers: bool,
-    pub(crate) reliable: bool,
-    pub(crate) sn: u64,
     pub(crate) missing: u32,
-    pub(crate) more: bool,
-    pub(crate) priority: crate::qos::Priority,
-    pub(crate) markers: crate::extfragment::FragmentMarkers,
     pub(crate) first_after_gap: crate::reassembly_dispatch::FirstAfterGap,
-    pub(crate) payload: &'a [u8],
     pub(crate) sn_mask: sn::Sn,
+    pub(crate) fragment: GroupFragment<'a>,
 }
 
 // Each row holds its member's buffers, where the table's rows keep them; a table that adds rows
@@ -3337,15 +3325,18 @@ where
         let MemberFragment {
             member,
             honours_markers,
-            reliable,
-            sn,
-            missing: _,
-            more,
-            priority,
-            markers,
-            first_after_gap: _,
-            payload,
             sn_mask,
+            fragment:
+                GroupFragment {
+                    reliable,
+                    sn,
+                    more,
+                    priority,
+                    markers,
+                    payload,
+                    ..
+                },
+            ..
         } = fragment;
         let key = multicast_chain_key(member);
         self.set_fragmentation_markers(honours_markers);
@@ -3477,15 +3468,19 @@ where
     ) -> Self::Staged<'f> {
         let MemberFragment {
             honours_markers,
-            reliable,
-            sn,
             missing,
-            more,
-            priority,
-            markers,
             first_after_gap,
-            payload,
             sn_mask,
+            fragment:
+                GroupFragment {
+                    reliable,
+                    sn,
+                    more,
+                    priority,
+                    markers,
+                    payload,
+                    ..
+                },
             ..
         } = fragment;
         let number = sn::from_wire(sn) & sn_mask;
