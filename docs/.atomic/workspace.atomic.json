@@ -14736,6 +14736,27 @@
       "carry_forward_bullets": [
         "the heap test of a get by a shared id builds with threads alone, so the one-thread form does not count it"
       ]
+    },
+    "Round 8474": {
+      "decision_summary": "The tests of the path tasks build beside a session's own lease task\n\nThe landing before gave the table of a session's tasks one more argument, whether the\nsession has a lease task of its own. The table's own unit tests did not state it, so\nwz-capi-coop built for its tests with both link-tasks and lease-beside-read did not\ncompile, and the leg of the table that runs the lease task's tests in that build had\nnothing to run. The library itself compiled in every form; no release profile was\ntouched.\n\nThe tests of the paths' tasks now state that the session has none of its own, and one\nnew test holds the two together: the session's lease task lies once, behind the\nreceive tasks and before the paths' lease tasks, of every link and with no lane.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/path_tasks.rs: the three unit tests of the table state no lease task of the session's own, and a fourth holds the table that has one beside two paths.",
+        "scripts/lib/nondefault_test_legs.toml: a leg runs the table's unit tests in the build of both features."
+      ],
+      "verification_bullets": [
+        "Before: cargo test -p wz-capi-coop --features declare,lease-beside-read,link-dispatch,link-tasks,listen,model,push,query,queryable,time-base --lib did not compile (E0061, four calls).",
+        "After, the same features: engine::path_tasks::tests:: 4 passed, 0 failed; tests::own_lease:: 11 passed, 0 failed.",
+        "Red under a mutation: the session's own task left out of the count of the places fails the new test and none of the other three.",
+        "cargo test -p wz-capi-coop --features model,open-plan,paced-window,time-base --lib tests::lease_turn:: : 12 passed, 0 failed (the feature renamed in the landing before).",
+        "cargo test -p wz-capi-coop --lib tests::path_lease:: in its two legs: 5 passed and 2 passed, 0 failed.",
+        "cargo clippy -p wz-capi-coop --all-targets -D warnings in the features above: rc 0. land_preflight --tip: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No image was measured: only tests and a table of legs change."
+      ]
     }
   },
   "inventory_entries": {
