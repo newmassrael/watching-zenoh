@@ -55,7 +55,8 @@ fn a_hosts_links_have_a_receive_buffer_each_and_a_microcontrollers_two() {
     if cfg!(any(target_os = "none", feature = "bounded-heapless")) {
         assert_eq!(caps::RX_POOL_BUFFERS, 2);
     } else {
-        assert!(caps::RX_POOL_BUFFERS >= caps::MAX_FACES);
+        let (buffers, faces) = (caps::RX_POOL_BUFFERS, caps::MAX_FACES);
+        assert!(buffers >= faces, "{buffers} buffers of {faces} links");
     }
 }
 
