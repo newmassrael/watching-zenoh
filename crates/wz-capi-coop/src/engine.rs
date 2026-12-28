@@ -25486,6 +25486,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.reader_run.load(Ordering::Acquire) >> RUN_SHIFT
     }
 
+    /// Whether a task of the run `run` begins or turns on: the run is current and the session open.
+    /// The run alone does not say the second: the end of the links and a close with no read task to
+    /// stop leave it where it was.
+    #[cfg(feature = "threads")]
+    fn runs_in(&self, run: usize) -> bool {
+        self.run_now() == run && self.shut().is_none()
+    }
+
     /// Move the engine's run of read tasks to `run`, no task running in it: a test reaches a run
     /// as many runs on as a row's mark tells apart (`owners::RUN_MARKS`) at once.
     #[cfg(all(
@@ -25978,7 +25986,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             run
         };
         let ran = match self.hold() {
-            Some(engine) if self.run_now() == run => {
+            Some(engine) if self.runs_in(run) => {
                 ReaderBody {
                     engine,
                     run,
