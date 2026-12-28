@@ -1246,7 +1246,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/advanced_subscriber.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/capacity_control.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/config.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/config/forwarder_tests.rs` | excluded: test | The config's tests that drive the router the engine runs, compiled only under `#[cfg(all(test, ...))]` (`config.rs:5413-5424`). |
+| `crates/wz-runtime-tokio/src/config/forwarder_tests.rs` | excluded: test | The config's tests that drive the router the engine runs, compiled only under `#[cfg(all(test, ...))]` (`config.rs:3860-3861`). |
 | `crates/wz-runtime-tokio/src/datagram_pacing.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/declare.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/emission_cost.rs` | S4 | |
