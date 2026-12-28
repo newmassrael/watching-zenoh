@@ -6027,7 +6027,11 @@ enum Tried {
 impl Again {
     /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
     /// whose wait is spent stands in none (`last`), and one that has not begun to wait.
-    #[cfg(any(feature = "link-times", all(feature = "gossip", not(wz_told_at_once))))]
+    #[cfg(any(
+        feature = "push",
+        feature = "link-times",
+        all(feature = "gossip", not(wz_told_at_once))
+    ))]
     const fn outside_the_lines(faces: DroppedOn, last: bool) -> Self {
         #[cfg(not(any(wz_send_legs, feature = "link-times")))]
         let _ = faces;
