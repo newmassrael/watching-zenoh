@@ -600,7 +600,12 @@ fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
         };
         assert_eq!(opened.is_err(), refused, "CONTROL: the open's own answer");
         let listed = seen(inside);
-        assert_eq!(listed.len(), 2, "a transport and its link: {listed:?}");
+        let wrote = streams.handed();
+        assert_eq!(
+            listed.len(),
+            2,
+            "a transport and its link: {listed:?}, {wrote:?}"
+        );
 
         if let Ok(peer) = opened {
             // SAFETY: the peer is open.
