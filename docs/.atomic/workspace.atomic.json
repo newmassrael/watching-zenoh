@@ -12425,6 +12425,93 @@
       "carry_forward_bullets": [
         "the row of a zenoh id of zero (z_open) is owed: its test shares its scene with that of a node's own id"
       ]
+    },
+    "Round 8371": {
+      "decision_summary": "Hold the state of no link up to its zero byte\n\nA build of the cooperative C library without listen names LinksSoFar::NoneUp nowhere: it reads the state from places filled with zero and never writes it, so the compiler refused the variant as dead and the default form did not build. The state is by contract the zero byte of a session just made. That contract is now asserted beside the claim that rests on it, in every form, and the assertion is the naming the form lacked.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: a build assertion that LinksSoFar::NoneUp is zero, beside its ZeroEmpty claim."
+      ],
+      "verification_bullets": [
+        "Read at 11248fe4eb8: the change is one build assertion and no value or path moves. Its clippy in the default form was still running when this round was written, and the forms run after the landing answer for it. Not measured: sizes, since no code is emitted."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Three tests of the earlier write-filter rule still ask for its answers and are repaired by a change of their own."
+      ]
+    },
+    "Round 8372": {
+      "decision_summary": "What no steady declaration or step runs lies behind what each one does\n\nThe arms a received Declare seldom takes, and the refusals of a program's step, are marked cold where they stand, so the lines each of them runs hold less it never executes. A read asks whether its own thread delivers by the word it already read, and calls no body for it. No body is made for the arms but the one walk of those who deliver beside the owner.",
+      "changes_bullets": [
+        "The declaration that ends an answer, the watch that owes a verdict, a named Interest's token, the finals of an ended get, the walk that lends nothing and the takes of a stopped, a lone and a group's sender are cold arms of the bodies that receive a Declare",
+        "The refusals of zext_session_step and the calls another thread left due on the program's transport are cold arms of the step",
+        "read_direct asks whether its thread delivers by the word it read for the transmit hold; the walk of those who deliver beside the owner is one body out of line",
+        "Sections 64 and 65 of decl-receive.md name the cells a received declaration loses by the count that judges them, the misses of twenty link orders"
+      ],
+      "verification_bullets": [
+        "On ead8086cf8, both steps merged with main 8f1bb059b0: cargo test -p wz-session-core --lib by declaration_sync, placed_names, in_place, network_message, driver_loop and app_transport with the shipped features, 174 passed; the same with tx-lend-only, 169 passed; cargo test -p wz-capi-pico, 11 passed",
+        "On ead8086cf8 cargo test -p wz-capi-coop --lib by interest_ids, snapshot, declar, undeclar, token, deliveries, app_step and step: 253 passed and 2 failed: a_write_filter_suppresses_until_a_subscriber_is_declared and a_declaration_that_moved_nothing_lets_the_session_go_as_a_read. With app-transport-lend, listen, local-subscriber, query and queryable a third fails, a_door_called_inside_the_transports_own_send_is_refused_and_waits_for_nothing: 24 passed and 2 failed of the 26 asked for on f0b56a0712",
+        "The three fail alike on main cefeb78bcc without either step, 0 passed and 3 failed in that form. Two expect a filter that holds a put back before the peer ended its answer, which main changed in efcf790392, and another lane mends them; the third asks a step of no wait inside the transport's send, which answers ok where nothing is due, and a commit of its own mends it",
+        "On ead8086cf8 cargo check -p wz-capi-pico with the features of the host-peer-admin library, threads and one thread, exit 0",
+        "Each step before the merge: cargo clippy -p wz-session-core and -p wz-capi-coop --all-targets with all features and in the default form, and -p wz-capi-pico --all-targets with threads, exit 0",
+        "Size against 8f1bb059b0: ship -96, nostd 0, pdef -112 and api -112 bytes of code, no RAM",
+        "On f0b56a0712, the documents and register rows over it: 18 static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lines and instructions of both steps are not measured yet; asked for",
+        "That two of the failures come of efcf790392 is read from the source, not bisected; the write filter's test passed once on main 315434c3be, so it goes by which comes first, the put or the end of the peer's answer"
+      ]
+    },
+    "Round 8373": {
+      "decision_summary": "The round that had a session tell a peer all it is owed of its declarations before it answers the peer's Interest said, by reading, that an answer could also pass declarations a full link had kept back. A test now shows it, and shows when: while the link is full an answer finds no room either, and once it has some the owed declarations are written first, so it takes room that comes in the middle of a read, between what the read writes first and the Interest it comes to. The first test of that scene passed with the engine's change taken out, so it showed nothing; it now gives the room from a callback of the same read and fails without the change, as the paced one does. The paced test asks with eight declarations of each kind, and with the Final counted in the burst and not. Apart from that, a test that opens a session of twenty-one faces besides its dial's asked a build whose bound is lower to open it, and failed there by the refusal: it asks each build for no more faces than it admits.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/reader_room.rs: a_short_answer_passes_no_declaration_its_link_had_no_room_for gives the link its room from a callback of the read that comes to the Interest",
+        "crates/wz-capi-coop/src/tests/link_interest.rs: an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came asks with eight declarations and both values of declaration-sync-final-in-burst",
+        "crates/wz-capi-coop/src/tests/arena.rs: a_peer_declares_past_its_kept_rows_in_a_session_of_many_faces asks a build for no more faces than MAX_FACES admits (unit C1bnl:wz-capi-coop.fee5c1e397ee)"
+      ],
+      "verification_bullets": [
+        "On ca7340abe9a: land_preflight.py --tip exit 0",
+        "cargo test -p wz-capi-coop --lib, the three tests changed, features advanced, ticker, query, queryable, liveliness, push, read-team, listen, interest-answer: 3 passed",
+        "With the step that tells the peer before the answer taken out, both tests of the answer fail, each on its own assertion",
+        "With WZ_LIMIT_MAX_FACES=0, without interest-answer, a_peer_declares_past_its_kept_rows_in_a_session_of_many_faces: 1 passed",
+        "Not run: the unit C1bnl:wz-capi-coop.fee5c1e397ee as the postsubmit runs it; clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the unit C1bnl:wz-capi-coop.fee5c1e397ee itself was not run, only its test in a build with WZ_LIMIT_MAX_FACES=0"
+      ]
+    },
+    "Round 8374": {
+      "decision_summary": "The conformance suite asks what a Close and a Join say that no test case asked",
+      "changes_bullets": [
+        "TP-CLOSE-12 has a second peer dial with the zenoh id of the first while the session of the first stands. A node that refuses the link says maximum links, 0x04, and still takes a Push on the first link. The new requirement B-CLOSE-7 states it.",
+        "TP-CLOSE-13 lets a lease of 2 seconds end in silence. A Close that the implementation sends then is of the reason expired, 0x05.",
+        "TP-JOIN-7 sends a Join whose next sequence numbers are 10 on the reliable channel and 40 on the best-effort one. A receiver that takes one for the other drops the Push of 10.",
+        "TP-JOIN-8 asks the role of a peer in its Join. TP-JOIN-9 has both sides state the patch 1 in their Joins and sends a message in Fragments without the first marker, then one with it.",
+        "`conformance/suite/unasked/` no longer has rows of B-ENC-5, B-FRAG-3 and B-JOIN-1. Those of B-CLOSE-2 and B-JOIN-3 say for each value why no test case asks it.",
+        "The made implementations refuse a second link, end a lease with a Close, and state a patch in a Join. Seven new faults show that each new test case gives fail or inconclusive where it must."
+      ],
+      "verification_bullets": [
+        "On fdda223ee5c every test case ran on the six libraries, 182 of them, and each gave its expected verdict: 2 tests, 0 failed.",
+        "On the same commit wz-conformance-suite passed its 171 unit tests, wz-conformance-run its 91, which run every test case against the made implementations and their faults, and the committed records replayed in 8 tests.",
+        "Clippy with warnings denied passed on wz-conformance-run at fd1b500acad, whose sources of that crate are those of fdda223ee5c.",
+        "The static gates and the landing preflight passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No test case asks the reasons 0x01, 0x03 and 0x06 of a Close: no rule says when a node sends one, and neither zenoh nor zenoh-pico does.",
+        "The sequence numbers of each priority in a Join wait for an upper tester that can ask for a group with priorities, which zenoh leaves off by default (`commons/zenoh-config/src/defaults.rs` @ `impl Default for QoSMulticastConf`). The shared memory extension of a Join waits too: its content has no definition in the base.",
+        "TP-CLOSE-12 has no verdict on zenoh-pico and wz-pico, which take the second link. TP-CLOSE-13 has none on the other four, which end the link with no Close.",
+        "In TP-JOIN-9 the test case sees that the Join has the patch extension, and which patch it states only by what the implementation does next."
+      ]
     }
   },
   "inventory_entries": {

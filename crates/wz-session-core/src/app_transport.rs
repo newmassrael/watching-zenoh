@@ -629,6 +629,7 @@ impl AppTransport {
 
     /// [`Self::settle`] once the calls are owed: out of line, as a step that owes nothing does
     /// not take it.
+    #[cold]
     #[inline(never)]
     fn settle_owed(&self) {
         let word = self.caller();

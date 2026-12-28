@@ -1,0 +1,34 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "inconc"
+wz-pico = "inconc"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico", "wz-pico"]
+text = '''
+zenoh takes one link of a peer unless its configuration says more. zenoh-pico does not compare the
+zenoh id of a new peer with those it has: each link it accepts is a session of its own, and the
+OpenSyn of the second brings an OpenAck. wz's library with the interface of zenoh-pico does the same.
+How many links a node takes is its own choice, so no message is wrong.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`',
+    '`vendor/zenoh-pico/src/transport/peer.c` @ `ztu->_peers = _z_transport_peer_unicast_slist_push_empty(ztu->_peers);`',
+]
+
+[faults]
+TakesSecondLink = "inconc"
+RefusesSecondAsInvalid = "fail"
+RefusesSecondUnsaid = "fail"
+EndsHeldSession = "fail"
+GivesNoSample = "fail"
+MakesNoEntity = "inconc"
+LosesObservations = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

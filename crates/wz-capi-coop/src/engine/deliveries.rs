@@ -209,7 +209,6 @@ impl OneThreadDeliveries {
 #[cfg(not(feature = "threads"))]
 impl OneThreadDeliveries {
     #[inline(always)]
-    #[cfg(wz_room_asks)]
     pub(super) fn delivers_as(&self, _me: usize) -> bool {
         self.delivering.load(Ordering::Relaxed)
     }
@@ -546,11 +545,10 @@ impl Deliveries {
         });
     }
     /// [`EngineDeliveries::delivers_here`] inlined, for the thread of `me`, the word its caller
-    /// read: the session's send path asks it on every put with the seat (`Session::reads_here`),
-    /// where a call out of line and a second read of the word would cost each put. Every other
-    /// asker, a wait or a door, calls the one body out of line.
+    /// read: the session's send path asks it on every put with the seat (`Session::reads_here`), and
+    /// a read as it begins (`Session::read_direct`), where a call out of line and a second read of
+    /// the word would cost each. Every other asker, a wait or a door, calls the one body out of line.
     #[inline(always)]
-    #[cfg(wz_room_asks)]
     pub(super) fn delivers_as(&self, me: usize) -> bool {
         self.delivers(me)
     }
@@ -560,19 +558,23 @@ impl Deliveries {
         // Every delivery but the owner's is counted in from before it holds a place until after, so
         // its own thread reads the count above zero.
         self.owner.load(Ordering::Acquire) == word
-            || (self.active.load(Ordering::Acquire) != 0
-                && (self
-                    .places
-                    .iter()
-                    .any(|place| place.load(Ordering::Acquire) == word)
-                    || (self.beside.load(Ordering::Acquire) > 0 && self.is_beside(word))))
+            || (self.active.load(Ordering::Acquire) != 0 && self.is_beside(word))
     }
 
-    /// Whether the thread of `word` is linked in the list of those delivering beside the owner.
+    /// Whether the thread of `word` delivers beside the owner: in a place, or linked in the list
+    /// of those past the places.
     // Out of line, as the list's link and its unlink are: each delivery site and each read of
-    // whether this thread delivers inlined the list's lock and its walk.
+    // whether this thread delivers inlined the walk of the places, the list's lock and its walk.
+    #[cold]
     #[inline(never)]
     fn is_beside(&self, word: usize) -> bool {
+        let placed = self
+            .places
+            .iter()
+            .any(|place| place.load(Ordering::Acquire) == word);
+        if placed || self.beside.load(Ordering::Acquire) == 0 {
+            return placed;
+        }
         self.with_others(|others| {
             let mut at = others.0;
             while !at.is_null() {

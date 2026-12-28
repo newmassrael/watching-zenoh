@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-JOIN-1", words = ["the next sequence numbers ... the best-effort channel's"] },
+]
+configuration = "CF-MC-GROUP"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join whose next sequence number is 10 on the reliable channel and 40 on the best-effort channel, then two Frames of the reliable channel with a Push on a/b each, the first of the number 10 and the second of 40. The three are one datagram, sent again each second until the UT indicates a sample."
+then = "The first sample the UT indicates is of the first Push: the implementation waited for 10 on the reliable channel."
