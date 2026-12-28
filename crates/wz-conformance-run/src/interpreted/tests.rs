@@ -223,6 +223,8 @@ faults! {
     IgnoresSize,
     /// It gives the number of the Fragment it gave up a message at to the next message.
     JoinsCutMessage,
+    /// It rejoins a message in Fragments over a Frame that came between them.
+    JoinsOverFrame,
     /// It rejoins what came of a message a Fragment of which is missing.
     JoinsOverGap,
     /// It rejoins the Fragments of all the priorities of a channel as those of one.
@@ -591,6 +593,8 @@ struct Implementation {
     taken: [[u64; PRIORITIES]; 2],
     /// The bytes of the Fragments of a message that has not ended, as `taken` stands.
     fragments: [[Vec<u8>; PRIORITIES]; 2],
+    /// Whether a Frame came since the last Fragment, as `taken` stands.
+    parted: [[bool; PRIORITIES]; 2],
     /// Whether a Fragment went missing and no Frame has come since.
     broken: bool,
     /// The key expression and the payload of the last put, not sent yet, of one that closes over it.
@@ -2545,6 +2549,7 @@ impl Implementation {
                 // The first number is the one after `taken`.
                 let (first, _) = read_number(rest);
                 self.taken = [[first.wrapping_sub(1) & self.largest; PRIORITIES]; 2];
+                self.parted = [[false; PRIORITIES]; 2];
                 self.confirms_made(now, 1, 1);
                 return self.keeps(now);
             }
@@ -2588,10 +2593,13 @@ impl Implementation {
                         self.fragments[channel][priority].clear();
                     }
                 } else if of == FRAGMENT {
-                    let follows = number == (last + 1) & self.largest;
+                    let parted = std::mem::take(&mut self.parted[channel][priority]);
+                    let whole = !parted || self.fault == Fault::JoinsOverFrame;
+                    let follows = whole && number == (last + 1) & self.largest;
                     self.takes_fragment(header, carried, (channel, priority), follows, now);
                 } else {
                     self.broken = false;
+                    self.parted[channel][priority] = true;
                     match self.first_write {
                         Some(_) => self.takes_two(carried, now),
                         None => self.takes(carried, now),
@@ -3143,6 +3151,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         queries: Vec::new(),
         gets: Vec::new(),
         taken: [[0; PRIORITIES]; 2],
+        parted: [[false; PRIORITIES]; 2],
         fragments: Default::default(),
         broken: false,
         staged: None,

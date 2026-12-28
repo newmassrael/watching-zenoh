@@ -962,6 +962,25 @@ A node may end a link at any time. The pinned implementation ends one a batch di
 with no Close, since what followed the part that left would be read as the rest of that batch.
 '''
 
+[[requirement]]
+id = "B-FRAG-7"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+A Frame that a receiver takes on a channel ends the message in Fragments it has begun there: what it
+has of that message and the Fragments of it that still come are dropped, and the session goes on.
+'''
+sources = [
+    '`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`',
+    '`io/zenoh-transport/src/unicast/universal/rx.rs` @ `if let Err(e) = guard.defrag.push(sn, payload) {`',
+]
+issue = '''
+The definition says nothing of a Frame between two Fragments; the rule here is the pinned
+implementation's. It holds the number the next Fragment has, which the Frame took.
+'''
+
 # ---------------------------------------------------------------------------------------------
 # Join (multicast)
 
