@@ -839,9 +839,9 @@ pubsub-ts-stack = ["wz-session-core/pubsub-ts-stack", "wz-router-core?/pubsub-ts
 # Interest, whose answer resolves through the kept row, and a link carries no declaration to a
 # peer that did not ask for it. A link answers only while the session's policy of the same name is
 # on, which keeps what it is asked whatever `interest-future`'s policy says; off, the default, it
-# drops its peer's Interest unread, as a build without the feature does, which is the choice of a
-# session that does not route: a peer that answers none becomes no node with its first client. The
-# feature puts `on` in the policy's domain (`wz-session-core`'s `carries-interest-answer`).
+# drops its peer's Interest unread, as a build without the feature does, and as a node tells each
+# client all it holds as the client comes, unasked. The feature puts `on` in the policy's domain
+# (`wz-session-core`'s `carries-interest-answer`).
 interest-answer = [
     "declare",
     "interest-future",
