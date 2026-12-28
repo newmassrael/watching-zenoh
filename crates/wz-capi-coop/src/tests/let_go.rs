@@ -207,7 +207,7 @@ fn a_declaration_that_moved_nothing_lets_the_session_go_as_a_read() {
         engine: &SimEngine,
         command: Command,
         what: &str,
-    ) -> (usize, usize) {
+    ) -> (usize, u64) {
         let read = || {
             (
                 engine.takes.quiet_ends.load(Ordering::SeqCst),
