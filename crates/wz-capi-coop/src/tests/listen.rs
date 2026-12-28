@@ -1283,6 +1283,33 @@ fn connections_one_walk_of_the_ports_finds_are_each_counted_as_taken() {
     });
 }
 
+/// The walk of the ports that takes the last link its handshakes admit ends there: the ports are
+/// held from then on and none owes its open an answer, so they are not walked again for a connection
+/// the session has no face for. CONTROL: the link was taken, its handshake let go at its bound.
+/// Turned red by a walk that goes on once the ports are held (`Session::accept_links`). Run under
+/// each seed of `SEEDS`.
+#[test]
+fn a_walk_that_takes_the_last_link_its_handshakes_admit_walks_no_held_port() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.accept_pending = 1;
+            config.timeouts.accepting_inactivity_ms = 300;
+        });
+        let pending = raw_dial(&endpoint, 3);
+        sim.turns_with_time(
+            10,
+            "CONTROL: the handshake to be let go at its bound",
+            || closed_by_peer(&pending),
+        );
+        assert_eq!(
+            listener.takes.unplaced_walks.load(Ordering::SeqCst),
+            0,
+            "the held ports were walked for a connection with no face"
+        );
+    });
+}
+
 /// A port the session holds while a handshake is under way is left out of the waits the reads
 /// that sit next make: each wait holds the ports the handshakes ask before it puts the session's
 /// entries (`AddedFaces::hold_ports_while_handshaking`), so a connection waiting on that port

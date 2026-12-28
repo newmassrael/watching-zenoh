@@ -16,8 +16,8 @@ them. The session policy `link-activation` decides which.
   `if (opts.auto_start_read_task) {`): a session opened without its read task is connected or
   bound and reads nothing until the task starts.
 
-Neither has an open that returns before its links: `at-first-run` is an extension of wz's, and the
-default of every build and preset is upstream's `at-open`.
+Neither has an open that returns before its links: `at-first-run` and `dials-at-first-run` are
+extensions of wz's, and the default of every build and preset is upstream's `at-open`.
 
 ## 2. The feature
 
@@ -48,6 +48,17 @@ Under `at-first-run`, whoever drives the session:
 5. the time the config gives its connection counts from the first step, so a program that steps late
    is not refused for the time it did not run.
 
+Under `dials-at-first-run` the open makes the first part of that turn, the ports and the groups, and
+refuses one it requires as `at-open` does; the first step makes the second, the dial
+(`OpenUntil::PortsStand`, `OpenTurn`). A session that dials nothing is open at its open. A write is
+taken from the open on where the session listens, as zenoh-pico's peer takes one with no peer yet, and
+refused until its link is up where it only dials.
+
+Where the open returns before its dials, a config of zenoh-pico's API that states neither connect key
+dials without end, a client as a peer: the one dial of a client's default is there for an open that
+could then fail, and a client started before the node it dials would end at it. A stated time is that
+time, and a node stated required (`exit_on_failure`) is dialled once where no time is.
+
 A port told to be tried again until its time is over (`listen/timeout_ms`) is tried again inside the
 first step, as an open tries it. A session `zext_open` leaves prepared hands its links on to its first
 step at its start. What each call answers before the session is open and after it failed is the table
@@ -56,8 +67,8 @@ of `docs/size/steps/open-engine-driven.md`, section 5.
 ## 4. Costs
 
 No byte, table, row or allocation: the byte that says what a session's links wait for
-(`links_held`) holds the opening too. A build whose domain leaves `at-first-run` out holds none of the
-steps' opening.
+(`links_held`) holds the opening too. A build whose domain leaves `at-first-run` and
+`dials-at-first-run` out holds none of the steps' opening.
 
 ## 5. Tests
 

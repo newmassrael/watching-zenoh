@@ -5676,6 +5676,40 @@ mod lent_frame_refusal {
         );
     }
 
+    /// A Final says what became of it to the caller that keeps the one it could not send: sent, with
+    /// no room and noted for the owner that asked, or refused for want of a slot, which is no want of
+    /// room. The CONTROL is the frames the link took. Turned red by a Final whose refusal is let go
+    /// of in the send (`send_final` answering `Ok` whatever the dispatch did).
+    #[cfg(feature = "codec-response-final")]
+    #[test]
+    fn a_final_its_link_did_not_take_says_why() {
+        use crate::sample::QosLevel;
+        use crate::session_actions::RoomAsk;
+        let link = DryLink::of_width(512, true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_final(1, QosLevel::DEFAULT), Ok(()));
+        link.full.store(true, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_final(2, QosLevel::DEFAULT),
+            Err(SendWireError::NoRoom)
+        );
+        assert!(actions.take_room_refused(), "told to the owner that asked");
+        link.full.store(false, Ordering::SeqCst);
+        link.lends.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_final(3, QosLevel::DEFAULT),
+            Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot))
+        );
+        assert!(!actions.take_room_refused(), "no want of room");
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "CONTROL: the first alone left");
+    }
+
     /// One send a test makes on a session's actions; `'a` lets it borrow the test's locals,
     /// which an alias's default `'static` bound would refuse.
     type SendOnActions<'a> =
@@ -10156,6 +10190,9 @@ mod facts_lock {
             .with_keep_alive(Some(2));
         let mut statements = LinkStatements::new();
         assert_eq!(statements.state_node(&NODE, node), Ok(()));
+        let statements = statements
+            .bind(core::iter::empty())
+            .expect("the heap has room");
         let session = super::params();
         let (actions, _link) = bundle();
         actions.answer_nodes_with(statements.node_answers().expect("the heap has room"));
@@ -10257,6 +10294,9 @@ mod facts_lock {
         let node = node.with_send_ms(Some(6_000));
         let mut statements = LinkStatements::new();
         assert_eq!(statements.state_node(&NODE, node), Ok(()));
+        let statements = statements
+            .bind(core::iter::empty())
+            .expect("the heap has room");
         let session = super::params();
 
         let (actions, _link) = bundle();
@@ -17898,6 +17938,59 @@ mod room_ask {
         actions.set_chain_sender(7);
         assert_eq!(put(), Some(Ok(())));
         assert_eq!(link.sent().len(), 2, "the rest of the chain");
+    }
+
+    /// What a sender that waits for room sends ahead of the message it names is told by its bytes,
+    /// though it goes under that name: a chain of a declaration, and one of a reply held for the
+    /// link, goes on with no other of the same length its sender comes back with, which is sent
+    /// whole. Turned red by a declaration sent under the name as it stands
+    /// (`SessionLinkActions::deadline_at`'s `control`), or a held reply so sent
+    /// (`SessionLinkActions::send_written_reply`): the second then ends the first's chain.
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos",
+        feature = "codec-response",
+        feature = "declare-keyexpr"
+    ))]
+    #[test]
+    fn what_goes_ahead_under_a_senders_name_is_told_by_its_bytes() {
+        let held = |actions: &SessionLinkActions<PlainRuntime, StillClock>, bytes: &[u8]| {
+            let written = super::super::WrittenReply {
+                len: bytes.len(),
+                qos: crate::sample::QosLevel::DEFAULT,
+                class: crate::stats::NetworkStatsClass::unread(),
+            };
+            let _ = actions.send_written_reply(&written, bytes);
+        };
+        let declared = |actions: &SessionLinkActions<PlainRuntime, StillClock>, bytes: &[u8]| {
+            let key = core::str::from_utf8(bytes).expect("a key");
+            let _ = actions.send_declare_keyexpr(5, key);
+        };
+        type Ahead<'a> = &'a dyn Fn(&SessionLinkActions<PlainRuntime, StillClock>, &[u8]);
+        for (what, send) in [
+            ("a reply", &held as Ahead<'_>),
+            ("a declaration", &declared),
+        ] {
+            let link = RoomLink::first_only(false);
+            let actions = session_expiring(&link, true);
+            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_chain_sender(7);
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let len = budget + 16;
+            send(&actions, &alloc::vec![b'a'; len]);
+            assert!(actions.take_room_refused(), "{what} found no room");
+            assert_eq!(link.sent().len(), 1, "{what}: the first fragment alone");
+            assert!(actions.keeps_chain_for(7), "{what}: kept for its sender");
+            link.free();
+            send(&actions, &alloc::vec![b'b'; len]);
+            let after: Vec<u8> = link.sent().into_iter().skip(1).flatten().collect();
+            let whole = after.iter().filter(|byte| **byte == b'b').count();
+            assert!(whole >= len, "{what}: {whole} bytes of {len} left");
+            assert_eq!(actions.set_chain_sender(0), 7, "{what}: the name is back");
+        }
     }
 
     /// A put tried on a link whose pool has a slot and whose stack has no room now is sent as the

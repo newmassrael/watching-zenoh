@@ -268,6 +268,9 @@ pub mod ext_interface {
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 =
         wz_session_core::after_answer::Awaited::OverShort as u32;
+    /// Added to an end of an answer in `awaits`: the run puts what waited for that end.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_PUTS: u32 = wz_session_core::after_answer::PUTS;
 
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
@@ -637,7 +640,7 @@ pub mod publication {
     pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
     /// Held back by its publisher's filter.
     pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
-    /// Addressed to a node no established link reached: nothing was sent.
+    /// No established link reached who the write was for: nothing was sent.
     pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
     /// Dropped for congestion.
     pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;

@@ -1,0 +1,12 @@
+title = "a step reads its thread's word once"
+design = "docs/size/steps/decl-receive.md"
+section = "66"
+status = "branch"
+branch = "drx-one-word-1228"
+change = "Ifbe41e9c667c0349129df6e11f361ecf086be31b"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-79"]
+estimate = [-100, 0]
+deletes = ["the thread's word read again by the read and by its seat", "a flush of a logger no sink is installed in"]

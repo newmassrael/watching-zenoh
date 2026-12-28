@@ -300,19 +300,7 @@ impl<
             ..
         } in went.into_iter().chain(gone)
         {
-            let withdrawal = match kind {
-                EntityKind::Subscriber => {
-                    LentDeclaration::UndeclareSubscriber { id: of, key: None }
-                }
-                EntityKind::Queryable => LentDeclaration::UndeclareQueryable { id: of, key: None },
-                EntityKind::Token => LentDeclaration::UndeclareToken { id: of, key: None },
-            };
-            if let Some(message) = keyless_declaration(form, &withdrawal) {
-                match keyexpr {
-                    Some(keyexpr) => self.send_one_to_face_about(id, message, &keyexpr),
-                    None => self.send_one_to_face(id, message),
-                }
-            }
+            self.retract_from_face(id, kind, of, keyexpr.as_deref());
         }
         // What the store holds the peer was told and nothing backs now is withdrawn as it is when
         // its last holder goes.
@@ -346,6 +334,7 @@ impl<
                 ),
             );
         }
+        self.tell_unasked(id, held.ended);
         if !held.ended {
             self.end_initial_declarations(id, tier);
         }

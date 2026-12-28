@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-CLOSE-7", words = ["A node ... its session with the peer stands."] },
+    { of = "B-CLOSE-2", words = ["maximum links 0x04"] },
+]
+configuration = "CF-UC-TWO-DIAL"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has opened a peer session that listens and has declared a subscriber on a/b, and lt1 has established a session with it."
+when = "lt2 dials it, states the zenoh id of lt1 and all else that lt1 stated, and sends an OpenSyn; where a Close answers it, lt1 sends a Push on a/b."
+then = "In the place of the OpenAck lt2 reads a Close of reason maximum links (0x04), and the UT indicates the sample of the Push of lt1. An implementation that takes the second link gets no verdict."

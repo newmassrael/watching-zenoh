@@ -2322,36 +2322,47 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
     );
 }
 
+/// Tables of [`faces_up`] that tell a key expression at its first match, its filters' answer of
+/// `scope` and its going of `retire`.
+#[cfg(feature = "declare-subscriber")]
+fn told_at_first_match(
+    scope: crate::policy::WriteFilterScope,
+    retire: crate::policy::DeclaredKeyRetire,
+) -> Tables {
+    let every = "the test build's domain holds every value";
+    let mut policy = crate::policy::SessionPolicy::defaults();
+    policy
+        .select_declared_key_announce(crate::policy::DeclaredKeyAnnounce::AtFirstMatch)
+        .expect(every);
+    policy.select_write_filter_scope(scope).expect(every);
+    policy.select_declared_key_retire(retire).expect(every);
+    let mut tables = faces_up();
+    tables.rule(&policy);
+    tables
+}
+
+/// Where the key expression `key` stands.
+#[cfg(feature = "declare-subscriber")]
+fn stage(tables: &Tables, key: crate::session_tables::KeyexprHandle) -> KeyexprStage {
+    tables.keyexpr(key).expect("the key's row").stage()
+}
+
 /// A declaration told by match names keys to the faces that were told it alone: an entity's key named
 /// by it goes whole, a filter's Interest is stated by it for the faces that hold it, a peer's match
 /// finds it until an entity's own declaration tells it to every link, and its going back holds it by
-/// match again while a face was told it, and back altogether where none was. Under `at-close` it is
-/// kept and held again as it was told. CONTROL: with the filters' answer the session's own it is told
-/// as any other. Turned red by a key told by match that names an entity's
-/// (`wire_form`), one an entity finds told (`SessionTables::tell_keyexpr`), one that counts as told to
-/// a face it was not told to (`SessionTables::names_filter_on`), or one held back altogether though a
-/// face holds it (`SessionTables::untell_keyexprs`).
+/// match again while a face was told it, and back altogether where none was. Turned red by a key told
+/// by match that names an entity's (`wire_form`), one an entity finds told
+/// (`SessionTables::tell_keyexpr`), one that counts as told to a face it was not told to
+/// (`SessionTables::names_filter_on`), or one held back altogether though a face holds it
+/// (`SessionTables::untell_keyexprs`).
 #[cfg(feature = "declare-subscriber")]
 #[test]
 fn a_key_told_by_match_names_keys_to_the_faces_that_hold_it() {
-    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, SessionPolicy, WriteFilterScope};
+    use crate::policy::{DeclaredKeyRetire, WriteFilterScope};
     use crate::session_tables::{KeyexprRef, Retraction};
-    let every = "the test build's domain holds every value";
-    let ruled = |scope, retire| {
-        let mut policy = SessionPolicy::defaults();
-        policy
-            .select_declared_key_announce(DeclaredKeyAnnounce::AtFirstMatch)
-            .expect(every);
-        policy.select_write_filter_scope(scope).expect(every);
-        policy.select_declared_key_retire(retire).expect(every);
-        let mut tables = faces_up();
-        tables.rule(&policy);
-        tables
-    };
-    let stage = |tables: &Tables, key| tables.keyexpr(key).expect("the key's row").stage();
     let any = |tables: &Tables| tables.held_back_for(&mut 0, |_, _| true);
 
-    let mut tables = ruled(WriteFilterScope::Link, DeclaredKeyRetire::AtUndeclare);
+    let mut tables = told_at_first_match(WriteFilterScope::Link, DeclaredKeyRetire::AtUndeclare);
     assert!(tables.tells_by_match());
     let declared = tables.declare_keyexpr("demo/k").expect("a key");
     let (key, row) = (declared.handle, DeclaredRow::of(declared.handle));
@@ -2407,8 +2418,15 @@ fn a_key_told_by_match_names_keys_to_the_faces_that_hold_it() {
         KeyexprStage::Matched,
         "a face holds it"
     );
+}
 
-    let mut kept = ruled(WriteFilterScope::Link, DeclaredKeyRetire::AtClose);
+/// Under `at-close` a key told by match is kept as its declaration goes, and held again as it was
+/// told. Turned red by a kept key that counts as told to every link, or as told to none.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_key_told_by_match_is_kept_and_held_again_as_it_was_told() {
+    use crate::policy::{DeclaredKeyRetire, WriteFilterScope};
+    let mut kept = told_at_first_match(WriteFilterScope::Link, DeclaredKeyRetire::AtClose);
     let key = kept.declare_keyexpr("demo/k").expect("a key").handle;
     assert_eq!(kept.tell_matched_keyexpr(key), Some(key));
     assert_eq!(kept.let_go_of_keyexpr(key, KeyGoes::AsRuled), None);
@@ -2416,12 +2434,20 @@ fn a_key_told_by_match_names_keys_to_the_faces_that_hold_it() {
     assert!(kept.told_by_match(key), "told as it was");
     assert!(!kept.declare_keyexpr("demo/k").expect("a hold").new);
     assert_eq!(stage(&kept, key), KeyexprStage::Matched);
+}
 
-    let mut session = ruled(WriteFilterScope::Session, DeclaredKeyRetire::AtUndeclare);
+/// Where the filters' answer is the session's own, a key's first match tells it to every link, as
+/// any other telling does. Turned red by tables that hold it as told by match there.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_key_is_told_whole_at_its_match_where_the_session_answers_its_filters() {
+    use crate::policy::{DeclaredKeyRetire, WriteFilterScope};
+    let mut session =
+        told_at_first_match(WriteFilterScope::Session, DeclaredKeyRetire::AtUndeclare);
     assert!(!session.tells_by_match());
     let key = session.declare_keyexpr("demo/k").expect("a key").handle;
     assert_eq!(session.tell_matched_keyexpr(key), Some(key));
-    assert_eq!(stage(&session, key), KeyexprStage::OnWire, "CONTROL");
+    assert_eq!(stage(&session, key), KeyexprStage::OnWire);
 }
 
 /// A token's word finds, in one look, its id, the links it is limited to and the faces it is told to,

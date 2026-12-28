@@ -137,6 +137,10 @@ fn refused_code(refused: FanoutError) -> ZResult {
         // it, which the program may act on apart from a drop with no retry stated.
         #[cfg(feature = "publish-retry")]
         FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
+        // Only a write of a run that puts what waited for an answer is answered so
+        // (`ZEXT_AFTER_ANSWER_PUTS`): the run comes again for it.
+        #[cfg(feature = "replay-cache")]
+        FanoutError::ComesBack => crate::result::ZEXT_ERR_BUSY,
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }

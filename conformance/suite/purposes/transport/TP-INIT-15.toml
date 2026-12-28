@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-INIT-1", words = ["(bits 3 and 2 reserved)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers with an InitAck whose bits 3 and 2 of the byte that holds the role are set."
+then = "The implementation sends an OpenSyn: it read the byte without those bits."

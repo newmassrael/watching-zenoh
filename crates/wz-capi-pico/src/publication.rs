@@ -133,8 +133,9 @@ pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
-/// Addressed to a node no established link reached when the write was made: nothing was sent, and
-/// the door answers `Z_OK`.
+/// Addressed to a node no established link reached when the write was made, or, of a write that asks
+/// for its links' report, made with no link up and no subscriber of the session's own to take it:
+/// nothing was sent, and the door answers `Z_OK`.
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -1470,6 +1471,11 @@ impl WriteStatements {
         }
         #[cfg(feature = "publication-options")]
         self.outcome.set(Some(match sent {
+            // No link was there to take it, and no subscriber of the session's own did.
+            #[cfg(feature = "publication-fallback")]
+            Ok(0) if (self.link_report.as_ref()).is_some_and(|report| report.reached_none()) => {
+                ZEXT_SEND_NO_ROUTE
+            }
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
             // Its retry ended with no link having had room for it.
@@ -3261,6 +3267,59 @@ mod tests {
         assert_eq!(answer(&reserved, policy), ZEXT_ERR_UNSUPPORTED);
     }
 
+    /// A write with a report of its links reads no route where no link was there to take it, none
+    /// noted or each gone before it took it, and no subscriber of the session's own did. The
+    /// CONTROLS: a link that took it, one with no room, the session's own subscriber, and a write
+    /// that hands no report of its links. Turned red by such a write read as sent.
+    #[cfg(feature = "publication-fallback")]
+    #[test]
+    fn a_write_no_link_was_there_for_reads_no_route() {
+        use crate::link_report::{zext_link_outcome_t, zext_link_report_t};
+        use wz_session_core::link_report::LinkOutcome;
+        let outcome = |reported: bool, noted: &[LinkOutcome], sent: Result<usize, FanoutError>| {
+            let mut entries =
+                [const { core::mem::MaybeUninit::<zext_link_outcome_t>::uninit() }; 2];
+            // SAFETY: a plain C struct whose zeroed form is a valid one of no entry.
+            let mut links: zext_link_report_t = unsafe { core::mem::zeroed() };
+            links.struct_size = core::mem::size_of::<zext_link_report_t>();
+            links.entries = entries.as_mut_ptr().cast();
+            links.capacity = entries.len();
+            let mut report = zext_send_report_t {
+                struct_size: core::mem::size_of::<zext_send_report_t>(),
+                outcome: 0xee,
+                reserved: [0; 7],
+            };
+            let options = zext_put_options_t {
+                report: &mut report,
+                link_report: match reported {
+                    true => &mut links,
+                    false => core::ptr::null_mut(),
+                },
+                ..zext_put_options_t::default()
+            };
+            // SAFETY: a live struct of its size, its reports live.
+            let stated = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
+            let mut opts = PublishOptions::default();
+            stated.apply(&mut opts);
+            for link in noted {
+                // Noted and settled, as the engine notes a write's links.
+                let of = opts.link_report.expect("the report handed");
+                let entry = of.note(None, None, LinkOutcome::Dropped);
+                of.settle(entry.expect("an entry to settle"), *link);
+            }
+            stated.sent(&sent);
+            assert_eq!(stated.finish(Z_OK), Z_OK);
+            report.outcome
+        };
+        use LinkOutcome::{Dropped, NoRoute, Sent};
+        assert_eq!(outcome(true, &[], Ok(0)), ZEXT_SEND_NO_ROUTE);
+        assert_eq!(outcome(true, &[NoRoute], Ok(0)), ZEXT_SEND_NO_ROUTE);
+        assert_eq!(outcome(true, &[NoRoute, Sent], Ok(0)), ZEXT_SEND_SENT);
+        assert_eq!(outcome(true, &[Dropped], Ok(0)), ZEXT_SEND_SENT);
+        assert_eq!(outcome(true, &[], Ok(1)), ZEXT_SEND_SENT, "its own took it");
+        assert_eq!(outcome(false, &[], Ok(0)), ZEXT_SEND_SENT, "no report");
+    }
+
     /// A write to a list reads by what each of its links made of it: every link's send taken is
     /// sent, some partial whatever the engine answered, none dropped where it answered no failure and
     /// refused where it did, and one the session's own subscribers alone took partial; a list no
@@ -3896,6 +3955,22 @@ mod sessions {
         }
     }
 
+    /// Turn `world` until `publisher`, which nothing matches, holds back what it is given: its
+    /// peers ended their answers, before which its filter lets every write go.
+    ///
+    /// # Safety
+    /// `publisher` is a declared publisher of a session of `world`.
+    unsafe fn until_held_back(world: &World, publisher: &z_owned_publisher_t) {
+        // SAFETY: the caller's: the block's handle stands while the publisher does.
+        let handle =
+            unsafe { crate::write_filter::filtered_at(z_publisher_loan(publisher).cast()) }
+                .expect("a declared publisher");
+        let engine = handle.engine().expect("its session stands");
+        world.turns_until("the peers to end their answers", || {
+            engine.write_filter_holds_back(handle.entity().id())
+        });
+    }
+
     fn heard_on(heard: &Mutex<Vec<Heard>>, key: &str) -> Vec<Heard> {
         heard
             .lock()
@@ -4076,7 +4151,7 @@ mod sessions {
     /// A publisher whose declared encoding has a schema reads that schema from its filter's row once
     /// for each put it sends: the first, which no plan stands for, those a take sends until one
     /// does, and those its plan sends. One its filter holds back reads none: it is put before any
-    /// subscriber stands. Turned red by a put that is filled for a plan none is kept of, and filled
+    /// subscriber stands, its peer's answer ended. Turned red by a put that is filled for a plan none is kept of, and filled
     /// again by the family.
     // Of a build that counts the reads (`row_reads`).
     #[cfg(feature = "link-tcp")]
@@ -4118,6 +4193,7 @@ mod sessions {
                     row_reads() - reads,
                 )
             };
+            until_held_back(&world, &publisher);
             assert_eq!(put(), (Z_OK, 0, 0), "held back, nothing stands to match");
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
@@ -4327,6 +4403,7 @@ mod sessions {
                 z_declare_publisher(zs, &mut publisher, &lonely, core::ptr::null()),
                 Z_OK
             );
+            until_held_back(&world, &publisher);
             let mut bytes = payload();
             assert_eq!(
                 z_publisher_put(
@@ -5350,8 +5427,9 @@ mod sessions {
     /// A session two nodes dialled declares a publisher for one of them: every put of it reaches
     /// that node and not the other, which hears a plain put made after it on its own link (the
     /// CONTROL); its matching status counts that node's subscribers alone, so a publisher for it
-    /// on a key only the other node subscribes to matches nothing and its put is held back, while
-    /// a plain publisher on that key matches (the CONTROL). A write of it that names a node of its
+    /// on a key only the other node subscribes to matches nothing and its put does not reach that
+    /// other, while a plain publisher on that key matches and a plain put after it is heard (the
+    /// CONTROLs). A write of it that names a node of its
     /// own is refused, and so is a change of its locality, which reads back as remote. A session
     /// whose `targeted-publication` is off declares no such publisher, nor does an engine that
     /// cannot address one. Turned red by a declaration whose node does not reach the write filter
@@ -5485,22 +5563,28 @@ mod sessions {
                 !matching(&lonely),
                 "the node it is for subscribes to nothing there"
             );
-            let mut report = fresh_report();
-            let stated = zext_publisher_put_options_t {
-                report: &mut report,
-                ..zext_publisher_put_options_t::default()
-            };
             let mut bytes = payload();
             assert_eq!(
-                zext_publisher_put(
+                z_publisher_put(
                     z_publisher_loan(&lonely),
                     z_bytes_move(&mut bytes),
-                    core::ptr::null(),
-                    &stated
+                    core::ptr::null()
                 ),
                 Z_OK
             );
-            assert_eq!(report.outcome, ZEXT_SEND_HELD_BACK);
+            let after = key("demo/addr/y/after");
+            let mut bytes = payload();
+            assert_eq!(
+                z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
+                Z_OK
+            );
+            world.turns_until("the CONTROL after it", || {
+                !heard_on(&to_y, "demo/addr/y/after").is_empty()
+            });
+            assert!(
+                heard_on(&to_y, "demo/addr/y/only").is_empty(),
+                "a put for the first node reached the one that subscribes"
+            );
             z_publisher_drop(z_publisher_move(&mut lonely));
 
             for subscriber in &mut subscribers {

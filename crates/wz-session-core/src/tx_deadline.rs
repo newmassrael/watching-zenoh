@@ -173,6 +173,30 @@ const TO_END: u8 = 1 << 4;
 #[cfg(feature = "alloc")]
 const SPENT: u8 = 1 << 5;
 
+/// The bit of a sender's name ([`PushDeadline::of_sender`]) that says more than one message is sent
+/// under it, so the name does not tell which of them a kept chain was cut from and the message's
+/// bytes are asked (`send_place`'s `KeptChain`). Without it the name is one message's.
+#[cfg(feature = "tx-kept-chain")]
+pub const MANY_MESSAGES: u64 = 1 << 62;
+
+/// The name `sender` of messages that are not the one its sender names
+/// ([`MANY_MESSAGES`]): the same sender's, and zero, the name of none, for zero.
+#[cfg(feature = "tx-kept-chain")]
+pub const fn of_many_messages(sender: u64) -> u64 {
+    if sender == 0 {
+        0
+    } else {
+        sender | MANY_MESSAGES
+    }
+}
+
+/// Whether the names `one` and `other` are the same sender's, whichever messages each says it
+/// sends ([`MANY_MESSAGES`]).
+#[cfg(feature = "tx-kept-chain")]
+pub const fn same_sender(one: u64, other: u64) -> bool {
+    (one ^ other) & !MANY_MESSAGES == 0
+}
+
 impl PushDeadline {
     /// The deadline a message starts with: `wait_before_drop` when it is
     /// droppable, `wait_before_close` when it blocks.
@@ -246,6 +270,9 @@ impl PushDeadline {
     /// ([`Self::keeps_chain`]) and goes on with it when that sender comes back, so a chain is
     /// waited for between its fragments as upstream's queue waits for each fragment's batch, with
     /// nothing held. Zero names no sender.
+    ///
+    /// The name is the message's too: the place reads none of its bytes to know the message its
+    /// sender comes back with. One that names more than one message says so ([`MANY_MESSAGES`]).
     #[cfg(feature = "tx-kept-chain")]
     pub fn of_sender(self, sender: u64) -> Self {
         Self { sender, ..self }
@@ -592,6 +619,21 @@ mod tests {
         late.made().spend(1);
         assert_eq!(late.made().left_us(), whole - 1);
         assert_eq!(makes.get(), 1);
+    }
+
+    /// A name of many messages is its sender's still and says so, and the name of no sender stays
+    /// that of none; another sender's is not the same whatever it says. Turned red by a mark set on
+    /// zero, which has a chain kept for a sender that never comes back, or one the comparison reads.
+    #[cfg(feature = "tx-kept-chain")]
+    #[test]
+    fn a_name_of_many_messages_is_its_senders() {
+        let many = of_many_messages(7);
+        assert_ne!(many, 7);
+        assert_ne!(many & MANY_MESSAGES, 0);
+        assert_eq!(of_many_messages(many), many);
+        assert_eq!(of_many_messages(0), 0);
+        assert!(same_sender(7, many) && same_sender(many, 7));
+        assert!(!same_sender(8, many));
     }
 
     /// A chain is kept for a probe that names its sender, blocking or droppable, and stays one

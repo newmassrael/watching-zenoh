@@ -643,30 +643,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             None if own.id == 0 => None,
             None => self.named_row(own, key),
         };
-        // What is asked for a peer's match is asked behind the constant, of the rows: a build that
-        // holds no key back keeps nothing of it across the declaration.
-        if HOLDS_FOR_MATCH {
-            if let Some((handle, _, told, _)) = &mut own_row {
-                *told = self.told_for(*handle, *told, filters);
-            }
-        }
-        // Found once where the caller's key names both by one.
+        // The declaration the caller named the key by, where it is a row beside the entity's own:
+        // one that covers as much of the key as the entity's own is that one, so this covers
+        // another part and is another row.
         let named = stated.named(key);
-        let mut given = match named == own {
-            true => own_row,
-            false if named.id == 0 => None,
-            false => self.named_row(named, key),
+        let by_own = named == own;
+        let mut beside = if by_own || named.id == 0 {
+            None
+        } else {
+            self.named_row(named, key)
         };
-        if HOLDS_FOR_MATCH {
-            if let Some((handle, _, told, _)) = &mut given {
-                *told = self.told_for(*handle, *told, filters);
-            }
-        }
+        // The entity is announced on the caller's, or on its own.
+        let on_own = by_own || !stated.announced;
         let form = KeyForm {
-            prefix: match stated.announced {
-                true => given.map(|(handle, ..)| handle),
-                false => own_row.map(|(handle, ..)| handle),
-            },
+            prefix: if on_own { own_row } else { beside }.map(|(handle, ..)| handle),
             own: own_row.map(|(handle, at, ..)| OwnDeclaration {
                 handle,
                 handed: taken.is_some().then_some(at),
@@ -793,23 +783,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // stood was read as it was found, so no row is looked for again but to move it. A write
         // filter's Interest names its key whole as well, so its key waits where the session holds
         // one for a peer's match, which the caller asks for as it judges the filter.
-        let untold = || {
-            own_row.is_some_and(|(_, _, told, _)| !told)
-                || given.is_some_and(|(_, _, told, _)| !told)
-        };
-        let waits = filters && self.holds_for_match() && {
+        let (mut waits, mut in_part) = (false, false);
+        // All a peer's match is asked for is asked here, and only of a session that holds keys back
+        // for one.
+        if HOLDS_FOR_MATCH && self.holds_for_match() {
             cold_path();
-            untold()
-        };
-        let in_part = HOLDS_FOR_MATCH
-            && self.tells_by_match()
-            && [own_row.map(|(own, ..)| own), given.map(|(given, ..)| given)]
-                .into_iter()
-                .flatten()
-                .any(|handle| {
-                    self.keyexpr(handle)
-                        .is_some_and(|row| row.told_in_part(self.held_by_peers()))
-                });
+            for (handle, _, told, _) in [&mut own_row, &mut beside].into_iter().flatten() {
+                *told = self.told_for(*handle, *told, filters);
+                waits |= filters && !*told;
+                in_part |= self.tells_by_match()
+                    && self
+                        .keyexpr(*handle)
+                        .is_some_and(|row| row.told_in_part(self.held_by_peers()));
+            }
+        }
         let own_told = own_row.and_then(|(own, _, told, _)| match told {
             true => made.then_some(own),
             false if waits => None,
@@ -825,9 +812,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
             _ => None,
         };
-        let given_told = given
-            .filter(|&(given, _, told, _)| !told && !waits && Some(given) != own_row)
-            .and_then(|(given, ..)| self.tell_keyexpr(given));
+        let beside_told = beside
+            .filter(|&(_, _, told, _)| !told && !waits)
+            .and_then(|(beside, ..)| self.tell_keyexpr(beside));
         // What the telling says of the two rows, worked out of what the steps above found.
         if let Some(place) = says {
             let says = place.insert(MadeSays::on(links));
@@ -843,14 +830,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if let Some(facts) = told_with {
                 // The declaration the entity is announced on, whether the peers hold it, the bytes of
                 // the key it covers, and whether the entity's row holds it, so it stands as long.
-                let (id, stands, covers, held) = match (stated.announced, given) {
-                    (false, _) => (own.id, own_stands, own_covers, true),
-                    (true, Some((given, _, told, covers))) => {
-                        let own = Some(given) == own_row;
-                        let stands = told || given_told.is_some() || (own && own_stands);
-                        (named.id, stands, covers, own || own_row.is_none())
-                    }
-                    (true, None) => (0, false, None, true),
+                let (id, stands, covers, held) = match beside {
+                    _ if on_own => (own.id, own_stands, own_covers, true),
+                    Some((_, _, told, covers)) => (
+                        named.id,
+                        told || beside_told.is_some(),
+                        covers,
+                        own_row.is_none(),
+                    ),
+                    None => (0, false, None, true),
                 };
                 let named = match covers.filter(|_| stands) {
                     Some(covers) => KeyShape::under(id, key.len().saturating_sub(covers)),
@@ -876,12 +864,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 // Those that wait are named with none moved.
                 [
                     own_told.or(own_row.filter(|_| !own_stands)),
-                    given
-                        .filter(|&(given, _, told, _)| !told && Some(given) != own_row)
-                        .map(|(given, ..)| given),
+                    beside
+                        .filter(|&(_, _, told, _)| !told)
+                        .map(|(beside, ..)| beside),
                 ]
             } else {
-                [own_told, given_told]
+                [own_told, beside_told]
             },
             waits: OfMatch::new(waits),
             in_part: OfMatch::new(in_part),

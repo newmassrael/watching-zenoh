@@ -228,3 +228,291 @@ fn a_nodes_own_session_reaches_its_own_entities_as_its_snapshot_says() {
         );
     }
 }
+
+/// Under `write-filter-scope = off` what the node's own session writes goes to every node a face
+/// reaches, a peer and a client that declared nothing: a put, a put addressed to one, and a get,
+/// which ends once each it was asked of has answered. What a client puts goes on to nobody, as
+/// nobody declared it. Under `session`, the CONTROL, nothing goes. Turned red by a router that
+/// routes its own writes by the declarations alone (`OnTables::writes_to_every_node`), or one
+/// that floods what others send.
+#[test]
+fn a_nodes_own_writes_reach_nodes_that_declared_nothing_as_its_policy_says() {
+    use super::test_session::recording_actions;
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    use wz_session_core::policy::WriteFilterScope;
+    const PEER: [u8; 2] = [0xB1, 0x01];
+    for (scope, reached) in [(WriteFilterScope::Off, 1), (WriteFilterScope::Session, 0)] {
+        let mut policy = SessionPolicy::defaults();
+        if policy.select_write_filter_scope(scope).is_err() {
+            continue;
+        }
+        let fwd = RouterForwarder::for_node(
+            WhatAmI::Peer,
+            Zid::from_slice(&[0x05]),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &policy,
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        );
+        let node = |id: u64, zid: &[u8], whatami: u8| {
+            let (actions, sink) = recording_actions();
+            let zid = wz_session_core::session_zid::SessionZid::new(zid).expect("a zid");
+            actions.fact_remote_peer_zid(|held| *held = Some(zid));
+            actions.fact_peer_whatami(|held| *held = Some(whatami));
+            fwd.register(FaceId(id), &actions);
+            (actions, sink)
+        };
+        let (_peer, to_peer) = node(1, &PEER, 0b01);
+        let (_client, to_client) = node(2, &[0xC2, 0x02], 0b10);
+        fwd.tick();
+        // The puts and the ids of the queries each was sent since the last look.
+        let sent = || {
+            [&to_peer, &to_client].map(|sink| {
+                let frames = (0..sink.frame_count()).map(|at| sink.frame_bytes(at));
+                let messages: Vec<NetworkMessage> = frames
+                    .filter_map(|frame| match parse_inbound(&frame) {
+                        Ok(InboundFrame::Frame { payload, .. }) => {
+                            wz_session_core::network_message::parse_frame_payload(&payload).ok()
+                        }
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                sink.reset();
+                let puts = messages
+                    .iter()
+                    .filter(|m| matches!(m, NetworkMessage::Push(_)));
+                let puts = puts.count();
+                let asked = messages.iter().filter_map(|m| match m {
+                    NetworkMessage::Request(request) => Some(request.rid),
+                    _ => None,
+                });
+                (puts, asked.collect::<Vec<_>>())
+            })
+        };
+        sent();
+
+        fwd.publish("demo/none", b"own").expect("a put");
+        let puts = sent().map(|(puts, _)| puts);
+        assert_eq!(puts, [reached, reached], "{scope:?}: the node's put");
+        fwd.publish_to("demo/none", b"own", &PublishOptions::put(), &PEER)
+            .expect("a put to one node");
+        let puts = sent().map(|(puts, _)| puts);
+        assert_eq!(puts, [reached, 0], "{scope:?}: the put to the peer");
+
+        let ended = Arc::new(std::sync::Mutex::new(0));
+        let counted = ended.clone();
+        fwd.attach_local_face(Arc::new(move |event| {
+            if matches!(event, LocalFaceEvent::ReplyFinal { request_id: 7 }) {
+                *counted.lock().unwrap() += 1;
+            }
+        }));
+        let request = wz_session_core::request_build::build_request_query(
+            7,
+            wz_session_core::wire_key::WireKey::literal("demo/none").expect("a literal key"),
+        )
+        .expect("request");
+        fwd.local_get(&request);
+        let asked = sent().map(|(_, asked)| asked);
+        let counts = asked.each_ref().map(Vec::len);
+        assert_eq!(counts, [reached, reached], "{scope:?}: the node's get");
+        for (face, asked) in [FaceId(1), FaceId(2)].into_iter().zip(asked) {
+            for rid in asked {
+                assert_eq!(*ended.lock().unwrap(), 0, "{scope:?}: one is still asked");
+                let end = wz_session_core::response_final_build::build_response_final(
+                    rid,
+                    wz_session_core::sample::QosLevel::DEFAULT,
+                );
+                let end = NetworkMessage::ResponseFinal(end);
+                route_frame_lent(&fwd, face, &[end], true, Priority::DEFAULT);
+            }
+        }
+        assert_eq!(*ended.lock().unwrap(), 1, "{scope:?}: the get ends once");
+
+        let theirs = NetworkMessage::Push(Box::new(
+            wz_session_core::push_build::build_push_literal("demo/none", b"theirs").expect("put"),
+        ));
+        route_frame_lent(&fwd, FaceId(2), &[theirs], true, Priority::DEFAULT);
+        let puts = sent().map(|(puts, _)| puts);
+        assert_eq!(puts, [0, 0], "{scope:?}: a client's put");
+    }
+}
+
+/// A node of `mode` whose `interest-answer` is `answer`.
+fn node_answering(
+    mode: WhatAmI,
+    answer: wz_session_core::policy::InterestAnswer,
+) -> RouterForwarder {
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_interest_answer(answer)
+        .expect("the router's tests carry the answer");
+    RouterForwarder::for_node(
+        mode,
+        Zid::from_slice(&[0x05]),
+        wz_node_time::node_clock::TimestampingEnabled::default(),
+        &policy,
+        &wz_session_core::limits::RuntimeLimits::BUILD,
+    )
+}
+
+/// The client `zid` come to `node` as the face `id`: what its link was given.
+pub(super) fn client_of(
+    node: &RouterForwarder,
+    id: FaceId,
+    zid: u8,
+) -> Arc<super::test_session::RecordingLinkDriver> {
+    let (actions, sink) = super::test_session::recording_actions();
+    let zid = wz_session_core::session_zid::SessionZid::new(&[zid, 1]).expect("a zid");
+    actions.fact_remote_peer_zid(|held| *held = Some(zid));
+    actions.fact_peer_whatami(|held| *held = Some(0b10));
+    node.register(id, &actions);
+    sink
+}
+
+/// `declaration` brought to `node` by its face `from`.
+pub(super) fn bring(node: &RouterForwarder, from: FaceId, declaration: LentDeclaration<'_>) {
+    let declare = declaration.written_as(DeclareQosExt::Stamped).read_back();
+    let declare = NetworkMessage::Declare(Box::new(declare.expect("a declaration")));
+    route_frame_lent(node, from, &[declare], true, Priority::DEFAULT);
+}
+
+/// What a link was given since the last look: the subscribers and tokens declared, by the interest
+/// each answers, how many of them were ended, and the interests ended.
+pub(super) fn declared_to(
+    sink: &super::test_session::RecordingLinkDriver,
+) -> (Vec<Option<u64>>, usize, Vec<u64>) {
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    let frames = (0..sink.frame_count()).map(|at| sink.frame_bytes(at));
+    let messages: Vec<NetworkMessage> = frames
+        .filter_map(|frame| match parse_inbound(&frame) {
+            Ok(InboundFrame::Frame { payload, .. }) => {
+                wz_session_core::network_message::parse_frame_payload(&payload).ok()
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    sink.reset();
+    let mut told = (Vec::new(), 0, Vec::new());
+    for message in &messages {
+        let NetworkMessage::Declare(declare) = message else {
+            continue;
+        };
+        let interest = declare.interest_id.as_option().copied();
+        match &declare.body {
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(_)
+            | DeclareOwnedVariant::CodecZenohDeclToken(_) => told.0.push(interest),
+            DeclareOwnedVariant::CodecZenohUndeclSubscriber(_)
+            | DeclareOwnedVariant::CodecZenohUndeclToken(_) => told.1 += 1,
+            DeclareOwnedVariant::CodecZenohDeclFinal(_) => told.2.extend(interest),
+            _ => {}
+        }
+    }
+    told
+}
+
+/// A peer that routes tells its client what it holds as the policy says: under `off` everything as
+/// the client comes up, ended by the end of the initial interest, and each later declaration and
+/// its end, answering no Interest in what is declared; under `on` nothing before the client asks,
+/// and then what it asked for. The CONTROL is a router, which answers under either. Turned red by a
+/// node that answers whatever the policy says (`OnTables::reads_interest`), one that tells a client
+/// nothing it did not ask for (`OnTables::tell_unasked`), or one that forgets the client on the way
+/// (`FutureInterestStore::ask_for_everything`).
+#[test]
+fn a_node_that_answers_no_interest_tells_its_client_everything() {
+    use wz_session_core::interest_build::{build_interest_propagated_as, InterestKinds};
+    use wz_session_core::policy::InterestAnswer;
+    const ASKED: u64 = 7;
+    const HOLDER: FaceId = FaceId(1);
+    const CLIENT: FaceId = FaceId(2);
+    let router = (WhatAmI::Router, InterestAnswer::Off);
+    let peers = [InterestAnswer::Off, InterestAnswer::On].map(|answer| (WhatAmI::Peer, answer));
+    for (mode, answer) in peers.into_iter().chain([router]) {
+        let answers = mode == WhatAmI::Router || answer == InterestAnswer::On;
+        let which = format!("{mode:?} {answer:?}");
+        let fwd = node_answering(mode, answer);
+        let subscriber = |id: u64, key: &'static str| LentDeclaration::Subscriber {
+            id,
+            mapping_id: 0,
+            suffix: Some(key),
+        };
+        client_of(&fwd, HOLDER, 0xA1);
+        bring(&fwd, HOLDER, subscriber(1, "demo/first"));
+        let sink = client_of(&fwd, CLIENT, 0xC2);
+        let nothing = || (Vec::new(), 0, Vec::new());
+        let as_it_came = if answers {
+            nothing()
+        } else {
+            (vec![None], 0, vec![INITIAL_INTEREST_ID])
+        };
+        assert_eq!(declared_to(&sink), as_it_came, "{which}: as it came");
+
+        let kinds = InterestKinds::SUBSCRIBERS;
+        let asked = (0, Some("demo/first"));
+        let ask = build_interest_propagated_as(ASKED, kinds, false, true, true, Some(asked));
+        let ask = NetworkMessage::Interest(ask.expect("an interest"));
+        route_frame_lent(&fwd, CLIENT, &[ask], true, Priority::DEFAULT);
+        let as_it_asked = if answers {
+            (vec![Some(ASKED)], 0, vec![ASKED])
+        } else {
+            nothing()
+        };
+        assert_eq!(declared_to(&sink), as_it_asked, "{which}: as it asked");
+
+        bring(&fwd, HOLDER, subscriber(2, "demo/later"));
+        bring(&fwd, HOLDER, subscriber(3, "demo/first"));
+        let later = if answers {
+            nothing()
+        } else {
+            (vec![None], 0, Vec::new())
+        };
+        assert_eq!(declared_to(&sink), later, "{which}: a key declared later");
+
+        for (id, key) in [(1, "demo/first"), (3, "demo/first"), (2, "demo/later")] {
+            let key = LiteralKeyexpr::new(key);
+            let key = Some(key.ext());
+            bring(
+                &fwd,
+                HOLDER,
+                LentDeclaration::UndeclareSubscriber { id, key },
+            );
+        }
+        let ends = if answers { 1 } else { 2 };
+        let ended = (Vec::new(), ends, Vec::new());
+        assert_eq!(declared_to(&sink), ended, "{which}: the ends");
+    }
+}
+
+/// A client's liveliness get is answered with every token alive and ended, whether or not the node
+/// answers its other Interests: told every token as it came, the client is told them again under
+/// the interest it asked. Turned red by a node of `off` that reads no Interest at all
+/// (`OnTables::reads_interest`), or that answers with what it did not tell yet
+/// (`OnTables::leave_told_out`).
+#[cfg(feature = "routing-token-tables")]
+#[test]
+fn a_node_that_answers_no_interest_answers_a_liveliness_get() {
+    use wz_session_core::interest_build::{build_interest_propagated_as, InterestKinds};
+    use wz_session_core::policy::InterestAnswer;
+    const ASKED: u64 = 9;
+    const HOLDER: FaceId = FaceId(1);
+    const CLIENT: FaceId = FaceId(2);
+    for answer in [InterestAnswer::Off, InterestAnswer::On] {
+        let fwd = node_answering(WhatAmI::Peer, answer);
+        client_of(&fwd, HOLDER, 0xA1);
+        let token = LentDeclaration::Token {
+            id: 1,
+            mapping_id: 0,
+            suffix: Some("live/one"),
+        };
+        bring(&fwd, HOLDER, token);
+        let sink = client_of(&fwd, CLIENT, 0xC2);
+        let unasked = usize::from(answer == InterestAnswer::Off);
+        assert_eq!(declared_to(&sink).0.len(), unasked, "{answer:?}");
+        let (kinds, asked) = (InterestKinds::TOKENS, (0, Some("live/**")));
+        let ask = build_interest_propagated_as(ASKED, kinds, false, true, false, Some(asked));
+        let ask = NetworkMessage::Interest(ask.expect("an interest"));
+        route_frame_lent(&fwd, CLIENT, &[ask], true, Priority::DEFAULT);
+        let answered = (vec![Some(ASKED)], 0, vec![ASKED]);
+        assert_eq!(declared_to(&sink), answered, "{answer:?}");
+    }
+}

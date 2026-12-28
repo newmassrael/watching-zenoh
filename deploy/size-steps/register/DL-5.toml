@@ -7,9 +7,10 @@ change = "I6e4b36f3de089b51f3b9f4b8b218f4920dbf873d"
 families = ["open-close"]
 cases = ["*"]
 owner = "st-rx"
-# Repays part of the bytes DL-3 added: the begin no longer holds the link made and the refusal in a
-# body of its own.
+# Repays the bytes DL-3 and DR-1 added, and completes the replacement (8.16): the begin no longer
+# holds the link made and the refusal in a body of its own.
 estimate = [-400, -200]
+measured = ["nostd=-288", "pdef=-272", "api=-288"]
 deletes = ["Dial::begin_on", "Dial::ask_on", "dial::ask", "dial::ask_over"]
 adds = ["dial::step", "dial::step_over", "Dial::step_on"]
 after = ["DL-4"]

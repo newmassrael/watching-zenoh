@@ -301,8 +301,10 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// (`zenoh/src/net/routing/hat/client/mod.rs` @
     /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`).
     ///
+    /// Whether they are held now: what a walk of the ports ends by ([`Session::accept_links`]).
+    ///
     /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of it.
-    fn hold_ports_while_handshaking(&mut self);
+    fn hold_ports_while_handshaking(&mut self) -> bool;
 
     /// The handshakes under way, counted apart for each entry that states a budget of its own by
     /// the port row each face taken on a port keeps (`PeerLocked::taken_on`); every other one is
@@ -661,7 +663,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // (`zenoh/src/net/runtime/mod.rs` @
     // `bail!("Client runtimes only accept one north-bound transport");`).
     #[inline(never)]
-    fn hold_ports_while_handshaking(&mut self) {
+    fn hold_ports_while_handshaking(&mut self) -> bool {
         let held = (self.engine.config.whatami == WhatAmI::Client
             && self.engine.config.node.is_none())
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
@@ -670,6 +672,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(apart) = self.rows_held_apart() {
             self.engine.transport.links.hold_rows(|row| apart.held(row));
         }
+        held
     }
 
     #[cfg(feature = "listen-set")]
