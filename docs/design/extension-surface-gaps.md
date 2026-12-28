@@ -285,7 +285,7 @@ opens off (all three refused) and one where it is on (all three taken).
 
 ## J. Counters
 
-**J1 (2).** `messages_lost_this_life` counts every message the session accepted for a link and did
+**J1 (2).** `messages_lost_this_life` counts every message sent for a link that the session did
 not put on the wire, any cause on its own side, the want of room included (`links.h:793-798`,
 `docs/design/zext-session-edges.md` section 4). Missing: a count of DATA messages (puts
 and deletes) lost to a discarded batch or fragment chain alone. The counting point is one
