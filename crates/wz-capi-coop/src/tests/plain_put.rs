@@ -2789,8 +2789,8 @@ fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_eq
 /// sent to it, where zenoh-pico's client keeps the filter shut and answers each put `Z_OK` and
 /// sends it nowhere. The CONTROL is the filter before the declaration, which matches nobody.
 /// Compiled where the stand-in's session core answers no Interest itself, and the stand-in ends none
-/// (`Command::MuteInterests`), so it is such a peer. Turned red by a filter that reads every peer's rows by equality under `equals`
-/// (`KeyRule::for_peer`).
+/// (`Command::MuteInterests`), so it is such a peer. Turned red by a filter that reads every peer's
+/// rows by equality under `equals` (`KeyRule::for_peer`).
 #[cfg(not(wz_interest_answer))]
 #[test]
 fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_under_equals() {

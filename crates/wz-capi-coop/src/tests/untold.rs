@@ -3,8 +3,8 @@
 
 //! What a write filter lets through before the peers of the session have told all they hold: a peer
 //! that has not said so may hold a match it is still to tell of, so a put is sent and a get asked,
-//! where zenoh-pico's filter holds the first ones back and answers them as sent
-//! (`vendor/zenoh-pico/src/net/filtering.c` @ `ctx->state = WRITE_FILTER_ACTIVE;`). A peer says so
+//! where zenoh-pico's filter holds the first ones back and answers them as sent (the cell
+//! `z_publisher_put 0 scene-untold-peer` and the cell `z_querier_get 0 scene-untold-peer`). A peer says so
 //! by the Final of the filter's own Interest, or, asked none, by that of its initial declarations;
 //! from then on the filter holds back what nobody declared a match for. What a matching status
 //! says is of the declarations heard alone.

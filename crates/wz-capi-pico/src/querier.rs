@@ -274,7 +274,8 @@ impl FilterHandle {
     /// (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session answers
     /// `_Z_ERR_SESSION_CLOSED`, and R2962 — a write filter that says no queryable matches, once the
     /// peers told all they hold, SENDS NOTHING and the call still answers `Z_OK`, the refusal's
-    /// code here. Before that the get is sent, where pico refuses it so.
+    /// code here. Before that the get is sent, where pico refuses it so (the cell
+    /// `z_querier_get 0 scene-untold-peer`).
     pub(crate) fn asked(&self) -> Result<EngineHold, ZResult> {
         let engine = self.engine().ok_or(Z_ERR_SESSION_CLOSED)?;
         if engine.is_closed() {

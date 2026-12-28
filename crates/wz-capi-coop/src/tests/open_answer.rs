@@ -323,9 +323,8 @@ fn an_open_leaves_a_close_behind_the_answer_to_the_first_step_after_it() {
 
 /// What a program puts right after its open on a key its peer subscribed to behind the answer, no
 /// read having told the session of it yet: a put of no declared entity asks no filter and is sent, and
-/// so is a publisher's, whose peer has not told all it holds, where zenoh-pico's filter holds it back
-/// and answers it as sent (`vendor/zenoh-pico/src/net/filtering.c` @
-/// `ctx->state = WRITE_FILTER_ACTIVE;`). The filter matches once a read told of the subscriber and
+/// so is a publisher's, whose peer has not told all it holds, where zenoh-pico's is held back (the
+/// cell `z_publisher_put 0 scene-untold-peer`). The filter matches once a read told of the subscriber and
 /// not before. CONTROL: the subscriber lay in the link as the open
 /// returned. Turned red by a put that waits for what its peers declared
 /// (`Session::put_on_links`, `SessionTables::write_filter_row_answer`), and by a subscriber behind
