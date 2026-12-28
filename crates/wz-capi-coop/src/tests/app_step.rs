@@ -1010,7 +1010,9 @@ fn a_door_called_inside_the_transports_own_send_is_refused_and_waits_for_nothing
             .err(),
             numbered: SessionApi::next_entity_id(engine).is_some(),
             placed: engine.with_places((), |_, ()| ()).is_some(),
-            stepped: engine.step_reported(0).is_ok(),
+            // One that would wait: one of no wait ends at its door where nothing is due, wherever
+            // it is called from.
+            stepped: engine.step_reported(1).is_ok(),
             shut: engine.shut(),
             closed: engine.is_closed(),
         }
