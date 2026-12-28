@@ -4331,11 +4331,7 @@ fn tell_asked<Abi: EngineCallbacks>(
         _ => return tell(delta),
     };
     if plain {
-        let mut tell = |message: &Delta<'_>| {
-            if took == Some(true) {
-                took = tell(message);
-            }
-        };
+        let mut this = Some(true);
         if let Delta::EntityGone {
             kind,
             id,
@@ -4344,7 +4340,7 @@ fn tell_asked<Abi: EngineCallbacks>(
         } = *delta
         {
             if let (true, Some(key)) = (peer.tells_every(), NamedKey::literal(text)) {
-                tell(&Delta::Entity {
+                this = tell(&Delta::Entity {
                     kind,
                     id,
                     key,
@@ -4354,7 +4350,12 @@ fn tell_asked<Abi: EngineCallbacks>(
                 });
             }
         }
-        tell(delta);
+        if this == Some(true) {
+            this = tell(delta);
+        }
+        if took == Some(true) {
+            took = this;
+        }
     }
     took
 }
