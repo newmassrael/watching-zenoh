@@ -2298,7 +2298,7 @@ fn outer_layer_of(
 ) -> wz_session_core::link_settings::OuterLayer {
     use wz_session_core::link_settings::OuterLayer;
     use wz_session_core::table_growth::TableGrowth;
-    let rows = (!<crate::PeerGrowth as TableGrowth>::GROWS).then_some(caps::MAX_GROUP_MEMBERS);
+    let rows = (!<crate::PeerGrowth as TableGrowth>::GROWS).then_some(crate::arena::GROUP_MEMBERS);
     let group = match at {
         Some(EndpointAt::Group(row)) => groups.get(row),
         _ => None,
@@ -8956,7 +8956,7 @@ struct DueInputs {
 }
 
 /// What a test does between two let-goes under one hold (`Session::let_goes_written`).
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", feature = "declare"))]
 pub(crate) enum BetweenLetGoes {
     /// Nothing.
     Nothing,
@@ -8972,7 +8972,7 @@ pub(crate) enum BetweenLetGoes {
     PartMoved(usize),
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", feature = "declare"))]
 impl BetweenLetGoes {
     /// How many parts of the let-go's memos this build reads (`Self::PartMoved`).
     pub(crate) fn parts() -> usize {
@@ -8982,14 +8982,14 @@ impl BetweenLetGoes {
 
 /// The memos a hold's let-go compares the session with (`EngineHalf::verdicts_at`,
 /// `EngineHalf::due_at`), as a test moves one part of them.
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", feature = "declare"))]
 struct LetGoInputs {
     verdicts: VerdictInputs,
     #[cfg(any(feature = "listen", feature = "group"))]
     due: DueInputs,
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", feature = "declare"))]
 impl LetGoInputs {
     /// Each part of the inputs this build reads, moved alone: what a test moves in the memo one at
     /// a time, so a part the comparison leaves out is found (`Session::let_goes_written`).
@@ -17450,7 +17450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             port_rows,
             #[cfg(wz_leaders)]
             claim_room,
-            #[cfg(wz_engine_tables)]
+            #[cfg(wz_rows_handed)]
             engine_rows,
             room,
             #[cfg(feature = "connectivity")]
@@ -19509,7 +19509,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the verdicts and the due (`CoreGuard::letting_go`): `1` where it did, `0` where it found
     /// what they are read off as the first left it. The key arena is marked held again after each,
     /// as a take marks it.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(test, feature = "std", feature = "declare"))]
     pub(crate) fn let_goes_written(&self, between: BetweenLetGoes) -> usize {
         let mut core = self.lock();
         core.letting_go(false);
@@ -19587,14 +19587,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How often the faces' tables were handed out to a write since the open
     /// (`MatchingRead::written`): what a test of the bookkeeping a received sample owes counts,
     /// and one of what a peer's declaration moves. Read under the lock, uncounted as a take.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(test, feature = "std", feature = "declare"))]
     pub(crate) fn faces_written(&self) -> u64 {
         self.lock().0.matching.written()
     }
 
     /// How often the write filters' verdicts were judged and written since the open
     /// (`Declarations::write_verdicts_at`). Read under the lock, uncounted as a take.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(all(test, feature = "std", feature = "declare"))]
     pub(crate) fn verdict_writes(&self) -> usize {
         self.lock().0.engine.verdict_writes.get()
     }
@@ -21035,6 +21035,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         session.time_out_gets(now_us);
     }
 
+    /// End every standing get as one whose deadline passed and hand the ends out on this thread, as a
+    /// thread that keeps the session's time does beside one that reads.
+    #[cfg(all(test, feature = "query"))]
+    pub(crate) fn time_out_every_get(&self) {
+        let mut held = self.live().expect("an open session");
+        tables_mut(&mut held.0.app).time_out_gets(u64::MAX);
+        self.end_held(held);
+    }
+
     /// [`Self::ended_gets`] kept in `ended`, what an operation of several holds carries to the
     /// end of its last, where it hands the ends out (`Self::end_gets`). The issue of a get, which
     /// ends that one get alone, and once; what an earlier hold of it took is kept, the tables'
@@ -22122,9 +22131,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.0.engine.get_left();
             }
             drop(core);
+            // Joined, the calls that ran are over and the row is this walk's to hand from and let go
+            // of. Unjoined, the call that ends last lets the row go.
+            if after_calls {
+                core::hint::cold_path();
+                self.let_go_when_joined(joined, |tables| {
+                    taken.callback = tables
+                        .release_get(taken.handle)
+                        .map(CoopGet::<Abi>::into_callback);
+                    None::<()>
+                });
+            }
             // What it held, then that it was cut short, by the one body of every get's call, from
-            // its row in hand or through the call begun where one of it ran.
-            // The program's drop runs in it: a delivery, as every callback is, where the walk is not
+            // its row in hand. The program's drop runs in it: a delivery, as every callback is, where the walk is not
             // one already.
             if ended_walk {
                 self.call_get(pinned::GetHand::Ended(&mut taken));
@@ -22137,16 +22156,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
             // the session does, and the hand-out read them for the last time.
             unsafe { taken.held.give_back() };
-            // Unjoined, the call that ends last lets the row go.
+            #[cfg(feature = "advanced")]
             if after_calls {
-                core::hint::cold_path();
-                let mut callback = None;
-                self.let_go_when_joined(joined, |tables| {
-                    callback = tables.release_get(taken.handle).map(get_callback::<Abi>);
-                    None::<()>
-                });
-                self.deliveries.within(|| drop(callback));
-                #[cfg(feature = "advanced")]
                 self.note_get_left();
             }
             if !taken.more {
@@ -22184,6 +22195,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// here is a delivery, as every callback is: a cancel it makes of its own get waits for nothing.
     #[cfg(feature = "query")]
     fn get_call_ended(&self, end: CallEnd) {
+        // The get ended while the call ran: what its end owes was left to follow the call.
+        if matches!(end, CallEnd::Again) {
+            core::hint::cold_path();
+            return self.end_left_gets();
+        }
         let leaves = matches!(end, CallEnd::LetGo(_));
         let over = || {
             self.call_ended(end, |tables, at| {
@@ -24422,7 +24438,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if closed {
                 let answer = issued_so_far(issued, send.passes_ended.get());
                 if let Some(mut guard) = self.unreleased() {
+                    #[cfg(any(feature = "group", feature = "local-queryable", wz_issue_waits))]
                     let mut back = given_back;
+                    #[cfg(not(any(
+                        feature = "group",
+                        feature = "local-queryable",
+                        wz_issue_waits
+                    )))]
+                    let back = given_back;
                     #[cfg(any(feature = "group", wz_issue_waits))]
                     let _ = back.owe(
                         registry::ISSUE_PLACE,
@@ -24580,7 +24603,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if stale == Some(true) {
             self.plane.note_stale();
         }
-        reply.told()
+        let told = reply.told();
+        if told == Err(ReplyError::NoRoom) {
+            self.reply_refused(answer);
+        }
+        told
+    }
+
+    /// Mark the query of `answer` as short of the reply its maker was refused for want of room, in its
+    /// callback or out of it, so its Final leaves behind an Err
+    /// (`wz_session_core::query_rows::FinalHolds::refuse_reply`).
+    #[cfg(feature = "queryable")]
+    #[cold]
+    #[inline(never)]
+    fn reply_refused(&self, answer: &query::Answer) {
+        self.plane
+            .with_holds(|holds| holds.refuse_reply(answer.generation, answer.rid));
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
@@ -25118,7 +25156,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let final_due = || wz_session_core::query_plane::FinalTurn {
             at: Some(to.place()),
             due: Some(to.qos()),
-            short: false,
+            short: to.is_cut(),
         };
         self.end_answer(
             generation,

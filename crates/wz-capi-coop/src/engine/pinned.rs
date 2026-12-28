@@ -674,9 +674,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
-    /// Make the call of a get's row `hand` carries, begun on it as the reply was admitted or the get
-    /// left the tables, with no lock held, and end it: a get retired while the call ran is let go of
-    /// as its last call ends. The one body of every get's call, whatever the source (a peer's reply,
+    /// Make the call of a get's row `hand` carries, begun on it as the reply was admitted, with no lock
+    /// held, and end it: a get retired while the call ran is let go of as its last call ends, and one
+    /// that ended while it ran is handed its end then. A get that left the tables is called through the
+    /// callback its row left, no call of it running. The one body of every get's call, whatever the source (a peer's reply,
     /// the session's own answer, a token told to a snapshot, a get's end). It pins no row, so a reply
     /// admitted inside another walk's call, whose room is full, reaches its get all the same. A
     /// panic that unwinds out of the call leaves its end to `GetLeft`.
@@ -700,14 +701,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 left.made()
             }
             GetHand::Ended(taken) => {
-                let left = GetLeft::new(self, taken.call.take().map(GetCall::<Abi>::new));
-                if get::hands_ended::<Abi>(taken, left.call.as_ref()) {
+                if let Some(callback) = &taken.callback {
                     self.deliveries
-                        .within(|| get::hand_ended::<Abi>(taken, left.call.as_ref()));
+                        .within(|| get::hand_ended::<Abi>(taken, callback));
                 }
                 // The callback its row left is dropped here, with no lock held.
                 drop(taken.callback.take());
-                left.made()
+                None
             }
         };
         if let Some(call) = made {
@@ -896,7 +896,8 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r> {
 pub(super) enum GetHand<'w, 'r, Abi: EngineCallbacks> {
     /// A reply the row admitted, for the call the admission began on it.
     Reply(&'w ReplyRef<'r>, GetCall<Abi>),
-    /// A get an end of gets took out of the tables, handed what it held, then its timeout.
+    /// A get an end of gets took out of the tables, handed what it held, then its timeout, where the
+    /// taker has its callback in hand.
     Ended(&'w mut TakenGet<Abi>),
 }
 

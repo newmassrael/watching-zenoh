@@ -95,7 +95,7 @@ const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
 pub(super) const KEY_ARENA_BYTES: usize = limit(
     option_env!("WZ_LIMIT_KEY_ARENA_BYTES"),
-    no_os_or(11984, 4194304),
+    no_os_or(11984, 16777216),
 );
 #[cfg(feature = "commit-rows")]
 pub(super) const OPEN_COMMITTED_ROWS: usize =
@@ -204,7 +204,10 @@ pub(super) const MAX_REMOTE_DECLS: usize = limit(
     option_env!("WZ_LIMIT_MAX_REMOTE_DECLS"),
     no_os_or(16, 65535),
 );
-pub(super) const MAX_PENDING_REPLIES: usize = limit(option_env!("WZ_LIMIT_MAX_PENDING_REPLIES"), 8);
+pub(super) const MAX_PENDING_REPLIES: usize = limit(
+    option_env!("WZ_LIMIT_MAX_PENDING_REPLIES"),
+    no_os_or(8, 1024),
+);
 pub(super) const MAX_PENDING_FINALS: usize = limit(
     option_env!("WZ_LIMIT_MAX_PENDING_FINALS"),
     no_os_or(8, 1024),
@@ -240,11 +243,13 @@ pub(super) const MAX_ADVANCED_SUBSCRIBERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS"), 8);
 pub(super) const MAX_SAMPLE_MISS_LISTENERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_SAMPLE_MISS_LISTENERS"), 4);
-pub(super) const MAX_ADVANCED_SOURCES: usize =
-    limit(option_env!("WZ_LIMIT_MAX_ADVANCED_SOURCES"), 16);
+pub(super) const MAX_ADVANCED_SOURCES: usize = limit(
+    option_env!("WZ_LIMIT_MAX_ADVANCED_SOURCES"),
+    no_os_or(16, 1024),
+);
 pub(super) const ADVANCED_SUBSCRIBER_PENDING_BYTES: usize = limit(
     option_env!("WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES"),
-    1632,
+    no_os_or(1632, 1048576),
 );
 pub(super) const MAX_LOCATOR_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_LOCATOR_LEN"), no_os_or(64, 270));
@@ -252,7 +257,10 @@ pub(super) const MAX_GROUP_ENDPOINT_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN"), 96);
 pub(super) const MAX_RAWETH_ENDPOINT_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_RAWETH_ENDPOINT_LEN"), 160);
-pub(super) const MAX_GROUP_MEMBERS: usize = limit(option_env!("WZ_LIMIT_MAX_GROUP_MEMBERS"), 32);
+pub(super) const MAX_GROUP_MEMBERS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_GROUP_MEMBERS"),
+    no_os_or(32, 1000),
+);
 pub(super) const MAX_SESSION_GROUPS: usize = limit(option_env!("WZ_LIMIT_MAX_SESSION_GROUPS"), 4);
 pub(super) const MAX_MEMBER_KEYEXPRS: usize =
     limit(option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"), 16);

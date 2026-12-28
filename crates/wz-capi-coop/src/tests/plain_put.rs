@@ -2692,6 +2692,7 @@ fn a_put_no_face_decides_is_answered_by_its_filters_word() {
 }
 
 /// A router stand-in and a session of `sim` open to it under `aggregate-filter-match` at `rule`.
+#[cfg(feature = "declare")]
 fn open_matching_aggregates_by(
     sim: &Sim,
     rule: wz_session_core::policy::AggregateFilterMatch,
@@ -2707,6 +2708,7 @@ fn open_matching_aggregates_by(
 
 /// A write filter on `key` whose Interest asks its peers for an aggregated answer, as a zenoh-pico
 /// client's publisher asks, or that asks nothing for `aggregate` `None`.
+#[cfg(feature = "declare")]
 fn filter_asking(engine: &IpEngine, key: &'static str, aggregate: Option<bool>) -> FilterId {
     engine
         .declare_write_filter(

@@ -492,6 +492,37 @@ impl Turns {
         Ok(engine)
     }
 
+    /// [`Self::open`], the session's arena taken of `memory`.
+    #[cfg(all(
+        feature = "host-pages",
+        feature = "threads",
+        feature = "push",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    pub(super) fn open_over(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: crate::tests::Stated,
+        memory: crate::arena::AnyMemory,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = WorldMember::open_made_in(
+            member_links(network, member, &config),
+            self.sim.clock(),
+            self.sim.entropy(),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )?;
+        self.members.borrow_mut().push(engine.clone());
+        Ok(engine)
+    }
+
     /// The world's clock: what an open that waited for nothing leaves where it was.
     #[cfg(all(feature = "multicast-beside-unicast", feature = "threads"))]
     pub(super) fn now_us(&self) -> u64 {

@@ -988,7 +988,8 @@
 # `event-ring`, `replay-cache` and `time-base` gate the modules of `src/core_view.rs`, the
 # core's C ABI as the doors import it, and their re-exports at the crate root, where the door
 # files name them; `time-base` gates too the two interface calls through which the doors hold
-# and read the program's time base. A `#[path]` module, an inline module and a re-export are
+# and read the program's time base; `locality-options-sub` gates the destination of a put's
+# options there. A `#[path]` module, an inline module and a re-export are
 # shapes `ABI_CONTRACT` refuses, so the row is held to `PROSE_ONLY` below.
 "off_axis wz-capi-pico-ext" = "a C ABI library built as a `cdylib` alone, so no Rust consumer can take a dependency on it and name a path; its exports are the doors of `wz-capi-pico`'s own files, which that package's row holds to `ABI_CONTRACT`, and `additional_view_tests` in that crate holds what it imports of the core to the core's declarations"
 "off_axis wz-capi-pico-ext connectivity" = ""
@@ -999,6 +1000,7 @@
 "off_axis wz-capi-pico-ext face-send-places" = ""
 "off_axis wz-capi-pico-ext instance-key" = ""
 "off_axis wz-capi-pico-ext link-peer" = ""
+"off_axis wz-capi-pico-ext locality-options-sub" = ""
 "off_axis wz-capi-pico-ext message-catalog" = ""
 "off_axis wz-capi-pico-ext message-payload" = ""
 "off_axis wz-capi-pico-ext proto-text" = ""

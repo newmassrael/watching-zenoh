@@ -404,8 +404,9 @@ pub const MAX_ADVANCED_SUBSCRIBERS: usize = generated::MAX_ADVANCED_SUBSCRIBERS;
 pub const MAX_SAMPLE_MISS_LISTENERS: usize = generated::MAX_SAMPLE_MISS_LISTENERS;
 
 /// The sources one advanced subscriber orders at once, of each of its two kinds (sequenced and
-/// timestamped): the rows of the tables kept with the subscriber. A source met while every row is
-/// taken takes the row of the idle one met longest ago; while none is idle it is not ordered.
+/// timestamped): the rows of the table kept with the subscriber, the ones past the first in the
+/// memory it holds samples back in. A source met while every row is taken is not ordered, and the
+/// others keep their rows.
 pub const MAX_ADVANCED_SOURCES: usize = generated::MAX_ADVANCED_SOURCES;
 
 /// The bytes one advanced subscriber holds samples back in, kept with the subscriber: one ring of
@@ -541,7 +542,7 @@ pub const INLINE_REMOTE_DECLS: usize =
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
 /// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):
 /// the rows of the session's one table of held replies
-/// (`crate::reply_hold::HeldReplies`). A reply of a key past them is handed to the
+/// (`crate::reply_hold::HeldReplies`) and, past those, of its key arena. A reply of a key past them is handed to the
 /// get's callback at once, unconsolidated, and counted. A queryable writes each reply
 /// as it makes it (`crate::reply_pass::ReplyPass`), so this count bounds none of its
 /// replies.
@@ -688,6 +689,16 @@ pub const MAX_RAWETH_ENDPOINT_LEN: usize = generated::MAX_RAWETH_ENDPOINT_LEN;
 /// reads a member's transport from, with nothing allocated, and the group session's member table.
 /// A JOIN from one more is not admitted while every row is held.
 pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
+
+/// The members of a group whose table is memory from the session's open on (a static block, a heap's):
+/// [`MAX_GROUP_MEMBERS`], but 32 where a host's build bounds a group by more than 256, as
+/// [`INLINE_KEY_ALIASES`] is held.
+pub const INLINE_GROUP_MEMBERS: usize =
+    if MAX_GROUP_MEMBERS > 256 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        32
+    } else {
+        MAX_GROUP_MEMBERS
+    };
 
 /// The multicast groups a session joins at once, the one its listen key names among them; an
 /// open of more is refused. A session joins at most one a group slot of a set of links names.
