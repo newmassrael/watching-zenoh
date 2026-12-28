@@ -2503,7 +2503,7 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
     put(&peers[1]);
     let mut members = 0usize;
     listener
-        .start_reader(|body| {
+        .start_reader(false, |body| {
             members += 1;
             let (late, gate) = (members > 1, gate.clone());
             wz_platform::os::spawn(move || {
