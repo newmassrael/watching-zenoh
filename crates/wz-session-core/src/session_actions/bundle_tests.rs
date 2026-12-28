@@ -17899,6 +17899,59 @@ mod room_ask {
         assert_eq!(link.sent().len(), 2, "the rest of the chain");
     }
 
+    /// What a sender that waits for room sends ahead of the message it names is told by its bytes,
+    /// though it goes under that name: a chain of a declaration, and one of a reply held for the
+    /// link, goes on with no other of the same length its sender comes back with, which is sent
+    /// whole. Turned red by a declaration sent under the name as it stands
+    /// (`SessionLinkActions::deadline_at`'s `control`), or a held reply so sent
+    /// (`SessionLinkActions::send_written_reply`): the second then ends the first's chain.
+    #[cfg(all(
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos",
+        feature = "codec-response",
+        feature = "declare-keyexpr"
+    ))]
+    #[test]
+    fn what_goes_ahead_under_a_senders_name_is_told_by_its_bytes() {
+        let held = |actions: &SessionLinkActions<PlainRuntime, StillClock>, bytes: &[u8]| {
+            let written = super::super::WrittenReply {
+                len: bytes.len(),
+                qos: crate::sample::QosLevel::DEFAULT,
+                class: crate::stats::NetworkStatsClass::unread(),
+            };
+            let _ = actions.send_written_reply(&written, bytes);
+        };
+        let declared = |actions: &SessionLinkActions<PlainRuntime, StillClock>, bytes: &[u8]| {
+            let key = core::str::from_utf8(bytes).expect("a key");
+            let _ = actions.send_declare_keyexpr(5, key);
+        };
+        type Ahead<'a> = &'a dyn Fn(&SessionLinkActions<PlainRuntime, StillClock>, &[u8]);
+        for (what, send) in [
+            ("a reply", &held as Ahead<'_>),
+            ("a declaration", &declared),
+        ] {
+            let link = RoomLink::first_only(false);
+            let actions = session_expiring(&link, true);
+            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_chain_sender(7);
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let len = budget + 16;
+            send(&actions, &alloc::vec![b'a'; len]);
+            assert!(actions.take_room_refused(), "{what} found no room");
+            assert_eq!(link.sent().len(), 1, "{what}: the first fragment alone");
+            assert!(actions.keeps_chain_for(7), "{what}: kept for its sender");
+            link.free();
+            send(&actions, &alloc::vec![b'b'; len]);
+            let after: Vec<u8> = link.sent().into_iter().skip(1).flatten().collect();
+            let whole = after.iter().filter(|byte| **byte == b'b').count();
+            assert!(whole >= len, "{what}: {whole} bytes of {len} left");
+            assert_eq!(actions.set_chain_sender(0), 7, "{what}: the name is back");
+        }
+    }
+
     /// A put tried on a link whose pool has a slot and whose stack has no room now is sent as the
     /// caller's own, which waits for that room. Turned red by the probe's want of room answered
     /// though a slot could be claimed, which leaves the put unsent.
