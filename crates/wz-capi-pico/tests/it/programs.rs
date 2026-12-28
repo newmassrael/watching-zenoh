@@ -239,7 +239,13 @@ fn admit_programs(these: usize) -> Permit<'static> {
         programs > 0,
         "the share of the programs was not reserved before main"
     );
-    let permit = GATE.admit(programs, these);
+    // A library of one thread is entered by one program at a time.
+    let at_once = if cfg!(feature = "single-thread") {
+        1
+    } else {
+        programs
+    };
+    let permit = GATE.admit(at_once, these);
     if let Some(told) = GATE.told() {
         eprintln!("{told}");
     }
