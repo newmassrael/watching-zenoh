@@ -183,6 +183,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// Whether a token on `key` is still said to the session once one was taken out of the rows of the
+/// face at `at` because the node that declared it was lost: a face's one peer with its link
+/// (`Session::hand_lost_tokens`), a group's member with its lease or its Close
+/// (`DirectSink::retract_member`). A key is alive while one node says it, whichever it is, as
+/// zenoh's tables tell a key's end at a face's close only where no face holds a token on it
+/// (`zenoh/src/net/routing/dispatcher/face.rs` @
+/// `.filter(|hat| hat.remote_tokens_of(ctx.tables, &res))`). A node that starts again is another
+/// node on the same key, and its new link stands before its old one ends. Read under the hold that
+/// took the token: a row of another member of the group counts, and one whose own retraction is
+/// owed, so of nodes that all went, on whichever threads, the hold that takes the last row finds
+/// none and tells the key gone.
+// Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame would
+// otherwise carry through every callback it makes.
+#[cfg(all(feature = "liveliness", wz_counts_others))]
+#[inline(never)]
+pub(super) fn still_said<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &EngineState<L, C, Abi>,
+    at: usize,
+    key: &str,
+) -> bool {
+    #[cfg(feature = "link-sets")]
+    let lost = core
+        .faces
+        .get(at)
+        .and_then(|place| link_sets::face_link(&place.row).slot());
+    #[cfg(not(feature = "link-sets"))]
+    let _ = at;
+    core.faces.held_places().any(|(_, place)| {
+        // A row may hear the links of one slot alone, so a link of another speaks for no row that
+        // hears this one.
+        #[cfg(feature = "link-sets")]
+        if link_sets::face_link(&place.row).slot() != lost {
+            return false;
+        }
+        place.row.peer.tokens().iter().any(|(_, held)| held == key)
+    })
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -199,7 +241,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a
     /// time in ascending id, each taken under the session's lock and handed to each row it reaches
     /// once the lock is let go of ([`Self::hand_peer_token`]). A session the loss ended is owed
-    /// them too: they are taken whether it is open or closed.
+    /// them too: they are taken whether it is open or closed. A key a token is still said on is
+    /// alive, and the row goes with nothing told (`still_said`).
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
@@ -215,6 +258,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.let_go_retracted();
                 return;
             };
+            #[cfg(wz_counts_others)]
+            if still_said(core, at, news.sample().keyexpr) {
+                continue;
+            }
             #[cfg(feature = "liveliness-by-key")]
             let holders = core.news_holders(&news, at);
             #[cfg(not(feature = "liveliness-by-key"))]
