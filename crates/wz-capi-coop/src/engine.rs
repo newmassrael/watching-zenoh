@@ -18910,7 +18910,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match self.step_at(most_ms, &mut read) {
             // What the session is due and how many links are up are reported the same.
             Ok(()) | Err(StepRefused::ReadUnderWay) => {}
-            Err(refused) => return Err(refused),
+            Err(refused) => {
+                cold_path();
+                return Err(refused);
+            }
         }
         let (next_due_ms, faces_up) = self.report_read(read);
         Ok(StepReport {
@@ -28431,6 +28434,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // for the reader's seat until the step stands up from it.
         #[cfg(feature = "threads")]
         if Session::read_task_is_running(self) {
+            cold_path();
             return Err(StepRefused::ReadTaskRuns);
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]

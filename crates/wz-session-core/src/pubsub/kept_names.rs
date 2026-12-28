@@ -79,6 +79,8 @@ impl KeptNames {
     #[inline]
     pub fn forget(&mut self) {
         if self.any {
+            // Asked behind each record that is no Push, of names a Push alone keeps.
+            core::hint::cold_path();
             self.any = false;
             self.names = [Name::NONE; NAMES];
         }
