@@ -48,6 +48,8 @@ use wz_capi_pico::result::{ZResult, ZEXT_ERR_GROUP_DESTINATION_UNKNOWN};
 use wz_capi_pico::session_groups::{
     zext_config_group, zext_group_options_default, zext_group_options_t,
 };
+#[cfg(feature = "config-limits")]
+use wz_capi_pico::session_step::zext_session_step;
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_closure_sample, z_closure_sample_move,
     z_config_default, z_config_loan_mut, z_declare_subscriber, z_loaned_sample_t, z_owned_config_t,
@@ -434,20 +436,21 @@ unsafe fn member(
     (node, subscriber)
 }
 
-/// Put `says` from `node` on the key every member subscribes to.
-unsafe fn say(node: &Node, says: &CStr) {
+/// Put `says` from `node` on the key every member subscribes to: what `z_put` answered.
+unsafe fn put(node: &Node, says: &CStr) -> ZResult {
     let mut payload = std::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut payload, says.as_ptr()), Z_OK);
-    assert_eq!(
-        z_put(
-            z_session_loan(&**node),
-            z_view_keyexpr_loan(&spoken_on()),
-            z_bytes_move(&mut payload),
-            std::ptr::null(),
-        ),
-        Z_OK,
-        "a put {says:?}"
-    );
+    z_put(
+        z_session_loan(&**node),
+        z_view_keyexpr_loan(&spoken_on()),
+        z_bytes_move(&mut payload),
+        std::ptr::null(),
+    )
+}
+
+/// [`put`] taken by the session.
+unsafe fn say(node: &Node, says: &CStr) {
+    assert_eq!(put(node, says), Z_OK, "a put {says:?}");
 }
 
 /// Whether `heard` holds what `says` says.
@@ -527,24 +530,81 @@ fn a_session_holds_the_links_it_dials_beside_the_groups_of_its_rows() {
     }
 }
 
-/// A listener in two groups takes as many links as its limits admit: with room for one, the one
-/// that dials it.
+/// What a dialler of [`dialled_in_turn`] ended with: what its last step answered, and its put
+/// after it.
+type Answered = (ZResult, ZResult);
+
+/// Have four clients dial, one after another, a listener that admits two links beside the groups
+/// of `rows`: how many of the values they put it heard, and what each client was answered. The
+/// clients are stepped apart from the world's turns, which hold every step to `Z_OK`: one whose
+/// link the listener refused is told so by its step.
+#[cfg(all(feature = "link-udp", feature = "link-tcp", feature = "config-limits"))]
+unsafe fn dialled_in_turn(rows: &[&CStr]) -> (usize, Vec<Answered>) {
+    let stated = [
+        (Z_CONFIG_MODE_KEY, c"peer"),
+        (ZEXT_CONFIG_LIMITS_KEY, c"MAX_ACCEPT_PENDING=1,MAX_FACES=2"),
+        (Z_CONFIG_LISTEN_KEY, Streams::LOCATOR),
+    ];
+    let world = World::new();
+    let streams = Streams::new();
+    let heard = Heard::default();
+    let (listener, mut subscriber) = member(&world, &streams, &stated, rows, &heard);
+    let mut diallers: Vec<(World, Node)> = Vec::new();
+    let step = |diallers: &[(World, Node)]| -> Vec<ZResult> {
+        world.turn();
+        let stepped = diallers.iter().map(|(own, node)| {
+            own.advance_ms(crate::world::TURN_MS);
+            zext_session_step(z_session_loan(&**node), 0, std::ptr::null_mut())
+        });
+        stepped.collect()
+    };
+    let mut answers = Vec::new();
+    for _ in 0..4 {
+        let own = World::new();
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        let dial = [(Z_CONFIG_CONNECT_KEY, Streams::LOCATOR)];
+        let node = streams.open_with(&own, &mut cfg, &dial);
+        diallers.push((own, node.expect("the open returns with its dial under way")));
+        for _ in 0..100 {
+            answers = step(&diallers);
+        }
+    }
+    let answers = answers.into_iter().zip(&diallers);
+    let answers = answers.map(|(step, (_, node))| (step, put(node, c"of a dialler")));
+    let answers = answers.collect();
+    for _ in 0..100 {
+        step(&diallers);
+    }
+    let taken = heard.lock().unwrap().len();
+    z_subscriber_drop(z_subscriber_move(&mut subscriber));
+    for (own, node) in diallers {
+        own.close(node);
+    }
+    world.close(listener);
+    (taken, answers)
+}
+
+/// A listener takes as many links as its limits admit whatever groups its rows name, and answers
+/// each dialler past them as it does with no group. Turned red by a group's join that takes a row
+/// of the session's link admission.
 #[test]
 #[cfg(all(feature = "link-udp", feature = "link-tcp", feature = "config-limits"))]
 fn a_listener_takes_the_links_its_limits_admit_beside_its_groups() {
-    let _program = crate::programs::admit_sessions(4);
-    let stated = [
-        (Z_CONFIG_MODE_KEY, c"peer"),
-        (ZEXT_CONFIG_LIMITS_KEY, c"MAX_ACCEPT_PENDING=1,MAX_FACES=1"),
-        (Z_CONFIG_LISTEN_KEY, Streams::LOCATOR),
-    ];
-    let ends = [
-        (Z_CONFIG_LISTEN_KEY, ROW_GROUP),
-        (Z_CONFIG_LISTEN_KEY, KEY_GROUP),
-        (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
-    ];
-    // SAFETY: each handle is made and let go of once in the call.
-    unsafe { heard_by_every_end(&stated, &[ROW_GROUP, KEY_GROUP], &ends) };
+    let _program = crate::programs::admit_sessions(5);
+    // SAFETY: each handle is made and let go of once in each call.
+    unsafe {
+        let alone = dialled_in_turn(&[]);
+        assert_eq!(alone.0, 2, "the links the limits admit: {:?}", alone.1);
+        for rows in [&[ROW_GROUP][..], &[ROW_GROUP, KEY_GROUP]] {
+            assert_eq!(
+                dialled_in_turn(rows),
+                alone,
+                "beside {} group(s)",
+                rows.len()
+            );
+        }
+    }
 }
 
 /// Three sessions, one in both groups and one in each: what the first puts is heard once by each
