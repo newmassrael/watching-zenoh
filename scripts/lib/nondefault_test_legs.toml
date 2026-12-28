@@ -2670,8 +2670,9 @@
 "wz-capi-coop:tests::faces::a_face_whose_peer_closes_its_session_departs_lost_with_its_link:dd858408 transport-closed-whole" = ""
 
 # A face's change told with what its link said beyond its row (`told-link-facts`): the band and the
-# class the dialled endpoint stated (`session-extqos`), as it comes up and as it goes.
-"wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89" = "wz-capi-coop|hook|tests::faces::a_watcher_is_told_what_the_link_of_the_face_said|"
+# class the dialled endpoint stated (`session-extqos`), as it comes up and as it goes, and as the
+# faces are listed beside a send on that link. The whole module, 15 tests in 2 s.
+"wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89" = "wz-capi-coop|hook|tests::faces::|"
 "wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 listen" = ""
 "wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 session-extqos" = ""
 "wz-capi-coop:tests::faces::a_watcher_is_told_what_the_link_of_the_face_said:36969f89 told-link-facts" = ""
