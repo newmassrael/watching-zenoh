@@ -6350,6 +6350,16 @@
 "wz-capi-pico:ext_interface:::0fab7516 time-base" = ""
 "wz-capi-pico:ext_interface:::0fab7516 transfer-endpoint" = ""
 
+# A struct that stands for a link (`replay-cache`), asked for a run and let go of through the door,
+# over the simulated world's sessions.
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056" = "wz-capi-pico|hook|ext_interface::link_struct_tests::|"
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 app-transport" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 config-drive" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 connectivity" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 replay-cache" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 session-step" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 time-base" = ""
+
 # The extension interface's hold of the time base (`e2e-sender` with `time-base`).
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f" = "wz-capi-pico|hook|ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds|"
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f e2e-sender" = ""
