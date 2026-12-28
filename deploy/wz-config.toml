@@ -2601,11 +2601,13 @@ kconfig = "WZ_CAP_SEGMENT_SENDER"
 # wz-app-frame into a library that only a participant sending to a deployment which splits its
 # large messages needs. The pico ABI's doors are zext_* and part of its unstable surface, as its
 # other wz-own doors are; the zenoh-c ABI has no unstable capability, so the edge reaches pico alone.
+# A piece some peers took and another missed does not stop the message, and only the report of a
+# publisher's put tells it from one no link took: the edge to publication-options, pico's too.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-implies = ["unstable-api"]
+implies = ["unstable-api", "publication-options"]
 help = "The sending side of a declared segment profile: one message cut into the pieces the profile's header describes, put on a publisher or handed to a callback (wz_capi_c_segment_sender_*, zext_segment_sender_*, wz-own doors)."
 
 # The receiving side of a transfer: each protected frame judged by the receiving judge, its segment
@@ -2629,6 +2631,7 @@ help = "The receiving side of a transfer: protected segments judged, joined per 
 # publisher or handed to a visitor, in order; a message either part would refuse is refused before
 # any segment. Off by default: neither zenoh-c nor zenoh-pico has such doors. The pico ABI's doors
 # are zext_* and part of its unstable surface; the cutting is wz-app-frame's `transfer_sender`.
+# It reads the report of each segment's put, as segment-sender does.
 [[capability]]
 id = "transfer-sender"
 kconfig = "WZ_CAP_TRANSFER_SENDER"
@@ -2636,7 +2639,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["unstable-api", "e2e-sender"]
+implies = ["unstable-api", "e2e-sender", "publication-options"]
 help = "The sending side of a transfer: one message cut into protected segments, put on a publisher or handed to a visitor (zext_transfer_sender_*, wz-own doors)."
 
 # A node of a transfer protocol the program describes: it sends a message larger than a sample by
@@ -2684,7 +2687,8 @@ help = "Supervise the reception of periodic streams: a deadline per stream, a lo
 # the answer's shape, whether serving holds the message's sends and whether live samples wait for
 # the replay are the three replay-* policies. The subscriber hears a publisher's queryable through
 # the declaration watch, asks it with a get and judges the answers with the receiving judge, so
-# the capability implies both ends of a query, the watch and the judge.
+# the capability implies both ends of a query, the watch and the judge; a frame put live goes out in
+# pieces under the `segmented` shape, whose puts are read as segment-sender's are.
 [[capability]]
 id = "replay-cache"
 kconfig = "WZ_CAP_REPLAY_CACHE"
@@ -2692,7 +2696,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["unstable-api", "query", "queryable", "get-to-peer", "remote-declaration-watch", "e2e-receiver"]
+implies = ["unstable-api", "query", "queryable", "get-to-peer", "remote-declaration-watch", "e2e-receiver", "publication-options"]
 help = "Replay what each publisher last sent to a subscriber that arrives later: a ring of sent frames per instance, answered on a suffixed key, asked of each publisher as it appears and merged with live data in one stated order (zext_replay_*, wz-own doors)."
 
 # The message catalog: one JSON5 declaration of a deployment's messages (key expression, id, the

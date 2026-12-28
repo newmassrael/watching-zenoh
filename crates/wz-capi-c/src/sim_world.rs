@@ -240,6 +240,8 @@ struct State {
     tap: Option<(usize, Vec<u8>)>,
     /// The transport whose writes go nowhere ([`World::silence`]).
     silent: Option<usize>,
+    /// The transport whose program reads nothing sent to it ([`World::stop_reading`]).
+    unread: Option<usize>,
     /// What was written to each listener that is no session's, by its link, since the test last read
     /// it ([`World::stranger_listens`]).
     heard: BTreeMap<wz_capi_c_link_t, Vec<u8>>,
@@ -676,6 +678,13 @@ impl World {
         self.state().silent = Some(node.transport);
     }
 
+    /// Have `node`'s program read nothing sent to it from here on: every write to it would block.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn stop_reading(&self, node: &Node) {
+        self.state().unread = Some(node.transport);
+    }
+
     /// Read on its way what `node` writes to its links from here on ([`Self::tapped`]).
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
@@ -706,6 +715,9 @@ impl World {
         let (to, wide, behind, lost) = {
             let state = self.state();
             let to = state.peer_of(from)?;
+            if state.unread == Some(to.transport) {
+                return Some(WZ_CAPI_C_LINK_WOULD_BLOCK);
+            }
             let behind = state.in_flight.iter().any(|(end, _)| *end == to);
             let lost = state.silent == Some(from.transport);
             (to, state.wide, behind, lost)

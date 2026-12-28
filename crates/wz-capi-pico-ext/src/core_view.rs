@@ -505,11 +505,6 @@ pub mod pubsub {
                 callback: *mut z_moved_closure_sample_t,
                 options: *const super::session::z_subscriber_options_t,
             ) -> crate::result::ZResult;
-            pub fn z_publisher_put(
-                publisher: *const z_loaned_publisher_t,
-                payload: *mut super::abi::z_moved_bytes_t,
-                options: *const z_publisher_put_options_t,
-            ) -> crate::result::ZResult;
             #[cfg(feature = "locality-options-sub")]
             pub fn z_put_options_default(options: *mut z_put_options_t);
             pub fn z_sample_payload(
@@ -657,26 +652,34 @@ pub mod locality {
         wz_session_core::locality::Locality::Remote as core::ffi::c_int;
 }
 
-/// The put a transfer endpoint's binding sends each sample by, to one node where the protocol
-/// says so (`crate::publication`).
-#[cfg(all(
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
-    feature = "connectivity"
+/// The puts that say what became of them (`crate::publication`): the one a transfer endpoint's binding
+/// sends each sample by, to one node where the protocol says so, and a publisher's, which puts the
+/// pieces of a message (`crate::piece_put`).
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-sender",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
 ))]
 pub mod publication {
+    #[cfg(all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    ))]
+    pub use super::node_publication::*;
+
     /// What became of one write (`zext_send_outcome_t`).
     pub type zext_send_outcome_t = u8;
     /// Handed to the links it may reach.
     pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
-    /// Held back by its publisher's filter.
-    pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
-    /// No established link reached who the write was for: nothing was sent.
-    pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
-    /// Dropped for congestion.
-    pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
     /// Taken by some of the links it was made for and not by another.
     pub const ZEXT_SEND_PARTIAL: zext_send_outcome_t = 5;
 
@@ -688,6 +691,64 @@ pub mod publication {
         pub outcome: zext_send_outcome_t,
         pub reserved: [u8; 7],
     }
+
+    /// What a publisher's put states beside its upstream options (`zext_publisher_put_options_t`),
+    /// up to the report of the write, the struct's base; a member past the struct the core reads as
+    /// zero (the sized-struct rule).
+    #[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+    #[repr(C)]
+    pub struct zext_publisher_put_options_t {
+        pub struct_size: usize,
+        /// `qos` and `retry`.
+        pub how_unstated: [u32; 4],
+        /// `destination` and `attachment`.
+        pub whom_unstated: [*const core::ffi::c_void; 2],
+        pub report: *mut zext_send_report_t,
+    }
+
+    #[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+    impl Default for zext_publisher_put_options_t {
+        /// Nothing stated.
+        fn default() -> Self {
+            Self {
+                struct_size: core::mem::size_of::<Self>(),
+                how_unstated: [0; 4],
+                whom_unstated: [core::ptr::null(); 2],
+                report: core::ptr::null_mut(),
+            }
+        }
+    }
+
+    core_imports! {
+        extern "C" {
+            #[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+            pub fn zext_publisher_put(
+                publisher: *const super::pubsub::z_loaned_publisher_t,
+                payload: *mut super::abi::z_moved_bytes_t,
+                options: *const super::pubsub::z_publisher_put_options_t,
+                ext: *const zext_publisher_put_options_t,
+            ) -> crate::result::ZResult;
+        }
+    }
+}
+
+/// What the binding of a transfer endpoint puts a sample to one node by (`publication`).
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+pub mod node_publication {
+    use super::publication::{zext_send_outcome_t, zext_send_report_t};
+
+    /// Held back by its publisher's filter.
+    pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
+    /// No established link reached who the write was for: nothing was sent.
+    pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
+    /// Dropped for congestion.
+    pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
 
     /// What a put states beside its upstream options (`zext_put_options_t`), up to the report of
     /// its links, which every build of the core with the binding reads; a member past the struct

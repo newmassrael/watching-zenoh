@@ -132,7 +132,13 @@ zext_segment_put_options_default(zext_segment_put_options_t *this_);
  * value that does not fit its field, the number spent), refusal saying why and
  * no number used; the failing put's code, after result->sent pieces, when one
  * failed (the number is used); ZEXT_ERR_NULL for a NULL or dropped sender, a NULL
- * publisher, or a NULL message with a length. */
+ * publisher, or a NULL message with a length.
+ *
+ * A piece one peer took and another missed (ZEXT_SEND_PARTIAL) does not stop the
+ * message, which the peers that took it join from every piece: the code of the
+ * first such piece is answered once every piece was put, result->sent equal to
+ * result->pieces. A link counts each piece it had no room for once in
+ * messages_lost_this_life. */
 ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_put(
     const zext_loaned_segment_sender_t *this_,
     const z_loaned_publisher_t *publisher, const uint8_t *message, size_t len,

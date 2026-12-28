@@ -47,10 +47,10 @@ use wz_session_core::sentence;
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{bytes_copy_from_parts, ByteBuf};
 use crate::ffi::{guard_val, guarded};
+use crate::piece_put::PiecePuts;
 use crate::prelude::Box;
 use crate::pubsub::{
-    z_loaned_publisher_t, z_publisher_put, z_publisher_put_options_default,
-    z_publisher_put_options_t, z_timestamp_t,
+    z_loaned_publisher_t, z_publisher_put_options_default, z_publisher_put_options_t, z_timestamp_t,
 };
 use crate::refusal_slot::{clear_refusal, tell_refusal, write_refusal};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
@@ -397,7 +397,9 @@ unsafe fn split_reporting(
 ///
 /// Returns `Z_OK` when every piece was put; `Z_EINVAL` when the message was refused before any
 /// piece (`refusal` says why, and no transfer number was used); the code of the put that failed,
-/// after `result.sent` pieces, when one did (the transfer number is used); `Z_ERR_NULL` for a null
+/// after `result.sent` pieces, when one did (the transfer number is used); the code of the first
+/// piece a peer missed that another took, `result.sent` being every piece
+/// (`crate::piece_put`); `Z_ERR_NULL` for a null
 /// sender or publisher, the gravestone, or a null message with a length. A `result` whose
 /// `struct_size` is short of the struct is refused with `Z_EINVAL` before anything is sent, with
 /// nothing written to it and `refusal` left the gravestone.
@@ -448,6 +450,7 @@ pub unsafe extern "C" fn zext_segment_sender_put(
                 return code;
             }
         };
+        let pieces = PiecePuts::new();
         let put = |header: &[u8], chunk: &[u8]| -> Result<(), ZResult> {
             let mut payload = z_owned_bytes_t::null_value();
             let copied = bytes_copy_from_parts(&mut payload, &[header, chunk]);
@@ -459,12 +462,9 @@ pub unsafe extern "C" fn zext_segment_sender_put(
             z_publisher_put_options_default(defaults.as_mut_ptr());
             let mut put_options = defaults.assume_init();
             put_options.timestamp = timestamp.cast_mut();
-            match z_publisher_put(publisher, &mut moved, &put_options) {
-                Z_OK => Ok(()),
-                code => Err(code),
-            }
+            pieces.put(publisher, &mut moved, &put_options)
         };
-        split_reporting(
+        pieces.answer(split_reporting(
             this_,
             message,
             len,
@@ -472,7 +472,7 @@ pub unsafe extern "C" fn zext_segment_sender_put(
             result.as_ref(),
             refusal,
             put,
-        )
+        ))
     })
 }
 
