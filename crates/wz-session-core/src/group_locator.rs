@@ -1085,33 +1085,21 @@ mod tests {
             ("tcp/224.0.0.224:7447#iface=lo", Listen, None),
             ("tcp/224.0.0.224:7447#iface=lo", Connect, None),
             ("udp#iface=lo", Listen, None),
-            // pico's reading stops at the first key its link does not know, and refuses a rest
-            // with no `=`, which the unicast reading then refuses.
-            (
-                "udp/224.0.0.224:7447#ttl=1;iface=lo",
-                Listen,
-                Some(UnpinnedGroup),
-            ),
-            ("udp/127.0.0.1:7447#n=x;iface=lo", Listen, Some(Unicast)),
-            ("udp/127.0.0.1:7447#;iface=lo", Listen, Some(Unicast)),
+            // A key the link does not know is passed over to the interface after it, and a word
+            // with no `=` refused, which the unicast reading then refuses.
+            ("udp/224.0.0.224:7447#ttl=1;iface=lo", Listen, Some(Group)),
+            ("udp/127.0.0.1:7447#n=x;iface=lo", Listen, Some(Group)),
+            ("udp/127.0.0.1:7447#;iface=lo", Listen, Some(Group)),
             ("udp/224.0.0.224:7447#iface=lo;bad", Listen, Some(Unicast)),
         ];
         for (endpoint, side, link) in cases {
-            // A build that reads the group's socket keys reads the interface named after one.
-            let link = if cfg!(feature = "multicast-locator-keys")
-                && endpoint == "udp/224.0.0.224:7447#ttl=1;iface=lo"
-            {
-                Some(Group)
-            } else {
-                link
-            };
             assert_eq!(
                 udp_link(endpoint, side, PairRule::PICO),
                 link,
                 "{endpoint} {side:?}"
             );
         }
-        // Zenoh's rule passes over a key its link does not read to the interface after it.
+        // As zenoh's rule does.
         assert_eq!(
             udp_link("udp/224.0.0.224:7447#n=1;iface=lo", Listen, PairRule::ZENOH),
             Some(Group)

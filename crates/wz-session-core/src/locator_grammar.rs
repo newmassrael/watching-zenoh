@@ -2084,8 +2084,8 @@ mod tests {
 
     /// A link's span is read in one walk by upstream's rule: the first value of each key of the set
     /// into its member, a later one passed over unread; empty pairs passed over; a pair of a key
-    /// outside the set, one of a key no row has and one with no `=` told as left; a value its row
-    /// refuses told as bad, the first in the table's order, while the other keys are still read;
+    /// outside the set and one of a key no row has told as left, with an `=` or without; a value its
+    /// row refuses told as bad, that of a key with no `=` empty, the first in the table's order, while the other keys are still read;
     /// `tout` and `iface` taken whatever their values. Turned red by a reader that takes a later
     /// value, refuses a key it was not asked for as bad, stops at the first pair left or bad, or
     /// reads a key outside its set.
@@ -2130,7 +2130,15 @@ mod tests {
             read_link_config("", LinkKeys::NONE, PairRule::ZENOH),
             LinkConfigRead::default()
         );
-        for left in ["so_rcvbuf", "so_rcvbufx=2", "dscp=46", "batch_size=1;b"] {
+        assert_eq!(
+            walk("so_rcvbuf", every).2,
+            Some(BadStreamBuffer {
+                key: "so_rcvbuf",
+                value: ""
+            }),
+            "a key with no `=` is one with no value"
+        );
+        for left in ["so_rcvbufx=2", "dscp=46", "batch_size=1;b"] {
             assert!(walk(left, every).1, "{left}");
         }
         assert!(walk("tout=5", LinkKeys::NONE).1);

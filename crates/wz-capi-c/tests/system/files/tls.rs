@@ -5,7 +5,7 @@
 //! `localhost`, against the listener's certificate, as zenoh-c's dial does where
 //! `verify_name_on_connect` is unstated.
 
-use wz_capi_c::result::{Z_ENETWORK, Z_OK};
+use wz_capi_c::result::{Z_EINVAL, Z_ENETWORK, Z_OK};
 use wz_capi_c::session::z_internal_session_check;
 use wz_host_test_support::localhost_cert_key_pem;
 
@@ -74,6 +74,38 @@ fn a_client_that_does_not_trust_the_peers_certificate_does_not_open() {
         assert!(!unsafe { z_internal_session_check(&*refused) });
     }
     dialled(&at, &own.trusted());
+}
+
+/// A `tls/` endpoint that states a key its link does not read refuses the open, to dial and to listen
+/// on, with the code of a config the open cannot honour, wherever the key stands beside the checks
+/// of its peer and where it is one of them misspelt: zenoh-c passes over such a key without a word,
+/// and a check misspelt is made by nobody. Beside them, the CONTROL: the same dial with its checks
+/// alone opens. Turned red by an open that passes over the key.
+#[test]
+fn a_tls_endpoint_that_states_a_key_its_link_does_not_read_opens_nothing() {
+    let (_peer, own, at) = presenting();
+    dialled(&format!("{at}#verify_name_on_connect=true"), &own.trusted());
+    for unread in [
+        "none=lo;verify_name_on_connect=true",
+        "verify_name_on_connect=true;none=lo",
+        "verify_names_on_connect=true",
+        "root_ca_certificate_files=ca.pem",
+    ] {
+        let (code, _) = dialling(&format!("{at}#{unread}"), &own.trusted());
+        assert_eq!(code, Z_EINVAL, "{unread}");
+    }
+    for unread in ["none=lo;enable_mtls=true", "enable_mlts=true"] {
+        let mut stated = vec![
+            ("mode", "\"peer\"".to_owned()),
+            (
+                "listen/endpoints",
+                format!("[\"tls/localhost:0#{unread}\"]"),
+            ),
+        ];
+        stated.extend(own.presented());
+        let (code, _) = open(&stated);
+        assert_eq!(code, Z_EINVAL, "{unread}");
+    }
 }
 
 /// Read at the link, as zenoh-c's open reads it, a dial whose roots file is not there is refused as

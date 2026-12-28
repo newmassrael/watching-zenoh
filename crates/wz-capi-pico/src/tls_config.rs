@@ -47,8 +47,10 @@ use core::{mem::MaybeUninit, ptr::addr_of_mut};
 use wz_platform::secret_bytes::SecretBytes;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_platform::tls_material::{EndpointTls, TlsRole};
+#[cfg(feature = "link-dtls")]
+use wz_session_core::endpoint::Scheme;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
+use wz_session_core::endpoint::{read_endpoint, EndpointView};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::locator_directory::LocatorText;
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]

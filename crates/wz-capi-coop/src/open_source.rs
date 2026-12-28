@@ -1110,12 +1110,21 @@ mod tests {
 
     /// A text its row holds made is judged as it is made: the keys of its material take no room of
     /// the row, a made text past the row is too long, and a value of its config its link refuses
-    /// refuses it. Turned red by an endpoint with material judged as it is written, or one admitted
-    /// with its config unread.
+    /// refuses it; in a build whose host reads no material by these names each is a key nothing
+    /// reads. Turned red by an endpoint with material judged as it is written, or one admitted with
+    /// its config unread.
     #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
     #[test]
     fn a_made_text_is_judged_as_its_row_holds_it() {
         use super::TextRefusal;
+        let read = wz_session_core::locator_grammar::LinkKey::EnableMtls.read_by_the_build();
+        let told = |of_read| {
+            if read {
+                of_read
+            } else {
+                Some(TextRefusal::KeyUnread)
+            }
+        };
         let why = |endpoint: &str| {
             let judged = written(&[endpoint], &[])
                 .endpoints()
@@ -1125,7 +1134,7 @@ mod tests {
         let path = "p".repeat(MAX_LOCATOR_LEN);
         assert_eq!(
             why(&format!("tls/10.0.0.1:7447#connect_certificate={path}")),
-            None,
+            told(None),
             "its material is no part of the row"
         );
         assert_eq!(
@@ -1133,7 +1142,7 @@ mod tests {
                 "tls/{}:7447#enable_mtls=1",
                 "h".repeat(MAX_LOCATOR_LEN)
             )),
-            Some(TextRefusal::TooLong)
+            told(Some(TextRefusal::TooLong))
         );
         #[cfg(feature = "link-settings")]
         for (endpoint, refused) in [
@@ -1141,7 +1150,7 @@ mod tests {
             ("tls/10.0.0.1:7447#batch_size=1024;enable_mtls=1", false),
         ] {
             let refused = refused.then_some(TextRefusal::ValueRefused);
-            assert_eq!(why(endpoint), refused, "{endpoint}");
+            assert_eq!(why(endpoint), told(refused), "{endpoint}");
         }
     }
 
