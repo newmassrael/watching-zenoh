@@ -174,8 +174,10 @@ impl<L: CoopLinks + 'static> Late<L> {
         }
     }
 
-    /// A put of `payload` that reaches the peers alone.
+    /// A put of `payload` that reaches the peers alone, whose sleeps between two looks spend the
+    /// world's clock.
     fn put(&self, payload: &[u8], congestion: CongestionControl) -> Result<usize, FanoutError> {
+        self.sim.spend_idle_waits();
         self.engine.publish_on_wire_all(
             LIVE,
             &WireKey::literal(),
