@@ -329,9 +329,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     // The question of room now (`Self::room_for` waits on it): the link writes what its ring has
-    // published as far
-    // as the stream takes it now, and has room while its ring has room for a frame as long as the
-    // longest: a stream that is full shows as a ring that is. A ring that owes the stream nothing
+    // published as far as the stream takes it now, and has room while its ring has room for a frame
+    // as long as the longest: a stream that is full shows as a ring that is. A ring that owes the stream nothing
     // is held only by the frames the session holds lent, which the session's own sends settle (a
     // message joins its open batch, or the batch is sent and its room lent again, as zenoh-pico
     // appends to the batch its one write buffer holds or flushes it first), so a message that may
@@ -340,10 +339,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // sender would write nothing and wait for nothing. The question waits for the send half
     // whatever its message, as a send does: the half is a ring, not a transmit lock. Its holders are
     // a send on the link, which the place the link's sends are made under (the face's or the
-    // session's) keeps from standing beside this question, and the read's writes, which never wait. A message that finds no room is the sender's to wait
-    // for, with none of the session's holds: nothing of it is numbered or written yet. A link that
-    // has ended answers room, so the send that follows reports the end. With `lend` the room is
-    // taken as it is found, lent under the same hold that found it.
+    // session's) keeps from standing beside this question, and the read's writes, which never wait.
+    // A message that finds no room is the sender's to wait for, with none of the session's holds:
+    // nothing of it is numbered or written yet. A link that has ended answers room, so the send that
+    // follows reports the end. With `lend` the room is taken as it is found, lent under the same
+    // hold that found it.
     pub(super) fn room_now(&self, lend: bool, lane: TxLane) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
