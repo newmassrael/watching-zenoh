@@ -2742,6 +2742,30 @@ mod models {
         peers.load(Ordering::SeqCst)
     }
 
+    /// A node whose open returned is one its peer lists: the listener asked at once, with no wait
+    /// between, names the dialling peer in every schedule. zenoh holds its table of transports from
+    /// before it sends the OpenAck until the transport is in it, so no program reads the time
+    /// between (`io/zenoh-transport/src/unicast/manager.rs` @ `guard.insert(config.zid, t.clone());`).
+    /// Turned red by a listener that lists the peer in a hold of its lock after the one, or the
+    /// none, its OpenAck was written under.
+    #[test]
+    fn a_listener_lists_a_peer_whose_open_returned() {
+        model::check_with(SEARCH, || {
+            let streams = Streams::new();
+            // SAFETY: both sessions are the test's own, alive until they are closed here.
+            unsafe {
+                let listener = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let dialler = open_with(&streams, Z_CONFIG_CONNECT_KEY, |config| {
+                    state_in(config, Z_CONFIG_MODE_KEY, c"peer");
+                });
+                let listed = peers(&listener);
+                close(dialler);
+                close(listener);
+                assert_eq!(listed, 1, "the peers the listener lists");
+            }
+        });
+    }
+
     /// What one block saw, on the model's clock: when the callback returned, when the dialling
     /// session stopped listing the listener (`None`: it never did), and whether samples put
     /// after the release were delivered.
