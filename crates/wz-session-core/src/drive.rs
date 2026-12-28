@@ -738,6 +738,12 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         if !admitted {
             if !read_for.actions.link_has_row() {
                 *to_engine = Some(crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError);
+                // The Close says INVALID, which a frame the peer built wrong is closed with too.
+                crate::diag_warn!(
+                    target: crate::diag::LINK_TARGET,
+                    "a link is refused in its handshake: the session holds as many links as it \
+                     has room for"
+                );
                 return DriverLoopOutcome::LinkNoRoom;
             }
             // The machine stays where it awaits the OpenSyn, under the deadline it has there: the
