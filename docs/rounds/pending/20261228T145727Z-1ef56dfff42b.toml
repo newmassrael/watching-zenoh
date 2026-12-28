@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three groups of tests were red on main for what they said of themselves and not for what the products do. Two tests of the pico library's file sets did something before they took the permit that keeps one program's tests apart, so the check that reads each test's first line refused them. A replay's test expected its times of the policy alone, though a build with no pace now times a replay's beginning too. An endpoint's test expected a listen endpoint to be refused for a key no link reads, though a build with no TLS link refuses it first for a TLS key, which nothing in that build acts on. Each expectation is now read from the same fact the product reads.
+'''
+changes = '''
+- crates/wz-capi-pico/tests/it/files/advanced_subscriber_many_publishers.rs, tests/system/files/teardown_after_the_peer.rs: the permit is taken first
+- crates/wz-capi-coop/src/engine/replay.rs: the test of a turn's bursts reads Replay::TIMED, and states the times of a build with no pace
+- crates/wz-capi-coop/src/open_plan.rs: the test of a listen endpoint's keys states the refusal of a build with no TLS link
+'''
+verification = '''
+- the endpoint's test seen red in its leg's features before the change, at the refusal it names; after it, that test passes in those features
+- the replay's tests: 13 of 13 with the pacing policy built off
+- the check of each test's first line: 1 of 1 in the it program and 1 of 1 in the system program
+- clippy of wz-capi-coop and of wz-capi-pico in their default forms, every target: no warning
+- not run: the two pico tests whose permit moved, and the whole suites of the legs
+'''
+carry = '''
+- main keeps three reds of these legs: an open that returns before it dials a node its gossip names, a routing node told again of standing tokens, and a session's own bound on declarations not held where its one face keeps its rows
+'''
