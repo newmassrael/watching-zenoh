@@ -1323,6 +1323,9 @@ pub(crate) unsafe fn marshal_samples<'s>(
             // SAFETY: the caller's; the marshal outlives the call.
             unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
             marshal.forget_views();
+            if !next.more() {
+                break;
+            }
         }
     });
 }

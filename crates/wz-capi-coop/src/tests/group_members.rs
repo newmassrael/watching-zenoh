@@ -16,6 +16,8 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 
 use super::group_said::{hand_in_from, params, subscribe};
+#[cfg(feature = "host-pages")]
+use super::group_stack::capped_config;
 use super::group_stack::{member_config, Network, Turns, GROUP};
 
 /// The seed of every world here: one session is stepped, and what it is handed is the test's.
@@ -134,23 +136,26 @@ fn print_the_pages_a_joined_group_holds() {
 }
 
 /// The nodes of a group past the rows of a microcontroller's image are each heard where the session
-/// lies in the host's pages, as zenoh-pico, which lists a node as it comes, hears each. Turned red by
-/// a member table of an image's rows on a host.
+/// lies in the host's pages, as zenoh-pico, which lists a node as it comes, hears each. Where the
+/// table grows with the peers, a group is held to the rows made with it unless it states its cap, as
+/// this one then does. Turned red by a member table of an image's rows on a host.
 #[cfg(feature = "host-pages")]
 #[test]
 fn every_node_of_a_group_of_a_hundred_is_heard() {
+    const NODES: usize = 100;
+    let grows = <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::GROWS;
     let turns = Turns::new(SEED);
     let network = Arc::new(Network::default());
     let session = turns
-        .open(&network, 1, member_config(1, GROUP))
+        .open(&network, 1, capped_config(1, GROUP, grows.then_some(NODES)))
         .expect("the member joins");
     let heard = subscribe(&session, KEY);
-    for node in 0..100 {
+    for node in 0..NODES {
         hand_in_from(&network, 1, &from(node), &beacon_and_put(node));
         turns.for_ms(20);
     }
     let heard = heard.lock().unwrap().clone();
-    let every: Vec<Vec<u8>> = (0..100).map(number).collect();
+    let every: Vec<Vec<u8>> = (0..NODES).map(number).collect();
     assert_eq!(heard.len(), every.len(), "nodes heard");
     assert_eq!(heard, every);
 }

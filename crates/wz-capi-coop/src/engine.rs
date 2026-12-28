@@ -17652,6 +17652,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let due = direct::SessionDue::new(
             // SAFETY: the prepare wrote the clock at its place, which nothing writes again.
             unsafe { (*at).engine.clock.clone() },
+            #[cfg(wz_keeps_between)]
+            config.lease_beside_read.is_some(),
             <EngineState<L, C, Abi> as Timing<L, C, Abi>>::left_due_us,
         );
         // SAFETY: `at` is the place of the state beside the lock, valid for writes of a state

@@ -244,6 +244,25 @@ pub(super) fn profile() -> GroupProfile {
 
 /// A peer's config that dials nothing and joins `endpoint`.
 pub(super) fn member_config(member: u8, endpoint: &str) -> crate::tests::Stated {
+    joining(member, endpoint, profile())
+}
+
+/// [`member_config`], whose group states `max_sessions` as the members it holds at most.
+#[cfg(all(feature = "host-pages", feature = "threads", feature = "push"))]
+pub(super) fn capped_config(
+    member: u8,
+    endpoint: &str,
+    max_sessions: Option<usize>,
+) -> crate::tests::Stated {
+    let profile = GroupProfile {
+        max_sessions,
+        ..profile()
+    };
+    joining(member, endpoint, profile)
+}
+
+/// A peer's config that dials nothing and joins `endpoint` under `profile`.
+fn joining(member: u8, endpoint: &str, profile: GroupProfile) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
@@ -252,7 +271,7 @@ pub(super) fn member_config(member: u8, endpoint: &str) -> crate::tests::Stated 
         })
         .joining(vec![GroupJoin {
             endpoint: endpoint.to_owned(),
-            profile: profile(),
+            profile,
             is_shm: false,
             declarations: GroupDeclarations::Entities,
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
@@ -521,6 +540,12 @@ impl Turns {
         )?;
         self.members.borrow_mut().push(engine.clone());
         Ok(engine)
+    }
+
+    /// The world's clock, which a callback that takes its time moves.
+    #[cfg(all(wz_keeps_between, feature = "threads", feature = "app-transport"))]
+    pub(super) fn clock(&self) -> super::sim::SetClock {
+        self.sim.clock()
     }
 
     /// The world's clock: what an open that waited for nothing leaves where it was.

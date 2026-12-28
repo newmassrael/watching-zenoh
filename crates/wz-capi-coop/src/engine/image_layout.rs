@@ -489,8 +489,9 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
 }
 
 /// The engine's own tables keep their heads alone among the fields an open writes, whatever their
-/// rows come to: their rows are the arena's (`table_rows`). Turned red by a table that holds its
-/// rows again, or by one more pointer than its rows take.
+/// rows come to: their rows are the arena's (`table_rows`). The one set of faces a put held back for
+/// an answer stands on is no table of rows: a bit for each face the build holds, counted apart. Turned
+/// red by a table that holds its rows again, or by one more pointer than its rows take.
 #[cfg(wz_rows_apart)]
 #[test]
 fn the_engines_own_tables_keep_their_heads_alone() {
@@ -500,7 +501,13 @@ fn the_engines_own_tables_keep_their_heads_alone() {
         #[cfg(feature = "ticker")]
         ("tickers", size_of::<Tickers>()),
         #[cfg(feature = "replay-cache")]
-        ("answered", size_of::<answered::Answered<Abi>>()),
+        ("answered", {
+            #[cfg(wz_owes_answers)]
+            let set = size_of::<answered::PutFaces>();
+            #[cfg(not(wz_owes_answers))]
+            let set = 0;
+            size_of::<answered::Answered<Abi>>() - set
+        }),
         #[cfg(wz_pushes_apart)]
         (
             "published",
