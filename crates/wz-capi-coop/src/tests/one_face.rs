@@ -12,9 +12,12 @@
 //! whose domain holds no such value runs none of them.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+#[cfg(all(wz_leaders, feature = "model"))]
+use wz_capi_port::SessionDrive;
 use wz_capi_port::{Refusal, SubscriberSink, WireKey};
+use wz_host_sync::Mutex;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
@@ -70,7 +73,7 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().push(sample.payload.to_vec());
+                    into.lock().push(sample.payload.to_vec());
                 }),
             ),
         )
@@ -93,7 +96,7 @@ fn puts_and_is_heard(
         &PublishOptions::put().with_locality(Locality::Remote),
     )
     .expect("a put the link carries");
-    sim.turns_until(what, || into.lock().unwrap().iter().any(|got| got == text));
+    sim.turns_until(what, || into.lock().iter().any(|got| got == text));
 }
 
 /// How many faces `session` has been told came up and went down since this call. A build without
@@ -105,7 +108,7 @@ fn counting_faces(session: &IpEngine) -> Option<Arc<Mutex<(usize, usize)>>> {
     let watched = wz_capi_port::SessionApi::watch_faces(
         session,
         FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
-            let mut counts = into.lock().unwrap();
+            let mut counts = into.lock();
             // A link that joined a face, or left it, is no face that came or went.
             if kind.of_face() {
                 if kind.is_arrival() {
@@ -233,12 +236,12 @@ fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
             // first. Told only by a build with the connectivity plane.
             if let (Some(first_faces), Some(second_faces)) = (&first_faces, &second_faces) {
                 assert_eq!(
-                    *first_faces.lock().unwrap(),
+                    *first_faces.lock(),
                     (1, 0),
                     "first low {first_low}, taken first {taken_first}: the first node's faces (up, down)"
                 );
                 assert_eq!(
-                    *second_faces.lock().unwrap(),
+                    *second_faces.lock(),
                     (1, 0),
                     "first low {first_low}, taken first {taken_first}: the second node's faces (up, down)"
                 );
@@ -355,7 +358,7 @@ impl Crossed {
         assert!(!let_go.established(), "{what}: the link let go of");
         if let Some(faces) = &self.faces {
             assert_eq!(
-                *faces.lock().unwrap(),
+                *faces.lock(),
                 (1, 0),
                 "{what}: the faces that came up and went down"
             );
@@ -433,6 +436,37 @@ fn a_dial_that_ends_unanswered_lets_the_peers_link_in() {
                 if closed { "closed" } else { "out of time" },
             );
         }
+    });
+}
+
+/// The dial's end is read by one thread of the program's beside a step of another, which may be
+/// turning the link that waits for it: the peer's link is let in whichever thread meets which. Its
+/// place in the admission is the thread's that turns its face, so the one that read the dial's end
+/// asks nothing of it. Turned red by an end that reads the waiting link's lease itself
+/// (`SessionLinkActions::ask_admission_again`), which the lockset check of a debug build fails, or
+/// by an ask a step in flight loses.
+#[cfg(all(wz_leaders, feature = "model"))]
+#[test]
+fn a_dials_end_read_on_one_thread_lets_in_the_link_another_turns() {
+    use wz_session_core::policy::ConcurrentReads;
+
+    super::sim::every_schedule(|sim| {
+        let mut policy = admitting();
+        policy
+            .select_concurrent_reads(ConcurrentReads::On)
+            .expect("a build that reads from several threads admits it on");
+        let crossed = crossed_with_a_peer_that_keeps_both(sim, policy, TAKEN_MS);
+        sim.end_stream_at(crossed.dialled_at);
+        sim.carry_input_at(crossed.dialled_at);
+        let engine: &IpEngine = &crossed.session;
+        wz_host_sync::model::scope(|threads| {
+            for _ in 0..2 {
+                threads.spawn(|| {
+                    let _ = SessionDrive::step_once(engine, 0);
+                });
+            }
+        });
+        sim.turns_until("the peer's link let in", || crossed.dialling.established());
     });
 }
 

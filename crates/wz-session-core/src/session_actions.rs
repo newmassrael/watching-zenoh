@@ -1753,7 +1753,9 @@ pub struct LinkState<R: SessionRuntime> {
     /// installs before the handshake ([`SessionLinkActions::install_link_admission`]) and asks while
     /// the link is still being established. `None` for a node that decides the question after the
     /// link is up, or that holds one link in any case. On the LINK, as the handshake it guards
-    /// is. Only a build that admits its links (`link-admission`) has one.
+    /// is. Only a build that admits its links (`link-admission`) has one. The turn that reads this
+    /// link takes it and no other: the runtime's mutex may lock nothing, so a thread that turns
+    /// another link asks through [`SessionLinkActions::ask_admission_again`].
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
     pub(crate) link_lease: R::Mutex<Option<crate::link_admission::LinkLease>>,
     /// The reliability class this link declared and negotiated, zenoh's `link.config.reliability`,
@@ -11462,26 +11464,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Whether this link, which its node did not admit, waits for the end of a link the node
     /// dialled to the same node in place of being refused; `false` for a link the node does not
     /// guard. See [`crate::link_admission::LinkAdmission::waits`].
-    #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
-    pub fn link_waits(&self) -> bool {
+    // Called from the link's own turn alone (`drive::decide_admitted`, `Self::take_admission_ask`):
+    // the lease is that turn's.
+    #[cfg(all(
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        wz_frame_admission
+    ))]
+    pub(crate) fn link_waits(&self) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| {
             slot.as_ref()
                 .is_some_and(crate::link_admission::LinkLease::waits)
         })
     }
 
-    /// A link the node dialled was confirmed or left its admission: where this link waits for one
-    /// ([`Self::link_waits`]), have its loop ask the node again. Whether it does, for the engine to
-    /// have the link stepped. Staged, not raised, as [`Self::request_congestion_close`] is: the
-    /// caller drives another link.
+    /// A link the node dialled was confirmed or left its admission: have the loop of this one, where
+    /// it is a link the node took off a port, ask the node again if it waits for one. Whether it is
+    /// such a link, for the engine to have it stepped. Staged, not raised, as
+    /// [`Self::request_congestion_close`] is: the caller drives another link, on another thread than
+    /// this one's perhaps, so it reads nothing of the lease, which the link's own turn holds with no
+    /// lock. That turn says whether the link waits, as it takes the request.
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
     pub fn ask_admission_again(&self) -> bool {
-        let waits = self.link_waits();
-        if waits {
+        let accepted = self.link_accepted();
+        if accepted {
             self.core.out_of_band.raise(|s| s.admission_asked = true);
             self.owe_request();
         }
-        waits
+        accepted
     }
 
     /// Take the request [`Self::ask_admission_again`] staged, if one stands and the link waits
