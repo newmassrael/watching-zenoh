@@ -279,6 +279,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/direct/left.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct/row_site.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/driven.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/dropped.rs` | S7 | |
@@ -393,6 +394,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/dtls_keys.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/entity_change.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/final_first.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/first_values.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/fragment_pacing.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/gap_after_sync.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/handshake_axes.rs` | excluded: test | Test-only file by its name. |
@@ -496,6 +498,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/held_close.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_keys.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/held_puts.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/held_puts/answers.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/held_puts/links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/history_gate.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_group.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_quic.rs` | excluded: test | Test-only file by its name. |
@@ -1392,6 +1396,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/address_text.rs` | S1 | |
 | `crates/wz-session-core/src/admission_retry.rs` | S1 | |
 | `crates/wz-session-core/src/after_answer.rs` | S7 | |
+| `crates/wz-session-core/src/after_answer/link.rs` | S7 | |
 | `crates/wz-session-core/src/app_link_table.rs` | S12 | |
 | `crates/wz-session-core/src/app_link_table/rows.rs` | S12 | |
 | `crates/wz-session-core/src/app_transport.rs` | S12 | |

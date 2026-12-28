@@ -79,29 +79,35 @@ typedef uint8_t zext_replay_live_t;
  * header included), recorded before it is put and whether or not the put
  * succeeds. Serving declares a queryable on the message's key followed by the
  * program's suffix, which answers a query with every frame of every ring in
- * ascending (time, instance, sequence) order, from a snapshot taken when the
- * answer begins, then the final; an empty cache answers the final only. Under
+ * ascending (time, instance, sequence) order, as the rings stood when the
+ * answer began, then the final; an empty cache answers the final only. Under
  * the session's replay-reply-shape policy segmented, each frame is answered as
  * the pieces of a segment profile, every frame under the next transfer number.
- * Under replay-serve-holds-sends on, a put while an answer is served is held:
- * a periodic one as its instance's latest, an event in a queue of
- * max(1, depth/2) that gives up its oldest; they go out once the final of the
- * last answer has left, oldest first, before any later put, so what a peer
- * reads behind an answer's final is live. A link with no room then is waited
- * for, whatever the congestion control of the publisher, the frame and those
- * behind it kept meanwhile; a link lost meanwhile is waited for no more, and
- * the frame is put as any put is then. One such a put refuses, as each is
- * once the session closed, is given up, which the counts tell. That holds of
- * up to 32 queries of one session answered at once, every publisher of it
- * counted together: the final of one past them is not waited for, and what is
- * held may leave before it, by ordinary puts.
+ * A put made while a link is answered goes to every other link at once, and to
+ * that link behind the answer, oldest first, each value once, whatever the
+ * congestion control of the publisher: a link that takes nothing holds up its
+ * own values alone, and no put waits for it. Under replay-serve-holds-sends on
+ * what a link is so owed is a periodic frame of each instance, the latest, and
+ * the last max(1, depth/2) events; one more gives up that link's oldest, but for
+ * one that began to go out. With the policy off it is every frame the storage
+ * keeps. A link lost meanwhile is owed nothing more. What a link was to have and
+ * has not is told by the counts here, or, given up as the cache was dropped, by
+ * messages_lost_this_life of the link (zext/links.h). That holds of up to 32
+ * queries of one session answered at once, every publisher of it counted
+ * together, and of a query whose link the session can tell apart. For one past
+ * them, or one a router of the session brought, the policy holds the puts for
+ * every link until its answer is over, and off puts them as any put is. A put under way in one thread as another's query is answered
+ * may be in the answer and come live as well, once.
  * An answer longer than its link takes at once goes on past the query's
- * callback, each time the session has room again, and the queries that come
- * meanwhile, up to 32, are answered after it in the order they came. A final
- * says that every frame of the answer went before it, but behind an error
- * reply, which ends an answer that cannot be finished: the cache was dropped,
- * the link took nothing for as long as a send waits for room, or the query came
- * past those 32. That error and the final behind it wait for the link's room as
+ * callback, each time the session has room again. Up to 32 go on side by side,
+ * each at the pace of its own link: a peer that stops reading holds up its own
+ * answers and no other's. A final says that every frame of the answer went
+ * before it, but behind an error reply, which ends an answer that cannot be
+ * finished: the cache was dropped, the query came past those 32, or the program
+ * recorded so much since the answer began that the storage, which keeps the
+ * frames an answer has yet to send, had no place for one more; the answer
+ * furthest behind is cut then. An answer waits for its link for as long as that
+ * lives, and no clock cuts it. That error and the final behind it wait for the link's room as
  * long as the link lives, so whoever asked is told; no final leaves only where
  * the link or the session ended first. answers_short of the counts tells how
  * many answers were cut either way.
@@ -157,11 +163,14 @@ typedef struct zext_replay_publisher_counts_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   uint64_t recorded;
-  uint64_t deferred_overwritten; /* held events given up: the queue was full,
-                                    or the put was refused when it went out
-                                    (its link lost, the session closed) */
-  uint64_t periodic_replaced; /* held periodic frames that did not go out:
-                                 replaced by a later one, or refused so */
+  uint64_t deferred_overwritten; /* events a link was to have behind its answer
+                                    and has not, one for each link: too many
+                                    were held, or the link was lost. This one
+                                    and the next may fall again by a frame
+                                    counted while it was being sent that then
+                                    went */
+  uint64_t periodic_replaced; /* periodic frames a link was to have so and has
+                                 not: replaced by a later one, or so lost */
   uint64_t answers;
   uint64_t answers_short; /* since revision @abi-revision(cut-answer): answers
                              over with no final behind the whole of them: ended
@@ -231,8 +240,9 @@ zext_replay_publisher_record(const zext_loaned_replay_publisher_t *this_,
                              size_t instance, uint64_t time_ms,
                              const uint8_t *frame, size_t len);
 
-/* Record a frame and put it, or hold it while an answer is served under
- * replay-serve-holds-sends; dispatch (may be NULL) says which. Under
+/* Record a frame and put it, to the links that are answered behind their
+ * answers; dispatch (may be NULL) says whether one was held for any under
+ * replay-serve-holds-sends. Under
  * segmented the frame goes out as the pieces of the serve function's profile,
  * so such a cache puts nothing before it serves. Z_OK when put or held; the
  * put's code when it failed (the frame is recorded), or when one peer took a
@@ -272,7 +282,11 @@ ZEXT_API const zext_loaned_replay_publisher_t *ZEXT_CALL
 zext_replay_publisher_loan(const zext_owned_replay_publisher_t *this_);
 ZEXT_API zext_moved_replay_publisher_t *ZEXT_CALL
 zext_replay_publisher_move(zext_owned_replay_publisher_t *this_);
-/* Undeclares the queryable; the storage is the program's again on return. */
+/* Undeclares the queryable; the storage is the program's again on return. An
+ * answer under way is cut. What links are owed is sent first, for which this
+ * waits up to 1 s for the links' room and reads none of them, so no callback but
+ * one of a subscriber of the same session can run in it, where the cache is null
+ * already; what is left then is counted (messages_lost_this_life). */
 ZEXT_API void ZEXT_CALL
 zext_replay_publisher_drop(zext_moved_replay_publisher_t *this_);
 ZEXT_API void ZEXT_CALL

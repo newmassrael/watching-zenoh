@@ -1849,8 +1849,8 @@ mod models {
         });
     }
 
-    /// As above, the pinging session a client with the receive buffers of the library built at
-    /// zenoh-pico's own bounds: an answer left unread for want of a buffer, or a put that waits for
+    /// As above, the pinging session a client with the receive buffers of a library built for no
+    /// operating system: an answer left unread for want of a buffer, or a put that waits for
     /// one its answer's delivery holds, ends the round trips.
     #[test]
     fn a_round_trip_over_pools_of_two_comes_back_without_the_clock() {
@@ -4153,6 +4153,280 @@ mod models {
                     );
                 }
             });
+        }
+    }
+
+    /// A replay cache dropped by the program while the sessions run on their read tasks.
+    #[cfg(all(feature = "replay-cache", feature = "config-policy"))]
+    mod dropped_cache {
+        use wz_capi_pico::config_policy::zext_config_set_policy;
+        use wz_capi_pico::replay_publisher::*;
+
+        use super::*;
+
+        const KEPT: &CStr = c"demo/replay/dropped";
+        const SUFFIX: &CStr = c"/replay-ask";
+        /// [`KEPT`] followed by [`SUFFIX`].
+        const ASKED: &CStr = c"demo/replay/dropped/replay-ask";
+        /// A frame's bytes, each its number: one piece under `replay-reply-shape = segmented`, behind
+        /// the piece's header.
+        const FRAME: usize = 8;
+        /// The profile of that piece, which `frame-per-sample` does not read.
+        const SEGMENTS: &CStr = cr#"{"name":"replay-drop","segments":{"fields":[
+          {"name":"mark","bytes":1,"equals":"0x7E"},
+          {"name":"source","bytes":2},
+          {"name":"seq","bytes":2},
+          {"name":"whole","bytes":2},
+          {"name":"pos","bytes":2}],
+          "stream":["source"],"transfer":"seq","total":"whole","offset":"pos","total_max":1024}}"#;
+        /// How long everything under way takes to come to rest: no thread is overtaken by the clock.
+        const REST_MS: u64 = 100;
+        /// How long the drop is under way before the peer reads again: past its first looks at the link,
+        /// one each millisecond, and well within what it waits.
+        const LATE_MS: u64 = 10;
+
+        /// What the peer was handed.
+        #[derive(Default)]
+        struct Heard {
+            /// The number of each live frame, in the order they came.
+            live: Mutex<Vec<u8>>,
+            /// Its get ended.
+            done: AtomicBool,
+        }
+
+        unsafe extern "C" fn on_live(sample: *const z_loaned_sample_t, context: *mut c_void) {
+            // SAFETY: the context the test made, leaked; the sample is the call's.
+            unsafe {
+                let mut slice = std::mem::zeroed();
+                let payload = wz_capi_pico::z_sample_payload(sample);
+                assert_eq!(wz_capi_pico::z_bytes_to_slice(payload, &mut slice), Z_OK);
+                let loaned = wz_capi_pico::z_slice_loan(&slice);
+                let bytes = std::slice::from_raw_parts(
+                    wz_capi_pico::z_slice_data(loaned),
+                    wz_capi_pico::z_slice_len(loaned),
+                );
+                let (_, frame) = bytes.split_last_chunk::<FRAME>().expect("a whole frame");
+                assert!(frame.iter().all(|&byte| byte == frame[0]), "{frame:?}");
+                let heard = &*context.cast::<Heard>();
+                heard.live.lock().push(frame[0]);
+                wz_capi_pico::z_slice_drop(wz_capi_pico::z_slice_move(&mut slice));
+            }
+        }
+
+        unsafe extern "C" fn on_done(context: *mut c_void) {
+            // SAFETY: as above.
+            let heard = unsafe { &*context.cast::<Heard>() };
+            heard.done.store(true, Ordering::SeqCst);
+        }
+
+        /// The cache of `publisher`, a publisher on [`KEPT`] of `session`, in `storage`: it serves
+        /// [`ASKED`].
+        ///
+        /// # Safety
+        /// `session` is an open session of the test's, and all three outlive the cache.
+        unsafe fn cache_of(
+            session: &z_owned_session_t,
+            publisher: &z_owned_publisher_t,
+            storage: &mut Vec<u8>,
+        ) -> zext_owned_replay_publisher_t {
+            let shape = zext_replay_shape_t {
+                struct_size: size_of::<zext_replay_shape_t>(),
+                frame_max: FRAME,
+                depth: 8,
+                instances: 1,
+            };
+            // SAFETY: the caller's.
+            unsafe {
+                let mut size = 0;
+                assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
+                storage.resize(size, 0);
+                let mut cache: zext_owned_replay_publisher_t = std::mem::zeroed();
+                let made = zext_replay_publisher_new(
+                    &mut cache,
+                    z_session_loan(session),
+                    z_publisher_loan(publisher),
+                    storage.as_mut_ptr(),
+                    storage.len(),
+                    &shape,
+                    std::ptr::null_mut(),
+                );
+                assert_eq!(made, Z_OK);
+                let mut options: zext_replay_serve_options_t = std::mem::zeroed();
+                options.struct_size = size_of::<zext_replay_serve_options_t>();
+                zext_replay_serve_options_default(&mut options);
+                options.segment_profile = SEGMENTS.as_ptr();
+                options.segment_values = c"{\"source\": 9}".as_ptr();
+                options.first_transfer = 1;
+                options.chunk_bytes = FRAME;
+                let view = key(KEPT);
+                let served = zext_replay_publisher_serve(
+                    zext_replay_publisher_loan(&cache),
+                    z_view_keyexpr_loan(&view),
+                    SUFFIX.as_ptr(),
+                    &options,
+                    std::ptr::null_mut(),
+                );
+                assert_eq!(served, Z_OK);
+                cache
+            }
+        }
+
+        /// Ask the cache from `session`, for longer than the run: the end is told to `heard`.
+        ///
+        /// # Safety
+        /// `session` is an open session of the test's.
+        unsafe fn ask(session: &z_owned_session_t, heard: &'static Heard) {
+            // SAFETY: the caller's; the context is leaked.
+            unsafe {
+                let context = core::ptr::from_ref(heard).cast_mut().cast();
+                let mut closure = std::mem::zeroed();
+                let made = z_closure_reply(&mut closure, Some(on_reply), Some(on_done), context);
+                assert_eq!(made, Z_OK);
+                let mut options = std::mem::zeroed();
+                wz_capi_pico::z_get_options_default(&mut options);
+                options.timeout_ms = 600_000;
+                let view = key(ASKED);
+                let asked = z_get(
+                    z_session_loan(session),
+                    z_view_keyexpr_loan(&view),
+                    std::ptr::null(),
+                    z_closure_reply_move(&mut closure),
+                    &mut options,
+                );
+                assert_eq!(asked, Z_OK);
+            }
+        }
+
+        /// Whether `replay-serve-holds-sends` can be stated as `holds` in this build.
+        ///
+        /// # Safety
+        /// `config` is a config of the test's.
+        unsafe fn state_holds(config: &mut z_owned_config_t, holds: &CStr) -> bool {
+            let policy = c"replay-serve-holds-sends".as_ptr();
+            // SAFETY: the caller's.
+            unsafe {
+                zext_config_set_policy(z_config_loan_mut(config), policy, holds.as_ptr()) == Z_OK
+            }
+        }
+
+        /// The scene of one run: each of `PEERS` peers that read nothing asks a cache, three frames are put
+        /// for them, and the cache is dropped [`LATE_MS`] before they read again.
+        fn scene<const PEERS: usize>(holds: &'static CStr) {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; the context is leaked.
+            unsafe {
+                let answers = streams.next_session();
+                let serving = open_with(&streams, Z_CONFIG_LISTEN_KEY, |config| {
+                    assert!(state_holds(config, holds));
+                });
+                let peers = [(); PEERS].map(|()| {
+                    let asks = streams.next_session();
+                    let heard: &'static Heard = Box::leak(Box::default());
+                    (asks, open(&streams, Z_CONFIG_CONNECT_KEY), heard)
+                });
+                let view = key(KEPT);
+                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                let declared = z_declare_publisher(
+                    z_session_loan(&serving),
+                    &mut publisher,
+                    z_view_keyexpr_loan(&view),
+                    std::ptr::null(),
+                );
+                assert_eq!(declared, Z_OK);
+                let mut storage = Vec::new();
+                let mut cache = cache_of(&serving, &publisher, &mut storage);
+                let loan = zext_replay_publisher_loan(&cache);
+                let recorded = zext_replay_publisher_record(loan, 0, 1, [1; FRAME].as_ptr(), FRAME);
+                assert_eq!(recorded, Z_OK);
+                let mut subscribers = peers.each_ref().map(|(_, asking, heard)| {
+                    let context = core::ptr::from_ref::<Heard>(heard).cast_mut().cast();
+                    subscriber_on(asking, KEPT, on_live, context)
+                });
+                wz_host_sync::sleep_ms(REST_MS);
+                for (asks, asking, heard) in &peers {
+                    let refused = streams.refused_for_room();
+                    streams.stop_reading(answers, *asks, true);
+                    ask(asking, heard);
+                    wz_host_sync::sleep_ms(REST_MS);
+                    let refused = streams.refused_for_room() - refused;
+                    assert!(refused > 0, "CONTROL: the link had room");
+                }
+                for at in 2..=4 {
+                    let put = zext_replay_publisher_put(
+                        loan,
+                        0,
+                        at.into(),
+                        [at; FRAME].as_ptr(),
+                        FRAME,
+                        ZEXT_REPLAY_SEND_EVENT,
+                        std::ptr::null_mut(),
+                    );
+                    assert_eq!(put, Z_OK);
+                }
+                wz_host_sync::sleep_ms(REST_MS);
+                let came = |heard: &Heard| heard.live.lock().clone();
+                let none = peers.iter().all(|(.., heard)| came(heard).is_empty());
+                assert!(none, "CONTROL: a frame came");
+                let stopped = peers.each_ref().map(|(asks, ..)| *asks);
+                model::scope(|scope| {
+                    let reads = scope.spawn(|| {
+                        wz_host_sync::sleep_ms(LATE_MS);
+                        for asks in stopped {
+                            streams.stop_reading(answers, asks, false);
+                        }
+                    });
+                    zext_replay_publisher_drop(zext_replay_publisher_move(&mut cache));
+                    reads.join();
+                });
+                wz_host_sync::sleep_ms(REST_MS);
+                for (.., heard) in &peers {
+                    assert_eq!(came(heard), [2, 3, 4], "holds {holds:?}");
+                    assert!(heard.done.load(Ordering::SeqCst), "the get ends");
+                }
+                for subscriber in &mut subscribers {
+                    z_undeclare_subscriber(z_subscriber_move(subscriber));
+                }
+                z_undeclare_publisher(z_publisher_move(&mut publisher));
+                for (_, asking, _) in peers {
+                    close(asking);
+                }
+                close(serving);
+            }
+        }
+
+        /// A cache dropped while a peer reads nothing waits for it: the peer reads again a moment later,
+        /// and has what was put for it, each frame once and in order, and the end of its get. Turned red by
+        /// a drop that tries a link once and lets go of it.
+        #[test]
+        fn a_dropped_cache_waits_for_the_room_a_link_is_about_to_have() {
+            search(scene::<1>);
+        }
+
+        /// The same with two links that have room again at once, each with an answer to go on with and
+        /// frames owed behind it: a run of one asks for the other's. Turned red by a run that asks so while
+        /// it has the room a frame is sent from, which a run of the other takes on the same thread.
+        #[test]
+        fn a_dropped_cache_goes_on_with_two_links_at_once() {
+            search(scene::<2>);
+        }
+
+        /// Search `scene` under each value of the policy the build has.
+        fn search(scene: impl Fn(&'static CStr) + Copy + Send + Sync + 'static) {
+            for holds in [c"on", c"off"] {
+                // SAFETY: a config of the test's, let go of here.
+                let stated = unsafe {
+                    let mut config: z_owned_config_t = std::mem::zeroed();
+                    assert_eq!(z_config_default(&mut config), Z_OK);
+                    let stated = state_holds(&mut config, holds);
+                    wz_capi_pico::z_config_drop(z_config_move(&mut config));
+                    stated
+                };
+                if stated {
+                    // The drop's looks end at one deadline with the sessions' timers, so no walk of
+                    // the schedules ends: they are drawn.
+                    model::check_with(SAMPLED, move || scene(holds));
+                }
+            }
         }
     }
 }

@@ -286,8 +286,11 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_runtime_link_owes)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_owes_answers)");
+    println!("cargo:rustc-check-cfg=cfg(wz_answers_go_on)");
+    println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
+    println!("cargo:rustc-check-cfg=cfg(wz_leaves_answers)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_path_tasks)");
     println!("cargo:rustc-check-cfg=cfg(wz_path_reads)");
@@ -419,6 +422,11 @@ fn main() {
     let one_lock = threads && !face_locks;
     if one_lock {
         println!("cargo:rustc-cfg=wz_one_lock");
+    }
+    // Another thread may be in a get's callback while a link's answers to the get are read: one with
+    // no room to wait for that call is left where its link holds it (`src/engine/direct/left.rs`).
+    if threads && set("CARGO_FEATURE_QUERY") {
+        println!("cargo:rustc-cfg=wz_leaves_answers");
     }
     // A face's send place is a lock another thread may hold with nothing of the session held, so
     // a holder of the session's lock only tries it and a placing takes it before that lock. In
@@ -709,6 +717,19 @@ fn main() {
     let owes_answers = queryables && !in_place;
     if owes_answers {
         println!("cargo:rustc-cfg=wz_owes_answers");
+    }
+    // An answer longer than its link's room goes on from the fragment that found none as its maker comes
+    // back with it (`Session::answer_sender`): where a program can wait for that room, and the sends
+    // beside it come back to a link that keeps such a chain. The one link of a session of one thread
+    // is waited for under its place, where no maker could.
+    if owes_answers && !one_link && set("CARGO_FEATURE_REPLAY_CACHE") {
+        println!("cargo:rustc-cfg=wz_answers_go_on");
+    }
+    // A reply of the program's own thread waits with nothing held for as long as its link's peer
+    // acknowledges what it was sent (`Session::reply_left_us`): where such a write is made after the
+    // take that decided it, on links a stack may leave owing.
+    if owes_answers && plans && stated(LINK_OWES) == Some(true) {
+        println!("cargo:rustc-cfg=wz_replies_wait");
     }
     // The replies of an answer wait in an open frame whose link, where each send ends in its call,
     // keeps none it has no room for: a query whose held reply was lost so is ended with no Final.

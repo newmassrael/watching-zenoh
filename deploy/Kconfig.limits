@@ -534,14 +534,17 @@ config WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS
 	default 16 if WZ_LIMITS_NO_OS
 	default 4096
 	help
-	  The interests in this session's subscribers that one peer may have it
-	  remember, so that a subscriber declared later is announced to it: one per
-	  publisher the peer holds with a write filter. Past it, or past
-	  SESSION_MAX_INBOUND_SUB_INTERESTS, the log says so once and the peer is told
-	  of every subscriber by the subscriber's own key until its link is lost. A
-	  zenoh-pico client's publisher is opened only by a declaration on its own key,
-	  so past it such a publisher hears of a subscriber on that very key and of
-	  none on a wider one. The cooperative engine keeps 16 rows for every peer, and
+	  The interests in this session's subscribers, and a client's aggregated ones
+	  in its queryables, that one peer may have it remember, so that what is
+	  declared later is announced to it: one per publisher or querier the peer
+	  holds with a write filter. Past it, or past
+	  SESSION_MAX_INBOUND_SUB_INTERESTS, an interest is answered with what stands
+	  as it is asked, whose end it is not told, the log says so once and the peer
+	  is told of every later subscriber by the subscriber's own key until its link
+	  is lost. A zenoh-pico client's publisher is opened only by a declaration on
+	  its own key, so past it such a publisher hears of a later subscriber on that
+	  very key and of none on a wider one, and such a querier of a later queryable
+	  the same. The cooperative engine keeps 16 rows for every peer, and
 	  the rows past them are shared by its peers: address space a host reserves at
 	  the open and touches only as a peer asks. A build whose sessions lie in a
 	  static block or a heap's, or whose faces keep their rows in themselves, lays
@@ -1092,17 +1095,20 @@ config WZ_LIMIT_ROUTER_MAX_INTERESTS
 config WZ_LIMIT_RX_POOL_BUFFERS
 	int "RX_POOL_BUFFERS"
 	range 1 4294967295
-	default 2 if WZ_LIMITS_ZENOH_PICO
-	default 4
+	default 2 if WZ_LIMITS_NO_OS
+	default 1000
 	help
 	  How many receive buffers, each of the batch a session advertises, the links of a
 	  session share when the library lends their buffers from the session's memory
 	  at open. A link holds one only while it holds part of a batch the stream has not
 	  finished, or a batch or datagram it was asked to keep; it reads into a free one
-	  otherwise. A link that finds none free reads nothing until one is: what its peer
-	  sent waits in the network stack, and nothing is lost. A pool larger than the
-	  links a session may hold is held to them. At least 1; a session may lower it and
-	  never raise it.
+	  otherwise. A link stopped behind a get's callback that runs keeps its own. A
+	  link that finds none free reads nothing until one is: what its peer sent waits
+	  in the network stack, late and not lost. So where the pool is smaller than the
+	  links, as on a microcontroller by default, a peer's values may wait for the
+	  callback of a get that other peers answer. A pool larger than the links a
+	  session may hold is held to them, which is a buffer for each: the default of a
+	  build for a host. At least 1; a session may lower it and never raise it.
 
 config WZ_LIMIT_REASSEMBLY_CHAINS
 	int "REASSEMBLY_CHAINS"

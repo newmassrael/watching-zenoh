@@ -226,6 +226,7 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     feature = "model",
     any(
         feature = "router",
+        feature = "local-queryable",
         all(feature = "push", feature = "listen", feature = "lease-beside-read")
     )
 ))]
@@ -550,6 +551,9 @@ struct NetState {
     #[cfg(feature = "session-close-ingress")]
     proven: BTreeMap<IpAddr, [u8; 16]>,
     withheld: BTreeSet<SocketAddr>,
+    /// The peer whose stack is full and read at a pace of its own (`Sim::fill_stack_of`).
+    #[cfg(wz_owes_answers)]
+    full_stack: Option<FullStack>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
     /// The hosts whose sockets refuse their next datagram longer than a length, each with that
@@ -731,11 +735,190 @@ pub(super) struct StreamTap {
     pub(super) from: Vec<u8>,
 }
 
+/// The stack between the streams to one peer and the peer's reads, as a host's holds what the peer
+/// has not read (`Sim::fill_stack_of`): it takes bytes until it holds as many as it may, and then
+/// none until the peer has read a part of them, so its room comes in lumps, however evenly the
+/// peer reads.
+#[cfg(wz_owes_answers)]
+struct FullStack {
+    at: SocketAddr,
+    /// What it holds, the oldest first.
+    held: VecDeque<u8>,
+    /// How long the peer takes to read a byte; `None` for one that reads nothing.
+    us_a_byte: Option<u64>,
+    /// When the peer began on the oldest byte held.
+    read_to_us: u64,
+    /// Whether it filled and the peer has not read [`Self::ROOM_AGAIN`] of it since.
+    full: bool,
+    /// The bytes it took since it was filled, and those the peer read of it.
+    took: usize,
+    read: u32,
+    /// The KeepAlives its peer sent the session since it was told to (`Sim::signal_beside_the_stack`),
+    /// one at each turn; `None` for a peer that sends none so.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    signals: Option<usize>,
+    /// The bytes the peer read since the stack was last told of it, where it tells of its room a lump
+    /// at a time (`Sim::fill_stack_in_lumps_of`); `None` for one that is told as each byte is read.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    untold: Option<u32>,
+}
+
+#[cfg(wz_owes_answers)]
+impl FullStack {
+    /// The most bytes it holds, and how many of them are read before it has room again once it is
+    /// full: a host's send and receive buffers together, and the third of them such a host waits for
+    /// before it tells a writer of room.
+    const HOLDS: usize = 262_144;
+    /// What it still takes once a writer is told of no room, as a host's does: a few short frames.
+    const PAST_ROOM: usize = 256;
+    const ROOM_AGAIN: usize = 87_381;
+    /// A KeepAlive as a stream carries it, behind its length: what the stack is filled with, so its
+    /// peer hears of the session for as long as it reads.
+    const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+
+    /// Take what it has room for of `bytes`: how many.
+    fn take(&mut self, bytes: &[u8], now_us: u64) -> usize {
+        if self.held.is_empty() {
+            self.read_to_us = now_us;
+        }
+        #[cfg(all(
+            feature = "push",
+            feature = "listen",
+            wz_plans,
+            wz_owes_answers,
+            wz_runtime_link_owes
+        ))]
+        if self.full && self.untold.is_some() {
+            return 0;
+        }
+        let took = bytes.len().min(Self::HOLDS.saturating_sub(self.held.len()));
+        self.held.extend(&bytes[..took]);
+        self.full |= self.held.len() + Self::PAST_ROOM >= Self::HOLDS;
+        self.took += took;
+        took
+    }
+
+    /// The bytes the peer has read by `now_us` since it was last asked.
+    fn read_by(&mut self, now_us: u64) -> Vec<u8> {
+        let Some(us_a_byte) = self.us_a_byte else {
+            return Vec::new();
+        };
+        let due = now_us.saturating_sub(self.read_to_us) / us_a_byte;
+        let read = usize::try_from(due).map_or(self.held.len(), |due| due.min(self.held.len()));
+        self.read_to_us += us_a_byte * read as u64;
+        let bytes = self.held.drain(..read).collect();
+        self.full &= self.held.len() > Self::HOLDS - Self::ROOM_AGAIN;
+        #[cfg(all(
+            feature = "push",
+            feature = "listen",
+            wz_plans,
+            wz_owes_answers,
+            wz_runtime_link_owes
+        ))]
+        let read = match self.untold.as_mut() {
+            None => read as u32,
+            Some(untold) => {
+                *untold += read as u32;
+                if self.full {
+                    0
+                } else {
+                    core::mem::take(untold)
+                }
+            }
+        };
+        #[cfg(not(all(
+            feature = "push",
+            feature = "listen",
+            wz_plans,
+            wz_owes_answers,
+            wz_runtime_link_owes
+        )))]
+        let read = read as u32;
+        self.read = self.read.wrapping_add(read);
+        bytes
+    }
+}
+
 impl NetState {
-    /// Whether a wait on `wait` finds it ready: room where the end has it ([`Self::has_room`]),
-    /// and, where the wait asks for input, a datagram waiting at the end the handle names.
+    /// Hand the peer whose stack is full (`Sim::fill_stack_of`) what it read of it by now.
+    #[cfg(wz_owes_answers)]
+    fn read_full_stack(&mut self) {
+        let now_us = self.clock.now_us();
+        let Some(stack) = self.full_stack.as_mut() else {
+            return;
+        };
+        let read = stack.read_by(now_us);
+        let at = stack.at;
+        #[cfg(all(
+            feature = "push",
+            feature = "listen",
+            wz_plans,
+            wz_owes_answers,
+            wz_runtime_link_owes
+        ))]
+        if let Some(signals) = stack.signals.as_mut() {
+            *signals += 1;
+            if let Some(end) = self.streams.values_mut().find(|end| end.peer == at) {
+                end.inbox.extend(FullStack::KEEP_ALIVE);
+            }
+        }
+        if read.is_empty() {
+            return;
+        }
+        if let Some(end) = self.streams.values_mut().find(|end| end.local == at) {
+            end.inbox.extend(read);
+            self.moves += 1;
+        }
+    }
+
+    /// Whether `on` is a stream end whose peer reads the stack that is full for it, or says beside it
+    /// that it lives.
+    #[cfg(wz_owes_answers)]
+    fn peer_acts_behind_a_stack(&self, on: WaitOn) -> bool {
+        let WaitOn::Socket(id) = on else {
+            return false;
+        };
+        self.full_stack
+            .as_ref()
+            .zip(self.streams.get(&id))
+            .is_some_and(|(stack, end)| {
+                #[cfg(all(
+                    feature = "push",
+                    feature = "listen",
+                    wz_plans,
+                    wz_owes_answers,
+                    wz_runtime_link_owes
+                ))]
+                let signals = stack.signals.is_some();
+                #[cfg(not(all(
+                    feature = "push",
+                    feature = "listen",
+                    wz_plans,
+                    wz_owes_answers,
+                    wz_runtime_link_owes
+                )))]
+                let signals = false;
+                stack.at == end.peer && (stack.us_a_byte.is_some() || signals)
+            })
+    }
+
+    /// Whether a wait on `wait` finds it ready: room where the end has it ([`Self::has_room`]) or
+    /// the write after the wait fails ([`Self::fails_writes`]), and, where the wait asks for input,
+    /// a datagram waiting at the end the handle names.
     fn finds_ready(&self, wait: &LinkWait) -> bool {
-        if wait.room && self.has_room(wait.on) {
+        if wait.room && (self.has_room(wait.on) || self.fails_writes(wait.on)) {
             return true;
         }
         if !wait.input && matches!(wait.on, WaitOn::Socket(_)) {
@@ -845,6 +1028,12 @@ impl NetState {
         }
         if self.opening.contains(&id) {
             return false;
+        }
+        #[cfg(wz_owes_answers)]
+        if let (Some(stack), Some(end)) = (&self.full_stack, self.streams.get(&id)) {
+            if stack.at == end.peer {
+                return !stack.full;
+            }
         }
         self.streams.get(&id).is_none_or(|end| {
             self.failed_writes.contains(&end.local)
@@ -1147,6 +1336,14 @@ impl NetState {
         {
             return Err(StreamReset);
         }
+        #[cfg(wz_owes_answers)]
+        if let (Some(stack), Some(end)) = (&mut self.full_stack, self.streams.get(&id)) {
+            if stack.at == end.peer {
+                let took = stack.take(bytes, self.clock.now_us());
+                self.moves += u64::from(took > 0);
+                return Ok(took);
+            }
+        }
         if !self.has_room(WaitOn::Socket(id)) {
             return Ok(0);
         }
@@ -1280,11 +1477,6 @@ impl NetState {
         self.moves += 1;
     }
 
-    /// Whether the end `id` was shut by its own side ([`Self::shut_stream`]).
-    fn shut(&self, id: usize) -> bool {
-        self.streams.get(&id).is_some_and(|end| end.shut)
-    }
-
     /// Whether a write on the end `id` fails: its own side shut it, or its stream ended.
     fn takes_no_more(&self, id: usize) -> bool {
         self.streams
@@ -1309,9 +1501,11 @@ impl NetState {
         }
     }
 
-    /// Whether `on` names a stream end its own side shut ([`Self::shut`]).
-    fn shut_end(&self, on: WaitOn) -> bool {
-        matches!(on, WaitOn::Socket(id) if self.shut(id))
+    /// Whether `on` names a stream end a write on which fails: shut by its own side, ended or reset.
+    /// A host's stack ends a wait for its room then, as its poll tells an error or a hang-up whatever
+    /// it was asked for.
+    fn fails_writes(&self, on: WaitOn) -> bool {
+        matches!(on, WaitOn::Socket(id) if self.takes_no_more(id) || self.reset.contains(&id))
     }
 
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
@@ -1541,6 +1735,27 @@ impl Net {
                 }
             }
         });
+    }
+
+    /// A wait on `on`, an end whose peer acts behind its full stack
+    /// ([`NetState::peer_acts_behind_a_stack`]), with a bound of `us`: the world turns as the clock
+    /// passes, until the stack has room, a write on the end fails or the bound is spent. Whether one
+    /// of the first two ended it.
+    #[cfg(wz_owes_answers)]
+    fn wait_beside_its_peer(&self, on: WaitOn, us: u64) -> bool {
+        const TURN_US: u64 = 20_000;
+        let ends = || {
+            let state = self.state();
+            state.has_room(on) || state.fails_writes(on)
+        };
+        let mut left_us = us;
+        while left_us != 0 && !ends() {
+            let turn_us = left_us.min(TURN_US);
+            self.spend_us(turn_us);
+            left_us -= turn_us;
+            turn_beside();
+        }
+        ends()
     }
 
     /// A wait on `on` with a bound of `us` that found no room: it spends the clock to the first
@@ -2385,9 +2600,9 @@ impl LinkWaits for SimWaits {
 
     // Room the end has not is a wait that spends its whole bound and finds none; a wait with a
     // bound runs what was set beside a wait for room withheld first (`Sim::beside_withheld_room`).
-    // A wait on an end its own side shut ends at once, as a host's stack wakes a wait for a
-    // socket's room at its shutdown, whether the shutdown came before the wait or inside it: the
-    // write after it fails.
+    // A wait on an end whose writes fail ends at once, as a host's stack wakes a wait for a
+    // socket's room at its shutdown and at its peer's reset, whether that came before the wait or
+    // inside it: the write after it fails.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         {
             let mut state = self.net.state();
@@ -2405,16 +2620,20 @@ impl LinkWaits for SimWaits {
         }
         let room = {
             let state = self.net.state();
-            state.has_room(on) || state.shut_end(on)
+            state.has_room(on) || state.fails_writes(on)
         };
         if !room {
             if timeout_us > 0 {
                 run_beside_withheld_room();
                 give_way_in_a_wait();
                 let state = self.net.state();
-                if state.has_room(on) || state.shut_end(on) {
+                if state.has_room(on) || state.fails_writes(on) {
                     return true;
                 }
+            }
+            #[cfg(wz_owes_answers)]
+            if self.net.state().peer_acts_behind_a_stack(on) {
+                return self.net.wait_beside_its_peer(on, timeout_us);
             }
             return self.net.spend_waiting(&[on], timeout_us);
         }
@@ -3531,6 +3750,19 @@ impl StreamSocket for SimStream {
         Ok(taken)
     }
 
+    // What came is what waits unread: a read that stands still leaves it to grow alone.
+    #[cfg(wz_owes_answers)]
+    fn peer_counts(&self) -> Option<wz_runtime_coop::session_drive::PeerCounts> {
+        let state = self.net.state();
+        let stack = state.full_stack.as_ref();
+        let read = stack.filter(|stack| stack.at == self.peer);
+        let end = state.streams.get(&self.id);
+        Some(wz_runtime_coop::session_drive::PeerCounts {
+            acked: read.map_or(0, |stack| stack.read),
+            came: end.map_or(0, |end| end.inbox.len() as u32),
+        })
+    }
+
     // A wait of the world is its owner's, which turns the world; the stream's own takes no time,
     // and is counted.
     fn wait_readable(&self, _timeout_ms: c_int) {
@@ -4281,6 +4513,10 @@ fn turn_world() -> bool {
     turned.rotate_left(usize::try_from(first).unwrap_or(0));
     let was_turning = WORLD.with(|world| world.turning.replace(true));
     let mut moved = net.as_ref().is_some_and(|net| net.state().answer_opening());
+    #[cfg(wz_owes_answers)]
+    if let Some(net) = &net {
+        uncounted(|| net.state().read_full_stack());
+    }
     for one in &turned {
         moved |= match one {
             Turned::StandIn(stand_in) => stand_in.turn(),
@@ -5664,6 +5900,116 @@ impl Sim {
         self.net.state().proven.insert(host, zid);
     }
 
+    /// Fill the stack between the streams to `peer` and its reads with KeepAlives it was sent before
+    /// ([`FullStack`]), which it reads from now on at a byte in `us_a_byte`, or not at all: the
+    /// stream has no room until a part of it is read, and what is written then reaches the peer
+    /// behind the rest.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn fill_stack_of(&self, peer: SocketAddr, us_a_byte: Option<u64>) {
+        let mut state = self.net.state();
+        state.full_stack = Some(FullStack {
+            at: peer,
+            held: FullStack::KEEP_ALIVE
+                .repeat((FullStack::HOLDS - FullStack::PAST_ROOM) / FullStack::KEEP_ALIVE.len())
+                .into(),
+            us_a_byte,
+            read_to_us: state.clock.now_us(),
+            full: true,
+            took: 0,
+            read: 0,
+            #[cfg(all(
+                feature = "push",
+                feature = "listen",
+                wz_plans,
+                wz_owes_answers,
+                wz_runtime_link_owes
+            ))]
+            signals: None,
+            #[cfg(all(
+                feature = "push",
+                feature = "listen",
+                wz_plans,
+                wz_owes_answers,
+                wz_runtime_link_owes
+            ))]
+            untold: None,
+        });
+    }
+
+    /// [`Self::fill_stack_of`], the peer's host telling of what its program read a lump at a time, as
+    /// one does whose program reads slower than it is sent to: until a lump is read the stack takes
+    /// nothing, and none of it is acknowledged.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn fill_stack_in_lumps_of(&self, peer: SocketAddr, us_a_byte: Option<u64>) {
+        self.fill_stack_of(peer, us_a_byte);
+        let mut state = self.net.state();
+        let stack = state.full_stack.as_mut().expect("the stack filled above");
+        stack.untold = Some(0);
+    }
+
+    /// The peer of the stack [`Self::fill_stack_of`] filled says that it lives at each turn of the
+    /// world from now on, whether or not it reads: a node whose program holds the thread that reads
+    /// while another thread sends its KeepAlives.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn signal_beside_the_stack(&self) {
+        let mut state = self.net.state();
+        let stack = state.full_stack.as_mut().expect("a stack filled before");
+        stack.signals = Some(0);
+    }
+
+    /// The KeepAlives [`Self::signal_beside_the_stack`] sent.
+    #[cfg(all(
+        feature = "push",
+        feature = "listen",
+        wz_plans,
+        wz_owes_answers,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn signals_beside_the_stack(&self) -> usize {
+        let state = self.net.state();
+        let stack = state.full_stack.as_ref();
+        stack.and_then(|stack| stack.signals).unwrap_or(0)
+    }
+
+    /// The stack [`Self::fill_stack_of`] filled holds `bytes` more than it may, as a host's whose
+    /// bounds shrank: it takes nothing until its peer has read them.
+    #[cfg(all(feature = "queryable", wz_owes_answers, wz_runtime_link_owes))]
+    pub(super) fn overfill_stack(&self, bytes: usize) {
+        let mut state = self.net.state();
+        let stack = state.full_stack.as_mut().expect("a stack filled before");
+        let held = stack.held.len() + FullStack::PAST_ROOM + bytes;
+        stack.held.resize(held, 0);
+    }
+
+    /// The peer of the stack [`Self::fill_stack_of`] filled reads it at a byte in `us_a_byte` from
+    /// now on, or no more.
+    #[cfg(all(feature = "queryable", wz_owes_answers, wz_runtime_link_owes))]
+    pub(super) fn read_full_stack_at(&self, us_a_byte: Option<u64>) {
+        let mut state = self.net.state();
+        let now_us = state.clock.now_us();
+        let stack = state.full_stack.as_mut().expect("a stack filled before");
+        (stack.us_a_byte, stack.read_to_us) = (us_a_byte, now_us);
+    }
+
+    /// The bytes the stack [`Self::fill_stack_of`] filled took since.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn full_stack_took(&self) -> usize {
+        let state = self.net.state();
+        state.full_stack.as_ref().map_or(0, |stack| stack.took)
+    }
+
     /// From now on every stream to `peer` takes no more bytes: a wait for its room spends its
     /// whole bound of the clock and finds none, as a stream to a peer that reads nothing fills. What
     /// the peer sends is still carried. A datagram end has room whatever is withheld, as a UDP
@@ -5905,9 +6251,11 @@ impl Sim {
     /// room either way.
     #[cfg(all(
         feature = "queryable",
-        feature = "listen",
         feature = "query",
-        any(wz_owes_answers, feature = "push")
+        any(
+            all(feature = "listen", any(wz_owes_answers, feature = "push")),
+            all(feature = "replay-cache", wz_owes_answers)
+        )
     ))]
     pub(super) fn bound_streams(&self, bytes: usize) {
         self.net.state().window = Some(bytes);
@@ -7652,7 +8000,17 @@ impl StandIn {
     /// next turn draws.
     #[cfg(all(
         feature = "push",
-        any(wz_one_lock, all(feature = "connectivity", feature = "listen"))
+        any(
+            wz_one_lock,
+            all(feature = "connectivity", feature = "listen"),
+            all(
+                feature = "udp-listen",
+                feature = "query",
+                feature = "queryable",
+                feature = "threads",
+                not(wz_owners)
+            )
+        )
     ))]
     pub(super) fn turn_alone(&self) {
         self.inner.turn();

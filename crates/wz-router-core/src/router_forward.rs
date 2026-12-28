@@ -18310,6 +18310,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
         self.host.leaves_long_request(wire)
     }
 
+    fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        self.host.leaves_answer(head, wire)
+    }
+
     fn reads_on(&self) -> bool {
         self.host.reads_on()
     }
@@ -23008,9 +23012,8 @@ mod tests {
     fn an_answer_that_waits_for_the_gateway_is_asked_for_once() {
         use wz_session_core::interest_build::build_interest_final;
         use wz_session_core::policy::RepeatedCurrentInterest;
-        let Some(fwd) = answering(WhatAmI::Peer, RepeatedCurrentInterest::AnswerOnce) else {
-            return;
-        };
+        let fwd = answering(WhatAmI::Peer, RepeatedCurrentInterest::AnswerOnce)
+            .expect("a test build's domain holds answer-once");
         let (gateway, sink_gateway) = face(zid(0xAA), WIRE_ROUTER);
         let (client, sink_client) = face(zid(0xCC), WIRE_CLIENT);
         fwd.register(FaceId(0), &gateway);

@@ -937,18 +937,58 @@ pub(crate) struct WriteStatements {
         not(feature = "publication-options")
     ))]
     refused: Result<(), ZResult>,
+    /// The put the write is as one left to the nodes that stand for links of its publisher
+    /// (`ZEXT_AFTER_ANSWER_LEFT`).
+    #[cfg(feature = "replay-cache")]
+    left_to_nodes: Option<wz_capi_port::LeftPut>,
 }
 
 impl WriteStatements {
+    /// Nothing stated but that the write is left to the nodes (`ZEXT_AFTER_ANSWER_LEFT`) as `put`.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) const fn left_to_nodes(put: Option<wz_capi_port::LeftPut>) -> Self {
+        let mut stated = Self::none();
+        stated.left_to_nodes = put;
+        stated
+    }
+
+    /// Have what becomes of the write told in `report`, unless that is null; the code of one that is
+    /// too short.
+    ///
+    /// # Safety
+    /// `report` is null or as [`Out::of`] requires.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) unsafe fn reports_to(
+        &mut self,
+        report: *mut zext_send_report_t,
+    ) -> Result<(), ZResult> {
+        if !report.is_null() {
+            // SAFETY: the caller's.
+            self.report = Some(unsafe { Out::of(report) }?);
+        }
+        Ok(())
+    }
+
     /// Nothing stated: a twin's NULL options.
     #[cfg(any(
         feature = "publication-options",
         feature = "publish-retry",
-        feature = "switch-doors"
+        feature = "switch-doors",
+        feature = "replay-cache"
     ))]
     const fn none() -> Self {
         Self {
+            #[cfg(any(
+                feature = "publication-options",
+                feature = "publish-retry",
+                feature = "switch-doors"
+            ))]
             links: zext_link_set_t { slots: 0 },
+            #[cfg(any(
+                feature = "publication-options",
+                feature = "publish-retry",
+                feature = "switch-doors"
+            ))]
             retry: zext_retry_t {
                 attempts: 0,
                 delay_us: 0,
@@ -975,6 +1015,8 @@ impl WriteStatements {
                 not(feature = "publication-options")
             ))]
             refused: Ok(()),
+            #[cfg(feature = "replay-cache")]
+            left_to_nodes: None,
         }
     }
 
@@ -1259,6 +1301,10 @@ impl WriteStatements {
     /// Lay what the write states over `opts`, where they lie: its QoS over theirs, its attachment,
     /// its destination or its set of nodes. Once [`Self::admitted`] admitted it.
     pub(crate) fn apply<'s>(&'s self, opts: &mut PublishOptions<'s>) {
+        #[cfg(feature = "replay-cache")]
+        {
+            opts.left_to_nodes = self.left_to_nodes;
+        }
         #[cfg(feature = "publication-options")]
         {
             if let Ok(stated) = &self.stated {
@@ -1345,8 +1391,8 @@ impl WriteStatements {
         }
     }
 
-    /// Whether the write states nothing but the levels it rides by, and none of it refused: a put
-    /// of a payload alone that does is asked of its publisher's plan before anything is made of it
+    /// Whether the write states nothing but the levels it rides by and that it is left to the nodes,
+    /// and none of it refused: a put of a payload alone that does is asked of its publisher's plan before anything is made of it
     /// (`crate::pubsub::publisher_door`).
     #[inline(always)]
     pub(crate) fn levels_alone(&self) -> bool {
@@ -1362,12 +1408,24 @@ impl WriteStatements {
             feature = "switch-doors"
         )))]
         let once = true;
-        once && self.goes_by_plan() && self.attachment().is_none() && self.asks().is_none()
+        #[cfg(feature = "replay-cache")]
+        let asks = self.asks().is_some_and(|asks| !asks.left_alone());
+        #[cfg(not(feature = "replay-cache"))]
+        let asks = self.asks().is_some();
+        once && self.goes_by_plan() && self.attachment().is_none() && !asks
     }
 
     /// What a write its publisher's plan sends asks of the faces it goes to ([`Self::goes_by_plan`]):
-    /// the report of its sends and the nodes it names. `None` for one that asks neither.
+    /// the report of its sends, the nodes it names and whether it is left to those that stand for
+    /// links. `None` for one that asks none of them.
     pub(crate) fn asks(&self) -> Option<WriteAsks<'_>> {
+        #[cfg(feature = "replay-cache")]
+        let left = self.left_to_nodes.is_some();
+        #[cfg(not(feature = "replay-cache"))]
+        let left = false;
+        let none = WriteAsks::NONE;
+        #[cfg(feature = "replay-cache")]
+        let none = none.with_left_to_nodes(self.left_to_nodes);
         #[cfg(feature = "publication-fallback")]
         {
             let nodes = (self.stated.as_ref().ok())
@@ -1375,16 +1433,15 @@ impl WriteStatements {
                 // SAFETY: the program's ids stand for the call, which `self` is made for.
                 .and_then(|targets| unsafe { targets.nodes() }.ok());
             let report = self.link_report.as_ref();
-            (nodes.is_some() || report.is_some()).then(|| {
-                WriteAsks::NONE
-                    .with_nodes(nodes)
+            (left || nodes.is_some() || report.is_some()).then(|| {
+                none.with_nodes(nodes)
                     .with_link_report(report.map(wz_session_core::link_report::ReportRef::of))
             })
         }
         #[cfg(not(feature = "publication-fallback"))]
         {
             let _ = self;
-            None
+            left.then_some(none)
         }
     }
 
@@ -1506,7 +1563,7 @@ impl WriteStatements {
         feature = "publish-retry",
         feature = "switch-doors"
     ))]
-    fn finish(&self, code: ZResult) -> ZResult {
+    pub(crate) fn finish(&self, code: ZResult) -> ZResult {
         #[cfg(feature = "publication-options")]
         if let Some(report) = &self.report {
             let outcome = self.outcome.get().unwrap_or(if code == Z_OK {

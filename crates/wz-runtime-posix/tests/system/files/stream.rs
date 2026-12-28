@@ -898,6 +898,61 @@ fn a_reset_takes_what_a_program_had_not_read_on_windows_alone() {
     }
 }
 
+/// What a stream says its peer acknowledged is what reached the peer's stack, not what this end's
+/// took: it falls short of the bytes written while the peer reads none and both stacks are full, and
+/// comes to every one of them once the peer read them. Turned red by a count of what was written or
+/// is held (`StreamSocket::peer_counts`), or by a place of the kernel's structure read wrong.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn what_a_peer_acknowledged_is_what_its_stack_took() {
+    let (near, mut far) = pair();
+    let start = near.peer_counts().expect("the system counts it").acked;
+    let acked = || {
+        let now = near.peer_counts().expect("the system counts it").acked;
+        now.wrapping_sub(start) as usize
+    };
+    let written = filled(&near, || true);
+    let read_none = acked();
+    assert!(
+        read_none < written,
+        "{read_none} of {written} bytes acknowledged, and this end's stack is full"
+    );
+    // It ends: every byte was written.
+    far.read_exact(&mut vec![0u8; written])
+        .expect("what was written");
+    // It comes: the peer's stack has room for the rest.
+    until("every byte acknowledged", || acked() == written);
+}
+
+/// What a stream says came from its peer is what its stack took of it, though no one reads it here,
+/// and stays as it is while the peer sends nothing. Turned red by a count of what was read or of what
+/// was sent (`StreamSocket::peer_counts`), or by a place of the kernel's structure read wrong.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn what_came_from_a_peer_is_counted_with_none_of_it_read() {
+    let (mut near, mut far) = pair();
+    let came = |near: &host::TcpSocket| near.peer_counts().expect("the system counts it").came;
+    let start = came(&near);
+    assert_eq!(near.write(&[0x5a; 700]), Ok(700));
+    assert_eq!(came(&near), start, "what was sent is not counted");
+    for (at, sent) in [(1, 1_000), (2, 24)] {
+        let before = came(&near);
+        far.write_all(&vec![at; sent]).expect("the peer's send");
+        // It comes: this end's stack has room.
+        until("the bytes to come", || {
+            came(&near).wrapping_sub(before) as usize == sent
+        });
+    }
+    let mut got = [0u8; 2_000];
+    let read = near.try_read(&mut got).expect("a read of a sound stream");
+    assert_eq!(read, Some(1_024));
+    assert_eq!(
+        came(&near).wrapping_sub(start),
+        1_024,
+        "a read takes none off"
+    );
+}
+
 /// A link closed while its stack still holds bytes its peer has not read, the peer sending
 /// once more before it reads them (a keep-alive, which a subscriber that has fallen behind
 /// still sends), loses none of them: the close ends the sending half behind the last byte

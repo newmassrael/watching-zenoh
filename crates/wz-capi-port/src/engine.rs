@@ -722,6 +722,61 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         Err(crate::AfterRefused::Over)
     }
 
+    /// Have `node` stand for the link the query `row` names came by
+    /// ([`AfterLink`](crate::AfterLink)): while it does, the puts through the write filter `filter` left to
+    /// the node (`WriteAsks::left_to_nodes`) pass that link over, and one its run makes goes there alone and answers
+    /// `FanoutError::ComesBack` where the link has no room, for which the node runs again. It runs once
+    /// the answer is over as well, whenever [`Self::link_again`] asks, and a last time as its link goes.
+    /// Refused, as [`AfterRefused::NoLink`](crate::AfterRefused::NoLink) for a query no link the
+    /// session puts on brought, nothing stands. The provided answer is that, of an engine that passes no
+    /// link over.
+    ///
+    /// # Safety
+    /// `node` was handed to this engine alone, and stands, unmoved, until its last run is over or it was
+    /// let go of ([`Self::let_go_of_link`], `AfterLink::let_go_here`).
+    #[cfg(feature = "replay-cache")]
+    unsafe fn after_answer_link(
+        &self,
+        _row: crate::QueryRow,
+        _node: core::ptr::NonNull<crate::AfterLink>,
+        _filter: crate::FilterId,
+    ) -> Result<(), crate::AfterRefused> {
+        Err(crate::AfterRefused::NoLink)
+    }
+
+    /// Have `node`, kept by [`Self::after_answer_link`], run once more: on this thread before this
+    /// returns, or by whoever runs it now, or once its link has the room it waits for. Refused as
+    /// [`AfterRefused::Over`](crate::AfterRefused::Over) where it stands no more, the provided answer.
+    #[cfg(feature = "replay-cache")]
+    fn link_again(
+        &self,
+        _node: core::ptr::NonNull<crate::AfterLink>,
+    ) -> Result<(), crate::AfterRefused> {
+        Err(crate::AfterRefused::Over)
+    }
+
+    /// The word of the calling thread as the engine names the one a node's run is on, which
+    /// `AfterLink::let_go_here` asks: zero, the provided answer, of an engine that runs none.
+    #[cfg(feature = "replay-cache")]
+    fn run_thread() -> usize
+    where
+        Self: Sized,
+    {
+        0
+    }
+
+    /// Let go of `node`, kept by [`Self::after_answer_link`], from outside its run: the puts its program
+    /// gave up (`AfterLink::give_up`) are lost on its link. Refused as
+    /// [`AfterRefused::Runs`](crate::AfterRefused::Runs) while another thread is in its run, and as
+    /// [`AfterRefused::Over`](crate::AfterRefused::Over) where it stands no more, the provided answer.
+    #[cfg(feature = "replay-cache")]
+    fn let_go_of_link(
+        &self,
+        _node: core::ptr::NonNull<crate::AfterLink>,
+    ) -> Result<(), crate::AfterRefused> {
+        Err(crate::AfterRefused::Over)
+    }
+
     /// Return once every let-go this engine owes has run: what it deferred
     /// ([`Self::defer_let_go`]), and a row it took out of its tables whose call or drop is still
     /// to come on another thread (a get its deadline retired while its last call runs). What an

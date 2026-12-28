@@ -25,6 +25,11 @@ use wz_session_core::qos::CongestionControl;
 #[cfg(feature = "listen")]
 use wz_session_core::WhatAmI;
 
+// `feature = "query"` as the world bounds its streams there (`Sim::bound_streams`).
+#[cfg(all(wz_answers_go_on, feature = "listen", feature = "query"))]
+mod answers;
+mod links;
+
 use super::queryable::declare;
 #[cfg(feature = "listen")]
 use super::sim::StandIn;

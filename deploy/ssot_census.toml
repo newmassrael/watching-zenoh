@@ -5806,6 +5806,18 @@ register = []
 why = "one compound name in 2 crates, 5 member(s) in common"
 
 [[type_twin]]
+key = "name:zext_after_answer_link_t"
+count = 2
+bytes = 450
+sites = [
+  "crates/wz-capi-pico-ext/src/core_view.rs:302",
+  "crates/wz-capi-pico/src/ext_interface.rs:477",
+]
+source = "crates/wz-capi-pico/src/ext_interface.rs"
+register = []
+why = "one compound name in 2 crates, 4 member(s) in common"
+
+[[type_twin]]
 key = "name:StartWindow"
 count = 2
 bytes = 616

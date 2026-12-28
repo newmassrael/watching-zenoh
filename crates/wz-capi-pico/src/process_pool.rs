@@ -3106,15 +3106,15 @@ pub(crate) fn least_arena_bytes() -> usize {
     }
 }
 
-/// The most room a payload block of the region reserved now can have: its arena's whole area less a
-/// head, 0 with none. A value past it is refused whatever else is free.
+/// The most room a payload block of the region reserved now can have: its arena's whole area,
+/// committed or not, less a head, 0 with none. A value past it is refused whatever else is free.
 #[cfg(test)]
 pub(crate) fn payload_room() -> usize {
     RESERVED
         .with(|reserved| {
             reserved
                 .region()
-                .and_then(|pools| pools.arena.as_ref().map(PayloadArena::area_bytes))
+                .and_then(|pools| pools.arena.as_ref().map(|_| pools.arena_area()))
         })
         .map_or(0, |area| area.saturating_sub(crate::bytes::HEAD))
 }

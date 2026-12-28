@@ -163,6 +163,10 @@ pub trait LinkReadiness {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause>;
 
+    /// [`SessionDatagramLink::peer_counts`].
+    #[cfg(wz_link_owes)]
+    fn fact_peer_counts(&self) -> Option<PeerCounts>;
+
     /// [`SessionDatagramLink::wake_on_input`]. The provided form is a link's that is told of
     /// nothing.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -190,6 +194,11 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
     #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause> {
         self.write_owed_now()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn fact_peer_counts(&self) -> Option<PeerCounts> {
+        self.peer_counts()
     }
 
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
@@ -295,6 +304,16 @@ impl AfterUnit {
             Self::Passed
         }
     }
+}
+
+/// What a stream's stack counts of its peer, each a count that wraps
+/// ([`SessionDatagramLink::peer_counts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeerCounts {
+    /// The bytes sent that the peer's stack acknowledged.
+    pub acked: u32,
+    /// The bytes that came from the peer, read here or not.
+    pub came: u32,
 }
 
 /// What the drive loop needs from a network stack: advance its input path,
@@ -469,6 +488,16 @@ pub trait SessionDatagramLink: LinkReadiness {
     #[cfg(wz_link_owes)]
     fn took_owed(&self) -> bool {
         false
+    }
+
+    /// What the link's stack counts of its peer (`StreamSocket::peer_counts`): what says of a link
+    /// whose stack is full, and so takes nothing of what it is owed, that its peer reads, and of one
+    /// no one reads that its peer sends. A call of the system on most stacks, so a session asks it as
+    /// a wait for room begins and as it ends and where a lease ends, and in no send. The provided form
+    /// cannot tell.
+    #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        None
     }
 
     /// Write what the link owes its stack, as far as the stack takes it now, without waiting: what
@@ -1370,6 +1399,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        (**self).peer_counts()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1487,6 +1521,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        (**self).peer_counts()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1601,6 +1640,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn took_owed(&self) -> bool {
         (**self).took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        (**self).peer_counts()
     }
 
     #[cfg(wz_link_owes)]
@@ -5214,6 +5258,13 @@ impl<
         self.session.hear_unread(now_ms);
     }
 
+    /// Keep the lease from ending a link no input is taken of while its peer's bytes move
+    /// ([`LinkSession::hear_counted`]).
+    #[cfg(wz_link_owes)]
+    pub fn hear_counted(&self, now_ms: u64, moved: impl FnOnce(u32) -> bool) {
+        self.session.hear_counted(now_ms, moved);
+    }
+
     /// Whether a block-first message waits at the link for its room
     /// ([`LinkSession::firsts_wait`]).
     pub fn firsts_wait(&self) -> bool {
@@ -5702,6 +5753,23 @@ impl<
         #[cfg(feature = "session-unicast-accept")]
         wz_session_core::drive::put_off_lease(self.actions(), now_ms, || {
             self.link.may_hold_unread()
+        });
+    }
+
+    /// Count the peer heard at `now_ms` where its lease ends by then and `moved` finds that the count
+    /// it is handed, of the bytes that came from the peer and those it acknowledged
+    /// ([`SessionDatagramLink::peer_counts`]), is not the one it was handed last: what a driver whose
+    /// read of the link stands still calls before it hands the session its time. That input waits
+    /// unread ([`Self::hear_unread`]) says nothing there, as a peer that stopped leaves some for good.
+    /// A stack that cannot tell leaves the link to its lease.
+    // Out of line and cold, as `Self::hear_unread` is.
+    #[cfg(wz_link_owes)]
+    #[cold]
+    #[inline(never)]
+    pub fn hear_counted(&self, now_ms: u64, moved: impl FnOnce(u32) -> bool) {
+        wz_session_core::drive::hear_unread(self.actions(), now_ms, || {
+            let counts = SessionDatagramLink::peer_counts(&self.link);
+            counts.is_some_and(|counts| moved(counts.acked.wrapping_add(counts.came)))
         });
     }
 
@@ -6437,6 +6505,11 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
     #[cfg(wz_link_owes)]
     fn took_owed(&self) -> bool {
         self.0.took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn peer_counts(&self) -> Option<PeerCounts> {
+        self.0.peer_counts()
     }
 
     #[cfg(wz_link_owes)]

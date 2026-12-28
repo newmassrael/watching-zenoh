@@ -3193,6 +3193,7 @@
 "wz-capi-coop:tests::held_puts:::44be52f9" = "wz-capi-coop|hook|tests::held_puts::|"
 "wz-capi-coop:tests::held_puts:::44be52f9 -default" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 key-matching-listener" = ""
+"wz-capi-coop:tests::held_puts:::44be52f9 link-facts" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 listen" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 push" = ""
 "wz-capi-coop:tests::held_puts:::44be52f9 query" = ""
@@ -4808,6 +4809,16 @@
 "wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f query" = ""
 "wz-capi-coop:tests::snapshot::a_links_snapshots_stand_through_the_answer_to_a_group_members_interest:24c6325f queryable" = ""
 
+# Two snapshots whose answers share a frame, read by the owners of a team a driver turns
+# (`driven-reader`).
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220" = "wz-capi-coop|hook|tests::snapshot::a_snapshot_read_by_owners_|"
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 driven-reader" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 listen" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 liveliness-get" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 query" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 queryable" = ""
+"wz-capi-coop:tests::snapshot::a_snapshot_read_by_owners_:9755d220 read-team" = ""
+
 # A snapshot of a session opened from zenoh's document (`open-plan`), which the document's wait
 # for a current interest ends where no peer has.
 "wz-capi-coop:tests::snapshot::under_a_document:::51c766f8" = "wz-capi-coop|hook|tests::snapshot::under_a_document::|"
@@ -6349,6 +6360,16 @@
 "wz-capi-pico:ext_interface:::0fab7516 time-base" = ""
 "wz-capi-pico:ext_interface:::0fab7516 transfer-endpoint" = ""
 
+# A struct that stands for a link (`replay-cache`), asked for a run and let go of through the door,
+# over the simulated world's sessions.
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056" = "wz-capi-pico|hook|ext_interface::link_struct_tests::|"
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 app-transport" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 config-drive" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 connectivity" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 replay-cache" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 session-step" = ""
+"wz-capi-pico:ext_interface::link_struct_tests:::4e1d8056 time-base" = ""
+
 # The extension interface's hold of the time base (`e2e-sender` with `time-base`).
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f" = "wz-capi-pico|hook|ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds|"
 "wz-capi-pico:ext_interface::tests::a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds:735ff22f e2e-sender" = ""
@@ -6904,6 +6925,30 @@
 "wz-capi-pico:files::replay_cache_doors:::875ca7de time-base" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de unstable-api" = ""
 
+# A replay cache dropped again by a subscriber its own session delivers to (`local-subscriber`), which
+# the replay cache's other legs build without.
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8" = "wz-capi-pico|hook|files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once|"
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 app-transport" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 config-drive" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 config-policy" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 local-subscriber" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 object-pool" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 replay-cache" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 session-step" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::a_cache_dropped_again_in_its_own_drop_is_dropped_once:0617b9a8 time-base" = ""
+
+# What a replay cache dropped beside a peer that reads nothing gives up, read off the link's counts
+# (`link-facts`), which the replay cache's other legs build without.
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b" = "wz-capi-pico|hook|files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss|"
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b app-transport" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b config-drive" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b config-policy" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b link-facts" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b object-pool" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b replay-cache" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b session-step" = ""
+"wz-capi-pico:files::replay_cache_doors::long_answer::held::what_a_dropped_cache_gives_up_is_its_links_loss:4005d16b time-base" = ""
+
 # A replay subscriber dropped after a step ended its session
 # (`tests/it/files/replay_subscriber_ended_session.rs`, over the simulated world's drive).
 "wz-capi-pico:files::replay_subscriber_ended_session:::731c4d79" = "wz-capi-pico|hook|files::replay_subscriber_ended_session::|"
@@ -7344,6 +7389,22 @@
 "wz-capi-pico:message_payload:::9f9f5e21" = "wz-capi-pico|hook|message_payload::|"
 "wz-capi-pico:message_payload:::9f9f5e21 message-payload" = ""
 "wz-capi-pico:message_payload:::9f9f5e21 object-pool" = ""
+
+# A replay cache dropped beside the read tasks of its sessions, searched (`model`): the drop waits
+# for the room a link is about to have (`models::dropped_cache::`).
+"wz-capi-pico:models::dropped_cache:::611eb4e2" = "wz-capi-pico|hook|models::dropped_cache::|"
+"wz-capi-pico:models::dropped_cache:::611eb4e2 advanced" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 app-transport" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 config-drive" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 config-policy" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 liveliness" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 model" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 peer" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 query" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 queryable" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 replay-cache" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 session-step" = ""
+"wz-capi-pico:models::dropped_cache:::611eb4e2 time-base" = ""
 
 # The lease task at the pico ABI (`lease-beside-read`), searched (`model`): a full channel, and a
 # callback past the lease, cost neither the link nor what was answered as sent (`models::own_lease::`).
@@ -10821,11 +10882,13 @@
 # The messages a batch its send place gave up held, and the one message a chain of fragments
 # carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), with
 # the data messages a frame had taken apart (`link-loss-detail`), in the build of the session's own
-# count below.
+# count below; and, of an answer that waits for no room (`replay-cache`), the reply it comes back
+# with another in place of.
 "wz-session-core:send_place::tests:::03ef4860" = "wz-session-core|hook|send_place::tests::|"
 "wz-session-core:send_place::tests:::03ef4860 codec-push" = ""
 "wz-session-core:send_place::tests:::03ef4860 link-loss-detail" = ""
 "wz-session-core:send_place::tests:::03ef4860 link-settings" = ""
+"wz-session-core:send_place::tests:::03ef4860 replay-cache" = ""
 "wz-session-core:send_place::tests:::03ef4860 session-unicast" = ""
 "wz-session-core:send_place::tests:::03ef4860 transport-fragmentation" = ""
 

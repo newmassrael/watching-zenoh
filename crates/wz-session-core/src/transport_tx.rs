@@ -4648,21 +4648,45 @@ impl<R: SessionRuntime> TxConduits<R> {
         }
     }
 
-    /// Have the chain any conduit's place keeps for `sender` be no one's (`SendPlace::disown_chain`),
-    /// a conduit another holds now waited for.
+    /// Have the chain any conduit's place keeps under a name `of` answers for be kept under `to`
+    /// (`SendPlace::give_chain`), a conduit another holds now waited for.
     #[cfg(all(
         feature = "replay-cache",
         feature = "tx-kept-chain",
         feature = "storage-profile",
         feature = "session-unicast"
     ))]
-    pub(crate) fn disown_chain(&self, sender: u64) {
+    pub(crate) fn give_chain(&self, of: &dyn Fn(u64) -> bool, to: u64) {
         #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
         for conduit in self.conduits.iter() {
-            hold_conduit::<R, _>(conduit, |batch| batch.place.disown_chain(sender));
+            hold_conduit::<R, _>(conduit, |batch| batch.place.give_chain(of, to));
         }
         #[cfg(not(all(feature = "transport-fragmentation", wz_data_send)))]
-        let _ = sender;
+        let _ = (of, to);
+    }
+
+    /// Whether a conduit's place keeps a chain under a name `of` answers for
+    /// (`SendPlace::keeps_chain_of`). A conduit another holds now answers for none, as for
+    /// [`Self::keeps_chain_for`].
+    #[cfg(all(
+        feature = "replay-cache",
+        feature = "tx-kept-chain",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
+    pub(crate) fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
+        #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+        {
+            self.conduits.iter().any(|conduit| {
+                try_conduit::<R, _>(conduit, |batch| batch.place.keeps_chain_of(of))
+                    .unwrap_or(false)
+            })
+        }
+        #[cfg(not(all(feature = "transport-fragmentation", wz_data_send)))]
+        {
+            let _ = of;
+            false
+        }
     }
 
     /// Whether the conduit `priority` rides owes its link's next room to what its place keeps
