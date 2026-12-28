@@ -9953,7 +9953,7 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
         assert_eq!(peer.interest_count(&keys,), 1, "the FUTURE half is kept");
         let mut told = Vec::new();
         assert!(
-            !peer.ask_declared(&keys, "a/c", &mut |id, key| {
+            !subscriber_moved(&mut peer, &tables, ("a/c", true), &mut |id, key, _| {
                 told.push((id, std::string::String::from(key)));
                 true
             }),
@@ -10144,6 +10144,37 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
     }
 }
 
+/// A subscriber on `key` came, or went, of the ones in `tables`: `tell` is handed the id and the key
+/// of each aggregated declaration `peer` is told of for it and whether it stands, and says whether
+/// it was told; whether the peer is told the subscriber itself.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+fn subscriber_moved(
+    peer: &mut crate::pubsub::SubscriberPeer,
+    tables: &SessionTables<Sinks, Built>,
+    (key, stands): (&str, bool),
+    tell: &mut dyn FnMut(u32, &str, bool) -> bool,
+) -> bool {
+    let keys = crate::bounded::InlineKeys;
+    let moved = crate::pubsub::Moved {
+        kind: crate::declare_form::DeclaredKind::Subscriber,
+        key,
+        stands,
+    };
+    peer.settle_aggregates(
+        &keys,
+        tables,
+        Some(moved),
+        &|_, _| None,
+        &mut |_, id, at, now| tell(id, at, now.is_some()),
+    );
+    peer.tells_itself(&keys, key)
+}
+
 /// The FUTURE Interests a peer's side keeps ask for a subscriber as zenoh's peer tells a
 /// south-bound face: a plain one by the subscriber's own declaration and retraction, an aggregated
 /// one by its declaration under its own key once, at the first subscriber that meets it, and its
@@ -10197,8 +10228,10 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     assert!(!peer.tells_itself(&keys, "b/x"), "CONTROL: asked by none");
     assert!(peer.tells_itself(&keys, "a/b/c"), "the plain one asks");
     let mut told = Vec::new();
+    let none = of_build::<Sinks>();
     let mut declare = |peer: &mut SubscriberPeer, key: &str, room: bool| {
-        let plain = peer.ask_declared(&keys, key, &mut |id, at| {
+        let plain = subscriber_moved(peer, &none, (key, true), &mut |id, at, stands| {
+            assert!(stands);
             told.push((id, std::string::String::from(at)));
             room
         });
@@ -10237,7 +10270,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     let mut gone = Vec::new();
     assert!(tables.undeclare_subscriber(b.handle).is_some());
     assert!(
-        peer.ask_retracted(&keys, &tables, "a/b", &mut |id| {
+        subscriber_moved(&mut peer, &tables, ("a/b", false), &mut |id, _, _| {
             gone.push(id);
             true
         }),
@@ -10245,10 +10278,18 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     );
     assert!(gone.is_empty(), "a/c still meets the aggregated one");
     assert!(tables.undeclare_subscriber(c.handle).is_some());
-    assert!(peer.ask_retracted(&keys, &tables, "a/c", &mut |id| {
-        gone.push(id);
-        true
-    }));
+    let mut end = |peer: &mut SubscriberPeer, room: bool| {
+        subscriber_moved(peer, &tables, ("a/c", false), &mut |id, _, stands| {
+            assert!(!stands);
+            if room {
+                gone.push(id);
+            }
+            room
+        })
+    };
+    assert!(end(&mut peer, false), "an end with no room is owed still");
+    assert!(end(&mut peer, true));
+    assert!(end(&mut peer, true), "and once told is told no more");
     assert_eq!(gone, [aggregate_id], "retracted after the last that met it");
     assert_eq!(aggregates(&peer), Vec::new(), "and held no more");
 }
@@ -10306,7 +10347,8 @@ fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
     };
     let told = |peer: &mut SubscriberPeer| {
         let itself = peer.tells_itself(&keys, "b/x");
-        let declared = peer.ask_declared(&keys, "b/x", &mut |_, _| true);
+        let none = of_build::<Sinks>();
+        let declared = subscriber_moved(peer, &none, ("b/x", true), &mut |_, _, _| true);
         assert_eq!(
             itself, declared,
             "what it is told is what it is held to hold"
@@ -10383,7 +10425,7 @@ fn a_declaration_is_held_against_the_interests_it_may_tell_alone() {
     for at in 0..SUBSCRIBERS {
         MATCHED.set(0);
         let mut told = 0;
-        peer.ask_declared(&keys, "fleet/**", &mut |_, _| {
+        subscriber_moved(&mut peer, &tables, ("fleet/**", true), &mut |_, _, _| {
             told += 1;
             true
         });
@@ -10406,7 +10448,7 @@ fn a_declaration_is_held_against_the_interests_it_may_tell_alone() {
         assert!(tables.undeclare_subscriber(handle).is_some());
         MATCHED.set(0);
         let mut told = 0;
-        peer.ask_retracted(&keys, &tables, "fleet/**", &mut |_| {
+        subscriber_moved(&mut peer, &tables, ("fleet/**", false), &mut |_, _, _| {
             told += 1;
             true
         });

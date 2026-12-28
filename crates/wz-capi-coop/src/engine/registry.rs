@@ -5335,7 +5335,7 @@ mod tests {
         for first in [None, Some(true)] {
             let mut answers = [first].into_iter();
             let took = tell_asked(
-                &mut |told: &Delta<'_>| {
+                &mut |told: &Delta<'_>, _| {
                     let took = answers.next().unwrap_or(Some(true));
                     if let (Some(true), Delta::EntityGone { id, .. }) = (took, told) {
                         ends.push(*id);

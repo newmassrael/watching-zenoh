@@ -107,7 +107,9 @@ use wz_session_core::named_key::NamedKey;
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 use wz_session_core::pubsub::LinkKey;
 #[cfg(feature = "interest-answer")]
-use wz_session_core::pubsub::{KeptTold, LinkInterest, SubscriberPeer};
+use wz_session_core::pubsub::{
+    Itself, KeptTold, LinkInterest, LocalSubscribers, Moved, SubscriberPeer,
+};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 #[cfg(any(feature = "group", feature = "interest-answer"))]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
@@ -540,6 +542,11 @@ pub(super) struct Replay {
     /// link came up, so none is asked.
     #[cfg(feature = "liveliness")]
     asks_from: EntityId,
+    /// Whether an entity the peer was not told went while the face was owed it, so a declaration that
+    /// answers an AGGREGATE Interest of the peer's, told for that entity, may stand with nothing left
+    /// to say its end: the write that leaves nothing owed settles them ([`settle_aggregates`]).
+    #[cfg(all(feature = "interest-answer", not(wz_told_at_once)))]
+    unsettled: bool,
     /// What the peer is told ahead of the replay's turns (`Replays::tell_ahead`,
     /// `Replays::owe_at_once`), while the link has not taken it.
     #[cfg(wz_tells_ahead)]
@@ -614,6 +621,8 @@ impl Default for Replay {
             next: 0,
             #[cfg(feature = "liveliness")]
             asks_from: 1,
+            #[cfg(all(feature = "interest-answer", not(wz_told_at_once)))]
+            unsettled: false,
             #[cfg(wz_tells_ahead)]
             ahead: Ahead::Nothing,
         }
@@ -1638,6 +1647,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn hand_gone(&mut self, row: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         let tables = super::tables_mut(&mut self.app);
         let gone = Owed::Retraction(row);
+        // What a face still owed the row may have been told of it is the answers of its peer's
+        // Interests, whose ends no row owes.
+        #[cfg(feature = "interest-answer")]
+        if matches!(
+            row.table,
+            DeclaredTable::Subscribers | DeclaredTable::Queryables
+        ) {
+            let told = tables.told_to(row);
+            let mut from = 0;
+            while let Some(at) = tables.next_owing_face(from) {
+                from = at.saturating_add(1);
+                if told.has(at) {
+                    continue;
+                }
+                if let Some(face) = self.faces.face_mut(at) {
+                    face.replay.unsettled = true;
+                }
+            }
+        }
         if tables.owes_retraction(row) && !legs.makes(gone) {
             let told = tables.told_to(row);
             tables.owe(gone, &told);
@@ -2460,6 +2488,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(wz_initial_final))]
         let _ = sent;
+        #[cfg(feature = "interest-answer")]
+        let ended = match ended {
+            WriteEnd::Done if replay.unsettled => {
+                let read: &super::CoopTables<Abi> = tables;
+                let settled = if offer.asks {
+                    offer.as_asked(|tell, mut peer| settle_aggregates(tell, None, &mut peer, read))
+                } else {
+                    Wrote::Untold
+                };
+                match settled {
+                    Wrote::Took | Wrote::Untold => {
+                        replay.unsettled = false;
+                        WriteEnd::Done
+                    }
+                    Wrote::Refused => WriteEnd::Refused,
+                    _ => WriteEnd::NoRoom,
+                }
+            }
+            ended => ended,
+        };
         Some(OwedWalked {
             ended,
             turn,
@@ -2614,6 +2662,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The write settles the tables' mark of the face by the declarations alone: a replay that
         // still owes a turn or its end keeps the face marked, so the next walk reaches it.
         let whole = face.replay.finished() && !face.replay.owes_end();
+        #[cfg(feature = "interest-answer")]
+        let whole = whole && !face.replay.unsettled;
         // A new gateway is asked behind all of them.
         #[cfg(feature = "gossip")]
         let whole = whole
@@ -3618,6 +3668,14 @@ pub(super) fn answer_link<
     let mut answer = LinkAnswer {
         asked,
         sink,
+        subscribers: &|asked| {
+            tables.any_subscription(link, &mut |_, key, origin| {
+                origin.allows_remote()
+                    && asked.is_none_or(|asked| {
+                        wz_session_core::keyexpr_match::keyexpr_intersects(asked, key)
+                    })
+            })
+        },
         #[cfg(feature = "queryable")]
         queryables: &|key| tables.aggregated_queryable(key, link),
         met: progress.met,
@@ -4048,6 +4106,8 @@ impl OwedAnswer {
 struct LinkAnswer<'a, 'k, S: wz_session_core::response_sink::DeclareReplySink + ?Sized> {
     asked: &'a LinkInterest<'k>,
     sink: &'a S,
+    /// Whether a subscriber the peer may be told of stands on a key, `None` for every key.
+    subscribers: &'a dyn Fn(Option<&str>) -> bool,
     /// What the one declaration that answers for the queryables on a key says
     /// (`SessionTables::aggregated_queryable`).
     #[cfg(feature = "queryable")]
@@ -4135,13 +4195,21 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
             LinkKey::Every | LinkKey::PastBound => "**",
         };
         let kept = asked.kept.map_or(0, u64::from);
+        // Those that stand now: the last one met may have gone while the answer waited for room,
+        // and the row kept, told nothing yet, had no end of it to tell.
+        let asked_key = match asked.key {
+            LinkKey::Key(key) => Some(key),
+            LinkKey::Every | LinkKey::PastBound => None,
+        };
         if self.met.subscribers && self.met.told & TOLD_SUBSCRIBERS == 0 {
-            let sent = sink.send_declare_subscriber_reply(kept, own, asked.id);
-            if !self.took(sent) {
-                return;
+            if (self.subscribers)(asked_key) {
+                let sent = sink.send_declare_subscriber_reply(kept, own, asked.id);
+                if !self.took(sent) {
+                    return;
+                }
+                self.told_kept.subscribers = asked.kept.is_some();
             }
             self.met.told |= TOLD_SUBSCRIBERS;
-            self.told_kept.subscribers = asked.kept.is_some();
         }
         #[cfg(feature = "queryable")]
         if asked.aggregate
@@ -4230,6 +4298,43 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
                     && !super::registry::face_reaches(self.row, key))
     }
 
+    /// Tell the face through `tells`, handed what sends it one message and what its peer asked: what
+    /// its link did with them. One told unasked takes no part of a paced turn: the end of the push is
+    /// not held back for it, which a query of the peer's waits for (`Replays::holds_chains`).
+    // Out of line, as `tell_asked` is.
+    #[cfg(feature = "interest-answer")]
+    #[inline(never)]
+    fn as_asked(
+        &mut self,
+        tells: impl FnOnce(&mut TellOne<'_>, AskingPeer<'_>) -> Option<bool>,
+    ) -> Wrote {
+        let ended = &mut self.sends_ended;
+        let mut wrote = false;
+        let took = tells(
+            &mut |delta: &Delta<'_>, asked| match self.reach.send(
+                self.wire,
+                Some(delta),
+                None,
+                self.push_id,
+                ended,
+            ) {
+                Wrote::NoRoom | Wrote::Apart => None,
+                told => {
+                    wrote |= asked && told == Wrote::Took;
+                    Some(told != Wrote::Refused)
+                }
+            },
+            self.row.peer.subscribers_mut(),
+        );
+        match took {
+            // Where no replay is paced nothing reads the two apart.
+            Some(true) if ReplayPacing::REACHABLE && !wrote => Wrote::Untold,
+            Some(true) => Wrote::Took,
+            Some(false) => Wrote::Refused,
+            None => Wrote::NoRoom,
+        }
+    }
+
     /// Send `change`, of the row `row` names, read off `read`, with the key expression's message
     /// `key` in its frame: what the link did with it, [`Wrote::Apart`] where one frame does not
     /// hold the two. `change` is left as the link was sent it.
@@ -4260,33 +4365,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             if key.is_some() {
                 return Wrote::Apart;
             }
-            let ended = &mut self.sends_ended;
-            let mut wrote = false;
-            let took = tell_asked(
-                &mut |delta: &Delta<'_>| match self.reach.send(
-                    self.wire,
-                    Some(delta),
-                    None,
-                    self.push_id,
-                    ended,
-                ) {
-                    Wrote::NoRoom | Wrote::Apart => None,
-                    told => {
-                        wrote |= told == Wrote::Took;
-                        Some(told != Wrote::Refused)
-                    }
-                },
-                change,
-                self.row.peer.subscribers_mut(),
-                read,
-            );
-            return match took {
-                // Where no replay is paced nothing reads the two apart.
-                Some(true) if ReplayPacing::REACHABLE && !wrote => Wrote::Untold,
-                Some(true) => Wrote::Took,
-                Some(false) => Wrote::Refused,
-                None => Wrote::NoRoom,
-            };
+            return self.as_asked(|tell, peer| tell_asked(tell, change, peer, read));
         }
         let _ = read;
         self.reach.send(
@@ -4312,23 +4391,27 @@ pub(super) type Made =
 #[cfg(feature = "gossip")]
 type SayAhead<'s, C, L> = dyn Fn(&LinkActions<C, SinkOf<L>>) -> bool + 's;
 
-/// One message told to a face ([`Offer::change`]): what its link answered, as [`Legs::tell`] answers.
+/// One message told to a face ([`Offer::change`]), and whether an Interest of its peer asks for it or
+/// every peer is told it, which a paced turn counts: what its link answered, as [`Legs::tell`]
+/// answers.
 #[cfg(feature = "interest-answer")]
-pub(super) type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
+pub(super) type TellOne<'t> = dyn FnMut(&Delta<'_>, bool) -> Option<bool> + 't;
 
-/// Tell a face the change `delta` through `tell` as the FUTURE Interests in `peer` ask for it: a
-/// subscriber as itself where a plain one asks for it, and as each AGGREGATE one's declaration
-/// under that Interest's own key where none was told yet; its retraction as itself where a plain
-/// one asked for it, and as an aggregate's retraction where no subscriber left in `tables` meets
-/// it. An aggregate whose message was not taken stays untold, so the face's next write tells it. A
-/// peer told every subscriber unasked is told each as itself. One that asked more than its face keeps
-/// is told every one since, and its end with
+/// What a face's peer asked, as its rows are changed by what it is told.
+#[cfg(feature = "interest-answer")]
+type AskingPeer<'v> =
+    wz_session_core::table_view::TableViewMut<'v, SubscriberPeer<crate::FacePolicy>>;
+
+/// Tell a face the change `delta` through `tell` as the FUTURE Interests in `peer` ask for it: first
+/// each declaration that answers an AGGREGATE one and says another thing for the change
+/// ([`settle_aggregates`]), then the change itself: a subscriber's where a plain one asks for it, or
+/// the peer is told every one, and every queryable's and token's. A peer that asked more than its face
+/// keeps is told every subscriber since, and its end with
 /// its declaration ahead: one that stood before that was not told to it, and the end of an id it
 /// does not know ends zenoh-pico's session (`vendor/zenoh-pico/src/session/interest.c` @
-/// `if (prev_decl == NULL) {`), where a declaration of one it holds replaces it. A queryable and a
-/// token are told every face, and beside a queryable what each AGGREGATE Interest that asks for it
-/// is answered now, where it is another word than the peer holds
-/// (`zenoh/src/net/routing/dispatcher/local_resources.rs` @ `for a_res in &s_res_data.aggregated_to {`).
+/// `if (prev_decl == NULL) {`), where a declaration of one it holds replaces it. Nothing is told past
+/// a message the link did not take: the change is told again whole, and a retraction told by then
+/// would be told a second time.
 // Out of line: the messages it makes of a change would stand on the stack under every write of a
 // face whose peer is asked nothing.
 #[cfg(feature = "interest-answer")]
@@ -4336,153 +4419,117 @@ pub(super) type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 pub(super) fn tell_asked<Abi: EngineCallbacks>(
     tell: &mut TellOne<'_>,
     delta: &Delta<'_>,
-    mut peer: wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
+    mut peer: AskingPeer<'_>,
     tables: &super::CoopTables<Abi>,
 ) -> Option<bool> {
-    // A change none of its Interests asks for tells the face nothing, which counts as taken.
-    let mut took = Some(true);
-    let mut tell_aggregate = |tell: &mut TellOne<'_>, message: &Delta<'_>| {
-        let this = tell(message);
-        if took == Some(true) {
-            took = this;
-        }
-        this == Some(true)
-    };
-    let plain = match *delta {
-        Delta::Entity {
-            kind: DeclaredKind::Subscriber,
-            key,
-            #[cfg(feature = "group")]
-            origin,
-            ..
-        } => peer.ask_declared(key.text(), &mut |id, asked_key| {
-            NamedKey::literal(asked_key).is_some_and(|key| {
-                let declared = Delta::Entity {
-                    kind: DeclaredKind::Subscriber,
-                    id,
-                    key,
-                    complete: false,
-                    #[cfg(feature = "group")]
-                    origin,
-                };
-                tell_aggregate(&mut *tell, &declared)
-            })
-        }),
-        Delta::EntityGone {
-            kind: DeclaredKind::Subscriber,
-            key: Some(key),
-            ..
-        } => peer.ask_retracted(tables, key, &mut |id| {
-            let gone = Delta::EntityGone {
-                kind: DeclaredKind::Subscriber,
-                id,
-                names: None,
-                #[cfg(feature = "group")]
-                groups: None,
-                key: None,
-                #[cfg(feature = "key-wire-forms")]
-                whole: None,
-            };
-            tell_aggregate(&mut *tell, &gone)
-        }),
-        #[cfg(feature = "queryable")]
-        Delta::Entity {
-            kind: DeclaredKind::Queryable,
-            key,
-            ..
-        } => {
-            tell_queryables(
-                &mut |delta| tell_aggregate(&mut *tell, delta),
-                key.text(),
-                &mut peer,
-                tables,
-            );
-            true
-        }
-        #[cfg(feature = "queryable")]
-        Delta::EntityGone {
-            kind: DeclaredKind::Queryable,
-            key: Some(key),
-            ..
-        } => {
-            tell_queryables(
-                &mut |delta| tell_aggregate(&mut *tell, delta),
-                key,
-                &mut peer,
-                tables,
-            );
-            true
-        }
-        _ => return tell(delta),
-    };
-    // Nothing past a message the link did not take: the change is told again whole, and a retraction
-    // told then a second time names an id the peer let go of.
-    if plain && took == Some(true) {
-        let mut this = Some(true);
-        if let Delta::EntityGone {
+    let moved = match *delta {
+        Delta::Entity { kind, key, .. } => Moved {
             kind,
-            id,
-            key: Some(text),
+            key: key.text(),
+            stands: true,
+        },
+        Delta::EntityGone {
+            kind,
+            key: Some(key),
             ..
-        } = *delta
-        {
-            let restates = kind == DeclaredKind::Subscriber && peer.tells_every();
-            if let (true, Some(key)) = (restates, NamedKey::literal(text)) {
-                this = tell(&Delta::Entity {
-                    kind,
-                    id,
-                    key,
-                    complete: false,
-                    #[cfg(feature = "group")]
-                    origin: Locality::Any,
-                });
+        } => Moved {
+            kind,
+            key,
+            stands: false,
+        },
+        _ => return tell(delta, true),
+    };
+    let took = settle_aggregates(tell, Some(moved), &mut peer, tables);
+    if took != Some(true) {
+        return took;
+    }
+    let mut asked = true;
+    if moved.kind == DeclaredKind::Subscriber {
+        match peer.itself(moved.key) {
+            // Told nothing, which counts as taken.
+            Itself::No => return Some(true),
+            Itself::Asked => {}
+            Itself::Unasked => asked = false,
+        }
+        if let (false, true, Some(key)) = (
+            moved.stands,
+            peer.tells_every(),
+            NamedKey::literal(moved.key),
+        ) {
+            if let Delta::EntityGone { kind, id, .. } = *delta {
+                let took = tell(
+                    &Delta::Entity {
+                        kind,
+                        id,
+                        key,
+                        complete: false,
+                        #[cfg(feature = "group")]
+                        origin: Locality::Any,
+                    },
+                    asked,
+                );
+                if took != Some(true) {
+                    return took;
+                }
             }
         }
-        if this == Some(true) {
-            this = tell(delta);
-        }
-        took = this;
     }
-    took
+    tell(delta, asked)
 }
 
-/// Tell a face through `tell` what each AGGREGATE Interest in `peer` that asks for a queryable on
-/// `key`, which came or went, is answered now by the queryables left in `tables`, where the peer
-/// holds another word: the declaration by the Interest's id and key, or its end.
-#[cfg(all(feature = "interest-answer", feature = "queryable"))]
-fn tell_queryables<Abi: EngineCallbacks>(
-    tell: &mut dyn FnMut(&Delta<'_>) -> bool,
-    key: &str,
-    peer: &mut wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
+/// Tell a face through `tell` each declaration that answers an AGGREGATE Interest in `peer` and says
+/// another thing by what stands in `tables` now than its peer was told
+/// (`zenoh/src/net/routing/dispatcher/local_resources.rs` @ `for a_res in &s_res_data.aggregated_to {`):
+/// of those `moved` may have changed, or of all. What the link did with the last one: the first it
+/// did not take ends it, and is told by the next.
+#[cfg(feature = "interest-answer")]
+fn settle_aggregates<Abi: EngineCallbacks>(
+    tell: &mut TellOne<'_>,
+    moved: Option<Moved<'_>>,
+    peer: &mut AskingPeer<'_>,
     tables: &super::CoopTables<Abi>,
-) {
-    let kind = DeclaredKind::Queryable;
-    peer.ask_queryables(
-        key,
+) -> Option<bool> {
+    let mut took = Some(true);
+    peer.settle_aggregates(
+        tables,
+        moved,
+        #[cfg(feature = "queryable")]
         &|asked, link| tables.aggregated_queryable(asked, link),
-        &mut |id, asked, now| match now {
-            Some(complete) => NamedKey::literal(asked).is_some_and(|key| {
-                tell(&Delta::Entity {
-                    kind,
-                    id,
-                    key,
-                    complete,
-                    #[cfg(feature = "group")]
-                    origin: Locality::Any,
-                })
-            }),
-            None => tell(&Delta::EntityGone {
-                kind,
-                id,
-                names: None,
-                #[cfg(feature = "group")]
-                groups: None,
-                key: None,
-                #[cfg(feature = "key-wire-forms")]
-                whole: None,
-            }),
+        #[cfg(not(feature = "queryable"))]
+        &|_, _| None,
+        &mut |kind, id, asked, now| {
+            took = match (now, NamedKey::literal(asked)) {
+                (Some(complete), Some(key)) => tell(
+                    &Delta::Entity {
+                        kind,
+                        id,
+                        key,
+                        complete,
+                        #[cfg(feature = "group")]
+                        origin: Locality::Any,
+                    },
+                    true,
+                ),
+                // No key an Interest is kept under is none.
+                (Some(_), None) => Some(false),
+                (None, _) => tell(
+                    &Delta::EntityGone {
+                        kind,
+                        id,
+                        names: None,
+                        #[cfg(feature = "group")]
+                        groups: None,
+                        key: None,
+                        #[cfg(feature = "key-wire-forms")]
+                        whole: None,
+                    },
+                    true,
+                ),
+            };
+            took == Some(true)
         },
     );
+    took
 }
 
 /// The destination whose link refused a change leaves the view (fail-stop exclusion: F. B.

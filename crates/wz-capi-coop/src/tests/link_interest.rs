@@ -437,7 +437,7 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
 /// write filter opens, is shut again by the subscribers' ends, and opens for the ones that come
 /// after. So does each of one more publisher than a listener told to keep fewer Interests keeps,
 /// where each has a subscriber on its own key, whose end is told with its declaration once more ahead
-/// of it. Turned red as `every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has` is,
+/// of it; but where they stood as it asked, the filter of the one left over stays open past them. Turned red as `every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has` is,
 /// and by a client that counts a declaration of an id it holds as another one.
 #[cfg(feature = "interest-answer")]
 #[test]
@@ -522,7 +522,9 @@ fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
                     listener.undeclare_entity(row);
                 }
                 sim.turns_to_rest();
-                assert_eq!(open(), 0, "{case}: the subscribers gone");
+                // The end of the answer no row holds is told by none.
+                let unended = usize::from(past && first);
+                assert_eq!(open(), unended, "{case}: the subscribers gone");
                 hears_each(&listener, publishers, wide);
                 sim.turns_to_rest();
                 assert_eq!(open(), filters.len(), "{case}: the subscribers come again");
