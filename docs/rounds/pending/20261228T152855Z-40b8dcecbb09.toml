@@ -1,0 +1,38 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link's history is that link's own: a peer that stops reading holds up nothing else, and no value goes to a link twice or is lost unsaid
+'''
+changes = '''
+- A cache answers each link at its own pace (wz-session-core replay_publisher). An answer copies no ring: a frame carries a bit for each answer that needs it, one thread at a time sends the answers that have room, and one whose link is full waits for room as long as that link lives. No clock cuts it
+- With replay-serve-holds-sends = on a put is held for the links that are answered and goes at once to the others; the held values follow their link's own final. With it off nothing is held. The caller of a put is stopped by neither. A link of an ordinary session is told apart so; past the answers the storage keeps apart, and for a query a router brought, on holds a put for every link
+- One number decides what a link is owed. An answer that begins on a link has a number, each put left to the nodes carries the number of the answers begun before it, and the session passes a link over for a put numbered at or past the first standing answer. Both are written under the cache's lock, so a put under way as an answer begins goes one way or the other, once
+- The sends under way as an answer begins are counted, and what is owed waits for them: the order of a link's values is the order of the puts
+- The interface of the extension (zext_spi.h, 1.15): passes_from in the node of a link and in the publisher's options, gives_up in the node (it was reserved_tail), and the report of a put's send in reserved[0]. No new exported function
+- What a cache gives up as it is dropped is counted in the messages_lost_this_life of the link it was for, one for each value. A reply the peer refused is not counted: its asker is told an error
+- Dropping a cache waits up to 1 s for room and writes to the links itself where no read task runs. It reads nothing, so it calls no callback for what a peer sent. The handle is taken first, so a drop of the same cache from a callback finds it null
+- An answer the session's reader owes a link waits wait_before_close (5 s, or what the link or the program states) for room, and begins again while the peer's stack acknowledges bytes: tcpi_bytes_acked on Linux and Android, SIO_TCP_INFO on Windows, the socket under a TLS channel. Where nothing tells it the wait counts from the last bytes the link took
+- A link whose read stopped for want of room is kept while its peer lives, and a long reply goes on where its link stopped it
+'''
+verification = '''
+- Program-driven test world, C doors, threaded form with link-facts and local-subscriber: 36 door tests of the cache and its drop green on the tip but for its last four commits, which touch the model test and the leg rows alone
+- Single-thread form with link-facts: 28 unit and 29 door tests green on the same tree
+- Searched schedules (model): a cache dropped beside one link and beside two links that have room again at once, holds on and off, 2 of 2 green. The self-lock these guard against was found by reading; the search was not run on the code before the fix
+- A cache dropped by a callback of its own drop: the test asserts the handle is null there; it was not run on the code before the fix
+- wz-capi-coop with every feature 25 of 25 of the areas on this tip; wz-session-core 157 of 157 before main was merged, its source unchanged by this item since
+- Red first, then green: a value put as a second answer began went twice; a single-thread drop sent nothing to a peer that read; a refused reply was counted as a loss
+- Peers that read slowly, measured apart from these tests on a merge holding this item up to the drop within a drop: no value twice and none missing in two runs, the losses of a drop counted exactly (3 of 3) in five cases, no late oldest value in 48. The commits after it change tests and leg rows alone
+- Default clippy green: wz-session-core, wz-capi-coop, wz-capi-port, and wz-capi-pico in the threaded form. land_preflight --tip exit 0
+- Not run on this tip: clippy of wz-capi-pico in the single-thread form, of wz-app-frame, of the wz-runtime crates and of wz-capi-pico-ext, clippy of any crate with every feature, the size verdict, Windows, the pico library's own tests
+'''
+carry = '''
+- At a drop, a value held for every link (an answer whose link could not be told apart) goes by an ordinary put: in a program-driven session it is refused at once where no link has room, and it is counted in the cache's own counts and not in a link's
+- A drop looks at its links itself only where no read task is running. A read task that is armed and has not begun counts as running, so the drop then waits its second and what is left is counted as lost
+- A drop inside a callback of a piece's put under replay-reply-shape = segmented leaves a tail on the wire: the receiver raises frames_given_up by one, joins it to nothing and loses no later value
+- An ordinary put of the program in a program-driven session is still refused while an answer fills its link, and a put already waiting for room as a query comes waits to its own deadline
+- The number of a link's answers compares right within 2^31 answers begun while one link is never without an answer
+- A subscriber of the same session is called by the drop's sends, on the thread that drops, with the handle null already
+- A reply made outside a callback still waits inside its call and is refused at what the lease leaves though its peer reads: next in this lane
+- A cache whose serve was refused still takes puts under replay-reply-shape = segmented, against its document: a small tip after that
+- Where nothing tells acknowledged bytes (macOS, lwIP, Zephyr, Unix-domain and vsock sockets, WebSocket, QUIC, a program's transport) an owed reply outside the cache's waits counts from the last bytes the link took
+- A stopped peer that asks again is answered of the rings as they stand once its first answer went
+'''
