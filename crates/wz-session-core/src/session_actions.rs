@@ -2477,20 +2477,27 @@ impl<R: SessionRuntime> LinkState<R> {
         })
     }
 
-    /// Whether the link brings each message its peer sends once: a stream, by the length its
-    /// batches are written behind, or a link whose protocol delivers reliably. A driver that says
-    /// neither may lose a message or bring it again.
+    /// Whether the link brings each message its peer sends once, and its peer its end
+    /// ([`LinkKind::brings_each_once`](crate::link::LinkKind::brings_each_once)), as its facts say.
     #[cfg(all(
         wz_frame_admission,
         any(
             feature = "codec-init-body",
-            all(feature = "session-unicast-accept", feature = "codec-open-body")
+            all(
+                feature = "codec-open-body",
+                any(
+                    feature = "session-unicast-accept",
+                    all(feature = "link-admission", target_has_atomic = "ptr")
+                )
+            )
         )
     ))]
     pub(crate) fn brings_each_once(&self) -> bool {
         let facts = self.tx.facts();
-        facts.length_prefixed_for(crate::reliability::Reliability::Reliable)
-            || facts.kind().is_some_and(|kind| kind.is_reliable())
+        crate::link::LinkKind::brings_each_once(
+            facts.length_prefixed_for(crate::reliability::Reliability::Reliable),
+            facts.kind(),
+        )
     }
 
     /// R3111 -- whether this link is reliable BY ITS PROTOCOL, which is the fact upstream hands
@@ -11610,10 +11617,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the peer is told as the session's `link-refusal` policy tells a link the session has no
     /// room for, the refusal zenoh makes of a link past the count it holds. Under
     /// `close-with-reason` it is told why, with the reason zenoh gives a link refused for the node
-    /// it already holds (`MAX_LINKS`); under `fin` nothing is written and the link is closed at
-    /// once, its end all the peer reads, as zenoh-pico writes nothing on a link it refuses
+    /// it already holds (`MAX_LINKS`), and ends the link as it reads that; under `fin` this side
+    /// ends the link at once and its end is all the peer reads, as zenoh-pico writes nothing on a link it refuses
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
-    /// `_Z_INFO("Refusing connection as max connections currently reached");`).
+    /// `_Z_INFO("Refusing connection as max connections currently reached");`). A link whose peer
+    /// reads no end ([`LinkState::brings_each_once`]) is told why and ended here under either: with
+    /// nothing written, its peer waits for the answer until the end of its own handshake's time, and
+    /// this side reads no end of the peer's. Upstream writes the Close on every link it refuses and
+    /// ends it (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `let _ = link.close(Some(reason)).await;`). Whether this side ends the link now, which its
+    /// machine is told of as a link lost: one left standing would hold its place until its
+    /// handshake's deadline.
     // Called from the admission of a frame walk alone (`drive::decide_admitted`).
     #[cfg(all(
         feature = "link-admission",
@@ -11621,18 +11635,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         any(feature = "codec-init-body", feature = "codec-open-body"),
         wz_frame_admission
     ))]
-    pub(crate) fn refuse_link(&self) {
-        if self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin {
-            // The end is what the peer reads, so it comes now: a link left standing with nothing
-            // written ends only at its handshake's deadline, and its peer waits for that too.
-            self.link.tx.transport_available.close();
-            self.link
-                .intents
-                .record(crate::link_intent::LinkIntent::Close);
-            self.carry_link_intents();
-            return;
+    #[must_use]
+    pub(crate) fn refuse_link(&self) -> bool {
+        let fin = self.params.policy.link_refusal() == crate::policy::LinkRefusal::Fin;
+        let end_read = self.link.brings_each_once();
+        if !(fin && end_read) {
+            self.send_close_with_reason(CloseReason::MaxLinks);
         }
-        self.send_close_with_reason(CloseReason::MaxLinks);
+        let ends = fin || !end_read;
+        if ends {
+            // A dial its own node refused is a link that went, not one its peer left unanswered.
+            self.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedHere,
+                0,
+            ));
+        }
+        ends
     }
 
     /// The close [`Self::close_for_capacity`] and [`Self::close_for_replacement`] make: the

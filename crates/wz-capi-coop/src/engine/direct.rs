@@ -19858,10 +19858,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Take the next connection that waits on the ports, as [`Self::accept_links`] does, where the
     /// session gives it no face (`untaken`): taken into a place of this frame and closed there,
     /// told why first where the session holds as many links as it may and its `link-refusal`
-    /// policy says so (`refuse_with_reason`), else unread. What the walk of the ports came to:
-    /// `None` with no connection left, a port's refusal, or `Ok` with the connection closed. Out
-    /// of line and cold: the frame holds a link's place only for a connection past what the session
-    /// holds.
+    /// policy says so or the link's peer reads no end of it (`refuse_with_reason`), else unread.
+    /// What the walk of the ports came to: `None` with no connection left, a port's refusal, or
+    /// `Ok` with the connection closed. Out of line and cold: the frame holds a link's place only
+    /// for a connection past what the session holds.
     #[cfg(feature = "listen")]
     #[cold]
     #[inline(never)]
@@ -19886,11 +19886,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(taken) => taken,
             Err(refused) => return Some(Err(refused)),
         };
-        if untaken == faces_added::Untaken::Full
-            && core.engine.policy.link_refusal()
-                == wz_session_core::policy::LinkRefusal::CloseWithReason
-        {
-            refuse_with_reason(&opened);
+        let ends = core.engine.policy.link_refusal() == wz_session_core::policy::LinkRefusal::Fin;
+        // A port of a build with none of these features gives streams alone, each with an end.
+        let endless = cfg!(any(
+            feature = "udp-listen",
+            feature = "quic-datagram",
+            feature = "app-transport"
+        ));
+        if untaken == faces_added::Untaken::Full && (!ends || endless) {
+            refuse_with_reason(&opened, ends);
         }
         Some(Ok(()))
     }
@@ -24176,24 +24180,38 @@ mod hold_tests {
 }
 
 /// Tell the peer of `opened`, a link taken off a port that the session has no room for, why it
-/// goes before it goes (`link-refusal` `close-with-reason`): a Close of the link with the reason
-/// upstream gives a link past the count it holds (`io/zenoh-transport/src/unicast/universal/transport.rs`
+/// goes before it goes, but where the session's `link-refusal` is `fin` (`ends`) and the peer
+/// reads the link's end (`LinkKind::brings_each_once`), which then says it alone: a Close of the
+/// link with the reason upstream gives a link past the count it holds (`io/zenoh-transport/src/unicast/universal/transport.rs`
 /// @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`), which a peer's handshake reads
 /// in place of its answer. What the peer sent first is read away before, so that the link ends
 /// with the Close readable and not with the reset a socket closed over unread bytes answers with.
 #[cfg(feature = "listen")]
 fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
     opened: &PlacedBody<B, N>,
+    ends: bool,
 ) {
     use wz_runtime_coop::session_drive::SessionDatagramLink as _;
     use wz_session_core::link::BoxedLinkDriver as _;
+    let sink = opened.sink();
+    if ends
+        && wz_session_core::link::LinkKind::brings_each_once(
+            sink.batch_length_prefixed(),
+            sink.link_kind(),
+        )
+    {
+        return;
+    }
     // SAFETY: the pump is read in this call alone, while `opened` holds the link.
     let pump = unsafe { opened.pump() };
-    // A peer that dials writes its first message and waits: a few reads take what it sent.
+    // A peer that dials writes its first message and waits: a few reads take what it sent. A link
+    // still here under `ends` is no stream, whose end alone resets over what was not read.
     const READS: usize = 4;
-    for _ in 0..READS {
-        if !pump.recv_with(&mut |_| {}) {
-            break;
+    if !ends {
+        for _ in 0..READS {
+            if !pump.recv_with(&mut |_| {}) {
+                break;
+            }
         }
     }
     let mut storage = [0u8; 4];
@@ -24213,7 +24231,7 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
         "close sent at a port's refusal of a link it has no room for reason={}",
         wz_session_core::close_reason::CloseReason::MaxLinks as u8
     );
-    let _ = opened.sink().tx_last(
+    let _ = sink.tx_last(
         close,
         wz_session_core::reliability::Reliability::Reliable,
         true,
