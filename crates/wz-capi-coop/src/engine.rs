@@ -11063,18 +11063,18 @@ fn window_open(step: BatchStep) -> Option<bool> {
     }
 }
 
-/// What a get answers when its session closes while its legs are issued: the legs issued so far,
-/// which the close has ended, or, before the first, the close itself, unless the get's callback
-/// tells what became of it (`told`). It does in a session that passes over an ended link
-/// (`Ending::passes_ended_links`), whose get stands past the link's end that closed the session
-/// (`Session::unreleased`). The program's own close lets the callback go untold, so there the
-/// call alone says that the get was cut short.
+/// What a get answers when its session closes before its legs are issued. The program's own close
+/// lets the callback go untold, so there the call alone says that the get was cut short, however
+/// many peers were asked before it. A link's end that closed the session leaves its rows standing
+/// (`rows_stand`, `Session::unreleased`) and the callback to tell of it: the call answers the legs
+/// issued so far, or the close before the first of them, but where the session passes over an ended
+/// link (`passes_ended`, `Ending::passes_ended_links`), whose get goes on without it.
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
-fn issued_so_far(issued: usize, told: bool) -> Result<usize, Declined> {
-    if issued == 0 && !told {
-        Err(Declined::Closed)
-    } else {
+fn issued_so_far(issued: usize, rows_stand: bool, passes_ended: bool) -> Result<usize, Declined> {
+    if rows_stand && (issued > 0 || passes_ended) {
         Ok(issued)
+    } else {
+        Err(Declined::Closed)
     }
 }
 
@@ -24589,7 +24589,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // close, so its callback says nothing more, or cut short of its peers.
             if closed {
                 let held = self.unreleased();
-                let answer = issued_so_far(issued, held.is_some() && send.passes_ended.get());
+                let answer = issued_so_far(issued, held.is_some(), send.passes_ended.get());
                 if let Some(mut guard) = held {
                     #[cfg(any(feature = "group", feature = "local-queryable", wz_issue_waits))]
                     let mut back = given_back;
@@ -24632,8 +24632,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     shm,
                     ended,
                 ) else {
-                    let told = send.passes_ended.get() && self.unreleased().is_some();
-                    break 'legs issued_so_far(issued, told);
+                    let stand = self.unreleased().is_some();
+                    break 'legs issued_so_far(issued, stand, send.passes_ended.get());
                 };
                 issued = issued.saturating_add(usize::from(asked));
             }

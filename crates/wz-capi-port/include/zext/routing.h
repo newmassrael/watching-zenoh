@@ -295,7 +295,9 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * of it. Not told: a get with no node to ask as it was made, whose
  * closure is dropped alone; a get the call answers an error for, which that
  * code tells; and a get the program ended itself, by z_close, its querier's
- * undeclaration or z_cancellation_token_cancel. A session whose policy
+ * undeclaration or z_cancellation_token_cancel. A call still asking its nodes
+ * as another thread calls z_close answers ZEXT_ERR_SESSION_CLOSED, whether or
+ * not it had asked some of them. A session whose policy
  * get-tells-cut-short is off ends each by the drop alone, as zenoh-pico does.
  *
  * A SLOW CLOSURE. The reply closure of one get is called for one reply at a
