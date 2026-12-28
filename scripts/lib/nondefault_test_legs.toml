@@ -7282,6 +7282,25 @@
 "wz-capi-pico:receive_place::tests:::22c6ce5e" = "wz-capi-pico|hook|receive_place::tests::|"
 "wz-capi-pico:receive_place::tests:::22c6ce5e app-transport-lend" = ""
 
+# The same world in a build of one thread, whose sessions are stepped by their program alone: the
+# build of `drive_mode::one_thread_world_tests::` above with the policies the tests state.
+"wz-capi-pico:redial_world:::2728b5fb" = "wz-capi-pico|lane|redial_world::|"
+"wz-capi-pico:redial_world:::2728b5fb -default" = ""
+"wz-capi-pico:redial_world:::2728b5fb app-transport" = ""
+"wz-capi-pico:redial_world:::2728b5fb config-drive" = ""
+"wz-capi-pico:redial_world:::2728b5fb config-policy" = ""
+"wz-capi-pico:redial_world:::2728b5fb connectivity" = ""
+"wz-capi-pico:redial_world:::2728b5fb link-tcp" = ""
+"wz-capi-pico:redial_world:::2728b5fb link-udp" = ""
+"wz-capi-pico:redial_world:::2728b5fb object-pool" = ""
+"wz-capi-pico:redial_world:::2728b5fb os-host" = ""
+"wz-capi-pico:redial_world:::2728b5fb peer" = ""
+"wz-capi-pico:redial_world:::2728b5fb query" = ""
+"wz-capi-pico:redial_world:::2728b5fb reconnect-pace" = ""
+"wz-capi-pico:redial_world:::2728b5fb session-step" = ""
+"wz-capi-pico:redial_world:::2728b5fb time-base" = ""
+"wz-capi-pico:redial_world:::2728b5fb udp-listen" = ""
+
 # Sessions of the simulated world whose policies the test states, and the replay publisher and
 # subscriber over a link that comes later: what a session tells before its links and after them.
 "wz-capi-pico:redial_world:::ae16934b" = "wz-capi-pico|hook|redial_world::|"
