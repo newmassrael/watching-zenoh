@@ -122,7 +122,8 @@ fn print_the_pages_a_joined_group_holds() {
     turns.turn();
     held("subscribed");
     for nodes in [1, 32] {
-        for node in heard.lock().unwrap().len()..nodes {
+        let next = heard.lock().unwrap().len();
+        for node in next..nodes {
             hand_in_from(&network, 1, &from(node), &beacon_and_put(node));
             turns.for_ms(20);
         }
