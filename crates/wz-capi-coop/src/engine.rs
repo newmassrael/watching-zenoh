@@ -20066,8 +20066,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut sites = self.takes.live_sites.lock();
             *sites.entry((at.file(), at.line())).or_insert(0) += 1;
         }
-        // A close may come while a thread waits for the lock; on one thread none runs between.
+        // A close may come while a thread waits for the lock; on one thread none runs between. Told
+        // apart as the rare end, so the call that goes on takes no jump.
         if cfg!(feature = "threads") && self.shut().is_some() {
+            core::hint::cold_path();
             return None;
         }
         Some(LiveCore {
@@ -25254,7 +25256,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let speaks = true;
         // A group's peers are told and lost by no count of the links, so nothing is kept beside one.
         #[cfg(feature = "group")]
-        let alone = groups_of(&core.faces).joins().next().is_none();
+        let alone = if groups_of(&core.faces).joins().next().is_some() {
+            core::hint::cold_path();
+            false
+        } else {
+            true
+        };
         #[cfg(not(feature = "group"))]
         let alone = true;
         // A face is given its peer's facts and its names, and loses them, in a hold that moves this

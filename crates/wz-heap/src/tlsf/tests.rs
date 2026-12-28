@@ -556,28 +556,78 @@ fn the_block_that_ends_the_area_is_written_no_tag() {
     assert_eq!(last_word(&tlsf), marked);
 }
 
-/// The control laid over other bytes is a bitmap of no list for each first level and then lists of
-/// no block, and the area after it is not written. Turned red by a word of either left as it was,
-/// or by one past the control written over.
+/// Laying an allocator writes nothing, and neither does a take from the untouched tail past the
+/// block's own head; the first free block of a class writes that class's bitmap and that list's
+/// head alone. Turned red by a control cleared as it is laid, or by a list's first block that
+/// writes another list's word.
 #[test]
-fn a_control_over_other_bytes_holds_no_block() {
+fn a_control_is_written_with_the_first_block_of_a_class() {
+    const LEFT: u32 = 0xA5A5_A5A5;
     let (_memory, at) = span(4096);
     // SAFETY: the span is the test's, 4,096 bytes of it.
     unsafe { at.as_ptr().write_bytes(0xA5, 4096) };
     // SAFETY: as above, alive to the test's end.
-    let tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
+    let mut tlsf = unsafe { laid::<3, 0>(at, 4096) }.expect("an allocator");
     let bitmaps = tlsf.first_levels as usize;
-    let words = bitmaps + (bitmaps << 3);
-    // SAFETY: the words of the control, written when it was laid, and the area's first after it.
-    let word = |n: usize| unsafe { tlsf.control.as_ptr().add(n).read() };
-    assert!(
-        bitmaps > 1,
-        "a control of one first level tells nothing apart"
-    );
-    assert!((0..bitmaps).all(|n| word(n) == 0));
-    assert!((bitmaps..words).all(|n| word(n) == NONE));
+    let control = tlsf.control.as_ptr();
+    let written = || {
+        (0..bitmaps + (bitmaps << 3))
+            // SAFETY: the words of the control.
+            .filter(|&n| unsafe { control.add(n).read() } != LEFT)
+            .collect::<Vec<_>>()
+    };
+    assert!(written().is_empty(), "laid");
     // SAFETY: the area's first byte, inside the span.
     assert_eq!(unsafe { tlsf.area().as_ptr().read() }, 0xA5);
+    let [first, _second] = [64, 64].map(|bytes| tlsf.take(bytes).expect("a block").0);
+    assert!(written().is_empty(), "two takes from the tail");
+    // SAFETY: a block this allocator handed out, given once.
+    unsafe { tlsf.give(first) }.expect("a held block");
+    // Four granules: the fourth linear class of the first level.
+    assert_eq!(written(), [0, bitmaps + 4]);
+}
+
+/// Over a control of any bytes an allocator answers a sequence of takes and gives as one over
+/// zeroes does, its free blocks the same after each. Turned red by a bitmap or a head read before
+/// a block of its class was laid (`Tlsf::lists_of`, `Tlsf::first_of`), or by a list that kept its
+/// bit past its last block.
+#[test]
+fn an_allocator_over_any_bytes_answers_as_one_over_zeroes() {
+    fn runs<const SLI: u32, const SHIFT: u32>(seed: u64) {
+        const BYTES: usize = 16 * 1024;
+        let mut filled = [0x00u8, 0xFF, 0xA5].map(|fill| {
+            let (memory, at) = span(BYTES);
+            // SAFETY: the span is the test's, `BYTES` of it.
+            unsafe { at.as_ptr().write_bytes(fill, BYTES) };
+            // SAFETY: as above, the memory kept beside it to the run's end.
+            let tlsf = unsafe { laid::<SLI, SHIFT>(at, BYTES) }.expect("an allocator");
+            (memory, tlsf, Vec::new())
+        });
+        let mut draw = Draw(seed);
+        for step in 0..600 {
+            let (gives, at, bytes) = (draw.below(5) < 2, draw.next(), 1 + draw.below(1500));
+            let mut answers = filled.iter_mut().map(|(_, tlsf, held)| {
+                let answer = if gives && !held.is_empty() {
+                    let place = held.swap_remove(at as usize % held.len());
+                    // SAFETY: a block this allocator handed out, given once.
+                    (None, unsafe { tlsf.give(place) })
+                } else {
+                    let taken = tlsf.take(bytes as usize);
+                    held.extend(taken.map(|(place, _)| place));
+                    (taken.map(|(place, _)| offset(tlsf, place)), None)
+                };
+                (answer, tlsf.largest_free(), free_blocks(tlsf))
+            });
+            let zeroes = answers.next().expect("the one over zeroes");
+            for other in answers {
+                assert_eq!(other, zeroes, "seed {seed}, step {step}");
+            }
+        }
+    }
+    for seed in 0..8 {
+        runs::<3, 0>(seed);
+        runs::<2, 1>(seed);
+    }
 }
 
 /// A small generator of the tests' sequences: SplitMix64, the same numbers on every machine.
