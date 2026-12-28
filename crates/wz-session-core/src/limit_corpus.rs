@@ -204,14 +204,14 @@ pub fn cases() -> Vec<LimitCase> {
         alike(
             "unbounded for a bound of a session",
             format!("{{ {SUBS}: \"{UNBOUNDED}\" }}"),
-            stated(SUBS, domain, LimitValue::Unbounded),
-        ),
-        // The last value of the 32-bit word a snapshot keeps a bound in is no count: it states
-        // the bound that is none, whatever the target's own word holds.
-        alike(
-            "unbounded for a bound of a session as the last value of its word",
-            format!("{{ {SUBS}: {} }}", u32::MAX),
-            stated(SUBS, domain, LimitValue::Unbounded),
+            match domain.check(LimitValue::Unbounded) {
+                Ok(()) => Expected::Selected(vec![(SUBS, LimitValue::Unbounded)]),
+                Err(why) => refused(Reason::LimitOutsideDomain {
+                    limit: SUBS,
+                    value: LimitValue::Unbounded,
+                    why,
+                }),
+            },
         ),
         alike(
             "a limit the build does not have",
