@@ -1004,26 +1004,27 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
 }
 
 /// A peer's Interest read while its link has no room for a declaration the peer is owed, and room
-/// still for the short answer, is answered after that declaration and those owed behind it: a token
-/// declared last, which the Interest asks for, and gone before the link has room, is named to the
-/// peer by nothing its end does not follow. CONTROL: every subscriber is told and the Interest
-/// answered to its end once the link has room. Turned red by an answer written where the face owes
-/// declarations still (`Session::step_link_answer`): its peer keeps the token named in it for as
+/// still for the short answer, is answered after that declaration and those owed behind it, with
+/// no turns told: an entity declared last, which the Interest asks for, and gone before the link has
+/// room, is named to the peer by nothing its end does not follow. Of each kind an Interest asks
+/// for. CONTROL: every subscriber is told and the Interest answered to its end once the link has
+/// room. Turned red by an answer written where the face owes
+/// declarations still (`Session::step_link_answer`): its peer keeps what the answer named for as
 /// long as the link stands, as the tables hold it told to nobody.
 #[cfg(all(
     feature = "listen",
     feature = "interest-answer",
+    feature = "queryable",
     feature = "liveliness"
 ))]
 #[test]
 fn a_short_answer_passes_no_declaration_its_link_had_no_room_for() {
-    use wz_session_core::interest_build::InterestKinds;
-    use wz_session_core::session_actions::InterestAsk;
+    use super::link_interest::AskedKind;
     /// The Interest asked on the full link.
     const ASKED: u64 = 71;
     /// Subscribers on long keys: their declarations are past what the link keeps.
     const SUBSCRIBERS: usize = 24;
-    each_seed(|seed| {
+    let asked_when_full = |seed: u64, kind: AskedKind| {
         let sim = Sim::new(seed);
         let peer = sim.tcp_stand_in_announcing(
             STAND_IN_AT,
@@ -1053,55 +1054,46 @@ fn a_short_answer_passes_no_declaration_its_link_had_no_room_for() {
             )
             .expect("the session opens");
         sim.rest(&session);
-        let told_before = peer.seen(|seen| seen.subscribers.len());
         sim.withhold_room(STAND_IN_AT);
         let long = "k".repeat(200);
         for n in 0..SUBSCRIBERS {
             let _ = silent_subscriber(&session, &format!("demo/owed/{n:02}/{long}"));
         }
-        let token = session
-            .declare_entity_on_wire(
-                "live/a",
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::token(()),
-            )
-            .expect("the session declares the token")
-            .id;
-        let alive = InterestAsk {
-            kinds: InterestKinds::TOKENS,
-            current: true,
-            future: false,
-            aggregate: false,
-        };
-        peer.send(Command::Ask(ASKED, alive, "live/*"));
+        let last = kind.declare(&session, "live/a");
+        let last_id = u64::from(session.entity_id_of(last).expect("the row stands"));
+        peer.send(Command::Ask(ASKED, kind.ask(), "live/*"));
         let mut steps = 0;
         sim.steps_until(&session, 0, "steps with the link taking no bytes", || {
             steps += 1;
             steps > 20
         });
-        let _ = session.undeclare_entity(token);
+        let _ = session.undeclare_entity(last);
         sim.give_room(STAND_IN_AT);
         sim.rest(&session);
-        let (told, ended, named, gone) = peer.seen(|seen| {
-            (
-                seen.subscribers.len(),
-                seen.interest_finals.contains(&ASKED),
-                seen.tokens_told.len(),
-                seen.undeclared_tokens.len(),
-            )
-        });
+        let owed = AskedKind::Subscriber
+            .told(&peer)
+            .into_iter()
+            .filter(|(_, id)| *id != last_id)
+            .count();
         assert_eq!(
-            (told, ended),
-            (told_before + SUBSCRIBERS, true),
+            (
+                owed,
+                peer.seen(|seen| seen.interest_finals.contains(&ASKED))
+            ),
+            (SUBSCRIBERS, true),
             "CONTROL: the declarations and the answer's end reach the peer (seed {seed:#x})"
         );
         assert_eq!(
-            named > 0,
-            gone > 0,
-            "the peer hears the end of a token it was told of (seed {seed:#x})"
+            kind.told(&peer).iter().any(|(_, id)| *id == last_id),
+            kind.gone(&peer).contains(&last_id),
+            "the peer hears the end of a {kind:?} it was told of (seed {seed:#x})"
         );
         assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    };
+    each_seed(|seed| {
+        for kind in AskedKind::EACH {
+            asked_when_full(seed, kind);
+        }
     });
 }
 

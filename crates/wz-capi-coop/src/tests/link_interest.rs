@@ -32,6 +32,8 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
+#[cfg(feature = "interest-answer")]
+use super::sim::IpEngine;
 use super::sim::{each_seed, HandedSession, Sim, StandIn, SESSION_HOST};
 use super::{client_config, config_zid, Command};
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
@@ -484,13 +486,13 @@ fn of_subscribers(current: bool, future: bool, aggregate: bool) -> InterestAsk {
 
 /// A subscriber the listener declares on `key`, named whole, which hears nothing: its row.
 #[cfg(feature = "interest-answer")]
-fn subscribe(listener: &HandedSession, key: &str) -> EntityRow {
+fn subscribe(listener: &IpEngine, key: &str) -> EntityRow {
     subscribe_from(listener, key, Locality::Any)
 }
 
 /// [`subscribe`], taking what `origin` admits.
 #[cfg(feature = "interest-answer")]
-fn subscribe_from(listener: &HandedSession, key: &str, origin: Locality) -> EntityRow {
+fn subscribe_from(listener: &IpEngine, key: &str, origin: Locality) -> EntityRow {
     listener
         .declare_entity_on_wire(
             key,
@@ -796,7 +798,7 @@ fn an_interests_end_retires_what_the_face_keeps() {
 
 /// A token the session declares on `key`, named whole: its row.
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
-fn hold_token(session: &HandedSession, key: &str) -> EntityRow {
+fn hold_token(session: &IpEngine, key: &str) -> EntityRow {
     session
         .declare_entity_on_wire(
             key,
@@ -810,7 +812,7 @@ fn hold_token(session: &HandedSession, key: &str) -> EntityRow {
 
 /// The id the wire names the entity `row` by.
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
-fn wire_id(session: &HandedSession, row: EntityRow) -> u64 {
+fn wire_id(session: &IpEngine, row: EntityRow) -> u64 {
     u64::from(session.entity_id_of(row).expect("the row stands"))
 }
 
@@ -882,15 +884,90 @@ fn a_dialled_peers_token_interest_is_answered_and_later_changes_reach_it() {
     });
 }
 
-/// A peer that asks for the tokens while the session still tells it, a declaration a turn, what the
-/// session declared before the link came up hears the end of a token its answer named, though the
-/// token went before its own turn came. The CONTROL is the token told in the first turn, whose end
-/// it hears too. Turned red by an answer written while the face is owed declarations: the face holds
-/// a token its peer was told of by the answer alone as told to nobody, so no end of it is sent and
-/// the peer keeps it for as long as the link stands.
-#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+/// A kind of entity a peer's Interest asks for, of the tests that ask for each.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[derive(Clone, Copy, Debug)]
+pub(super) enum AskedKind {
+    Subscriber,
+    Queryable,
+    Token,
+}
+
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+impl AskedKind {
+    pub(super) const EACH: [Self; 3] = [Self::Subscriber, Self::Queryable, Self::Token];
+
+    /// A CURRENT Interest for the entities of this kind, each declared alone.
+    pub(super) fn ask(self) -> InterestAsk {
+        InterestAsk {
+            kinds: match self {
+                Self::Subscriber => InterestKinds::SUBSCRIBERS,
+                Self::Queryable => InterestKinds::QUERYABLES,
+                Self::Token => InterestKinds::TOKENS,
+            },
+            current: true,
+            future: false,
+            aggregate: false,
+        }
+    }
+
+    /// Declare one on `key`, named whole, in `session`: its row.
+    pub(super) fn declare(self, session: &IpEngine, key: &str) -> EntityRow {
+        match self {
+            Self::Subscriber => subscribe(session, key),
+            Self::Queryable => hold_queryable(session, key),
+            Self::Token => hold_token(session, key),
+        }
+    }
+
+    /// Each declaration of one `peer` was told: the Interest it answers and its id, in the order
+    /// they arrived.
+    pub(super) fn told(self, peer: &StandIn) -> Vec<(Option<u64>, u64)> {
+        peer.seen(|s| match self {
+            Self::Subscriber => s
+                .subscribers_told
+                .iter()
+                .map(|(asked, id, _)| (*asked, *id))
+                .collect(),
+            Self::Queryable => s.queryables_told.clone(),
+            Self::Token => s.tokens_told.clone(),
+        })
+    }
+
+    /// The id of each one `peer` was told went, in the order the retractions arrived.
+    pub(super) fn gone(self, peer: &StandIn) -> Vec<u64> {
+        peer.seen(|s| match self {
+            Self::Subscriber => s.undeclared_subscribers.clone(),
+            Self::Queryable => s.undeclared_queryables.clone(),
+            Self::Token => s.undeclared_tokens.clone(),
+        })
+    }
+}
+
+/// A peer that asks for the entities of a kind while the session still tells it, a declaration a
+/// turn, what the session declared before the link came up hears the end of one its answer named,
+/// though that one went before its own turn came; and it is declared each before an answer names
+/// it, as zenoh-pico hands an answer to the Interest that asked alone and its other filters read
+/// the declarations of the link's coming up. Of each kind an Interest asks for. The CONTROL is the
+/// one told in the first turn, whose end the peer hears too. Turned red by an answer written while
+/// the face is owed declarations (`DirectSink::tell_before_answer`): the tables hold what the
+/// answer alone named as told to nobody, so no end of it is sent and the peer keeps it for as long
+/// as the link stands.
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
 #[test]
-fn a_token_an_interests_answer_named_is_retracted_though_its_turn_never_came() {
+fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came() {
     use wz_session_core::policy::{
         DeclarationSyncFinalInBurst, DeclarationSyncPacing, InterestAnswer,
     };
@@ -901,7 +978,7 @@ fn a_token_an_interests_answer_named_is_retracted_though_its_turn_never_came() {
         // Everything is told as the link comes up.
         return;
     }
-    each_seed(|seed| {
+    let told_and_ended = |seed: u64, kind: AskedKind| {
         let sim = Sim::new(seed);
         let (mut policy, limits) = super::declaration_pace::snapshots(
             DeclarationSyncPacing::On,
@@ -923,25 +1000,22 @@ fn a_token_an_interests_answer_named_is_retracted_though_its_turn_never_came() {
                 .under(limits),
             policy,
         );
-        let tokens = KEYS.map(|key| hold_token(&listener, key));
-        let ids = tokens.map(|row| wire_id(&listener, row));
+        let rows = KEYS.map(|key| kind.declare(&listener, key));
+        let ids = rows.map(|row| wire_id(&listener, row));
         let peer = sim.tcp_stand_in_dialling(PEER_HOST, LISTENER_AT, 0xc5, WhatAmI::Peer);
-        sim.turns_until("the first token told", || {
-            peer.seen(|s| !s.tokens_told.is_empty())
-        });
+        sim.turns_until("the first told", || !kind.told(&peer).is_empty());
         sim.turns_to_rest();
-        let told = || {
-            peer.seen(|s| {
-                s.tokens_told
-                    .iter()
-                    .map(|(_, id)| *id)
-                    .collect::<Vec<u64>>()
-            })
-        };
-        assert_eq!(told(), [ids[0]], "CONTROL: one token a turn");
-        peer.send(Command::Ask(ASKED, of_tokens(), "live/*"));
+        assert_eq!(
+            kind.told(&peer)
+                .into_iter()
+                .map(|(_, id)| id)
+                .collect::<Vec<_>>(),
+            [ids[0]],
+            "CONTROL: one {kind:?} a turn"
+        );
+        peer.send(Command::Ask(ASKED, kind.ask(), "live/*"));
         sim.turns_to_rest();
-        for gone in [tokens[0], tokens[3]] {
+        for gone in [rows[0], rows[3]] {
             listener.undeclare_entity(gone);
         }
         for _ in 0..2 * KEYS.len() {
@@ -952,26 +1026,33 @@ fn a_token_an_interests_answer_named_is_retracted_though_its_turn_never_came() {
             peer.seen(|s| s.interest_finals.contains(&ASKED)),
             "the Interest is answered to its end"
         );
-        let retracted = peer.seen(|s| s.undeclared_tokens.clone());
+        let (told, retracted) = (kind.told(&peer), kind.gone(&peer));
         assert!(
             retracted.contains(&ids[0]),
-            "CONTROL: a token told in its turn"
+            "CONTROL: a {kind:?} told in its turn"
         );
         for (id, key) in ids.into_iter().zip(KEYS) {
-            let named = told().contains(&id);
+            let first = told.iter().find(|(_, told)| *told == id);
             let stands = key != KEYS[0] && key != KEYS[3];
-            assert!(named || !stands, "{key} stands, and its peer is told of it");
-            let first = peer.seen(|s| s.tokens_told.iter().find(|(_, told)| *told == id).copied());
+            assert!(
+                first.is_some() || !stands,
+                "{kind:?} {key} stands, and its peer is told of it"
+            );
             assert_ne!(
                 first,
-                Some((Some(ASKED), id)),
-                "{key}: declared to the peer before an answer names it"
+                Some(&(Some(ASKED), id)),
+                "{kind:?} {key}: declared to the peer before an answer names it"
             );
             assert_eq!(
                 retracted.contains(&id),
-                named && !stands,
-                "{key}: its end is told where the peer was told of it, and there alone"
+                first.is_some() && !stands,
+                "{kind:?} {key}: its end is told where the peer was told of it, and there alone"
             );
+        }
+    };
+    each_seed(|seed| {
+        for kind in AskedKind::EACH {
+            told_and_ended(seed, kind);
         }
     });
 }
@@ -993,7 +1074,7 @@ fn of_tokens() -> InterestAsk {
     feature = "queryable",
     feature = "liveliness"
 ))]
-fn hold_queryable(session: &HandedSession, key: &str) -> EntityRow {
+fn hold_queryable(session: &IpEngine, key: &str) -> EntityRow {
     use wz_capi_port::QueryableSink;
     use wz_session_core::query_sink::QueryRef;
     session
