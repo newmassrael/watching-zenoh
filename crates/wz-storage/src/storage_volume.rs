@@ -38,7 +38,7 @@
 //! through the service — is now CLOSED (R311y61): `StorageService::declare_with_backend`
 //! applies `config.strip_prefix` / `config.complete`, and `RuntimeStorageManager`
 //! drives a `create_storage`-produced backend through it per `StorageConfig`, proven
-//! e2e (wz-runtime-tokio `storage_manager_service` tests). zenoh's MemoryBackend also
+//! by `storage_service::tests` and wz-storage-host's `manager::tests`. zenoh's MemoryBackend also
 //! retains the config for its admin-status, which wz's runtime-agnostic seam does not.
 
 use crate::storage_backend::{History, MemoryStorage, StorageBackend};

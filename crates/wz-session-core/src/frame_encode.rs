@@ -1053,13 +1053,14 @@ impl FragmentPlan {
     }
 
     /// A plan measured by its first fragment, that fragment carrying nothing where `led` says so:
-    /// a First on the next number, and the chain's own First behind it. What a peer that reads no
-    /// marker drops with the chain it holds, at the number missing before it, in place of the
-    /// message's first bytes.
+    /// a First past one number left out, and the chain's own First behind it. What a peer that
+    /// reads no marker drops with the chain it holds, at the number missing before it, in place of
+    /// the message's first bytes.
     pub fn led(mut self, led: bool) -> Self {
         // A width and not a flag: a flag the loop reads and clears had it compiled twice over.
         if led {
             self.chunk = 0;
+            self.sn = crate::sn::increment(self.sn_mask, self.sn);
         }
         self
     }
@@ -3158,10 +3159,10 @@ mod qos_wire_tests {
     }
 
     /// A plan whose chain is led by a fragment that carries nothing (`FragmentPlan::led`) yields
-    /// that First on the next number, and behind it the chain the plan cuts without it, one number
-    /// on; the empty fragment's write measures the message as the first one's does, and the
+    /// that First with one number left out before it, and behind it the chain the plan cuts without
+    /// it; the empty fragment's write measures the message as the first one's does, and the
     /// fragments left are counted from there. Turned red by a leading span that carries some of the
-    /// message, or that takes its bytes out of the chain behind it.
+    /// message, that takes its bytes out of the chain behind it, or that leaves no number out.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
     fn a_led_plan_is_the_plan_behind_an_empty_first() {
@@ -3173,7 +3174,7 @@ mod qos_wire_tests {
             Ok(())
         };
         let encode: BodyEncoder<'_> = crate::tx_buf::WireWriter::new(&encode);
-        let mut led = FragmentPlan::measured_by_first(mtu, 9, mask, None).led(true);
+        let mut led = FragmentPlan::measured_by_first(mtu, 8, mask, None).led(true);
         let lead = led.next_span().expect("a leading span");
         let mut storage = [0u8; 64];
         let mut message = 0;

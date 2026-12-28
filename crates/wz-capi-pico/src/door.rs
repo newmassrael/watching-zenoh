@@ -262,15 +262,15 @@ pub(crate) enum Declare {
 pub(crate) struct Stated<'a> {
     /// The set of links, admitted, or the code of its refusal.
     pub(crate) links: &'a DoorLinks,
-    /// What a publisher's door states alone.
-    pub(crate) publisher: &'a PublisherStated,
+    /// The node a publisher's door states alone, admitted, or the code of its refusal.
+    pub(crate) node: &'a DoorNode,
 }
 
 impl Stated<'static> {
     /// Nothing stated: every link and every node.
     pub(crate) const NONE: Self = Self {
         links: &DoorLinks::NONE,
-        publisher: &PublisherStated::NONE,
+        node: &DoorNode::NONE,
     };
 }
 
@@ -280,43 +280,7 @@ impl<'a> Stated<'a> {
     pub(crate) const fn on(links: &'a DoorLinks) -> Self {
         Self {
             links,
-            publisher: &PublisherStated::NONE,
-        }
-    }
-}
-
-/// What a publisher's door states beside its options and its set of links: every other door's is
-/// [`PublisherStated::NONE`].
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PublisherStated {
-    /// The node, admitted, or the code of its refusal.
-    pub(crate) node: DoorNode,
-    /// The room the publisher is to have for its metadata.
-    #[cfg(feature = "publisher-metadata")]
-    pub(crate) metadata: crate::publisher_record::MetadataRoom,
-    /// The matching listeners reserved for the publisher.
-    #[cfg(feature = "publisher-metadata")]
-    pub(crate) matching_listeners: u32,
-}
-
-impl PublisherStated {
-    /// Every node, no room and no listener.
-    pub(crate) const NONE: Self = Self::of(DoorNode::NONE);
-
-    /// Whether it states a room or a listener to keep.
-    #[cfg(feature = "publisher-metadata")]
-    fn reserves(&self) -> bool {
-        self.metadata != crate::publisher_record::MetadataRoom::NONE || self.matching_listeners != 0
-    }
-
-    /// `node` alone, no room and no listener.
-    pub(crate) const fn of(node: DoorNode) -> Self {
-        Self {
-            node,
-            #[cfg(feature = "publisher-metadata")]
-            metadata: crate::publisher_record::MetadataRoom::NONE,
-            #[cfg(feature = "publisher-metadata")]
-            matching_listeners: 0,
+            node: &DoorNode::NONE,
         }
     }
 }
@@ -524,9 +488,7 @@ unsafe fn moved_encoding(options: *const c_void, at: usize) -> Option<OwnedEncod
 /// entity declared from its facts on that set ([`declare_by`]), and its handle written into `out`,
 /// none for a background door, whose closure holds its session's count open until its row lets it
 /// go. A closed session refuses a kind that keeps a callback before the key is read, and is met by
-/// the declaration of a filter, as zenoh-pico's is. A publisher whose door stated room for its
-/// metadata or matching listeners of its own is refused, and goes as it came, where the session has
-/// none left.
+/// the declaration of a filter, as zenoh-pico's is.
 ///
 /// # Safety
 /// As [`declare`]'s, for a closure and options of the facts' kind.
@@ -551,7 +513,7 @@ unsafe fn declare_entity(
     };
     let prologue = || {
         let links = stated.links.admitted_links().map_err(refused_at_door)?;
-        let node = stated.publisher.node.admitted().map_err(refused_at_door)?;
+        let node = stated.node.admitted().map_err(refused_at_door)?;
         // A door that stated no set takes the one the entity's own row of the closed key set
         // names, found by the kind the key set declares the entity as, read by the rule the
         // door stated.
@@ -636,21 +598,6 @@ unsafe fn declare_entity(
     if out.is_null() {
         cold_path();
         return Ok(());
-    }
-    #[cfg(feature = "publisher-metadata")]
-    if stated.publisher.reserves() {
-        cold_path();
-        // A publisher's door alone states either.
-        let filter = WriteFilter::declared(declared);
-        let reserved =
-            crate::publisher_record::Record::reserve(&filter, engine, stated.publisher.metadata)
-                .and_then(|()| {
-                    filter.reserve_listeners(engine, stated.publisher.matching_listeners)
-                });
-        if let Err(code) = reserved {
-            filter.retract(engine);
-            return Err(code);
-        }
     }
     // SAFETY: the caller's: `out` is a writable block of the kind's, which holds its handle, a
     // filter's where the kind is one (the size assertion beside each kind's block).
@@ -1038,9 +985,9 @@ mod tests {
             Err(_) => 0,
         };
         HANDED.set(handed);
-        NODE.set(stated.publisher.node.admitted());
+        NODE.set(stated.node.admitted());
         admitted?;
-        stated.publisher.node.admitted()?;
+        stated.node.admitted()?;
         // SAFETY: the caller's: `out` is a writable block of at least a word.
         unsafe { out.cast::<usize>().write(PLACE) };
         Ok(())
@@ -1122,7 +1069,6 @@ mod tests {
         /// `declare_stated` of the written row for `node`, into a fresh block of four words.
         fn stating(node: DoorNode) -> (ZResult, [usize; 4]) {
             let mut out = [0xAAusize; 4];
-            let publisher = PublisherStated::of(node);
             // SAFETY: a live block of this frame; the kind reads no pointer but `out`.
             let rc = unsafe {
                 declare_stated(
@@ -1134,7 +1080,7 @@ mod tests {
                     core::ptr::null_mut(),
                     core::ptr::null(),
                     Stated {
-                        publisher: &publisher,
+                        node: &node,
                         ..Stated::NONE
                     },
                 )

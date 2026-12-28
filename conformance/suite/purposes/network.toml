@@ -139,6 +139,17 @@ when = "The UT puts on a/b with an attachment, and the LT then sends on fence a 
 then = "The Put the LT reads has an attachment extension (id 0x3, not mandatory) of the bytes the UT gave and then the payload whole, and the UT indicates the sample on fence with the attachment of the LT."
 
 [[purpose]]
+id = "TP-DEL-1"
+asks = [
+    { of = "B-DEL-1", words = ["and the extensions when Z is set: ... each with M = 0."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b whose Del has a source info extension (id 0x1) and after it an attachment extension (id 0x2), each with M clear."
+then = "The UT indicates the sample of the Push: a delete, with the attachment of the LT."
+
+[[purpose]]
 id = "TP-DECL-1"
 asks = [
     { of = "B-DECL-1", words = ["Declare: header flags", "and one declaration."] },
@@ -861,6 +872,18 @@ primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
 with = "The UT has opened a peer session that listens, and the LT has established a session with it and sent it 17 Interests of mode future in subscribers, each restricted to key expressions none of the others matches."
 when = "The UT declares a subscriber that the last of the Interests alone matches; the LT sends a Request on e/f with request id 6."
 then = "Before the ResponseFinal of request id 6 the LT reads a Declare of the subscriber, without an interest id."
+
+[[purpose]]
+id = "TP-INT-10"
+asks = [
+    { of = "B-INT-1", words = ["Then the extensions when Z is set ... node id 0x3)."] },
+    { of = "B-NET-6", words = ["The node id extension ... that sends it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends an Interest of mode current and future in the subscribers of a/** with the extensions QoS, timestamp and node id (id 0x3, M set, of the value 0), and in the next Frame a Push on a/b."
+then = "The UT indicates the sample of the Push."
 
 [[purpose]]
 id = "TP-KE-1"

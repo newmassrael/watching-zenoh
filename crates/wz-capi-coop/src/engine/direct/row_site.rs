@@ -329,7 +329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<impl DerefMut<Target = Confined<EngineState<L, C, Abi>>> + '_> {
         #[cfg(wz_one_lock)]
         {
-            (!self.engine.closed.load(Ordering::Acquire)).then_some(&mut *self.core)
+            (self.engine.shut().is_none()).then_some(&mut *self.core)
         }
         #[cfg(not(wz_one_lock))]
         self.engine.live()

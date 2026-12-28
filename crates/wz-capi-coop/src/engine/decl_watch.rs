@@ -40,7 +40,9 @@ use wz_capi_port::EngineCallbacks;
 use wz_capi_port::Refusal as Declined;
 use wz_runtime_coop::faces::{FacePlaces, PeerLink};
 use wz_runtime_coop::ClockSource;
-use wz_session_core::bounded::{BoundedString, LendRefused, Static, Storage};
+use wz_session_core::bounded::{
+    left_empty, BoundedString, LendRefused, Static, Storage, ZeroOption,
+};
 use wz_session_core::callbacks::DeclWatchCallback;
 use wz_session_core::caps;
 use wz_session_core::decl_sink::{BoxedDeclSink, DeclSink, DeclView, UndeclSink};
@@ -809,9 +811,17 @@ fn held_of(plane: DeclPlane, tables: &FaceRow, mut each: impl FnMut(u64, &str)) 
 pub(super) struct Told {
     kind: DeclEventKind,
     id: u64,
-    peer: Option<SessionZid>,
+    peer: ZeroOption<SessionZid>,
     key: BoundedString<{ caps::MAX_KEYEXPR_BYTES }, Static>,
 }
+
+// The room's places lie in the session's state, which is zero until an event is written there.
+wz_session_core::zero_empty!(Told {
+    kind,
+    id,
+    peer,
+    key,
+});
 
 impl Default for Told {
     /// No event yet: where a delivery copies each event it hands.
@@ -819,7 +829,7 @@ impl Default for Told {
         Self {
             kind: DeclEventKind::Lost,
             id: 0,
-            peer: None,
+            peer: ZeroOption::NONE,
             key: BoundedString::new_static(),
         }
     }
@@ -842,7 +852,7 @@ impl Told {
         let fits = self.key.push_str(keyexpr).is_ok();
         self.kind = kind;
         self.id = id;
-        self.peer = peer;
+        self.peer.set(peer);
         fits
     }
 
@@ -850,7 +860,7 @@ impl Told {
     fn set_lost(&mut self, count: u64) {
         self.kind = DeclEventKind::Lost;
         self.id = count;
-        self.peer = None;
+        self.peer.clear();
         self.key.clear();
     }
 
@@ -987,11 +997,12 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     /// Make the watches at `at`: no watch, and room for `watches` of them, at most the build's, on
     /// keys of `longest_key` bytes at most. The lock is made where it stays
     /// (`LockForm::init_lock_at`): a kernel's lock may point at itself, so none is made in a frame and
-    /// moved, and the table is written part by part where it lies.
+    /// moved, and the table is written part by part where it lies. The room of the events is left as
+    /// it lies, and the rows too.
     ///
     /// # Safety
-    /// `at` is valid for writes of the watches and aligned for them, nothing else reaches it, and
-    /// they are not moved from it until they are dropped there.
+    /// `at` is valid for writes of the watches and aligned for them, every byte of it is zero,
+    /// nothing else reaches it, and they are not moved from it until they are dropped there.
     pub(super) unsafe fn init_at(at: NonNull<Self>, watches: usize, longest_key: Quota) {
         let at = at.as_ptr();
         // SAFETY: the caller's contract; the table is written whole at the place its lock hands
@@ -999,7 +1010,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         unsafe {
             addr_of_mut!((*at).marks).write(Marks(AtomicU8::new(0)));
             addr_of_mut!((*at).hearing).write(HearingPlace(UnsafeCell::new(None)));
-            HeardRoom::init_at(addr_of_mut!((*at).room));
+            left_empty(addr_of_mut!((*at).room));
             let table = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at).table
             )));
@@ -1032,11 +1043,11 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     ))]
     pub(super) fn leaked(watches: usize, longest_key: Quota) -> &'static Self {
         let place = alloc::boxed::Box::leak(alloc::boxed::Box::new(
-            core::mem::MaybeUninit::<Self>::uninit(),
+            core::mem::MaybeUninit::<Self>::zeroed(),
         ));
         let at = NonNull::from(place).cast::<Self>();
-        // SAFETY: the block is the test's alone, of the watches' layout, and never moved nor given
-        // back; they are written whole before the reference is made.
+        // SAFETY: the block is the test's alone, zeroed, of the watches' layout, and never moved
+        // nor given back; they are written whole before the reference is made.
         unsafe {
             Self::init_at(at, watches, longest_key);
             at.as_ref()
@@ -1792,10 +1803,10 @@ mod tests {
     /// by rows that go without what they hold.
     #[test]
     fn watches_that_drop_let_go_of_the_rows_made() {
-        let mut place = std::boxed::Box::new(MaybeUninit::<Watches>::uninit());
+        let mut place = std::boxed::Box::new(MaybeUninit::<Watches>::zeroed());
         let at = NonNull::from(&mut *place).cast::<Watches>();
-        // SAFETY: the box's place is the watches' alone, which are written whole here, stay in it,
-        // and are dropped below, once.
+        // SAFETY: the box's place is zeroed and the watches' alone, which are written whole here,
+        // stay in it, and are dropped below, once.
         let watches = unsafe {
             Watches::init_at(at, caps::MAX_DECL_WATCHES, longest());
             at.as_ref()

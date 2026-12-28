@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the program runs once an answer is over (`wz_capi_port::SessionApi::after_answer`): the
-//! session's table of what waits (`AnswerWaits`), under its lock.
+//! What the program runs once an answer is over, or once there is room to go on with one
+//! (`wz_capi_port::SessionApi::after_answer`): the session's table of what waits (`AnswerWaits`),
+//! under its lock.
 //!
 //! A query's row of the plane stands until its Final left (`FinalHolds::has_row`), so a node waits
 //! while its query holds a row and is run by whoever looks next: the end of the answer, or the walk
@@ -51,7 +52,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         }
     }
 
-    /// Keep `node` until the answer to `row` is over, `answers` saying whether a query's is not.
+    /// Keep `node` until what it waits for of `row` has come, `waits` saying whether it has not.
     ///
     /// # Safety
     /// `AnswerWaits::keep`'s.
@@ -59,12 +60,12 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         &self,
         node: NonNull<AfterAnswer>,
         row: QueryRow,
-        answers: impl FnOnce(QueryRow) -> bool,
+        waits: impl FnOnce(QueryRow) -> bool,
     ) -> Result<(), AfterRefused> {
         let mut nodes = self.nodes.lock();
         // Told before the row is read: an answer that ends after the read finds it told, and looks.
         self.waits.store(true, Ordering::SeqCst);
-        let kept = if answers(row) {
+        let kept = if waits(row) {
             // SAFETY: the caller's.
             unsafe { nodes.keep(node, (row.generation, row.rid)) }
         } else {
@@ -74,12 +75,13 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         kept
     }
 
-    /// Run each node of a query `over` says is over, once for the query. Called with nothing of the
-    /// session held.
-    pub(super) fn run(&self, over: &dyn Fn(QueryRow) -> bool) {
+    /// Run each node of a query `over` answers for, once for the query, asked with whether the node
+    /// waits for its room and not for its end. Called with nothing of the session held.
+    pub(super) fn run(&self, over: &dyn Fn(bool, QueryRow) -> bool) {
         while self.waits.load(Ordering::SeqCst) {
             let mut nodes = self.nodes.lock();
-            let taken = nodes.take_over(&|generation, rid| over(QueryRow { generation, rid }));
+            let taken =
+                nodes.take_over(&|room, generation, rid| over(room, QueryRow { generation, rid }));
             self.waits.store(!nodes.is_empty(), Ordering::SeqCst);
             drop(nodes);
             let Some(after) = taken else {
@@ -149,9 +151,9 @@ mod tests {
         assert_eq!(keep(2, true), Ok(()));
         assert_eq!(keep(3, false), Err(AfterRefused::Over));
         assert!(table.waits.load(Ordering::SeqCst), "one waits");
-        table.run(&|_| false);
+        table.run(&|_, _| false);
         assert_eq!(ran.get(), 0, "CONTROL: answered yet");
-        table.run(&|row| row.rid == 2);
+        table.run(&|_, row| row.rid == 2);
         assert_eq!(ran.get(), 1);
         assert!(!table.waits.load(Ordering::SeqCst), "nothing looked for");
         assert_eq!(keep(4, true), Ok(()));
