@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1aj locator :: wz-session-core|src/lib.rs|group_locator::tests::an_empty_pair_is_passed_over" = ""
+"C1aj locator :: wz-session-core|src/lib.rs|locator_grammar::tests::a_span_read_by_zenoh_picos_rule_goes_on_past_an_unknown_key" = ""
