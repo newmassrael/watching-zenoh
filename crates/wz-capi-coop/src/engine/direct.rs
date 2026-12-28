@@ -70,6 +70,7 @@ use core::hint::cold_path;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
+use core::num::NonZeroUsize;
 #[cfg(any(feature = "listen", feature = "group", wz_leaders))]
 use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
@@ -1535,6 +1536,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             self.engine.takes.declare_ends();
         }
         if !self.in_take || held.is_awaited() {
+            cold_path();
             self.tells_run(false);
             self.engine.end_declared(held, quiet);
             return;
@@ -1549,6 +1551,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             self.quiet = quiet;
             return;
         }
+        cold_path();
         self.tells_run(false);
         let owed = held.let_go_telling();
         self.engine.end_gets(ended);
@@ -1903,6 +1906,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             takes.record_holds[kind as usize].fetch_max(took, Ordering::Relaxed);
         }
         if watched && self.engine.owes_decl_watches() {
+            cold_path();
             // The program is told with the session free.
             #[cfg(feature = "threads")]
             self.let_go();
@@ -3774,7 +3778,8 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// the session itself must send (`SessionLinkActions::set_link_reserve`), asking as `ask` says:
 /// once with no wait (`RoomAsk::Tries`), or past the wait its sender spent
 /// (`RoomAsk::Spent`, settled by the session's expiry policy where there is still no room); under
-/// the face's send place the caller holds: whether the link took it.
+/// the face's send place the caller holds: what became of it, one the link refused for another
+/// reason than room among those let go of.
 /// The share is one slot, which a Final shares with the frames of the link's own life (its
 /// handshake, its keep-alive, its close) and with no data: each of those is one small frame its
 /// sender sends again or does without when the share is taken, a Final from its row
@@ -3786,16 +3791,20 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     rid: wz_session_core::wire_id::RequestId,
     qos: wz_session_core::sample::QosLevel,
     ask: RoomAsk,
-) -> bool {
+) -> super::owed::Sent {
     let before = actions.set_room_ask(ask);
     let reserve = actions.set_link_reserve(true);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
-    actions.send_response_final(rid, qos);
+    let sent = actions.send_final(rid, qos);
     let took = !still_owed(actions, ask);
     actions.set_link_reserve(reserve);
     actions.set_room_ask(before);
-    took
+    match sent {
+        // One past its wait is counted as expired by its sender (`RoomAsk::Spent`).
+        Err(_) if took && ask != RoomAsk::Spent => super::owed::Sent::Gone,
+        _ => sent_of(took),
+    }
 }
 
 /// Whether the owed answer just sent over `actions`, asking as `ask` says, found no room and is
@@ -10839,7 +10848,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_leaders)]
         {
-            took_nothing(self.read_direct(most_us, &mut StepRead::default())).map(|_| ())
+            took_nothing(self.read_direct(most_us, &mut StepRead::default(), None)).map(|_| ())
         }
     }
 
@@ -10896,7 +10905,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.ends_at_door(most_us, at) {
             return Ok(Took::NONE);
         }
-        self.read_direct(most_us, at)
+        self.read_direct(most_us, at, None)
     }
 
     /// How long a read of the program's asked to wait at most `most_us` waits: no longer than the
@@ -10946,15 +10955,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// Once it sat, the seat goes whole to the body that reads, by the last call made here
     /// (`Self::read_seated`).
-    pub(crate) fn read_direct(&self, most_us: u64, at: &mut StepRead) -> Result<Took, StepRefused> {
+    ///
+    /// `by` is the calling thread's word where its caller read it already (`Session::step_reported_by`).
+    pub(crate) fn read_direct(
+        &self,
+        most_us: u64,
+        at: &mut StepRead,
+        by: Option<NonZeroUsize>,
+    ) -> Result<Took, StepRefused> {
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
         // another.
+        // Read once for all that ask it; one thread is told apart from none.
+        #[cfg(feature = "threads")]
+        let me = by.map_or_else(wz_platform::os::current_word, NonZeroUsize::get);
+        #[cfg(not(feature = "threads"))]
+        let me = {
+            let _ = by;
+            0
+        };
         #[cfg(wz_transmit_hold)]
-        let keeps = self.transmit_holder.load(Ordering::Acquire) == wz_platform::os::current_word();
+        let keeps = self.transmit_holder.load(Ordering::Acquire) == me;
         #[cfg(not(wz_transmit_hold))]
         let keeps = false;
-        if !keeps && !self.deliveries.delivers_here() {
+        if !keeps && !self.deliveries.delivers_as(me) {
             // Where reads lead and follow each other, the read leads a pass in the seat and steps
             // what it claimed after it stood up. The read of a session with one reader sits for
             // all of it, and one beside the read task, or beside another read of the program's,
@@ -10965,10 +10989,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.hand_over_close();
                 return read;
             }
-            if let Some(seat) = self.sit_to_read(most_us) {
+            if let Some(seat) = self.sit_to_read(most_us, me) {
                 return self.read_seated(seat, most_us, at);
             }
         }
+        // A read from a callback, or beside another thread's.
+        cold_path();
         // A read refused moved nothing its door told of: its report counts from what stands.
         #[cfg(any(feature = "listen", feature = "group"))]
         {
@@ -11272,7 +11298,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut left = SeatCalls::default();
         loop {
             let led = {
-                let Some(mut seat) = self.sit_to_read(most_us) else {
+                let Some(mut seat) = self.sit_to_read(most_us, super::seat::this_thread()) else {
                     return Err(self.reads_nothing());
                 };
                 if self.run_over(task) {
@@ -12967,7 +12993,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return took;
         }
         // The rows' slots are the sitter's; the seat is free unless a read runs below this one.
-        let Some(_seat) = self.sit_to_read(0) else {
+        let Some(_seat) = self.sit_to_read(0, super::seat::this_thread()) else {
             return took;
         };
         let datagrams = self
@@ -16369,6 +16395,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         if self.shut().is_some() {
+            cold_path();
             return (u32::MAX, None);
         }
         let now_us = read.now_us;
@@ -16472,7 +16499,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         most_us: u64,
         mut each: impl FnMut(LinkWait),
     ) -> Result<u32, SessionClosed> {
-        let Some(mut seat) = self.sit_to_read(0) else {
+        let Some(mut seat) = self.sit_to_read(0, super::seat::this_thread()) else {
             return took_nothing(Err(self.reads_nothing())).map(|_| driven_look_ms(most_us));
         };
         let own: &mut ReaderOwn = &mut seat;
@@ -18087,7 +18114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let sent = match on {
                     Some(_) if short => owed::Sent::Lost,
                     Some(OwedOn::Link(actions)) => {
-                        sent_of(send_final_reserved(actions, of.rid(), of.qos(), asked))
+                        send_final_reserved(actions, of.rid(), of.qos(), asked)
                     }
                     #[cfg(feature = "group")]
                     Some(OwedOn::Group(group)) => sent_of(group.final_taken(of.rid(), of.qos())),

@@ -119,6 +119,7 @@ fn every_encoding_the_header_declares_links_and_reads_as_on_the_real_pico() {
 /// A program linked with wz's static library, its unreached sections dropped, keeps the constant it
 /// names and no other. Turned red by the constants laid in one section, or one that is a root of the
 /// link (`#[used]`, a table of all of them).
+// wz-proves: none -- what the linker keeps of wz's own library; no zenoh-pico program takes part
 #[test]
 #[ignore = "cc-links a program with the static library; run by run-ci Layer E"]
 fn a_static_program_keeps_the_constants_it_names() {

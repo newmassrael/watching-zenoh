@@ -1010,7 +1010,9 @@ fn a_door_called_inside_the_transports_own_send_is_refused_and_waits_for_nothing
             .err(),
             numbered: SessionApi::next_entity_id(engine).is_some(),
             placed: engine.with_places((), |_, ()| ()).is_some(),
-            stepped: engine.step_reported(0).is_ok(),
+            // One that would wait: one of no wait ends at its door where nothing is due, wherever
+            // it is called from.
+            stepped: engine.step_reported(1).is_ok(),
             shut: engine.shut(),
             closed: engine.is_closed(),
         }
@@ -1879,6 +1881,30 @@ fn a_step_that_finds_a_port_marked_beside_a_link_looks() {
     });
 }
 
+/// A step handed its thread's word reads and reports as one that reads the word itself, and leaves
+/// the seat free for the next. Turned red by a step that reads nothing for the word it was handed,
+/// or one that never stands up.
+#[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
+#[test]
+fn a_step_handed_its_threads_word_reads_as_any_other() {
+    let world = World::new(1, client_config().limits, SessionPolicy::defaults(), true);
+    let heard = world.subscribed();
+    let _ = short(&world.subject, 2);
+    let engine = &world.subject.engine;
+    let me = core::num::NonZeroUsize::new(wz_platform::os::current_word());
+    assert!(me.is_some(), "CONTROL: a thread has a word");
+    for sent in 1..=2u8 {
+        world.peers[0].put(&[sent]);
+        let report = engine.step_reported_by(0, me).expect("the step reads");
+        assert_eq!(report.faces_up, 1);
+        assert_eq!(
+            heard.lock().unwrap().last(),
+            Some(&sent),
+            "and hands it out"
+        );
+    }
+}
+
 /// A step whose door found a link marked, and which sits only once another step read that link's
 /// end, looks for itself: no row is turned by the old marks, and the steps after it end at the door.
 /// The CONTROL is the same step with nothing between. Turned red by a read that turns rows by what
@@ -1897,7 +1923,7 @@ fn a_step_that_sits_after_another_read_turns_no_row_by_its_old_marks() {
         let mut at = engine.door();
         between();
         if !at.is_quiet() {
-            let _ = engine.read_direct(0, &mut at);
+            let _ = engine.read_direct(0, &mut at, None);
         }
     }
 
