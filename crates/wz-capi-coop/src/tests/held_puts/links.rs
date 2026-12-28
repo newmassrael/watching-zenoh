@@ -589,6 +589,9 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
             let program = Beside::on(engine, two.publisher);
             let node = program.node();
             let _closes = Closes(engine);
+            // The peer hears nothing from here on, so its lease runs from here, and with it what a
+            // reply waits for room in the call that makes it.
+            let from_us = sim.clock().now_us();
             sim.withhold_room(two.nodes[0].1);
             // SAFETY: it stands until the session is closed.
             assert_eq!(
@@ -609,8 +612,7 @@ fn an_answer_whose_link_a_node_stands_for_waits_with_no_end() {
             if !stands {
                 assert_eq!(engine.let_go_of_link(NonNull::from(&node)), Ok(()));
             }
-            let from_us = sim.clock().now_us();
-            // Short of the lease of the peer, which hears nothing meanwhile.
+            // Short of that lease.
             sim.steps_with_time(engine, 100, "more than the wait", || {
                 sim.clock().now_us() - from_us > wait_us + wait_us / 2
             });

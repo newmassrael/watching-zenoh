@@ -975,86 +975,100 @@ mod held {
     fn a_dropped_cache_sends_no_link_what_it_has() {
         /// The links a cache of the smallest shape keeps apart, each by an answer.
         const APART: usize = 4;
-        const FRAME: usize = 8;
+        const FRAME: usize = FRAME_BYTES;
         let _program = crate::programs::admit();
+        let shape = SessionPolicy::from_build().replay_reply_shape();
+        // The bytes a sample of a frame carries: the whole of it, or a piece.
+        let samples: &[usize] = match shape {
+            ReplayReplyShape::FramePerSample => &[FRAME],
+            ReplayReplyShape::Segmented => &[FRAME, CHUNK],
+        };
         // SAFETY: fresh sessions and handles, let go of before the test ends.
-        unsafe {
-            let Some(mut cfg) = config_under(&[(c"replay-serve-holds-sends", c"on")]) else {
-                return;
-            };
-            let world = World::new();
-            let streams = Streams::new();
-            let answers = streams.next_session();
-            let serving = streams.open_listening(&world, &mut cfg);
-            let dials = [
-                (Z_CONFIG_MODE_KEY, c"client"),
-                (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
-            ];
-            let nodes = [(); APART + 2].map(|()| {
-                let at = streams.next_session();
-                let node = streams.open_with(&world, &mut config(), &dials);
-                (at, node.expect("a peer opens"))
-            });
-            world.until("the links to come up", || {
-                usize::from(world.faces_up(&serving)) == APART + 2
-            });
-            let mut peer = Peer::shaped(serving, DEPTH, 1, FRAME);
-            let cache = zext_replay_publisher_loan(&peer.cache);
-            let put = |at: u8| {
-                let bytes = [at; FRAME];
-                let kind = ZEXT_REPLAY_SEND_EVENT;
-                let (bytes, len) = (bytes.as_ptr(), bytes.len());
-                let null = std::ptr::null_mut();
-                zext_replay_publisher_put(cache, 0, at.into(), bytes, len, kind, null)
-            };
-            // More of an answer than a link keeps that takes nothing.
-            for _ in 0..2 {
-                let bytes = [0u8; FRAME];
-                let recorded = zext_replay_publisher_record(cache, 0, 0, bytes.as_ptr(), FRAME);
-                assert_eq!(recorded, Z_OK);
-            }
-            assert_eq!(peer.serve_as(SUFFIX, LONG_SEGMENTS, CHUNK), Z_OK);
-            let [apart @ .., (last, asker), (full, beside)] = &nodes;
-            let mut heard = [asker, beside].map(|node| subscribe(node));
-            world.for_ms(100);
-            let stops = |at: usize, stopped| streams.stop_reading(answers, at, stopped);
-            let gets = apart.each_ref().map(|(at, node)| {
-                stops(*at, true);
-                ask(node)
-            });
-            stops(*last, true);
-            let past = ask(asker);
-            world.for_ms(100);
-            assert_eq!([1, 2, 3].map(put), [Z_OK; 3]);
-            stops(*full, true);
-            stops(*last, false);
-            world.until("the answer to end", || past.lock().unwrap().done);
-            world.for_ms(100);
-            let frames = |of: usize| -> Vec<u8> {
-                let live = heard[of].1.lock().unwrap();
-                live.bytes.iter().copied().step_by(FRAME).collect()
-            };
-            assert_eq!(
-                (frames(0), frames(1)),
-                (vec![1, 2], vec![]),
-                "CONTROL: it keeps one"
-            );
-            zext_replay_publisher_drop(zext_replay_publisher_move(&mut peer.cache));
-            stops(*full, false);
-            for (at, _) in apart {
-                stops(*at, false);
-            }
-            world.until("the gets to end", || {
-                gets.iter().all(|get| get.lock().unwrap().done)
-            });
-            world.for_ms(100);
-            assert_eq!(frames(0), [1, 2, 3], "each once");
-            for (subscriber, _) in &mut heard {
-                z_undeclare_subscriber(z_subscriber_move(subscriber));
-            }
-            peer.finish(&world);
-            for (_, node) in nodes {
-                world.close(node);
+        for &sample in samples {
+            unsafe {
+                let Some(mut cfg) = config_under(&[(c"replay-serve-holds-sends", c"on")]) else {
+                    return;
+                };
+                let world = World::new();
+                let streams = Streams::new();
+                let answers = streams.next_session();
+                let serving = streams.open_listening(&world, &mut cfg);
+                let dials = [
+                    (Z_CONFIG_MODE_KEY, c"client"),
+                    (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
+                ];
+                let nodes = [(); APART + 2].map(|()| {
+                    let at = streams.next_session();
+                    let node = streams.open_with(&world, &mut config(), &dials);
+                    (at, node.expect("a peer opens"))
+                });
+                world.until("the links to come up", || {
+                    usize::from(world.faces_up(&serving)) == APART + 2
+                });
+                let mut peer = Peer::shaped(serving, DEPTH, 1, FRAME);
+                let cache = zext_replay_publisher_loan(&peer.cache);
+                let put = |at: u8| {
+                    let bytes = [at; FRAME];
+                    let kind = ZEXT_REPLAY_SEND_EVENT;
+                    let (bytes, len) = (bytes.as_ptr(), bytes.len());
+                    let null = std::ptr::null_mut();
+                    zext_replay_publisher_put(cache, 0, at.into(), bytes, len, kind, null)
+                };
+                // More of an answer than a link keeps that takes nothing.
+                for _ in 0..2 {
+                    let bytes = [0u8; FRAME];
+                    let recorded = zext_replay_publisher_record(cache, 0, 0, bytes.as_ptr(), FRAME);
+                    assert_eq!(recorded, Z_OK);
+                }
+                assert_eq!(peer.serve_as(SUFFIX, LONG_SEGMENTS, sample), Z_OK);
+                let [apart @ .., (last, asker), (full, beside)] = &nodes;
+                let mut heard = [asker, beside].map(|node| subscribe(node));
+                world.for_ms(100);
+                let stops = |at: usize, stopped| streams.stop_reading(answers, at, stopped);
+                let gets = apart.each_ref().map(|(at, node)| {
+                    stops(*at, true);
+                    ask(node)
+                });
+                stops(*last, true);
+                let past = ask(asker);
+                world.for_ms(100);
+                assert_eq!([1, 2, 3].map(put), [Z_OK; 3]);
+                stops(*full, true);
+                stops(*last, false);
+                world.until("the answer to end", || past.lock().unwrap().done);
+                world.for_ms(100);
+                // Each frame and how many bytes of it came.
+                let frames = |of: usize| -> Vec<(u8, usize)> {
+                    let live = heard[of].1.lock().unwrap();
+                    let runs = live.bytes.chunk_by(|one, next| one == next);
+                    runs.map(|run| (run[0], run.len())).collect()
+                };
+                let two_samples = match sample {
+                    FRAME => vec![(1, FRAME), (2, FRAME)],
+                    part => vec![(1, 2 * part)],
+                };
+                assert_eq!(
+                    (frames(0), frames(1)),
+                    (two_samples, vec![]),
+                    "CONTROL: it keeps one"
+                );
+                zext_replay_publisher_drop(zext_replay_publisher_move(&mut peer.cache));
+                stops(*full, false);
+                for (at, _) in apart {
+                    stops(*at, false);
+                }
+                world.until("the gets to end", || {
+                    gets.iter().all(|get| get.lock().unwrap().done)
+                });
+                world.for_ms(100);
+                assert_eq!(frames(0), [1, 2, 3].map(|at| (at, FRAME)), "each once");
+                for (subscriber, _) in &mut heard {
+                    z_undeclare_subscriber(z_subscriber_move(subscriber));
+                }
+                peer.finish(&world);
+                for (_, node) in nodes {
+                    world.close(node);
+                }
             }
         }
     }
