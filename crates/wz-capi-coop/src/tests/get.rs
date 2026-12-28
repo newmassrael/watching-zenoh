@@ -827,8 +827,9 @@ fn a_get_asked_meanwhile_hands_out_no_reply_of_a_get_the_read_ended() {
 fn a_get_timed_out_inside_its_callback_is_told_after_that_call() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
-        let opts = remote_get();
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
         let (issued, idle) = ask(&engine, "demo/unanswered", &opts, None);
         assert_eq!(issued, Ok(1));
         let idle_told = Arc::new(Mutex::new(None));
@@ -844,6 +845,11 @@ fn a_get_timed_out_inside_its_callback_is_told_after_that_call() {
         };
         let (issued, leg) = ask_running(&engine, "demo/g/a", &opts, None, Some(inside));
         assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the stand-in holds the query");
+        router.send(Command::ReplyBatch(rid, "demo/g/a", 1));
         sim.reads_until(&engine, "the get to end", || ended(&leg));
         assert_eq!(
             *idle_told.lock().unwrap(),
