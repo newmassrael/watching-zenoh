@@ -3437,9 +3437,10 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// A session's advanced publishers keep the samples their caches were declared for: two caches
-    /// of a hundred samples each keep every one of a hundred puts of two kilobytes. Turned red by a
-    /// memory of the caches that holds fewer (`ADVANCED_CACHE_BYTES`).
+    /// A session's advanced publishers keep the samples their caches were declared for, whatever
+    /// their size: deep caches of short samples, as many caches as a session holds, and a shallow one
+    /// of long samples. Turned red by a memory of the caches that holds fewer
+    /// (`ADVANCED_CACHE_BYTES`).
     #[cfg(feature = "peer")]
     #[test]
     #[cfg_attr(
@@ -3453,38 +3454,61 @@ mod tests {
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
 
-        const DEPTH: usize = 100;
-        const BYTES: usize = 2048;
+        const KEYS: [&core::ffi::CStr; 8] = [
+            c"demo/adv/deep/0",
+            c"demo/adv/deep/1",
+            c"demo/adv/deep/2",
+            c"demo/adv/deep/3",
+            c"demo/adv/deep/4",
+            c"demo/adv/deep/5",
+            c"demo/adv/deep/6",
+            c"demo/adv/deep/7",
+        ];
+        // The publishers, the depth of each one's cache and the bytes of each sample.
+        const CASES: [(usize, usize, usize); 4] = [
+            (2, 100, 2_048),
+            (1, 100, 1_000),
+            (KEYS.len(), 10, 1_000),
+            (1, 10, 100_000),
+        ];
 
-        let mut session = listening_on_loopback();
-        // SAFETY: the session is live and owned by this frame.
-        let loaned = unsafe { z_session_loan(&session) };
-        // SAFETY: the options are plain data, filled by their default before they are read.
-        let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
-        // SAFETY: as above.
-        unsafe { ze_advanced_publisher_options_default(&mut options) };
-        options.cache.is_enabled = true;
-        options.cache.max_samples = DEPTH;
-        let publishers = [c"demo/adv/deep/one", c"demo/adv/deep/two"]
-            .map(|key| declared_advanced_publisher(loaned, key, &options));
-        for _ in 0..DEPTH {
-            for publisher in &publishers {
-                assert_eq!(put_bytes_through_door(publisher, &[7; BYTES]), Z_OK);
+        for (count, depth, bytes) in CASES {
+            let mut session = listening_on_loopback();
+            // SAFETY: the session is live and owned by this frame.
+            let loaned = unsafe { z_session_loan(&session) };
+            // SAFETY: the options are plain data, filled by their default before they are read.
+            let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+            // SAFETY: as above.
+            unsafe { ze_advanced_publisher_options_default(&mut options) };
+            options.cache.is_enabled = true;
+            options.cache.max_samples = depth;
+            let publishers: Vec<_> = KEYS[..count]
+                .iter()
+                .map(|key| declared_advanced_publisher(loaned, key, &options))
+                .collect();
+            let sample = vec![7; bytes];
+            for _ in 0..depth {
+                for publisher in &publishers {
+                    assert_eq!(put_bytes_through_door(publisher, &sample), Z_OK);
+                }
             }
+            for mut publisher in publishers {
+                // SAFETY: the publisher is live until its undeclare below.
+                let kept =
+                    unsafe { crate::advanced_block::cached_samples(publisher.handle.cast()) };
+                assert_eq!(
+                    kept, depth,
+                    "{count} publishers of {depth} samples of {bytes} bytes"
+                );
+                // SAFETY: the publisher is live and owned here, and given up by this call.
+                let code = unsafe {
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))
+                };
+                assert_eq!(code, Z_OK);
+            }
+            // SAFETY: the session is live and owned here, and given up by this call.
+            unsafe { z_session_drop(z_session_move(&mut session)) };
         }
-        for publisher in publishers {
-            // SAFETY: the publisher is live until its undeclare below.
-            let kept = unsafe { crate::advanced_block::cached_samples(publisher.handle.cast()) };
-            assert_eq!(kept, DEPTH, "every sample put is kept");
-            let mut publisher = publisher;
-            // SAFETY: the publisher is live and owned here, and given up by this call.
-            let code = unsafe {
-                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))
-            };
-            assert_eq!(code, Z_OK);
-        }
-        // SAFETY: the session is live and owned here, and given up by this call.
-        unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
     /// A cached publisher's cache reads a query's `_time` as its session's `advanced-time-grammar`

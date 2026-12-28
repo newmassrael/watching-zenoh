@@ -34,7 +34,7 @@ use wz_heap::tlsf::{GRANULE, SIZE_WORD_AT};
 
 use super::interned::BlockKind;
 use super::{held_len, held_word, KeyStore, BLOCK_HEADER, LAID, LINK, NIL, SIZE};
-use crate::cache_arena::CacheTable as Blocks;
+use crate::cache_arena::Blocks;
 use crate::limit_binding::LimitSpec;
 use crate::limits::KeyArenaBytes;
 

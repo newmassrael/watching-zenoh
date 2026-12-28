@@ -1116,6 +1116,69 @@ fn a_sample_past_the_arena_is_kept_by_no_cache_and_refused_by_one_that_refuses()
     assert_eq!(refusing.live(span.table()), 1, "nothing went for it");
 }
 
+/// A cache keeps a sample that takes every byte its arena has beside its queue, and none a byte
+/// longer. Turned red by an admission that counts a sample's block short or long.
+#[test]
+fn a_cache_keeps_a_sample_as_long_as_its_arena_and_none_longer() {
+    const ROOM: usize = 1024;
+    let bytes = [7u8; ROOM + 1];
+    let kept = |len: usize| {
+        let mut span = Span::of(QUEUE + ROOM);
+        let rows = declared(&mut span, 4);
+        assert_eq!(
+            rows_put(&rows, &mut span, 0, numbered_body(&bytes[..len])),
+            Ok(())
+        );
+        // The ask counts one more, so it is told as the first where nothing was lost before it.
+        (rows.live(span.table()), span.table().count_lost())
+    };
+    let longest = (0..=ROOM)
+        .rev()
+        .find(|&len| kept(len).0 == 1)
+        .expect("a short sample is kept");
+    assert!(longest > ROOM - 128, "its head and stamps alone beside it");
+    let told = |count| records::CacheTable::TELLS.then_some(count);
+    assert_eq!(kept(longest), (1, told(1)), "nothing was lost");
+    assert_eq!(kept(longest + 1), (0, told(2)), "one was");
+}
+
+/// A sample let go of for want of room below its cache's depth is counted lost, as one never kept is,
+/// and one let go of past the depth is not. Turned red by a cache that says nothing of what it lost,
+/// or that counts what its depth lets go.
+#[test]
+fn a_sample_lost_below_its_caches_depth_is_counted() {
+    let losses = |depth: usize, long: bool| {
+        let mut span = Span::of(QUEUE + 3 * PLAIN);
+        let rows = declared(&mut span, depth);
+        for sn in 0..5 {
+            assert_eq!(rows_put(&rows, &mut span, sn, plain_body(sn)), Ok(()));
+        }
+        if long {
+            assert_eq!(
+                rows_put(&rows, &mut span, 5, numbered_body(&[0; 2048])),
+                Ok(())
+            );
+        }
+        assert_eq!(rows.live(span.table()), 3);
+        // Told at each doubling, so the asks until the next one tell how many were counted.
+        let asks = 1
+            + (0..8)
+                .take_while(|_| span.table().count_lost().is_none())
+                .count();
+        (sns(&rows_answered(&rows, &mut span, None)), asks)
+    };
+    let counted = |asks: usize| if records::CacheTable::TELLS { asks } else { 9 };
+    assert_eq!(
+        losses(3, false),
+        (vec![2, 3, 4], counted(1)),
+        "the depth's own"
+    );
+    // Two went below the depth: the next told is the fourth, two asks on.
+    assert_eq!(losses(4, false), (vec![2, 3, 4], counted(2)));
+    // And one was never kept: the fourth is the next.
+    assert_eq!(losses(4, true), (vec![2, 3, 4], counted(1)));
+}
+
 /// A cache that is data of its publisher's row keeps its newest samples of its depth in the table
 /// it is handed, answers them oldest first, and lets every sample go when its publisher is
 /// retracted, with no reach of the table of its own.
@@ -1466,7 +1529,7 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_an_arena_do() {
 /// by an arena laid over its head, or a retraction or a release that leaves bytes taken.
 #[test]
 fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
-    use wz_session_core::cache_arena::{session_bytes, HOLD_BACK_BYTES};
+    use wz_session_core::cache_arena::{session_bytes, CacheLate, HOLD_BACK_BYTES};
     let head = CacheMemory::HEAD;
     assert!(head.size() >= core::mem::size_of::<CacheMemory>());
     assert_eq!(head.size() % wz_heap::tlsf::GRANULE, 0);
@@ -1477,7 +1540,7 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
         len,
     );
     // SAFETY: the words lie on a granule and outlive the memory, which alone uses them.
-    let memory = unsafe { CacheMemory::make_in(place) };
+    let memory = unsafe { CacheMemory::make_in(place, CacheLate::WHOLE) };
     assert_eq!(memory.cast::<u8>(), place.cast::<u8>());
     // SAFETY: as above.
     let at = unsafe { CacheMemoryAt::new(memory) };
@@ -1522,7 +1585,7 @@ fn a_memory_made_in_a_place_shares_its_bytes_among_its_caches_and_shares() {
         head.size(),
     );
     // SAFETY: as above.
-    let bare = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place)) };
+    let bare = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place, CacheLate::WHOLE)) };
     assert!(bare
         .get()
         .declare(CacheConfig::default(), Overflow::EvictOldest)

@@ -83,8 +83,8 @@ unsafe fn report(session: *const z_loaned_session_t) -> (zext_session_memory_t, 
 }
 
 /// Holds that all `summary` counts is committed but, where the build commits a session's block in
-/// parts, the bytes of its keys no key has reached and the rows its peers share, less the pages
-/// each shares with what lies beside it. What each face is kept of the peers' rows is committed:
+/// parts, the bytes of its keys no key has reached, those of its advanced caches no sample has and
+/// the rows its peers share, less the pages each shares with what lies beside it. What each face is kept of the peers' rows is committed:
 /// how many they are is the engine's own to hold (`late_rows`), and here they are the lesser part.
 fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     summary: &zext_session_memory_t,
@@ -108,10 +108,19 @@ fn all_but_the_far_keys_and_the_shared_rows_is_committed(
     } else {
         0
     };
+    let caches: usize = if in_parts {
+        rows.iter()
+            .filter(|row| row.basis.contains("ADVANCED_CACHE_BYTES"))
+            .map(|row| row.door.total_bytes)
+            .sum()
+    } else {
+        0
+    };
     let waiting = summary.total_bytes - summary.committed_bytes;
     assert!(
-        waiting <= far + pools && waiting + 2 * PAGE >= far + pools / 2,
-        "{waiting} bytes wait of {far} of the keys and {pools} of the peers' rows: {summary:?}"
+        waiting <= far + caches + pools && waiting + 4 * PAGE >= far + caches + pools / 2,
+        "{waiting} bytes wait of {far} of the keys, {caches} of the caches and {pools} of the \
+         peers' rows: {summary:?}"
     );
 }
 

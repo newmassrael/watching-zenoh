@@ -21,7 +21,7 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 
 use wz_heap::tlsf::GRANULE;
-use wz_session_core::cache_arena::{table_bytes, table_over, HOLD_BACK_BYTES};
+use wz_session_core::cache_arena::{table_bytes, CacheLate, HOLD_BACK_BYTES};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::{SourceRef, TimestampHint};
@@ -90,12 +90,16 @@ impl CacheMemory {
     }
 
     /// Make a memory at the start of `place`, over the rest of it past [`Self::HEAD`], every block
-    /// free: a memory of none where it holds none. Only the arena's control is written.
+    /// free: a memory of none where it holds none. Only the arena's control is written. A place
+    /// committed as far as `late` says is committed on as its samples reach past that, under the
+    /// memory's lock.
     ///
     /// # Safety
-    /// `place` is at least [`Self::HEAD`] long and aligned as it is, valid for reads and
-    /// writes, and nothing else reads or writes it while the memory made there stands.
-    pub unsafe fn make_in(place: NonNull<[u8]>) -> NonNull<Self> {
+    /// `place` is at least [`Self::HEAD`] long and aligned as it is, valid for reads and writes as
+    /// far as `late` says it is committed, which is past the arena's control and a least block, and
+    /// nothing else reads or writes it while the memory made there stands. `late` is the one count
+    /// of its account that grows, and its block stands as long.
+    pub unsafe fn make_in(place: NonNull<[u8]>, late: CacheLate) -> NonNull<Self> {
         let head = place.cast::<u8>();
         let table = place
             .len()
@@ -103,7 +107,10 @@ impl CacheMemory {
             .and_then(|bytes| {
                 // SAFETY: the caller's: the place is longer than its head by those bytes, which are
                 // the memory's alone.
-                unsafe { table_over(head.add(Self::HEAD.size()), table_bytes(bytes)) }
+                unsafe {
+                    let span = head.add(Self::HEAD.size());
+                    CacheTable::over_late(span, table_bytes(bytes), Self::HEAD.size(), late)
+                }
             });
         let memory = head.cast::<Self>();
         // SAFETY: the caller's: the place holds the head, aligned for it, the memory's to write.
@@ -138,7 +145,7 @@ impl CacheMemory {
             })?;
             let block = records::at(table.area(), id).cast::<u8>();
             // SAFETY: the block just taken, past its head, the share's alone until it is given back.
-            unsafe { table_over(block.add(GRANULE), bytes - GRANULE) }
+            unsafe { CacheTable::over(block.add(GRANULE), bytes - GRANULE) }
         })?
     }
 

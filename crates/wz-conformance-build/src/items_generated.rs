@@ -378,7 +378,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "ADVANCED_CACHE_BYTES",
         "WZ_LIMIT_ADVANCED_CACHE_BYTES",
-        1632,
+        4194304,
     ),
     (
         "MAX_ADVANCED_PUBLISHERS",
@@ -695,6 +695,7 @@ pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES", 16),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
     ("WZ_LIMIT_MAX_PENDING_FINALS", 8),
+    ("WZ_LIMIT_ADVANCED_CACHE_BYTES", 1632),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
     ("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES", 16016),
 ];

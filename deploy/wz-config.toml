@@ -6750,7 +6750,7 @@ id = "ADVANCED_CACHE_BYTES"
 kconfig = "WZ_LIMIT_ADVANCED_CACHE_BYTES"
 kind = "bound"
 driven = "local"
-default = 1632
+default = 4194304
 storage = "capacity"
 scope = "session"
 binding_heap = "build"
@@ -6763,8 +6763,14 @@ block of its own and each sample a block as long as what it has: its header,
 encoding schema, payload and attachment. A cache keeps at most its own
 max_samples samples; a sample that finds no block free lets that cache's own
 oldest samples go, never another cache's. A put its cache cannot hold even with
-all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
-sent, letting nothing go.
+all of its own let go is sent all the same and not kept, as zenoh-pico's is. A
+sample a cache loses either way below its max_samples is told to the log, at the
+first and at each doubling of their count. A cache a program lent bytes of its
+own with the choice to refuse what it has no room for refuses the put instead,
+before it is sent. An open reserves the arena's addresses and writes none of
+it: a page is taken as samples first reach it. On Windows, which charges memory
+as it is committed, a page is committed only then, and a sample whose page the
+system refuses is one that finds no block free.
 '''
 
 [limit.pico]
@@ -6773,7 +6779,11 @@ reason = "zenoh-pico keeps each sample its caches keep on its heap, bounded by n
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. 1632 holds the deepest cache zenoh-pico's tests declare (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`) of the longest payload their buffer holds (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`, 15 bytes), with room to spare: a sample of that payload takes a block of 80 bytes (a header of 20, its source's 28 and its time's 8 before the payload, in whole granules of 16; no key is kept, every sample of a cache being on its publisher's key), so ten samples take 800 bytes beside the cache's queue of 32 and the arena's control."
+reason = "No key of upstream's configuration bounds what the caches of a session keep: zenoh and zenoh-pico keep each cached sample on the heap, as long as it is, at most max_samples of each cache. wz keeps them in one arena of the session's memory, each cache a queue of its own, so a put allocates nothing and a cache lets go of its own oldest samples alone, as upstream's does past a cache's max_samples. The bytes a depth of samples takes are known only as they are put, so the arena is a budget, as zenoh-pico's heap is: the default, KEY_ARENA_BYTES's, holds about 2,000 samples of 2 KB, and an open writes none of it."
+
+[limit.no_os]
+value = 1632
+reason = "A microcontroller's image reserves the arena's memory whether a sample goes there or not. The value holds the deepest cache zenoh-pico's tests declare (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`) of the longest payload their buffer holds (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`, 15 bytes), with room to spare: a sample of that payload takes a block of 80 bytes (a header of 20, its source's 28 and its time's 8 before the payload, in whole granules of 16; no key is kept, every sample of a cache being on its publisher's key), so ten samples take 800 bytes beside the cache's queue of 32 and the arena's control."
 
 [[limit]]
 id = "MAX_ADVANCED_PUBLISHERS"
