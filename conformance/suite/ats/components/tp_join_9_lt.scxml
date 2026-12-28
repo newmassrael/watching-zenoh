@@ -5,11 +5,12 @@
 -->
 <!--
   The lower tester of TP-JOIN-9, in CF-MC-GROUP: the upper tester opens the peer session that joins the
-  group, and its Join must state a patch of 1 or more, as the PICS says. The upper tester declares a
-  subscriber on a/b, and the lower tester sends a Join that states the patch 1 and two Pushes on a/b in
-  two Fragments each. The first Fragment of the first Push has no marker, so a receiver begins no
-  message there; that of the second has the first marker. The first sample must be of the second Push.
-  A group may lose a datagram, so no sample at all is no verdict.
+  group, and its Join must have the extension of the patch, as the PICS says. Which patch that states
+  shows in what follows: a member that stated 0 begins a message at any Fragment. The upper tester
+  declares a subscriber on a/b, and the lower tester sends a Join that states the patch 1 and two
+  Pushes on a/b in two Fragments each. The first Fragment of the first Push has no marker, so a receiver
+  begins no message there; that of the second has the first marker. The first sample must be of the
+  second Push. A group may lose a datagram, so no sample at all is no verdict.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -85,8 +86,8 @@
             <if cond="transport.arm.extensions !== null">
               <foreach array="transport.arm.extensions.value" item="extension">
                 <if cond="extension.arm.arm === join_ext_entry_arm_tag.other">
-                  <if cond="extension.arm.header % 128 === 39 &amp;&amp; extension.arm.arm.arm === body_by_enc_arm_tag.body_z64">
-                    <assign location="patched" expr="extension.arm.arm.value &gt;= 1"/>
+                  <if cond="extension.arm.header % 128 === 39">
+                    <assign location="patched" expr="true"/>
                   </if>
                 </if>
               </foreach>
