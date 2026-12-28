@@ -5438,14 +5438,45 @@ impl Sim {
         whatami: WhatAmI,
         catch_all: CatchAll,
     ) -> StandIn {
-        let batch = usize::from(super::params(whatami, zid).batch_size);
+        self.tcp_stand_in_of(at, stand_in_node(zid, whatami, catch_all))
+    }
+
+    /// [`Self::tcp_stand_in`] whose session advertises `lease_ms`.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn tcp_stand_in_leasing(
+        &self,
+        at: SocketAddr,
+        zid: u8,
+        lease_ms: u64,
+        catch_all: CatchAll,
+    ) -> StandIn {
+        self.tcp_stand_in_of(
+            at,
+            StandInNode {
+                lease_ms,
+                ..stand_in_node(zid, WhatAmI::Router, catch_all)
+            },
+        )
+    }
+
+    /// The stand-in that is `node`, listening on TCP at `at`.
+    #[cfg(any(
+        feature = "queryable",
+        all(feature = "declaration-refusal-excludes", feature = "query"),
+        feature = "push",
+        feature = "listen",
+        wz_initial_final
+    ))]
+    fn tcp_stand_in_of(&self, at: SocketAddr, node: StandInNode) -> StandIn {
+        let zid = node.zid;
+        let batch = usize::from(super::params(node.whatami, zid).batch_size);
         let listener = IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
             .with_tx_buffers(ROUTER_TX_SLOTS, batch)
             .open_listener(Locator::tcp(at))
             .expect("the stand-in's port is free");
         let listening = StandInListening {
             listener,
-            node: stand_in_node(zid, whatami, catch_all),
+            node,
             entropy: SeededEntropy(self.seed ^ STAND_IN_STREAM),
             clock: self.clock(),
         };
