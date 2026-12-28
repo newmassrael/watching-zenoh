@@ -10,3 +10,8 @@ why = "zext_after_answer_link_t is of the core's extension interface, and the li
 count = "ssot_type_twin_gate/bytes of copies"
 by = 1243
 why = "the two definitions of zext_after_answer_link_t"
+
+[[raise]]
+count = "ssot_second_form_gate/bytes of copies"
+by = 191
+why = "PublishOptions, whose other statements of a put the Rust API's Publication holds too, says whether the put passes over the links a node of its publisher stands for; Publication does not state it"
