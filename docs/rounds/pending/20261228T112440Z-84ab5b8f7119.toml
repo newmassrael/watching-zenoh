@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- the get a take hands back carries its storage where the build keeps no storage profile too, so such a build of the session core compiles again
+- the model test of a get's end beside its running reply asks for the timeout after that call, as the tables have handed it since the end is left to the call
+'''
+changes = '''
+- The session core did not build without a storage profile, and one model test still asked for a get's timeout beside its running call.
+'''
+verification = '''
+- the 58 tests the model checker runs in wz-capi-coop, green with the test as it now is, before main was merged in
+- cargo clippy -D warnings of wz-session-core without its default features and with transport-qos, a form with no storage profile, and in its default form
+- not run: the other forms with no storage profile
+- not mended: with query-reply alone and no default features the crate still refuses, a method of the lent layout no one calls there
+'''
+carry = '''
+- None.
+'''
