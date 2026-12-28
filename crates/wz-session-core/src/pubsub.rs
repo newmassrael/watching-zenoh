@@ -4925,7 +4925,7 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// Count one FUTURE interest no row could hold: a subscription declared later is not told to
-    /// its peer.
+    /// its peer, unless the peer is a link's told every one from then on (`Self::tells_every`).
     #[cfg(feature = "interest-future")]
     fn count_unkept_future(&mut self) {
         self.refusals.future_interests = self.refusals.future_interests.saturating_add(1);
