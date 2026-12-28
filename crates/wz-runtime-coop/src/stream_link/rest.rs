@@ -338,9 +338,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // join one has room. One that asks for bytes of its own (`lend`) has room where it is lent
     // them, so a ring whose every frame is lent has none for it whatever it owes: told there was, its
     // sender would write nothing and wait for nothing. The question waits for the send half
-    // whatever its message, as a send does: the half is a ring, not a transmit lock. Its holders are a send on the link, which the place the link's sends
-    // are made under (the face's or the session's) keeps from standing beside this question, and
-    // the read's writes, which never wait. A message that finds no room is the sender's to wait
+    // whatever its message, as a send does: the half is a ring, not a transmit lock. Its holders are
+    // a send on the link, which the place the link's sends are made under (the face's or the
+    // session's) keeps from standing beside this question, and the read's writes, which never wait. A message that finds no room is the sender's to wait
     // for, with none of the session's holds: nothing of it is numbered or written yet. A link that
     // has ended answers room, so the send that follows reports the end. With `lend` the room is
     // taken as it is found, lent under the same hold that found it.
