@@ -847,9 +847,8 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
 /// Why the Init a step awaits is refused for what it says: the event that ends the attempt on it
 /// and the outcome that names it, or `None` for one the session takes.
 ///
-/// An InitAck may take no more than the InitSyn offered, in its patch level and in its sizes (the
-/// batch size only under the rule the ABI states, `WiderInitAckBatch::Refuse`; zenoh adopts the
-/// smaller batch), and the patch is judged first: zenoh-pico judges it last and answers its open by
+/// An InitAck may take no more than the InitSyn offered, in its patch level and in its resolutions
+/// (of the two batch sizes the session uses the smaller), and the patch is judged first: zenoh-pico judges it last and answers its open by
 /// the last it refused (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `if (iam._body._init._patch <= ism._body._init._patch) {`). An Init of either side is then
 /// refused whose stated batch holds no session (`SessionLinkActions::peer_batch_holds_session`),
@@ -875,9 +874,7 @@ fn refused_init<R: SessionRuntime, T: TimeSource>(
             E::EstablishmentExtRejected,
             DriverLoopOutcome::InitAckPatchRejected,
         )
-    } else if init.is_ack
-        && !actions.init_ack_caps_acceptable(init.s.map(|s| (s.sn_res, s.batch_size)))
-    {
+    } else if init.is_ack && !actions.init_ack_caps_acceptable(init.s.map(|s| s.sn_res)) {
         (E::FramingError, DriverLoopOutcome::InitAckCapsRejected)
     } else if !actions.peer_batch_holds_session(init) {
         (E::FramingError, DriverLoopOutcome::InitBatchTooSmall)
