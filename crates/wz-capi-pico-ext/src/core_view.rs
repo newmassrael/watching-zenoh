@@ -647,6 +647,8 @@ pub mod publication {
     pub const ZEXT_SEND_NO_ROUTE: zext_send_outcome_t = 2;
     /// Dropped for congestion.
     pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
+    /// Taken by some of the links it was made for and not by another.
+    pub const ZEXT_SEND_PARTIAL: zext_send_outcome_t = 5;
 
     /// What became of one write (`zext_send_report_t`), which the core writes before the put
     /// returns.

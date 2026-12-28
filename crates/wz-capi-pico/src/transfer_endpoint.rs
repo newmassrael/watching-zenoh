@@ -146,7 +146,7 @@ mod port {
     use crate::link_report::{zext_link_outcome_t, zext_link_report_t};
     use crate::publication::{
         zext_put, zext_put_options_t, zext_send_outcome_t, zext_send_report_t, ZEXT_SEND_DROPPED,
-        ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_SENT,
+        ZEXT_SEND_HELD_BACK, ZEXT_SEND_NO_ROUTE, ZEXT_SEND_PARTIAL, ZEXT_SEND_SENT,
     };
     use crate::pubsub::{
         z_closure_sample_move, z_declare_subscriber, z_sample_payload, z_subscriber_move,
@@ -273,7 +273,8 @@ mod port {
     const LINKS_NAMED: usize = 4;
 
     /// What a put reported `outcome` came to ([`Outcome::of_put`]), `linked` where its links'
-    /// report names one that was there and `no_room` where it names one with no room for it: the
+    /// report names one that was there and `no_room` where it names one with no room for it: one some
+    /// links took is taken, as the receivers on the others are recovered by the protocol; the
     /// code of a refused put tells no lack of room from no link, nor that of one taken whether a
     /// link was there or a subscriber of the session's own alone.
     pub(super) const fn came_of(
@@ -282,7 +283,10 @@ mod port {
         no_room: bool,
     ) -> Outcome {
         Outcome::of_put(
-            matches!(outcome, ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK),
+            matches!(
+                outcome,
+                ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK | ZEXT_SEND_PARTIAL
+            ),
             linked,
             no_room || outcome == ZEXT_SEND_DROPPED,
         )

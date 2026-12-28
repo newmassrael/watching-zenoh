@@ -8928,6 +8928,9 @@ mod transmit_hold;
 // nothing of the session held.
 #[cfg(all(feature = "push", feature = "listen", wz_runtime_link_owes))]
 mod tx_pool;
+// A write some of its links took and another that stands did not.
+#[cfg(all(feature = "push", feature = "listen"))]
+mod took_in_part;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "push")]
 mod tx_expiry;

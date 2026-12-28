@@ -51,6 +51,9 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
         // told nothing of a link that failed under one, so its caller is answered success, as a
         // congestion drop is.
         wz_capi_port::FanoutError::LinkLost => Z_OK,
+        // A message that may not be dropped, which a link took and another that stands did not: a
+        // put that failed for a peer, as one refused for want of room by every link is.
+        wz_capi_port::FanoutError::TookInPart => Z_EGENERIC,
         // Only a publish of a run behind an answer is answered so, which this ABI has none of: one
         // refused for want of room.
         wz_capi_port::FanoutError::ComesBack => Z_EGENERIC,
@@ -294,6 +297,11 @@ mod tests {
             publish_refusal(FanoutError::NoRoom),
             Z_EGENERIC,
             "a blocking message refused for want of room is a failed put, never a success"
+        );
+        assert_eq!(
+            publish_refusal(FanoutError::TookInPart),
+            Z_EGENERIC,
+            "a blocking message a standing link never took is a failed put, never a success"
         );
         assert_eq!(
             publish_refusal(FanoutError::NoPush),

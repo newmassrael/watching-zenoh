@@ -21485,6 +21485,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let sent = leg.send_on(at, actions, how, sender);
                 if let Some(wait) = wait {
                     wait.answered(sent.fate, kept, || actions.kept_chain_sent(sender));
+                    #[cfg(feature = "push")]
+                    wait.failed_on(sent.failed);
                 }
                 #[cfg(all(test, feature = "push"))]
                 if sent.planned {
@@ -21601,6 +21603,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.planned.fetch_add(1, Ordering::Relaxed);
         }
         wait.made(sent.fate);
+        #[cfg(feature = "push")]
+        wait.failed_on(sent.failed);
         if let Some(error) = sent.failed {
             *outcome = Err(error);
         }

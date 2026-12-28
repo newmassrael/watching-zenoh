@@ -144,6 +144,8 @@ fn refused_code(refused: FanoutError) -> ZResult {
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
+        // A write that may not be dropped and that a standing link did not take among them, whatever
+        // the other links took (`FanoutError::TookInPart`).
         _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
@@ -271,6 +273,16 @@ mod publish_code_tests {
     fn a_publication_on_a_lost_group_answers_picos_failed_send() {
         assert_eq!(
             publish_code(Err(FanoutError::LinkLost)),
+            Z_ERR_TRANSPORT_TX_FAILED
+        );
+    }
+
+    /// A blocking publication a standing link did not take among those that did answers pico's
+    /// failed send, never `Z_OK`. Turned red by `FanoutError::TookInPart` answered as success.
+    #[test]
+    fn a_publication_a_standing_link_missed_answers_picos_failed_send() {
+        assert_eq!(
+            publish_code(Err(FanoutError::TookInPart)),
             Z_ERR_TRANSPORT_TX_FAILED
         );
     }

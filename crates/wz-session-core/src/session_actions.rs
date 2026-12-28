@@ -2968,8 +2968,8 @@ pub enum UnsentShared {
 /// lane where that is what it met (`$lane_held`), told as no room where a group's
 /// (`$of_group`), told its sender where the queue profile tells a drop (`HeldDrop::tells`), and
 /// settled as the expiry of its wait where it is a blocking one. One whose sender is always told of
-/// its loss (`$told`) is refused as that expiry, and one answered as sent is
-/// `$messages` lost. The body of the send's own arm, written once for it and for a send held
+/// its loss (`$told`) is refused as that expiry; any other that may not be dropped, and a drop
+/// its sender is not told of, is `$messages` lost on the link. The body of the send's own arm, written once for it and for a send held
 /// back, and not a function: one inlined there grows the send of every build that holds none back.
 #[cfg(wz_data_send)]
 macro_rules! answer_no_room {
@@ -2992,16 +2992,20 @@ macro_rules! answer_no_room {
             if $actions.params.tx_queue.held_drop.tells() {
                 return Err(SendWireError::HeldConduit);
             }
-        } else if $actions.settle_blocking_expiry() == TxExpiry::Kept {
+        }
+        // Lost on the link it was for: a drop its sender is not told of, and every message that may
+        // not be dropped, told or not, as one sent on other links too has no other word of which
+        // missed it. One always told of its loss is its sender's to send again.
+        #[cfg(feature = "link-loss-count")]
+        if $told != crate::transport_tx::LossAnswer::Always {
+            Self::count_lost($actions, $messages, &$route, $reliability, $priority);
+        }
+        if !$droppable && $actions.settle_blocking_expiry() == TxExpiry::Kept {
             return Err($actions.kept_expiry());
         }
         if $told == crate::transport_tx::LossAnswer::Always {
             return Err(SendWireError::Expired);
         }
-        // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
-        // above holds no message the session accepted.
-        #[cfg(feature = "link-loss-count")]
-        Self::count_lost($actions, $messages, &$route, $reliability, $priority);
         Ok(Dispatched::Sent)
     }};
 }
@@ -6103,8 +6107,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.frame_lend_counts()
     }
 
-    /// A send the session answered as sent that no frame carried, its `messages` counted lost on
-    /// the link its conduit routes to
+    /// A send of the session that no frame carried, its `messages` counted lost on the link its
+    /// conduit routes to
     /// ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
     fn count_lost(
