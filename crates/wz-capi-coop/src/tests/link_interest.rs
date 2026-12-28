@@ -882,6 +882,87 @@ fn a_dialled_peers_token_interest_is_answered_and_later_changes_reach_it() {
     });
 }
 
+/// A peer that asks for the tokens while the session still tells it, a declaration a turn, what the
+/// session declared before the link came up hears the end of a token its answer named, though the
+/// token went before its own turn came. The CONTROL is the token told in the first turn, whose end
+/// it hears too. Turned red by an answer written while the face is owed declarations: the face holds
+/// a token its peer was told of by the answer alone as told to nobody, so no end of it is sent and
+/// the peer keeps it for as long as the link stands.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+#[test]
+fn a_token_an_interests_answer_named_is_retracted_though_its_turn_never_came() {
+    use wz_session_core::policy::{
+        DeclarationSyncFinalInBurst, DeclarationSyncPacing, InterestAnswer,
+    };
+
+    const ASKED: u64 = 7;
+    const KEYS: [&str; 4] = ["live/a", "live/b", "live/c", "live/d"];
+    if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
+        // Everything is told as the link comes up.
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (mut policy, limits) = super::declaration_pace::snapshots(
+            DeclarationSyncPacing::On,
+            DeclarationSyncFinalInBurst::Off,
+        );
+        policy
+            .select_interest_answer(InterestAnswer::On)
+            .expect("a build carrying interest-answer admits it on");
+        let listener = sim.open_handed_under(
+            SESSION_HOST,
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xa1),
+                    initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                    ..config
+                })
+                .listen(vec![format!("tcp/{LISTENER_AT}")])
+                .under(limits),
+            policy,
+        );
+        let tokens = KEYS.map(|key| hold_token(&listener, key));
+        let ids = tokens.map(|row| wire_id(&listener, row));
+        let peer = sim.tcp_stand_in_dialling(PEER_HOST, LISTENER_AT, 0xc5, WhatAmI::Peer);
+        sim.turns_until("the first token told", || {
+            peer.seen(|s| !s.tokens_told.is_empty())
+        });
+        sim.turns_to_rest();
+        let told = || peer.seen(|s| s.tokens_told.clone());
+        assert_eq!(told(), [(None, ids[0])], "CONTROL: one token a turn");
+        peer.send(Command::Ask(ASKED, of_tokens(), "live/*"));
+        sim.turns_to_rest();
+        for gone in [tokens[0], tokens[3]] {
+            listener.undeclare_entity(gone);
+        }
+        for _ in 0..2 * KEYS.len() {
+            sim.advance_ms(super::declaration_pace::INTERVAL_MS);
+            sim.turns_to_rest();
+        }
+        assert!(
+            peer.seen(|s| s.interest_finals.contains(&ASKED)),
+            "the Interest is answered to its end"
+        );
+        let retracted = peer.seen(|s| s.undeclared_tokens.clone());
+        assert!(
+            retracted.contains(&ids[0]),
+            "CONTROL: a token told in its turn"
+        );
+        for (id, key) in ids.into_iter().zip(KEYS) {
+            let named = told().iter().any(|(_, told)| *told == id);
+            let stands = key != KEYS[0] && key != KEYS[3];
+            assert!(named || !stands, "{key} stands, and its peer is told of it");
+            assert_eq!(
+                retracted.contains(&id),
+                named && !stands,
+                "{key}: its end is told where the peer was told of it, and there alone"
+            );
+        }
+    });
+}
+
 /// What a liveliness get asks: the tokens alive now on its key, each declared alone.
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
 fn of_tokens() -> InterestAsk {
