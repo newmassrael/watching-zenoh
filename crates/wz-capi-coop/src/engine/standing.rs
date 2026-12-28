@@ -12,6 +12,8 @@
 
 use super::UpFacts;
 use wz_session_core::bounded::ZeroOption;
+#[cfg(all(feature = "liveliness", wz_counts_others))]
+use wz_session_core::session_zid::SessionZid;
 
 /// How many of the session's faces hold facts whose session stands: what a step's report counts
 /// as the faces up, kept by each move of a face's facts (`HeldFacts`).
@@ -84,6 +86,10 @@ pub(super) struct HeldFacts {
     facts: ZeroOption<UpFacts>,
     /// Whether a step of the link was seen to end its session: the face no longer stands.
     ended: bool,
+    /// Whether the link was lost: its facts are read by nothing but the node they name
+    /// (`Self::node`), which a face's lost tokens are told apart by.
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    lost: bool,
 }
 
 impl Default for HeldFacts {
@@ -94,31 +100,60 @@ impl Default for HeldFacts {
         Self {
             facts: ZeroOption::NONE,
             ended: false,
+            #[cfg(all(feature = "liveliness", wz_counts_others))]
+            lost: false,
         }
     }
 }
 
 // No facts, of a session that did not end.
-wz_session_core::zero_empty!(HeldFacts { facts, ended });
+wz_session_core::zero_empty!(HeldFacts {
+    facts,
+    ended,
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    lost
+});
 
 impl HeldFacts {
     /// The facts, while the link is up, whether or not its session stands.
     pub(super) fn get(&self) -> Option<&UpFacts> {
-        self.facts.as_ref()
+        self.facts.as_ref().filter(|_| self.link_is_up())
+    }
+
+    /// Whether the link the facts were said over is up, where they are held.
+    #[inline(always)]
+    fn link_is_up(&self) -> bool {
+        #[cfg(all(feature = "liveliness", wz_counts_others))]
+        {
+            !self.lost
+        }
+        #[cfg(not(all(feature = "liveliness", wz_counts_others)))]
+        {
+            true
+        }
+    }
+
+    /// The node the face's link reached, the last one's past its loss and until the next comes up:
+    /// whose tokens a lost link still owes the retraction of (`Session::hand_lost_tokens`).
+    #[cfg(all(feature = "liveliness", wz_counts_others))]
+    pub(super) fn node(&self) -> Option<&SessionZid> {
+        self.facts.as_ref()?.peer.as_ref()
     }
 
     /// The facts to write what a read of the link adds to them, while the link is up. Whether
     /// they stand is not among them.
     #[cfg(any(feature = "connectivity", feature = "link-accessors"))]
     pub(super) fn get_mut(&mut self) -> Option<&mut UpFacts> {
-        self.facts.as_mut()
+        let up = self.link_is_up();
+        self.facts.as_mut().filter(|_| up)
     }
 
     /// Keep that the session began to tell the link's peer its declarations
     /// ([`UpFacts::declared_to`]). Nothing for a face whose link is not up.
     #[cfg(feature = "link-loss-detail")]
     pub(super) fn declare_to(&mut self) {
-        if let Some(facts) = self.facts.as_mut() {
+        let up = self.link_is_up();
+        if let Some(facts) = self.facts.as_mut().filter(|_| up) {
             facts.declared_to = true;
         }
     }
@@ -142,6 +177,10 @@ impl HeldFacts {
         standing.moved(self.standing().is_some(), true);
         self.facts.clear();
         self.ended = false;
+        #[cfg(all(feature = "liveliness", wz_counts_others))]
+        {
+            self.lost = false;
+        }
         let facts = self.facts.insert(facts());
         #[cfg(feature = "shared-key-ids")]
         standing.came(facts);
@@ -158,13 +197,22 @@ impl HeldFacts {
         standing.moved(was, false);
     }
 
-    /// Let go of the facts with the link they were said over.
+    /// Let go of the facts with the link they were said over, but for the node they name where a
+    /// lost link's tokens are told apart by it (`Self::node`).
     pub(super) fn lose(&mut self, standing: &mut FacesStanding) {
         #[cfg(feature = "shared-key-ids")]
         standing.went(self.standing());
         let was = self.standing().is_some();
-        self.facts.clear();
-        self.ended = false;
+        #[cfg(all(feature = "liveliness", wz_counts_others))]
+        {
+            self.lost = self.facts.is_some();
+            self.ended = self.lost;
+        }
+        #[cfg(not(all(feature = "liveliness", wz_counts_others)))]
+        {
+            self.facts.clear();
+            self.ended = false;
+        }
         standing.moved(was, false);
     }
 }
