@@ -864,6 +864,24 @@ fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
     });
 }
 
+/// The request ids the peer of a session of `config` reads off `gets` gets asked one after another,
+/// each answered once and ended before the next.
+#[cfg(feature = "handshake-offer")]
+pub(super) fn answered_ids(
+    sim: &Sim,
+    config: crate::tests::Stated,
+    gets: usize,
+) -> Vec<wz_session_core::wire_id::RequestId> {
+    let (router, engine) = opened(sim, config, Command::Answer("demo/g/**", b"r"));
+    for at in 0..gets {
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "get {at} is asked");
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        assert_eq!(leg.lock().unwrap().replies.len(), 1, "get {at} is answered");
+    }
+    router.seen(|seen| seen.request_ids.clone())
+}
+
 /// The gets one row serves and three more: past the last its handle's 16-bit generation names.
 const PAST_A_ROWS_NAMES: usize = (u16::MAX as usize) + 4;
 

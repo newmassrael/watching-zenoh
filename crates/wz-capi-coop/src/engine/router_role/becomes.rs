@@ -323,7 +323,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             role.router.take_over_query(&AskedBefore {
-                rid: wz_session_core::session_tables::request_of(get),
+                rid: tables
+                    .request_carried(get)
+                    .unwrap_or_else(|| wz_session_core::session_tables::request_of(get)),
                 left,
                 faces,
             });

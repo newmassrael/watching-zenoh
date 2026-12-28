@@ -3970,6 +3970,20 @@ impl<'a, K, T, H> Vacant<'a, K, T, H> {
         self.raw.handle.tag()
     }
 
+    /// The slot, taken at generation `least` or a later one: its row's handle is of no generation
+    /// before it.
+    pub(crate) fn from_generation(mut self, least: u16) -> Self {
+        let RawVacant { marks, handle, .. } = &mut self.raw;
+        let place = handle.place();
+        if handle.generation() < least {
+            if let Some(slot) = marks.get_mut(place) {
+                slot.generation = slot.generation.saturating_add(u32::from(least));
+                *handle = RawHandle::at(place, slot.named()).unwrap_or(*handle);
+            }
+        }
+        self
+    }
+
     /// The head the slot keeps beside its row ([`SlotHead`]), for the table that names it to write
     /// its parts before it puts the row: by the slot's place, which the table's borrow reaches
     /// alone, but for the parts a holder of the slot's last row changes at its address.

@@ -6989,6 +6989,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.sn_mask_for(peer)
     }
 
+    /// The size of a request id this link's two ends agreed on.
+    pub fn request_id_bits(&self) -> crate::wire_id::RequestIdBits {
+        let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
+        crate::wire_id::RequestIdBits::of_code(PeerInitCaps::negotiated_req_id_res(
+            self.params.req_id_res,
+            peer,
+        ))
+    }
+
     /// Make `peer` ready for the next link of this session: its gates admitting nothing yet, on
     /// the ring of this end's own capabilities, and its chains read under no markers, until the
     /// next admitted Open seeds them ([`crate::peer_row::PeerCommon::reopen`]).

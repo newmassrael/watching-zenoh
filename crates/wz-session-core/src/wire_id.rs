@@ -117,6 +117,80 @@ pub const fn request_row(rid: RequestId) -> usize {
     (rid & REQUEST_ROW_MASK) as usize
 }
 
+/// The request ids a session gives its queries once one of its links agreed on a request id of
+/// eight or sixteen bits, which the id a row's word makes ([`request_id_of_word`]) does not keep
+/// to: counted by the session, each kept in its query's row. No peer sends an answer to an id past
+/// the size it agreed on; zenoh's session goes on counting past it
+/// (`zenoh/src/api/session.rs` @ `let qid = state.qid_counter.fetch_add(1, Ordering::SeqCst);`).
+///
+/// One count for the session: a query is asked of every link under one id, so the narrowest link
+/// sizes it, and the size stays after that link is lost, as an answer may still come to a query
+/// asked before. An id is given again only after every other one of the size was, so a late answer
+/// names a later query only that many queries on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NarrowRequests {
+    /// The highest id a link's agreed size takes; 0 while no link agreed on one under 32 bits.
+    mask: u16,
+    /// The id given last.
+    last: u16,
+}
+
+impl NarrowRequests {
+    /// The least generation a row whose query is asked under an id of these is taken at: the id
+    /// the row's own word makes is then past sixteen bits, so an id of these finds no such row by
+    /// its word and is looked for among the rows' columns.
+    pub const ROWS_FROM: u16 = 1 << (u16::BITS - REQUEST_ROW_BITS);
+
+    /// Keep to the size `bits` a link agreed on, as an INIT states it.
+    pub fn keep_to(&mut self, bits: RequestIdBits) {
+        let mask = match bits {
+            RequestIdBits::Eight => u8::MAX as u16,
+            RequestIdBits::Sixteen => u16::MAX,
+            RequestIdBits::Wide => return,
+        };
+        if self.mask == 0 || mask < self.mask {
+            self.mask = mask;
+        }
+    }
+
+    /// Whether a link agreed on a size under 32 bits.
+    pub const fn is_narrow(self) -> bool {
+        self.mask != 0
+    }
+
+    /// The id after the last one given, of those that name no pending get as `taken` says; `None`
+    /// once each names one.
+    pub fn next(&mut self, taken: impl Fn(RequestId) -> bool) -> Option<u16> {
+        (0..=self.mask).find_map(|_| {
+            self.last = self.last.wrapping_add(1) & self.mask;
+            // An id whose row's bits are zero names no row ([`request_word`]), so none is given.
+            let names_a_row = self.last & REQUEST_ROW_MASK as u16 != 0;
+            (names_a_row && !taken(RequestId::from(self.last))).then_some(self.last)
+        })
+    }
+}
+
+/// The size of a request id two ends of a link agreed on: the smaller of the two each stated in
+/// its INIT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestIdBits {
+    Eight,
+    Sixteen,
+    /// 32 bits or 64: every id a session draws is within it.
+    Wide,
+}
+
+impl RequestIdBits {
+    /// The size an INIT's two bits `code` state.
+    pub const fn of_code(code: u8) -> Self {
+        match code {
+            0 => Self::Eight,
+            1 => Self::Sixteen,
+            _ => Self::Wide,
+        }
+    }
+}
+
 /// How the ids of a session's requests, and of its Interests in the tokens alive now, read on one of
 /// its transports.
 ///

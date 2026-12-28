@@ -141,8 +141,8 @@ impl FateCell {
 /// A get the session waits on, every column of it in one row: the key its replies must
 /// intersect, how they are consolidated over every leg, which faces still owe their Final, when
 /// it ends unanswered, how it stands, how its caller is told of its deadline, whether a reply is
-/// handed with its timestamp, whom it was asked for, and the callback. The request id its legs carry is its handle's
-/// ([`super::request_of`]), so the row keeps none.
+/// handed with its timestamp, whom it was asked for, and the callback. The request id its legs carry
+/// is its handle's ([`super::request_of`]) but where a link keeps the session to a narrower one.
 pub struct GetRow<Key, Cb, L> {
     /// `None` for a get that takes a reply on any key (zenoh-pico's `_anyke`).
     pub(super) gate: Option<Key>,
@@ -157,6 +157,9 @@ pub struct GetRow<Key, Cb, L> {
     /// Whether a reply is handed with its timestamp (`entity-timestamp-opt-in`), read once as the
     /// get is asked.
     pub(super) expose: bool,
+    /// The request id a query's legs carry that is not its handle's
+    /// (`crate::wire_id::NarrowRequests`); 0 for one that carries its handle's, and for a snapshot.
+    pub(super) narrow: u16,
     /// The Interest id a liveliness snapshot is asked under; 0 for a query.
     #[cfg(feature = "liveliness-get")]
     pub(super) interest: crate::wire_id::InterestId,
@@ -218,6 +221,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             fate: FateCell::standing(),
             told,
             expose,
+            narrow: 0,
             #[cfg(feature = "liveliness-get")]
             interest: 0,
             #[cfg(feature = "storage-profile")]

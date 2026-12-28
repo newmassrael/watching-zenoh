@@ -4866,6 +4866,167 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
     assert!(tables.pending_get(0).is_none(), "id 0 names no get");
 }
 
+/// A query of a session a link keeps to eight-bit request ids is asked under an id of eight bits,
+/// which finds it for a reply, its Final and what its answers wait on; the next is asked under the
+/// next id, past the one an earlier query still waits under, and an id comes round again only after
+/// all the others. CONTROL: the first two queries of a session no link narrowed are asked under
+/// their rows' ids, the second past eight bits. Turned red by an id made of the row's word.
+#[test]
+fn a_narrow_sessions_queries_are_asked_under_ids_of_the_agreed_size() {
+    use crate::wire_id::RequestIdBits;
+    fn end(tables: &mut Tables, get: GetBegun) {
+        assert!(matches!(
+            tables.cancel_get(get.handle, |_| {}),
+            Some(Removal::Taken(_))
+        ));
+    }
+    let mut wide = of_build::<Calls>();
+    wide.keep_requests_to(RequestIdBits::Wide);
+    let first = begun_get(&mut wide, GetKind::Query, 1);
+    end(&mut wide, first);
+    let second = begun_get(&mut wide, GetKind::Query, 2);
+    assert_eq!((first.asked, second.asked), (1, 0x101), "CONTROL");
+
+    let mut tables = of_build::<Calls>();
+    tables.keep_requests_to(RequestIdBits::Eight);
+    let waiting = begun_get(&mut tables, GetKind::Query, 1);
+    assert_eq!(waiting.asked, 1);
+    for turn in 0..2 {
+        for asked in 2..=u32::from(u8::MAX) {
+            let get = begun_get(&mut tables, GetKind::Query, 2);
+            assert_eq!(get.asked, asked, "turn {turn}");
+            assert_eq!(tables.request_carried(get.handle), Some(asked));
+            assert!(tables.owe_leg(get.handle, ASKED_AT, crate::get_legs::LegOwes::Final));
+            assert!(tables.awaits_answer(asked, ASKED_AT));
+            assert_eq!(tables.pending_query(asked), Some(get.handle));
+            let named = get_of_request(asked).expect("an id that names a row");
+            assert_eq!(tables.answer_leg(named, ASKED_AT), Some(LegEnded::Over));
+            assert!(!tables.awaits_answer(asked, ASKED_AT), "its Final ended it");
+            end(&mut tables, get);
+            assert!(
+                tables.pending_get(asked).is_none(),
+                "a late answer names no get"
+            );
+        }
+    }
+    assert_eq!(
+        tables.pending_query(1),
+        Some(waiting.handle),
+        "the query that waits all along keeps its id"
+    );
+}
+
+/// The narrowest link sizes the ids, and a wider one that comes up after it changes nothing.
+/// Turned red by the size of the last link up.
+#[test]
+fn the_narrowest_link_sizes_the_request_ids() {
+    use crate::wire_id::{NarrowRequests, RequestIdBits};
+    let highest = |sizes: &[RequestIdBits]| {
+        let mut ids = NarrowRequests::default();
+        for size in sizes {
+            ids.keep_to(*size);
+        }
+        (0..=u16::MAX).filter_map(|_| ids.next(|_| false)).max()
+    };
+    let (eight, sixteen) = (RequestIdBits::Eight, RequestIdBits::Sixteen);
+    assert_eq!(highest(&[RequestIdBits::Wide]), None);
+    assert_eq!(highest(&[sixteen, RequestIdBits::Wide]), Some(u16::MAX));
+    assert_eq!(highest(&[sixteen, eight]), Some(0xFF));
+    assert_eq!(highest(&[eight, sixteen]), Some(0xFF));
+}
+
+/// Each id of the size is given once a round and none that names no row, whichever waits; with a
+/// query under every one of them there is none to give. Turned red by an id whose low byte is zero,
+/// which the read of its answer takes for no row's.
+#[test]
+fn a_request_id_is_given_while_one_of_the_size_is_free() {
+    use crate::wire_id::{NarrowRequests, RequestIdBits};
+    let mut ids = NarrowRequests::default();
+    ids.keep_to(RequestIdBits::Sixteen);
+    for _ in 0..0x201 {
+        let id = ids.next(|_| false).expect("an id is free");
+        assert!(get_of_request(u32::from(id)).is_some(), "{id:#06x}");
+    }
+    let mut ids = NarrowRequests::default();
+    ids.keep_to(RequestIdBits::Eight);
+    assert_eq!(ids.next(|id| id != 7), Some(7));
+    assert_eq!(
+        ids.next(|id| id != 7),
+        Some(7),
+        "the one free is given again"
+    );
+    assert_eq!(ids.next(|_| true), None);
+}
+
+/// A get that waits since before a link narrowed the session's requests keeps the id its row makes:
+/// no later query is asked under it, and an answer that carries it reaches that get. The same of a
+/// snapshot's row, whose id no request carries. Turned red by an id given with no look at the rows'
+/// own.
+#[test]
+fn a_narrow_request_id_is_none_an_earlier_gets_row_makes() {
+    use crate::wire_id::RequestIdBits;
+    let mut tables = of_build::<Calls>();
+    let earlier = begun_get(&mut tables, GetKind::Query, 1);
+    assert_eq!(earlier.asked, 1, "CONTROL: the id its row makes");
+    #[cfg(feature = "liveliness-get")]
+    let _snapshot = begun_get(&mut tables, GetKind::Snapshot, 2);
+    let next = if cfg!(feature = "liveliness-get") {
+        3
+    } else {
+        2
+    };
+    tables.keep_requests_to(RequestIdBits::Eight);
+    let get = begun_get(&mut tables, GetKind::Query, 3);
+    assert_eq!(get.asked, next);
+    assert_eq!(tables.pending_query(1), Some(earlier.handle));
+    assert_eq!(tables.pending_query(next), Some(get.handle));
+}
+
+/// A reply is admitted to the query that carries its narrow id. Turned red by an admission that
+/// reads the row the id's word names alone.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_reply_reaches_the_query_asked_under_its_narrow_id() {
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let mut tables = keys_open(latched_tables());
+    tables.keep_requests_to(crate::wire_id::RequestIdBits::Eight);
+    let begun: Vec<_> = [4, 5]
+        .into_iter()
+        .map(|callback| {
+            let get = tables
+                .begin_get(
+                    PendingGetAsk {
+                        kind: GetKind::Query,
+                        accept: ReplyAcceptance::Any,
+                        mode: ConsolidationMode::None,
+                        deadline: 10,
+                        told: DeadlineTold::Reply,
+                    },
+                    latched(callback),
+                )
+                .unwrap();
+            assert!(tables.owe_leg(get.handle, ASKED_AT, crate::get_legs::LegOwes::Final));
+            (get, callback)
+        })
+        .collect();
+    for (get, callback) in begun {
+        let named = get_of_request(get.asked).expect("an id that names a row");
+        assert_ne!(named, get.handle, "CONTROL: not the id its row makes");
+        match tables.admit_reply(
+            named,
+            GetKind::Query,
+            ASKED_AT,
+            &ReplyRef::new(get.asked, "a/b", ReplyKind::Put, &[]),
+        ) {
+            ReplyAdmitted::Passed(Some(call)) => {
+                assert_eq!(call.call(), callback);
+                assert!(!ended(call), "the get still stands");
+            }
+            _ => panic!("the reply reaches the query of its id"),
+        }
+    }
+}
+
 #[test]
 fn a_reserved_get_dropped_unfilled_keeps_nothing_of_it() {
     let mut tables = of_build::<Calls>();

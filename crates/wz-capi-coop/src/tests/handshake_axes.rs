@@ -7,7 +7,8 @@
 //! the listener answering the lower of its own and the client's, as upstream's acceptor does
 //! (`io/zenoh-transport/src/unicast/establishment/ext/patch.rs` @
 //! `Ok(min(PatchType::CURRENT, state.patch))`), and one that states nothing
-//! settles both on the session's own.
+//! settles both on the session's own. A session's queries are asked under request ids of the
+//! resolution so settled.
 //!
 //! The links are the world's streams (`tests::sim`): a listener handed to the world and a client
 //! that dials it, under each seed of its list.
@@ -81,5 +82,33 @@ fn a_dialled_offer_settles_both_ends_on_its_levels() {
             "the listener answers the lower of the two levels"
         );
         assert_eq!(listener.init_ack_params().req_id_res, 1);
+    });
+}
+
+/// A client whose link settled on request ids of eight bits asks each query under an id within
+/// them, however many it asked before, and each is answered and ended. CONTROL: under the session's
+/// own resolution the second query's id is past eight bits. Turned red by a leg that carries the id
+/// of its get's row (`Session::issue_get`), and by a face brought up without telling the tables the
+/// resolution its link settled on.
+#[cfg(feature = "query")]
+#[test]
+fn a_query_is_asked_under_an_id_of_the_resolution_its_link_settled_on() {
+    let asked = |seed: u64, code: u8, gets: usize| {
+        let sim = Sim::new(seed);
+        let config = sim.config().with(|config| CoopConfig {
+            handshake_offer: Some(
+                SessionHandshakeOffer::new()
+                    .with_req_id_res(code)
+                    .expect("a level the build carries"),
+            ),
+            ..config
+        });
+        super::get::answered_ids(&sim, config, gets)
+    };
+    each_seed(|seed| {
+        assert_eq!(asked(seed, 2, 2), [1, 0x101], "CONTROL");
+        let within: Vec<u32> = (1..=255).chain(1..=5).collect();
+        assert_eq!(asked(seed, 0, 260), within);
+        assert_eq!(asked(seed, 1, 3), [1, 2, 3]);
     });
 }

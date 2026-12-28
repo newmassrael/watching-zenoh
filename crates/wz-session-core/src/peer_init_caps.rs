@@ -142,6 +142,15 @@ impl PeerInitCaps {
         }
     }
 
+    /// The request id size both ends keep to: the smaller of this node's own and the peer's
+    /// advertisement, this node's own while no advertisement has arrived.
+    pub const fn negotiated_req_id_res(own: u8, peer: Option<Self>) -> u8 {
+        match peer {
+            Some(p) if p.req_id_res < own => p.req_id_res,
+            _ => own,
+        }
+    }
+
     /// Decode the INIT-body pair of the `sn_res` byte and the `batch_size`
     /// per the init_body codec (parent.S=1 carries both,
     /// parent.S=0 falls back to defaults; the layout is shared by
