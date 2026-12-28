@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An all-or-none put that a full group cut once its wait was spent answered that its link was lost, where the group stands and the answer is that the wait ran out. The fold of several links' answers read the links before the groups. A group whose wait is spent leaves the send with no link to go on with, which the wait marks as its links lost, and that mark was read before the group's own answer.
+
+The groups' failure is now folded with the links', before the mark is read, as a plain put reads them.
+'''
+changes = '''
+- wz-capi-coop: atomic_on_faces and atomic_on_links fold the groups' failure with the links' and answer once; deleted their second reading of the wait for the groups
+- a test holds what a plain put on a full group answers, droppable and blocking, of one frame and of several, on a group alone and in a session that also listens, no peer linked
+'''
+verification = '''
+- all features: an all-or-none put a group cut answers Expired, red on main before the change and green after it; 41 of 42 of the group, congestion and set tests pass
+- the one red, a schedule search of a plain put beside an all-or-none one, fails the same on main and on 37a60a0a3f2, before the fold changed
+- the group features of the shipped profile without the all-or-none put, 18 with a read task and 9 without, and 11 and 9 of the same on main unchanged: a plain put answers its drop
+- the session under one lock, all-or-none put on: 16 pass
+- clippy of wz-capi-coop in its default form, 18 static gates
+'''
+carry = '''
+- None.
+'''
