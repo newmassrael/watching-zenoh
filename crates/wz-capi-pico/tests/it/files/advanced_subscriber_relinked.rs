@@ -186,12 +186,13 @@ unsafe fn relinked(
     }
     world.until("the first values", || handed() == 5);
 
+    // A put made while no link stands may answer that it was sent to none, and is cached.
     streams.lose();
     for _ in 0..lost {
-        assert_eq!(put(&publisher, len), i32::from(Z_OK));
+        put(&publisher, len);
     }
     for _ in 0..100 {
-        assert_eq!(put(&publisher, len), i32::from(Z_OK));
+        put(&publisher, len);
         world.for_ms(10);
     }
     // Past the end of every get.
@@ -218,6 +219,7 @@ unsafe fn relinked(
 #[test]
 fn what_a_lost_link_left_out_is_asked_for_and_handed_on() {
     let _program = crate::programs::admit();
+    let mut wrong = Vec::new();
     for form in 0..32 {
         let on = |bit: u32| form >> bit & 1 == 1;
         let (extra, len) = (if on(2) { 40 } else { 0 }, if on(3) { 1_000 } else { 32 });
@@ -225,14 +227,16 @@ fn what_a_lost_link_left_out_is_asked_for_and_handed_on() {
         // SAFETY: every value is a live local of the call, let go of once.
         let (delivered, missed) =
             unsafe { relinked(on(0), on(1), extra, len, (10, max_samples, 200)) };
-        let said = format!(
-            "paced {}, dials {}, {extra} more, {len} B, {max_samples}",
-            on(0),
-            on(1)
-        );
-        assert_eq!(missed, [], "{said}");
-        assert_eq!(delivered, (0..115).collect::<Vec<u32>>(), "{said}");
+        if !missed.is_empty() || !delivered.iter().copied().eq(0..115) {
+            wrong.push(format!(
+                "paced {}, dials {}, {extra} more, {len} B, at most {max_samples}: \
+                 missed {missed:?}, delivered {delivered:?}",
+                on(0),
+                on(1)
+            ));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// What the cache let go of while the link was down is told as missed, once, and what it still holds
