@@ -19626,9 +19626,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(taken) => taken,
             Err(refused) => return Some(Err(refused)),
         };
-        if untaken == faces_added::Untaken::Full {
-            let ends =
-                core.engine.policy.link_refusal() == wz_session_core::policy::LinkRefusal::Fin;
+        let ends = core.engine.policy.link_refusal() == wz_session_core::policy::LinkRefusal::Fin;
+        // A port of a build with none of these features gives streams alone, each with an end.
+        let endless = cfg!(any(
+            feature = "udp-listen",
+            feature = "quic-datagram",
+            feature = "app-transport"
+        ));
+        if untaken == faces_added::Untaken::Full && (!ends || endless) {
             refuse_with_reason(&opened, ends);
         }
         Some(Ok(()))
@@ -23939,11 +23944,14 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
     }
     // SAFETY: the pump is read in this call alone, while `opened` holds the link.
     let pump = unsafe { opened.pump() };
-    // A peer that dials writes its first message and waits: a few reads take what it sent.
+    // A peer that dials writes its first message and waits: a few reads take what it sent. A link
+    // still here under `ends` is no stream, whose end alone resets over what was not read.
     const READS: usize = 4;
-    for _ in 0..READS {
-        if !pump.recv_with(&mut |_| {}) {
-            break;
+    if !ends {
+        for _ in 0..READS {
+            if !pump.recv_with(&mut |_| {}) {
+                break;
+            }
         }
     }
     let mut storage = [0u8; 4];

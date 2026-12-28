@@ -798,6 +798,10 @@ fn a_link_refused_over_datagrams_reads_why_under_either_link_refusal() {
                 1,
                 "{value:?}, full {full}: the refused link is gone"
             );
+            assert!(
+                matches!(second.try_recv(&mut [0u8; 16]), Ok(None)),
+                "{value:?}, full {full}: the refusal is told once"
+            );
         }
     });
 }
