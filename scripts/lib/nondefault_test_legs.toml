@@ -10795,11 +10795,13 @@
 # The messages a batch its send place gave up held, and the one message a chain of fragments
 # carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), with
 # the data messages a frame had taken apart (`link-loss-detail`), in the build of the session's own
-# count below.
+# count below; and, of an answer that waits for no room (`replay-cache`), the reply it comes back
+# with another in place of.
 "wz-session-core:send_place::tests:::03ef4860" = "wz-session-core|hook|send_place::tests::|"
 "wz-session-core:send_place::tests:::03ef4860 codec-push" = ""
 "wz-session-core:send_place::tests:::03ef4860 link-loss-detail" = ""
 "wz-session-core:send_place::tests:::03ef4860 link-settings" = ""
+"wz-session-core:send_place::tests:::03ef4860 replay-cache" = ""
 "wz-session-core:send_place::tests:::03ef4860 session-unicast" = ""
 "wz-session-core:send_place::tests:::03ef4860 transport-fragmentation" = ""
 
