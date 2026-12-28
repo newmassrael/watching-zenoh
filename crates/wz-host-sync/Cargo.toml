@@ -156,5 +156,9 @@ name = "model_atomics"
 path = "tests/model_atomics.rs"
 required-features = ["model"]
 
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+thread-stacks = "use: A program with many sessions gives each session's lease thread the few stack bytes it touches in place of the host's default for a thread."
+
 [lints]
 workspace = true

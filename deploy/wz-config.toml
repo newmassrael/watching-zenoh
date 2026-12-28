@@ -2126,6 +2126,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["multi-thread"]
+basis = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 help = "A lease task of the session's own: one thread that sends the keep-alives of every link of a session whose lease-beside-read policy is on, apart from its read, so a callback that runs longer than the lease leaves its peers hearing the session (wz-own). Off, or with the policy off, the read sends them, as zenoh-pico's one executor does, and a session whose callback runs past its peers' lease is let go of by them."
 
 # zenoh-pico's two predicates of a locality (whether it admits the session's own traffic, and the
@@ -13677,6 +13678,9 @@ has only off.
 
 [policy.original_default]
 zenoh-pico = "off"
+
+[policy.basis]
+on = "upstream: zenoh sends a link's keep-alives from a task apart from the one that receives, which a slow callback does not hold (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`)"
 
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
