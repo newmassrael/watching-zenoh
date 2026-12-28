@@ -138,6 +138,18 @@ pub use core_view::zid;
     feature = "locality-options-sub"
 ))]
 pub use core_view::locality;
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-sender",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
+))]
+pub use core_view::publication;
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
 #[cfg(all(
     feature = "transfer-endpoint",
@@ -146,7 +158,7 @@ pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
     feature = "link-peer",
     feature = "connectivity"
 ))]
-pub use core_view::{connectivity, link_peer, publication};
+pub use core_view::{connectivity, link_peer};
 // The report of a put's links the binding reads: the core's file, types and constants alone, so
 // both libraries lay out one report. The words the binding does not name are the core's program's.
 #[cfg(all(
@@ -230,6 +242,10 @@ pub mod proto_file;
 ))]
 #[path = "../../wz-capi-pico/src/refusal_slot.rs"]
 mod refusal_slot;
+// The puts of a message sent in pieces, compiled here as the core compiles them.
+#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+#[path = "../../wz-capi-pico/src/piece_put.rs"]
+mod piece_put;
 #[cfg(feature = "replay-cache")]
 #[path = "../../wz-capi-pico/src/replay_publisher.rs"]
 pub mod replay_publisher;

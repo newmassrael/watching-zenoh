@@ -709,6 +709,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/os/zephyr_arith.rs` | S12 | |
 | `crates/wz-capi-pico/src/owned_rows.rs` | excluded: test | The registry of the owned types and of their take and drop doors that the gravestone test walks; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/peer_slots.rs` | S7 | |
+| `crates/wz-capi-pico/src/piece_put.rs` | S7 | |
+| `crates/wz-capi-pico/src/piece_put_world.rs` | excluded: test | A message put in pieces to two peers of the simulated world, one of which reads nothing; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/placed_channel.rs` | S7 | |
 | `crates/wz-capi-pico/src/platform.rs` | S7 | |
 | `crates/wz-capi-pico/src/process_pool.rs` | S12 | |

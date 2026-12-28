@@ -7308,6 +7308,22 @@
 "wz-capi-pico:peer_slots:::8f3529c2 session-step" = ""
 "wz-capi-pico:peer_slots:::8f3529c2 time-base" = ""
 
+# A message put in pieces to two peers of the simulated world, one of which reads nothing, through
+# each door that cuts one, and what one piece's put leaves the message to do.
+"wz-capi-pico:piece_put:e0f8645d" = "wz-capi-pico|hook|piece_put|"
+"wz-capi-pico:piece_put:e0f8645d app-transport" = ""
+"wz-capi-pico:piece_put:e0f8645d config-drive" = ""
+"wz-capi-pico:piece_put:e0f8645d config-limits" = ""
+"wz-capi-pico:piece_put:e0f8645d config-policy" = ""
+"wz-capi-pico:piece_put:e0f8645d connectivity" = ""
+"wz-capi-pico:piece_put:e0f8645d link-facts" = ""
+"wz-capi-pico:piece_put:e0f8645d peer" = ""
+"wz-capi-pico:piece_put:e0f8645d replay-cache" = ""
+"wz-capi-pico:piece_put:e0f8645d segment-sender" = ""
+"wz-capi-pico:piece_put:e0f8645d session-step" = ""
+"wz-capi-pico:piece_put:e0f8645d time-base" = ""
+"wz-capi-pico:piece_put:e0f8645d transfer-sender" = ""
+
 # The channels a program places in its own memory (`zext_channel_*`, behind `placed-channels`,
 # which no preset turns on): the tests of the doors, and the file that feeds them from two
 # sessions over loopback TCP. Nothing leaves the host.

@@ -227,6 +227,9 @@ struct State {
     send_cap: Option<usize>,
     /// The ends whose send took the cap, which the next pass reports writable.
     blocked: Vec<End>,
+    /// The ends whose far end's program reads nothing more (`World::stop_reading`), and how many
+    /// sends of each are still taken before every one would block.
+    unread: Vec<(End, usize)>,
     /// The bytes the program took in its sends since the last take (`World::take_carried`).
     #[cfg(feature = "config-limits")]
     carried: usize,
@@ -516,11 +519,30 @@ impl World {
         Self::carrying(DATAGRAMS)
     }
 
+    /// A world of streams whose time moves on by `step_ms` at each read this thread makes of it, so a
+    /// call that waits on this thread for room no turn brings ends its wait.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn moving(step_ms: u64) -> Arc<Self> {
+        Self::carrying_on(STREAMS, StillClock::of_this_thread(LOOKS, step_ms))
+    }
+
     fn carrying(network: Network) -> Arc<Self> {
+        Self::carrying_on(network, StillClock::new(LOOKS))
+    }
+
+    fn carrying_on(network: Network, clock: StillClock) -> Arc<Self> {
         Arc::new(Self {
             network,
             state: StdMutex::new(State::default()),
-            time: WorldTime::of(StillClock::new(LOOKS)),
+            time: WorldTime::of(clock),
             #[cfg(feature = "entropy-source")]
             draws: Arc::new(AtomicU64::new(0)),
         })
@@ -811,6 +833,45 @@ impl World {
     /// [`Self::advance_ms`] moves.
     pub(crate) fn now_ms(&self) -> u64 {
         self.time.now_ms()
+    }
+
+    /// Have the program of `node`, which dialled its one stream, read nothing of it from here on: the
+    /// stream takes `takes` more sends of the far end's and every one after them would block, until
+    /// [`Self::read_again`].
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn stop_reading(&self, node: &Node, takes: usize) {
+        let mut state = self.state();
+        let far = state
+            .streams
+            .iter()
+            .find_map(|[dial, accepted]| (dial.transport == node.transport()).then_some(*accepted))
+            .expect("the session dialled a stream");
+        state.unread.push((far, takes));
+    }
+
+    /// Have every program read its streams again ([`Self::stop_reading`]): the next pass reports the
+    /// ends that send to it writable.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn read_again(&self) {
+        let mut state = self.state();
+        let unread = core::mem::take(&mut state.unread);
+        state.blocked.extend(unread.into_iter().map(|(end, _)| end));
     }
 
     /// Make `call` once, from inside the next send of `node`'s session, as a program that calls the
@@ -1177,8 +1238,14 @@ impl World {
         }
         let most = {
             let mut state = self.state();
-            if state.blocked.contains(&from) || state.failing.contains(&from) {
+            if state.blocked.contains(&from)
+                || state.failing.contains(&from)
+                || state.unread.contains(&(from, 0))
+            {
                 return Some((ZEXT_LINK_WOULD_BLOCK, 0));
+            }
+            if let Some((_, taken)) = state.unread.iter_mut().find(|(end, _)| *end == from) {
+                *taken -= 1;
             }
             if state.orphans.contains(&from) {
                 return Some((ZEXT_LINK_OK, bytes.len()));
@@ -1292,6 +1359,7 @@ impl World {
                 state.late_dial = None;
             }
             state.orphans.retain(|orphan| *orphan != end);
+            state.unread.retain(|(unread, _)| *unread != end);
             let peer = state.peer_of(end);
             state.streams.retain(|stream| !stream.contains(&end));
             peer

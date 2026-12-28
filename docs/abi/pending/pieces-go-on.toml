@@ -1,0 +1,16 @@
+summary = '''
+`zext_segment_sender_put`, `zext_transfer_sender_put` and, for a frame it puts at once in pieces,
+`zext_replay_publisher_put` go on past a piece that one peer took and another missed
+(`ZEXT_SEND_PARTIAL`): every piece is put, and the code of the first such piece is answered once, at
+the end, with `result->sent` every piece. Since revision 176 they stopped there and answered its
+code, and before that revision they went on and answered 0. A piece no link took stops the message
+as before. Each piece is a network message, so `messages_lost_this_life` of the link that missed
+some rises by one for each. A library with `segment-sender`, `transfer-sender` or `replay-cache`
+has `publication-options` too, whose report they read.
+'''
+change = "meaning"
+reason = '''
+A peer that took a piece joins the message only from all of them, so stopping at the first piece
+another peer missed cut the message for the peer that reads.
+'''
+approved_by = "the owner's delegate, 2026-12-28"

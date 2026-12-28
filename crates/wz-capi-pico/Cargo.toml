@@ -568,6 +568,7 @@ panic-report-formatted = ["wz-cdylib-runtime?/panic-report-formatted"]
 # a build with none). A put is the publisher's, so it selects nothing of the engine.
 segment-sender = [
     "unstable-api",
+    "publication-options",
     "dep:wz-app-frame",
 ]
 # `key-wire-forms`: a key-wire form other than `declared`, for the session or one endpoint, and
@@ -831,6 +832,7 @@ transfer-receiver = [
 transfer-sender = [
     "unstable-api",
     "e2e-sender",
+    "publication-options",
 ]
 # `transfer-endpoint`: a node that sends and receives messages larger than a sample by a transfer
 # protocol the program describes (`zext_transfer_endpoint_*`): offers answered, pieces cut and
@@ -861,6 +863,7 @@ replay-cache = [
     "get-to-peer",
     "remote-declaration-watch",
     "e2e-receiver",
+    "publication-options",
     "wz-app-frame/replay",
     "wz-session-core/replay-cache",
     "wz-capi-port/replay-cache",
