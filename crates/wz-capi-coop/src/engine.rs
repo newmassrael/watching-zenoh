@@ -21039,7 +21039,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// End every standing get as one whose deadline passed and hand the ends out on this thread, as a
     /// thread that keeps the session's time does beside one that reads.
-    #[cfg(all(test, feature = "query"))]
+    #[cfg(all(test, feature = "std", feature = "query"))]
     pub(crate) fn time_out_every_get(&self) {
         let mut held = self.live().expect("an open session");
         tables_mut(&mut held.0.app).time_out_gets(u64::MAX);
