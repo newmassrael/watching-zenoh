@@ -127,6 +127,16 @@ impl Program {
     }
 }
 
+/// The session of a test, closed before what its node runs goes, however the test ends: what waits
+/// still runs then.
+struct Closes<'a>(&'a EngineHold<IpEngine>);
+
+impl Drop for Closes<'_> {
+    fn drop(&mut self) {
+        SessionDrive::close(&**self.0);
+    }
+}
+
 fn is_back(told: &Told) -> bool {
     *told == Err(FanoutError::ComesBack)
 }
@@ -244,7 +254,8 @@ fn puts_held_for_an_answer_wait_for_the_links_room_and_go_in_order() {
                 let (sim, engine) = (&world.sim, &world.engine);
                 let program = Program::holding(engine, waits.clone(), congestion);
                 let node = program.node();
-                // SAFETY: both stand until the session is let go of below.
+                let _closes = Closes(engine);
+                // SAFETY: both stand until the session is closed.
                 let row = unsafe { asked(sim, engine, &world.kept, &node) };
                 let started = sim.clock().now_us();
                 if by_reader {
@@ -271,7 +282,6 @@ fn puts_held_for_an_answer_wait_for_the_links_room_and_go_in_order() {
                 assert!(world.heard() == waits, "{congestion:?} {by_reader}");
                 assert_eq!(sim.clock().now_us(), started, "no wait was made");
                 assert!(!SessionDrive::is_closed(&**engine));
-                drop(world);
             }
         }
     });
@@ -290,7 +300,8 @@ fn a_long_put_goes_on_from_the_fragment_its_link_stopped_at() {
             let (sim, engine) = (&world.sim, &world.engine);
             let program = Program::holding(engine, waits.clone(), congestion);
             let node = program.node();
-            // SAFETY: both stand until the session is let go of below.
+            let _closes = Closes(engine);
+            // SAFETY: both stand until the session is closed.
             let row = unsafe { asked(sim, engine, &world.kept, &node) };
             sim.bound_streams(100_000);
             engine.release_query(row);
@@ -304,7 +315,6 @@ fn a_long_put_goes_on_from_the_fragment_its_link_stopped_at() {
             );
             program.assert_all_sent(&waits);
             assert!(world.heard() == waits, "{congestion:?}");
-            drop(world);
         }
     });
 }
@@ -320,7 +330,8 @@ fn a_put_given_up_leaves_its_link_to_the_others() {
         let (sim, engine) = (&world.sim, &world.engine);
         let program = Program::holding(engine, payloads(1, 400_000), CongestionControl::Block);
         let node = program.node();
-        // SAFETY: both stand until the session is let go of below.
+        let _closes = Closes(engine);
+        // SAFETY: both stand until the session is closed.
         let row = unsafe { asked(sim, engine, &world.kept, &node) };
         sim.bound_streams(100_000);
         engine.release_query(row);
@@ -334,7 +345,6 @@ fn a_put_given_up_leaves_its_link_to_the_others() {
         assert!((other.put)(b"other").is_ok());
         sim.rest(engine);
         assert_eq!(world.heard(), [b"other"]);
-        drop(world);
     });
 }
 
@@ -349,7 +359,8 @@ fn puts_that_wait_as_the_session_closes_are_refused_and_told() {
         let (sim, engine) = (&world.sim, &world.engine);
         let program = Program::holding(engine, waits.clone(), CongestionControl::Block);
         let node = program.node();
-        // SAFETY: both stand until the session is let go of below.
+        let _closes = Closes(engine);
+        // SAFETY: both stand until the session is closed.
         let row = unsafe { asked(sim, engine, &world.kept, &node) };
         sim.cut_the_next_write(STAND_IN_AT, usize::MAX);
         engine.release_query(row);
@@ -366,7 +377,6 @@ fn puts_that_wait_as_the_session_closes_are_refused_and_told() {
         );
         assert_eq!(program.runs.get(), 2, "one run as the session closed");
         drop(told);
-        drop(world);
     });
 }
 
@@ -421,7 +431,8 @@ fn a_put_comes_back_for_the_link_alone_that_did_not_take_it() {
             let (engine, [slow, asker], kept) = listening(&sim);
             let program = Program::holding(&engine, waits.clone(), congestion);
             let node = program.node();
-            // SAFETY: both stand until the session is let go of below.
+            let _closes = Closes(&engine);
+            // SAFETY: both stand until the session is closed.
             let row = unsafe { asked(&sim, &engine, &kept, &node) };
             sim.withhold_room(slow.1);
             engine.release_query(row);
@@ -440,7 +451,6 @@ fn a_put_comes_back_for_the_link_alone_that_did_not_take_it() {
             program.assert_all_sent(&waits);
             assert!(heard(&slow.0) == waits, "{congestion:?}: the slow link");
             assert!(heard(&asker.0) == waits, "{congestion:?}: the asker's");
-            drop(engine);
         }
     });
 }
@@ -457,7 +467,8 @@ fn a_link_lost_while_a_put_waits_for_it_holds_the_rest_no_longer() {
         let (engine, [slow, asker], kept) = listening(&sim);
         let program = Program::holding(&engine, waits.clone(), CongestionControl::Block);
         let node = program.node();
-        // SAFETY: both stand until the session is let go of below.
+        let _closes = Closes(&engine);
+        // SAFETY: both stand until the session is closed.
         let row = unsafe { asked(&sim, &engine, &kept, &node) };
         sim.withhold_room(slow.1);
         engine.release_query(row);
@@ -473,6 +484,5 @@ fn a_link_lost_while_a_put_waits_for_it_holds_the_rest_no_longer() {
         sim.rest(&engine);
         program.assert_all_sent(&waits);
         assert!(heard(&asker.0) == waits);
-        drop(engine);
     });
 }
