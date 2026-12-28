@@ -39,6 +39,9 @@ const HISTORY: &str = "demo/history";
 
 type Told = Result<usize, FanoutError>;
 
+/// A put of the bytes it is handed, and what it is told.
+type Putting = Box<dyn Fn(&[u8]) -> Told>;
+
 /// The bytes of a long payload: some batches of a stand-in's link, and a chain it still rejoins.
 const LONG: usize = 3_500;
 /// More long puts than a link keeps for its peer.
@@ -46,7 +49,7 @@ const MANY: u8 = 24;
 
 /// A program that puts `waits`, oldest first, once an answer is over.
 struct Program {
-    put: Box<dyn Fn(&[u8]) -> Told>,
+    put: Putting,
     waits: RefCell<VecDeque<Vec<u8>>>,
     /// What each put came to, in the order they were made.
     told: RefCell<Vec<(Vec<u8>, Told)>>,

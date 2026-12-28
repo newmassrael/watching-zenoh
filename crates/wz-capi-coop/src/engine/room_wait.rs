@@ -118,7 +118,7 @@ pub(super) struct SendWait {
     droppable: bool,
     /// Whether the message is block-first and waits for its priority's place at a link
     /// ([`Self::goes_first`]).
-    #[cfg(all(feature = "push", wz_link_pipeline))]
+    #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
     first: core::cell::Cell<bool>,
     /// Whether nothing but the loss of its links ends it ([`Self::go_to_the_end`]).
     #[cfg(wz_promises)]
@@ -207,7 +207,7 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable,
-            #[cfg(all(feature = "push", wz_link_pipeline))]
+            #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
             to_end: core::cell::Cell::new(false),
@@ -231,7 +231,7 @@ impl SendWait {
     /// it, and waits for that one's place as long as a message that may be dropped does
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     /// `.wait_timeout(self.manager.config.wait_before_drop)`).
-    #[cfg(all(feature = "push", wz_link_pipeline))]
+    #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
     pub(super) fn goes_first(&self, first: bool) {
         self.first
             .set(first && wz_session_core::session_actions::KEEPS_FIRSTS);
@@ -710,6 +710,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut waiting = self.rooms.waiting();
         let mut spending: Option<Spending> = None;
         loop {
+            #[cfg(wz_holds_chains)]
+            let untold = self.untold_of(&no_room);
+            #[cfg(all(wz_holds_chains, wz_behind_waiters))]
+            let behind = waiting.stand_but(&no_room, &untold);
+            #[cfg(not(all(wz_holds_chains, wz_behind_waiters)))]
             let behind = waiting.stand(&no_room);
             let mut owing = Owing::default();
             // The links whose own wait is spent before another's, for a pass of their own.
@@ -730,14 +735,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // back no more: a look at a link that has room would find it at once, again and again
             // while the sends and the answers ahead of it wait for this thread's processor. Behind
             // a line its last pass did not meet, it lets those ahead of it go first for a look.
+            #[cfg(wz_holds_chains)]
+            let waits_end = !untold.is_empty() && {
+                self.rest_a_look(left_us);
+                true
+            };
+            #[cfg(not(wz_holds_chains))]
+            let waits_end = false;
             #[cfg(wz_behind_waiters)]
-            let slept = waiting.slept_passed_over(left_us, &|at| self.owed_first(at))
+            let slept = waits_end
+                || waiting.slept_passed_over(left_us, &|at| self.owed_first(at))
                 || (behind && {
                     self.rooms.sleep_a_look(left_us);
                     true
                 });
             #[cfg(not(wz_behind_waiters))]
-            let slept = behind;
+            let slept = behind || waits_end;
             if !slept && left_us > 0 {
                 self.look_for_room(&no_room, owing, left_us);
             }
@@ -771,6 +784,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
             self.tell_lists(&no_room);
+            #[cfg(wz_holds_chains)]
+            self.tell_untold(&untold);
             let mut found = DroppedOn::none(mark);
             pass.call(spent, again, &mut found);
             if apart {
@@ -788,6 +803,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return PassesEnded::Done;
             }
         }
+    }
+
+    /// Rest a look, `left_us` at most, for the end of a link's declarations, which leaves at the
+    /// time of its turn and which no wait for the link's room or input names.
+    #[cfg(wz_holds_chains)]
+    fn rest_a_look(&self, left_us: u64) {
+        #[cfg(wz_behind_waiters)]
+        self.rooms.sleep_a_look(left_us);
+        #[cfg(not(wz_behind_waiters))]
+        super::wait_owed(self.rooms.waits(), None, left_us);
     }
 
     /// The links the message of `wait` waited on are gone, or the session with them: a message none

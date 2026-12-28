@@ -259,11 +259,14 @@ config WZ_POLICY_DECLARATION_SYNC_PACING
 	  Off, all of them are sent at once. On, they are sent in turns of
 	  DECLARATION_SYNC_BURST_MESSAGES with DECLARATION_SYNC_INTERVAL_MS between
 	  turns, and the session is served during the waits, so a node with many
-	  declarations does not hand its peer a burst or stop answering while it sends
-	  them. A declaration made while the replay runs is sent in its turn, after
+	  declarations does not hand its peer a burst or stop serving its other links
+	  while it sends them. A declaration made while the replay runs is sent in its turn, after
 	  everything it depends on; the retraction of one the peer was never told of
-	  sends nothing. Where the replay ends with the DeclareFinal of the initial
-	  interest, the declaration-sync-final-in-burst policy says which turn sends it.
+	  sends nothing. Until the replay ended, a query of that peer waits for its
+	  answer, and a message longer than a batch waits to be sent on that link: a
+	  peer may end a link on a fragment that comes before that end. Where the
+	  replay ends with the DeclareFinal of the initial interest, the
+	  declaration-sync-final-in-burst policy says which turn sends it.
 	  Upstream: Replays every declaration it holds to a new peer in one call, as
 	  soon as the session is open again.
 
@@ -4419,6 +4422,43 @@ config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_OFF
 
 config WZ_POLICY_CLOSE_TELLS_PEERS_ALLOWS_ON
 	bool "close-tells-peers allows on" if !WZ_POLICY_CLOSE_TELLS_PEERS
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GET_TELLS_CUT_SHORT
+	bool "get-tells-cut-short"
+	default y
+	help
+	  Whether a get that ended before every node it was to ask had ended its answer
+	  tells its program so. On, its callback is called once more, with an error
+	  reply, after every reply that came and before the get's end: "Timeout" where
+	  the deadline ended it, as zenoh does, and "Link lost" where a link it was asked on
+	  ended, by the peer's close or by a failure, still owing the end of its answer.
+	  What cut it first is what is told.
+	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
+	  alone and a program that counts what came cannot tell a cut answer from a
+	  whole one. A get the program ended itself, by its cancellation token, its
+	  querier's undeclaration or the session's close, is told by its end alone
+	  under either value.
+	  Upstream: Calls a get's callback with an error reply, Timeout, before the
+	  get's end where its deadline ended it, after the replies it held
+	  (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`), a
+	  liveliness get's too (`zenoh/src/api/session.rs` @
+	  `Timeout on liveliness query {}! Send error and close.`).
+
+config WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_OFF
+	bool "get-tells-cut-short allows off" if WZ_POLICY_GET_TELLS_CUT_SHORT
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_ON
+	bool "get-tells-cut-short allows on" if !WZ_POLICY_GET_TELLS_CUT_SHORT
 	default y
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.

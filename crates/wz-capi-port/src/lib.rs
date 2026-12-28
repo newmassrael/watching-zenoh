@@ -2561,7 +2561,7 @@ mod tests {
             }),
             Err(StatementNotHonoured::TargetPeer)
         );
-        let every = GetOf::tokens(0, wz_session_core::reply_sink::DeadlineTold::Reply);
+        let every = GetOf::tokens(0);
         assert_eq!(StatementNotHonoured::of_tokens(every.tokens_node()), Ok(()));
         assert_eq!(
             StatementNotHonoured::of_tokens(Some(&node)),

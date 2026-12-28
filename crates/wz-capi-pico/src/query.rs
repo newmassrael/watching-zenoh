@@ -3696,12 +3696,13 @@ mod kept_query_tests {
     }
 
     /// A get that asked for the latest reply of each key, ended by its deadline while a kept query
-    /// holds its Final, hands the one reply it held and then ends, told of its deadline by no reply:
-    /// zenoh-pico lets go of what it held unread. The CONTROL is a get of the same kind ended by
-    /// its Final, which hands its reply, and the reply of the timed-out get sent while it stood.
+    /// holds its Final, hands the one reply it held, then says its deadline by one error reply, and
+    /// ends: zenoh-pico lets go of what it held unread and says nothing. The CONTROL is a get of the
+    /// same kind ended by its Final, which hands its reply, and the reply of the timed-out get sent
+    /// while it stood.
     /// Turned red by an engine that lets go of what a get held at its deadline
-    /// (`SessionTables::take_get`), one that ends the get before it handed that, or by one that
-    /// keeps no reply of a get its Final ends.
+    /// (`SessionTables::take_get`), one that ends the get before it handed that, one that ends it with
+    /// no word of the deadline, or by one that keeps no reply of a get its Final ends.
     #[test]
     fn a_latest_get_its_deadline_ends_hands_what_it_held_and_then_ends() {
         let seen = Seen::default();
@@ -3842,8 +3843,8 @@ mod kept_query_tests {
             let heard = [&asked[get].replies, &asked[get].errors, &asked[get].late];
             assert_eq!(
                 heard.map(|count| count.load(Ordering::SeqCst)),
-                [1, 0, 0],
-                "the reply it held before its end, no error, and nothing after its end"
+                [1, 1, 0],
+                "the reply it held, the one error that says its deadline, and nothing after its end"
             );
             z_query_drop(z_query_move(&mut timed));
 

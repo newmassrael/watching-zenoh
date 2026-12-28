@@ -17685,6 +17685,52 @@ mod room_ask {
         assert_eq!(link.sent().len(), 1);
     }
 
+    /// A session that holds its chains back answers a put past one frame, and a promise of room for
+    /// more than one, as one its link has no room for, though it has, and sends the put of one frame
+    /// and the declaration past one: the end the owner owes stands behind the declarations. The
+    /// CONTROL is the long put once let go of. Turned red by a put that passes the hold, by a hold of
+    /// a frame's message, or by one of a declaration, whose end would never leave.
+    #[cfg(all(wz_chain_hold, feature = "pubsub-qos", feature = "declare-keyexpr"))]
+    #[test]
+    fn a_session_that_holds_its_chains_sends_one_frame_and_its_declarations() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::new(true);
+        let actions = session_expiring(&link, true);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.set_chain_sender(7);
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let long = alloc::vec![0x5a; budget + 16];
+        let put = |payload: &[u8]| actions.send_plain_put_qos(key(), payload, Some(block), SEND);
+        assert!(!actions.hold_chains(true), "nothing let go of");
+        assert!(actions.chains_held() && actions.sends_open(), "held, open");
+        assert_eq!(put(&long), Some(Err(SendWireError::NoRoom)));
+        assert!(actions.take_room_refused(), "the put is its sender's again");
+        assert!(
+            matches!(
+                actions.try_reserve_wire_frames(true, Priority::DEFAULT, 2),
+                Ok(None)
+            ),
+            "no chain's room is promised"
+        );
+        assert!(link.sent().is_empty(), "nothing left");
+        assert_eq!(put(b"v"), Some(Ok(())));
+        assert_eq!(link.sent().len(), 1, "one frame");
+        let name = "k".repeat(budget + 16);
+        assert_eq!(actions.send_declare_keyexpr(5, &name), Ok(()));
+        let declared = link.sent().len();
+        assert!(declared > 2, "a declaration of some frames: {declared}");
+        assert!(actions.hold_chains(false), "let go of");
+        assert!(!actions.hold_chains(false), "once");
+        assert_eq!(put(&long), Some(Ok(())), "CONTROL: let go");
+        assert!(link.sent().len() > declared + 1);
+    }
+
     /// The block-first messages that wait at a link (`session_actions::first_waits`).
     #[cfg(all(
         wz_first_waits,

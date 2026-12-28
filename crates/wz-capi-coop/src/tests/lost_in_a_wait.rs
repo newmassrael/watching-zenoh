@@ -5,7 +5,7 @@
 //! open and full, by the end of its stream or by its reset: the call returns then, and says that
 //! nothing of the message left. Its deadline is a live link's. Where the session's read runs beside
 //! the call it takes the link apart inside the wait; where the call is the session's one thread, the
-//! wait itself is what learns that the peer left.
+//! wait itself is what learns that the peer left. A get that was taken tells the rest by its callback.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -46,6 +46,8 @@ enum Call {
     Droppable,
     #[cfg(feature = "query")]
     Get,
+    #[cfg(all(feature = "query", feature = "liveliness-get"))]
+    Snapshot,
 }
 
 /// Every call of the table.
@@ -54,6 +56,8 @@ const CALLS: &[Call] = &[
     Call::Droppable,
     #[cfg(feature = "query")]
     Call::Get,
+    #[cfg(all(feature = "query", feature = "liveliness-get"))]
+    Call::Snapshot,
 ];
 
 /// What a call told its caller.
@@ -64,17 +68,36 @@ enum Told {
     Other,
 }
 
+/// What a get's callback was handed, as it is read: whether it ended, and its replies.
+#[cfg(feature = "query")]
+type Heard = Box<dyn Fn() -> (bool, Replies)>;
+#[cfg(feature = "query")]
+type Replies = Vec<(wz_session_core::reply_sink::ReplyKind, String, Vec<u8>)>;
+#[cfg(not(feature = "query"))]
+type Heard = core::convert::Infallible;
+
 impl Call {
     /// Whether the call asks, and its callback tells its caller that nobody answers.
     fn asks(self) -> bool {
         #[cfg(feature = "query")]
-        return matches!(self, Self::Get);
+        return !matches!(self, Self::Blocking | Self::Droppable);
         #[cfg(not(feature = "query"))]
         false
     }
 
-    /// Make the call on `engine`.
-    fn make(self, engine: &IpEngine) -> Told {
+    /// What a get that answered `issued` told.
+    #[cfg(feature = "query")]
+    fn told(issued: Result<usize, wz_capi_port::Refusal>) -> Told {
+        match issued {
+            Ok(_) => Told::Sent,
+            // The link the request was on is gone, or the session with it.
+            Err(wz_capi_port::Refusal::Unavailable | wz_capi_port::Refusal::Closed) => Told::Unsent,
+            Err(_) => Told::Other,
+        }
+    }
+
+    /// Make the call on `engine`: what it told, and a get's callback.
+    fn make(self, engine: &IpEngine) -> (Told, Option<Heard>) {
         let put = |congestion| {
             let options = PublishOptions::put()
                 .with_locality(Locality::Remote)
@@ -86,19 +109,26 @@ impl Call {
             }
         };
         match self {
-            Self::Blocking => put(CongestionControl::Block),
-            Self::Droppable => put(CongestionControl::Drop),
+            Self::Blocking => (put(CongestionControl::Block), None),
+            Self::Droppable => (put(CongestionControl::Drop), None),
             #[cfg(feature = "query")]
             Self::Get => {
                 let options = wz_session_core::query_options::QueryOptions::get();
-                match super::get::ask(engine, KEY, &options, None).0 {
-                    Ok(_) => Told::Sent,
-                    // The link the request was on is gone, or the session with it.
-                    Err(wz_capi_port::Refusal::Unavailable | wz_capi_port::Refusal::Closed) => {
-                        Told::Unsent
-                    }
-                    Err(_) => Told::Other,
-                }
+                let (issued, leg) = super::get::ask(engine, KEY, &options, None);
+                let heard = move || {
+                    let leg = leg.lock().unwrap();
+                    (leg.ended, leg.replies.clone())
+                };
+                (Self::told(issued), Some(Box::new(heard)))
+            }
+            #[cfg(all(feature = "query", feature = "liveliness-get"))]
+            Self::Snapshot => {
+                let (issued, leg) = super::snapshot::ask(engine, KEY, 0, None);
+                let heard = move || {
+                    let leg = leg.lock().unwrap();
+                    (leg.ended, leg.replies.clone())
+                };
+                (Self::told(issued), Some(Box::new(heard)))
             }
         }
     }
@@ -113,6 +143,8 @@ enum Session {
     EndingClient,
     /// A peer, which stands with no link and dials again.
     Peer,
+    /// A peer that ends with its link.
+    EndingPeer,
 }
 
 /// A session of `sim` whose link is up, its peer subscribed to the key, that answers a message no
@@ -129,11 +161,11 @@ fn session_of(
         .with(|config| CoopConfig {
             whatami: match session {
                 Session::Client | Session::EndingClient => WhatAmI::Client,
-                Session::Peer => WhatAmI::Peer,
+                Session::Peer | Session::EndingPeer => WhatAmI::Peer,
             },
             redial_ms: match session {
                 Session::Client | Session::Peer => core::num::NonZeroU64::new(50),
-                Session::EndingClient => None,
+                Session::EndingClient | Session::EndingPeer => None,
             },
             open_timeout_ms: 300,
             tx_queue: TxQueueConf {
@@ -164,14 +196,16 @@ fn session_of(
 }
 
 /// What `call` tells its caller where its link's peer leaves by `leaves` in the call's wait for
-/// room, and how long after that it told it, in microseconds. The CONTROL is that a call waited:
+/// room, how long after that it told it, in microseconds, and whether a get's callback tells what the
+/// call left unsaid: once, by one error, that the link of a get that was taken ended, and nothing of
+/// one refused. The CONTROL is that a call waited:
 /// the session makes calls, its link taking none of them, until one does.
 fn told_as_the_peer_leaves(
     seed: u64,
     (session, unsent): (Session, SendWithoutLink),
     call: Call,
     leaves: Leaves,
-) -> (Told, u64) {
+) -> (Told, u64, bool) {
     let sim = Sim::new(seed);
     let (_router, engine) = session_of(&sim, session, unsent);
     sim.withhold_room(STAND_IN_AT);
@@ -189,23 +223,46 @@ fn told_as_the_peer_leaves(
             let _ = wz_capi_port::SessionDrive::read(&*beside, false);
         }
     });
-    let told = (0..FILL)
+    let (told, heard) = (0..FILL)
         .map(|_| call.make(&engine))
         .find(|_| left_at.get().is_some())
         .expect("CONTROL: a call waits for room");
     let left_at = left_at.get().expect("the peer left in that call");
-    (told, sim.clock().now_us().saturating_sub(left_at))
+    let after_us = sim.clock().now_us().saturating_sub(left_at);
+    (
+        told,
+        after_us,
+        heard.is_none_or(|heard| says_the_rest(told, &heard)),
+    )
+}
+
+/// Whether `heard` was told once that its link ended where its get was taken, and nothing where the
+/// call told that it was not, and ended in either.
+#[cfg(feature = "query")]
+fn says_the_rest(told: Told, heard: &Heard) -> bool {
+    let (ended, replies) = heard();
+    let errors: &[&[u8]] = match told {
+        Told::Sent => &[b"Link lost"],
+        Told::Unsent | Told::Other => &[],
+    };
+    ended && super::get::errors_after(&replies) == (0, errors.to_vec())
+}
+
+#[cfg(not(feature = "query"))]
+fn says_the_rest(_told: Told, heard: &Heard) -> bool {
+    match *heard {}
 }
 
 /// Every call that waits as its link's peer leaves, however the peer leaves and whatever the
 /// session is once its link is gone, returns as the peer leaves and tells its caller that nothing
 /// was sent, or, in a session that accepts a message no link sent, that it was accepted. A peer's
-/// get is answered as sent, to nobody, whatever the session accepts, as zenoh-pico's peer's is
+/// get is taken, whatever the session accepts, as zenoh-pico's peer's is
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). Turned red
+/// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). A get that was taken is told
+/// by its callback that its link ended, once, and one refused by its call alone. Turned red
 /// by a wait that runs to the message's deadline on a link whose peer left, by a session's Close
-/// that waits for room of such a link before the wait ends, and by a message that waited and left
-/// nowhere answered as sent.
+/// that waits for room of such a link before the wait ends, by a message that waited and left
+/// nowhere answered as sent, and by a taken get that ends with the drop of its callback alone.
 #[test]
 fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent() {
     let answers = [
@@ -213,14 +270,20 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
         (SendWithoutLink::Accept, Told::Sent),
     ];
     let mut wrong = Vec::new();
-    for session in [Session::Client, Session::EndingClient, Session::Peer] {
+    for session in [
+        Session::Client,
+        Session::EndingClient,
+        Session::Peer,
+        Session::EndingPeer,
+    ] {
         for (unsent, answer) in answers {
             for &call in CALLS {
-                let answer = if matches!(session, Session::Peer) && call.asks() {
-                    Told::Sent
-                } else {
-                    answer
-                };
+                let answer =
+                    if matches!(session, Session::Peer | Session::EndingPeer) && call.asks() {
+                        Told::Sent
+                    } else {
+                        answer
+                    };
                 for leaves in [
                     Leaves::Close,
                     Leaves::CloseThenEnd,
@@ -229,20 +292,20 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
                 ] {
                     let seen = Cell::new(None);
                     each_seed(|seed| {
-                        let (told, after_us) =
+                        let (told, after_us, whole) =
                             told_as_the_peer_leaves(seed, (session, unsent), call, leaves);
                         // A session that ended answers a get as ended, whatever it accepts.
                         let ended = matches!(session, Session::EndingClient)
                             && unsent == SendWithoutLink::Accept
                             && told == Told::Unsent;
-                        if (told != answer && !ended) || after_us > ANSWERS_US {
-                            seen.set(Some((seed, told, after_us)));
+                        if (told != answer && !ended) || after_us > ANSWERS_US || !whole {
+                            seen.set(Some((seed, told, after_us, whole)));
                         }
                     });
-                    if let Some((seed, told, after_us)) = seen.get() {
+                    if let Some((seed, told, after_us, whole)) = seen.get() {
                         wrong.push(format!(
                             "{session:?} {unsent:?} {call:?} {leaves:?}: {told:?} after \
-                             {after_us} us (seed {seed:#x})"
+                             {after_us} us, its callback right: {whole} (seed {seed:#x})"
                         ));
                     }
                 }
@@ -250,6 +313,44 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A get whose deadline passes while its request waits for its link's room, the session's read
+/// beside the call finding it, is told so by its callback, once, and its call answers no refusal
+/// of its own beside that: the get was taken, and asked nobody. Turned red by a call that answers
+/// the full link though the callback told the deadline.
+#[cfg(all(feature = "query", feature = "threads", not(wz_in_place)))]
+#[test]
+fn a_get_whose_deadline_passes_in_its_wait_is_told_by_its_callback_alone() {
+    const DEADLINE_MS: u32 = 50;
+    each_seed(|seed| {
+        for session in [Session::Client, Session::Peer] {
+            let sim = Sim::new(seed);
+            let (_router, engine) = session_of(&sim, session, SendWithoutLink::Refuse);
+            sim.withhold_room(STAND_IN_AT);
+            let passed = Rc::new(Cell::new(false));
+            let (mark, clock, beside) = (Rc::clone(&passed), sim.clock(), engine.clone());
+            sim.beside_withheld_room(move || {
+                clock.advance_ms(u64::from(DEADLINE_MS) * 2);
+                let _ = wz_capi_port::SessionDrive::read(&*beside, false);
+                mark.set(true);
+            });
+            let mut options = wz_session_core::query_options::QueryOptions::get();
+            options.timeout_ms = DEADLINE_MS;
+            let (issued, leg) = (0..FILL)
+                .map(|_| super::get::ask(&engine, KEY, &options, None))
+                .find(|_| passed.get())
+                .expect("CONTROL: a get waits for room");
+            assert_eq!(issued, Ok(0), "seed {seed:#x}, {session:?}");
+            let leg = leg.lock().unwrap();
+            assert!(leg.ended, "seed {seed:#x}, {session:?}");
+            assert_eq!(
+                super::get::errors_after(&leg.replies),
+                (0, vec![&b"Timeout"[..]]),
+                "seed {seed:#x}, {session:?}"
+            );
+        }
+    });
 }
 
 /// A put made as its session's one link had just ended, which waits for nothing, is answered as
@@ -275,14 +376,14 @@ fn a_put_made_as_the_link_had_ended_is_answered_as_one_made_after() {
                     router.freeze();
                     let began_us = sim.clock().now_us();
                     leave_stream_beside(STAND_IN_AT, leaves);
-                    let at_the_end = [(); 3].map(|()| call.make(&engine));
+                    let at_the_end = [(); 3].map(|()| call.make(&engine).0);
                     assert_eq!(sim.clock().now_us(), began_us, "CONTROL: no put waited");
                     sim.reads_until(&engine, "the session to know of the end", || {
                         engine.faces_up() == 0
                     });
-                    let after = call.make(&engine);
+                    let (after, _) = call.make(&engine);
                     let (peer, known) = match session {
-                        Session::Peer => (true, Told::Sent),
+                        Session::Peer | Session::EndingPeer => (true, Told::Sent),
                         Session::Client | Session::EndingClient => (false, Told::Unsent),
                     };
                     let hidden = peer && at_the_end.iter().any(|&told| told != Told::Sent);

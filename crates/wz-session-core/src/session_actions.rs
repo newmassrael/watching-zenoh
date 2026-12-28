@@ -250,6 +250,10 @@ pub struct OutOfBand<R: SessionRuntime> {
     /// raise and take as it lets go, and read with no hold: what a drive loop asks at every step
     /// (`Self::staged`), which then takes no lock while nothing is staged.
     any: R::Flag,
+    /// Whether no message past one frame begins to leave ([`SessionLinkActions::hold_chains`]):
+    /// read by a push that asks its link again or leaves in fragments, and by no other.
+    #[cfg(wz_chain_hold)]
+    chains_held: R::Flag,
     /// A close for congestion has been ORDERED of this session, ever: the sticky half of
     /// `tx_congested`, which the drive loop clears when it raises the event. zenoh 1.10.2 marks
     /// the transport's pipelines disabled at the moment it decides to close an unresponsive
@@ -353,6 +357,8 @@ impl<R: SessionRuntime> OutOfBand<R> {
             state: R::new_local(OutOfBandState::default()),
             congestion_close_ordered: Default::default(),
             any: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            #[cfg(wz_chain_hold)]
+            chains_held: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-multilink")]
             transport_deleted: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
         }
@@ -12812,7 +12818,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 sender
             })
         };
-        #[cfg(not(feature = "tx-kept-chain"))]
+        #[cfg(wz_chain_hold)]
+        let deadline = if !control && self.chains_held() {
+            deadline.holding_chain()
+        } else {
+            deadline
+        };
+        #[cfg(not(any(feature = "tx-kept-chain", wz_chain_hold)))]
         let _ = control;
         deadline
     }
@@ -14755,6 +14767,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<Option<FramesRoom>, SendWireError> {
         #[cfg(wz_chain_to_end)]
         {
+            // No chain begins now (`Self::hold_chains`), so the room of its first frame alone is
+            // not asked either.
+            #[cfg(wz_chain_hold)]
+            if frames > 1 && self.chains_held() {
+                return Ok(None);
+            }
             let mut asked = frames;
             let permit = loop {
                 let permit = self.try_reserve_wire_frames(reliable, priority, asked)?;
@@ -14822,6 +14840,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(feature = "codec-linkstate")]
         if self.sends_held() {
+            return Ok(None);
+        }
+        #[cfg(wz_chain_hold)]
+        if frames > 1 && self.chains_held() {
             return Ok(None);
         }
         let priority = self.conduit_priority(priority);
@@ -18117,6 +18139,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// one that refused the send.
     pub fn sends_open(&self) -> bool {
         !self.congestion_close_ordered() && self.session_send_available()
+    }
+
+    /// Hold back the messages of this session a link would carry in fragments, or let them go:
+    /// what an owner that owes the peer the end of the declarations it tells a new link does until
+    /// that end left. A peer may take a fragment before it for a fault and end the link. A message
+    /// that fits one frame goes on, as does a chain begun before the hold; a longer one is one its
+    /// link has no room for, and a declaration or an Interest, which the end stands behind, is held
+    /// back by none. Whether the call let go of a hold: what was refused for it may leave now. A
+    /// session whose sends end in their call holds none: such a send waits holding what the end
+    /// would leave by.
+    #[cfg(wz_chain_hold)]
+    pub fn hold_chains(&self, held: bool) -> bool {
+        use crate::runtime_cell::FlagCell;
+        let chains_held = &self.core.out_of_band.chains_held;
+        let was = chains_held.load(Ordering::Acquire);
+        if was != held {
+            chains_held.store(held, Ordering::Release);
+        }
+        was && !held
+    }
+
+    /// Whether no message past one frame begins to leave now ([`Self::hold_chains`]).
+    #[cfg(wz_chain_hold)]
+    pub fn chains_held(&self) -> bool {
+        use crate::runtime_cell::FlagCell;
+        !R::SENDS_END_IN_CALL && self.core.out_of_band.chains_held.load(Ordering::Acquire)
     }
 
     /// Hold this session's data sends back, or let them go: what an owner that owes the peer a

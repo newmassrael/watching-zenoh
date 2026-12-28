@@ -172,6 +172,9 @@ const TO_END: u8 = 1 << 4;
 /// The sender spent the message's wait before it sent ([`PushDeadline::spent`]).
 #[cfg(feature = "alloc")]
 const SPENT: u8 = 1 << 5;
+/// No chain of the message begins now ([`PushDeadline::holding_chain`]).
+#[cfg(wz_chain_hold)]
+const HOLDS_CHAIN: u8 = 1 << 6;
 
 /// The bit of a sender's name ([`PushDeadline::of_sender`]) that says more than one message is sent
 /// under it, so the name does not tell which of them a kept chain was cut from and the message's
@@ -303,6 +306,23 @@ impl PushDeadline {
             marks: probe.marks | TO_END | covered,
             ..probe
         }
+    }
+
+    /// This deadline, of a message its session holds back where it is past one frame
+    /// (`SessionLinkActions::hold_chains`): a chain of it that has not begun is answered as one
+    /// whose first fragment found no room.
+    #[cfg(wz_chain_hold)]
+    pub fn holding_chain(self) -> Self {
+        Self {
+            marks: self.marks | HOLDS_CHAIN,
+            ..self
+        }
+    }
+
+    /// Whether no chain of the message begins now ([`Self::holding_chain`]).
+    #[cfg(wz_chain_hold)]
+    pub fn holds_chain(&self) -> bool {
+        self.marked(HOLDS_CHAIN)
     }
 
     /// Whether a chain of the message goes to its end once begun ([`Self::to_the_end`]).

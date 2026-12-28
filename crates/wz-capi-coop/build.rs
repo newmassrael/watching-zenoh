@@ -242,6 +242,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_passes)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_places)");
+    println!("cargo:rustc-check-cfg=cfg(wz_issue_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_wire)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_waits)");
     println!("cargo:rustc-check-cfg=cfg(wz_passes_over)");
@@ -630,6 +631,11 @@ fn main() {
     // face in the take that decides it, and to those whose link had no room in passes after it.
     let request_passes = queries && !(face_places || send_lock || dial_alone || in_place);
     let send_legs = pushes || request_passes || request_after_take;
+    // A get's issue that waits for its links' room with nothing of the session held, where a link
+    // may be taken apart meanwhile, keeps the get standing by a leg of its own.
+    if (request_passes || request_after_take) && !in_place {
+        println!("cargo:rustc-cfg=wz_issue_waits");
+    }
     // A get's request is written to each face once the take that decided the get is let go of, as
     // a put's leg is, where another thread can stand behind the session's lock and each face's
     // link is lent apart from it: under the send lock, or under the face's own place, which one
@@ -986,6 +992,19 @@ fn main() {
             .any(set));
     if told_at_once {
         println!("cargo:rustc-cfg=wz_told_at_once");
+    }
+    // A link that owes its peer the end of the declarations it was told as it came up
+    // (`wz_initial_final`) begins no chain of fragments before it: a send of one waits with nothing
+    // held, as for its link's room. None where a send waits in its call, whose wait would hold
+    // what the end leaves by.
+    println!("cargo:rustc-check-cfg=cfg(wz_holds_chains)");
+    if set("CARGO_FEATURE_DECLARE")
+        && (interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP"))
+        && send_waits
+        && !one_link
+        && !told_at_once
+    {
+        println!("cargo:rustc-cfg=wz_holds_chains");
     }
     // Whether a replay may tell its peer something ahead of its turns: a declaration a cache's
     // replay names, or all of them before the peer's Interest is answered.

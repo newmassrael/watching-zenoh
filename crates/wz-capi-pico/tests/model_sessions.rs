@@ -2205,7 +2205,7 @@ mod models {
         }
     }
 
-    /// What a get's closure saw: its replies, and when its drop, pico's sign that the get ended,
+    /// What a get's closure saw: its replies, an error among them, and when its drop, pico's sign that the get ended,
     /// ran on the model's clock.
     #[derive(Default)]
     struct Asked {
@@ -2363,8 +2363,8 @@ mod models {
             );
             assert_eq!(
                 asked.replies.load(Ordering::SeqCst),
-                0,
-                "a silent peer answered"
+                1,
+                "the error that says the deadline, and nothing of a silent peer"
             );
             assert!(
                 (GET_TIMEOUT_MS..2 * GET_TIMEOUT_MS).contains(&took_ms),
@@ -2391,6 +2391,529 @@ mod models {
     #[test]
     fn a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers() {
         model::check_with(LONG, || get_timeout(false));
+    }
+
+    /// Gets cancelled from inside a call of the library's (`z_cancellation_token_cancel`): a cancel
+    /// made there waits for no get's callback, and one made outside waits for each.
+    #[cfg(feature = "liveliness-get")]
+    mod cancels_inside {
+        use wz_capi_pico::cancellation::{
+            z_cancellation_token_cancel, z_cancellation_token_clone, z_cancellation_token_drop,
+            z_cancellation_token_is_cancelled, z_cancellation_token_loan,
+            z_cancellation_token_loan_mut, z_cancellation_token_move, z_cancellation_token_new,
+            z_owned_cancellation_token_t,
+        };
+        use wz_capi_pico::get::z_query_consolidation_none;
+        use wz_capi_pico::lent_query::z_query_keyexpr;
+        use wz_capi_pico::liveliness::{
+            z_liveliness_get, z_liveliness_get_options_default, z_liveliness_get_options_t,
+        };
+        use wz_capi_pico::z_query_reply;
+
+        use super::*;
+
+        /// The key the far end's queryable answers twice on.
+        const ANSWERED: &CStr = c"demo/answered";
+
+        /// The keys of the two tokens each asking session holds, whose liveliness gets the session
+        /// itself answers, on the thread that asks.
+        const ALIVE: [&CStr; 2] = [c"demo/alive/1", c"demo/alive/2"];
+        const EVERY_ALIVE: &CStr = c"demo/alive/*";
+
+        /// A timeout no scenario reaches: a get here ends by its answers or its cancel.
+        const NO_TIMEOUT_MS: u64 = 600_000;
+
+        /// What a get asks.
+        #[derive(Clone, Copy, Debug)]
+        pub(super) enum Of {
+            /// `z_get` of [`ANSWERED`]: two replies, on the asking session's read task.
+            Query,
+            /// `z_get` of [`ASKED`], which the far end keeps unanswered.
+            Unanswered,
+            /// `z_liveliness_get` of [`EVERY_ALIVE`]: two tokens, on the thread that asks.
+            Tokens,
+        }
+
+        /// One get, its token, what its callback and its drop do and what they saw.
+        struct Get {
+            session: AtomicPtr<z_owned_session_t>,
+            token: AtomicPtr<z_owned_cancellation_token_t>,
+            /// The get whose callback this one's first waits for, and does not end before.
+            meets: AtomicPtr<Get>,
+            /// The gets this one's first reply and its drop cancel.
+            cancels: AtomicPtr<Get>,
+            drop_cancels: AtomicPtr<Get>,
+            /// Whether the first reply's call goes on until the get's token is cancelled.
+            until_cancelled: AtomicBool,
+            replies: AtomicUsize,
+            drops: AtomicUsize,
+            drops_inside: AtomicUsize,
+            entered: AtomicBool,
+            running: AtomicBool,
+            /// The first reply's call has made the cancel it makes, if it makes one.
+            cancelled: AtomicBool,
+            /// The cancels this get's calls made that answered `Z_OK`, and those that did not or
+            /// that returned only once the callback this one meets had ended.
+            passed: AtomicUsize,
+            failed: AtomicUsize,
+        }
+
+        impl Get {
+            /// A get of `session`'s under a token of its own, not asked yet.
+            ///
+            /// # Safety
+            /// `session` stands while the get does.
+            unsafe fn of(session: &z_owned_session_t) -> &'static Self {
+                let token = Box::into_raw(Box::new(
+                    // SAFETY: a zeroed token is the null one, which the constructor overwrites.
+                    unsafe { std::mem::zeroed::<z_owned_cancellation_token_t>() },
+                ));
+                // SAFETY: the token's place is the box's, leaked.
+                assert_eq!(unsafe { z_cancellation_token_new(token) }, Z_OK);
+                Box::leak(Box::new(Self {
+                    session: AtomicPtr::new(core::ptr::from_ref(session).cast_mut()),
+                    token: AtomicPtr::new(token),
+                    meets: AtomicPtr::default(),
+                    cancels: AtomicPtr::default(),
+                    drop_cancels: AtomicPtr::default(),
+                    until_cancelled: AtomicBool::default(),
+                    replies: AtomicUsize::default(),
+                    drops: AtomicUsize::default(),
+                    drops_inside: AtomicUsize::default(),
+                    entered: AtomicBool::default(),
+                    running: AtomicBool::default(),
+                    cancelled: AtomicBool::default(),
+                    passed: AtomicUsize::default(),
+                    failed: AtomicUsize::default(),
+                }))
+            }
+
+            /// Ask `of` on the get's session, its token handed to the get.
+            ///
+            /// # Safety
+            /// On a thread of a model's run, the session open.
+            unsafe fn ask(&'static self, of: Of) {
+                // SAFETY: the caller's; the context is leaked, every other object made here.
+                unsafe {
+                    let session = z_session_loan(self.session.load(Ordering::SeqCst));
+                    let context = core::ptr::from_ref(self).cast_mut().cast();
+                    let mut closure = std::mem::zeroed();
+                    assert_eq!(
+                        z_closure_reply(&mut closure, Some(on_reply), Some(on_drop), context),
+                        Z_OK
+                    );
+                    let mut given: z_owned_cancellation_token_t = std::mem::zeroed();
+                    let token = z_cancellation_token_loan(self.token.load(Ordering::SeqCst));
+                    assert_eq!(z_cancellation_token_clone(&mut given, token), Z_OK);
+                    let asked = match of {
+                        Of::Tokens => {
+                            let view = key(EVERY_ALIVE);
+                            let mut options: z_liveliness_get_options_t = std::mem::zeroed();
+                            assert_eq!(z_liveliness_get_options_default(&mut options), Z_OK);
+                            options.timeout_ms = NO_TIMEOUT_MS;
+                            options.cancellation_token = z_cancellation_token_move(&mut given);
+                            z_liveliness_get(
+                                session,
+                                z_view_keyexpr_loan(&view),
+                                z_closure_reply_move(&mut closure),
+                                &mut options,
+                            )
+                        }
+                        Of::Query | Of::Unanswered => {
+                            let answered = matches!(of, Of::Query);
+                            let view = key(if answered { ANSWERED } else { ASKED });
+                            let mut options: z_get_options_t = std::mem::zeroed();
+                            z_get_options_default(&mut options);
+                            options.timeout_ms = NO_TIMEOUT_MS;
+                            // Each reply is handed out as it comes.
+                            options.consolidation = z_query_consolidation_none();
+                            options.cancellation_token = z_cancellation_token_move(&mut given);
+                            z_get(
+                                session,
+                                z_view_keyexpr_loan(&view),
+                                std::ptr::null(),
+                                z_closure_reply_move(&mut closure),
+                                &mut options,
+                            )
+                        }
+                    };
+                    assert_eq!(asked, Z_OK, "{of:?}");
+                }
+            }
+
+            /// Cancel the get's token: what the cancel answered.
+            fn cancel(&self) -> ZResult {
+                // SAFETY: the token stands until the scenario ends ([`Self::over`]).
+                unsafe {
+                    let token = self.token.load(Ordering::SeqCst);
+                    z_cancellation_token_cancel(z_cancellation_token_loan_mut(token))
+                }
+            }
+
+            /// Cancel `target` from inside a call of this get's.
+            fn cancel_inside(&self, target: &Self) {
+                let code = target.cancel();
+                // SAFETY: a get of the scenario's, leaked, or null.
+                let met = unsafe { self.meets.load(Ordering::SeqCst).as_ref() };
+                let beside = met.is_none_or(|met| met.running.load(Ordering::SeqCst));
+                let count = if code == Z_OK && beside {
+                    &self.passed
+                } else {
+                    &self.failed
+                };
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+
+            /// The replies, the drops, the drops made while the callback ran, and the cancels its
+            /// calls made: those that returned as they should and those that did not.
+            fn counts(&self) -> [usize; 5] {
+                [
+                    &self.replies,
+                    &self.drops,
+                    &self.drops_inside,
+                    &self.passed,
+                    &self.failed,
+                ]
+                .map(|count| count.load(Ordering::SeqCst))
+            }
+
+            /// Wait for the get's drop.
+            fn until_dropped(&self, what: &str) {
+                assert!(
+                    until(|| self.drops.load(Ordering::SeqCst) != 0),
+                    "{what}: the get never let go of its callback: {:?}",
+                    self.counts()
+                );
+            }
+
+            /// Cancel the get from outside every callback, whatever ended it, and let its token go.
+            fn over(&self) {
+                assert_eq!(self.cancel(), Z_OK);
+                assert_eq!(
+                    self.drops.load(Ordering::SeqCst),
+                    1,
+                    "a cancel outside every callback returned before the get's drop, or the drop \
+                     ran again"
+                );
+                // SAFETY: made by [`Self::of`], and let go of once.
+                unsafe {
+                    let mut token = Box::from_raw(self.token.load(Ordering::SeqCst));
+                    z_cancellation_token_drop(z_cancellation_token_move(&mut *token));
+                }
+            }
+        }
+
+        unsafe extern "C" fn on_reply(_reply: *mut z_loaned_reply_t, context: *mut c_void) {
+            // SAFETY: the get's own record, leaked, and the gets it names are.
+            let (get, meets, cancels) = unsafe {
+                let get = &*context.cast::<Get>();
+                (
+                    get,
+                    get.meets.load(Ordering::SeqCst).as_ref(),
+                    get.cancels.load(Ordering::SeqCst).as_ref(),
+                )
+            };
+            if get.replies.fetch_add(1, Ordering::SeqCst) != 0 {
+                return;
+            }
+            get.running.store(true, Ordering::SeqCst);
+            get.entered.store(true, Ordering::SeqCst);
+            if let Some(other) = meets {
+                until(|| other.entered.load(Ordering::SeqCst));
+            }
+            if let Some(target) = cancels {
+                get.cancel_inside(target);
+            }
+            get.cancelled.store(true, Ordering::SeqCst);
+            if let Some(other) = meets {
+                until(|| other.cancelled.load(Ordering::SeqCst));
+            }
+            if get.until_cancelled.load(Ordering::SeqCst) {
+                // SAFETY: the token stands until the scenario ends.
+                until(|| unsafe {
+                    let token = get.token.load(Ordering::SeqCst);
+                    z_cancellation_token_is_cancelled(z_cancellation_token_loan(token))
+                });
+                wz_host_sync::sleep_ms(HOLD_MS);
+            }
+            get.running.store(false, Ordering::SeqCst);
+        }
+
+        unsafe extern "C" fn on_drop(context: *mut c_void) {
+            // SAFETY: as above.
+            let (get, cancels) = unsafe {
+                let get = &*context.cast::<Get>();
+                (get, get.drop_cancels.load(Ordering::SeqCst).as_ref())
+            };
+            if get.running.load(Ordering::SeqCst) {
+                get.drops_inside.fetch_add(1, Ordering::SeqCst);
+            }
+            get.drops.fetch_add(1, Ordering::SeqCst);
+            if let Some(target) = cancels {
+                get.cancel_inside(target);
+            }
+        }
+
+        /// The far end's answer: two replies, each on the key the query asks.
+        unsafe extern "C" fn on_asked(query: *const z_loaned_query_t, _context: *mut c_void) {
+            for _ in 0..2 {
+                // SAFETY: the query is the call's, the payload made here.
+                unsafe {
+                    let mut bytes = std::mem::zeroed();
+                    let _ = z_bytes_copy_from_str(&mut bytes, c"answer".as_ptr());
+                    let _ = z_query_reply(
+                        query,
+                        z_query_keyexpr(query),
+                        z_bytes_move(&mut bytes),
+                        std::ptr::null(),
+                    );
+                }
+            }
+        }
+
+        /// Run `scenario` with two sessions that ask and the far end they both dialled, which
+        /// answers [`ANSWERED`] and keeps every query on [`ASKED`]: both of the far end's
+        /// queryables are known to both, and each asking session holds the tokens of [`ALIVE`].
+        fn scene(scenario: impl FnOnce(&z_owned_session_t, &z_owned_session_t, &Keeper)) {
+            let streams = Streams::new();
+            // SAFETY: every object is the test's own, alive while it is used; contexts are leaked.
+            unsafe {
+                let far = open(&streams, Z_CONFIG_LISTEN_KEY);
+                let mut closure = std::mem::zeroed();
+                assert_eq!(
+                    z_closure_query(&mut closure, Some(on_asked), None, std::ptr::null_mut()),
+                    Z_OK
+                );
+                let view = key(ANSWERED);
+                let mut answering: z_owned_queryable_t = std::mem::zeroed();
+                assert_eq!(
+                    z_declare_queryable(
+                        z_session_loan(&far),
+                        &mut answering,
+                        z_view_keyexpr_loan(&view),
+                        z_closure_query_move(&mut closure),
+                        std::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let (keeper, keeping) = keep_queries(&far);
+                let asking = [
+                    open(&streams, Z_CONFIG_CONNECT_KEY),
+                    open(&streams, Z_CONFIG_CONNECT_KEY),
+                ];
+                let mut held = Vec::new();
+                for session in &asking {
+                    let kept = keeper.kept.lock().len();
+                    assert!(
+                        until(|| {
+                            let _ = ask(session);
+                            keeper.kept.lock().len() > kept
+                        }),
+                        "CONTROL: no get reached the far end's queryables"
+                    );
+                    for alive in ALIVE {
+                        let view = key(alive);
+                        let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+                        assert_eq!(
+                            z_liveliness_declare_token(
+                                z_session_loan(session),
+                                &mut token,
+                                z_view_keyexpr_loan(&view),
+                                std::ptr::null(),
+                            ),
+                            Z_OK
+                        );
+                        held.push(token);
+                    }
+                }
+                scenario(&asking[0], &asking[1], keeper);
+                for token in &mut held {
+                    z_liveliness_token_drop(z_liveliness_token_move(token));
+                }
+                let_queries_go(keeper, keeping);
+                let _ = z_undeclare_queryable(z_queryable_move(&mut answering));
+                for session in asking {
+                    close(session);
+                }
+                close(far);
+            }
+        }
+
+        /// A get cancelled by its own first reply's callback: the cancel answers `Z_OK` inside the
+        /// call, the second reply is not handed out, and the closure's drop runs once, after the
+        /// call.
+        pub(super) fn own(of: Of) {
+            scene(|asking, _, _| {
+                // SAFETY: the session outlives the scenario.
+                let get = unsafe { Get::of(asking) };
+                get.cancels
+                    .store(core::ptr::from_ref(get).cast_mut(), Ordering::SeqCst);
+                // SAFETY: as above.
+                unsafe { get.ask(of) };
+                get.until_dropped("cancelled by its own callback");
+                assert_eq!(get.counts(), [1, 1, 0, 1, 0], "{of:?}");
+                get.over();
+            });
+        }
+
+        /// The gets of two sessions whose first replies' callbacks run at once, each cancelling the
+        /// other session's get where `both`, the first one's alone otherwise: each cancel answers
+        /// `Z_OK` while the other callback still runs, and each cancelled get then ends by one drop
+        /// after its own callback.
+        pub(super) fn each_other(of: Of, both: bool) {
+            scene(|asking, other, _| {
+                // SAFETY: both sessions outlive the scenario.
+                let gets = unsafe { [Get::of(asking), Get::of(other)] };
+                for (get, met) in [(gets[0], gets[1]), (gets[1], gets[0])] {
+                    get.meets
+                        .store(core::ptr::from_ref(met).cast_mut(), Ordering::SeqCst);
+                }
+                let makes = if both { 2 } else { 1 };
+                for (get, target) in [(gets[0], gets[1]), (gets[1], gets[0])]
+                    .into_iter()
+                    .take(makes)
+                {
+                    get.cancels
+                        .store(core::ptr::from_ref(target).cast_mut(), Ordering::SeqCst);
+                }
+                model::scope(|scope| {
+                    for get in gets {
+                        // SAFETY: the sessions stand while the scope does.
+                        scope.spawn(move || unsafe { get.ask(of) });
+                    }
+                });
+                gets[1].until_dropped("cancelled by another session's callback");
+                assert_eq!(
+                    gets[1].counts(),
+                    [1, 1, 0, usize::from(both), 0],
+                    "{of:?}: the second session's get"
+                );
+                if both {
+                    gets[0].until_dropped("cancelled by another session's callback");
+                    assert_eq!(gets[0].counts(), [1, 1, 0, 1, 0], "{of:?}: the first's");
+                } else {
+                    assert_eq!(
+                        gets[0].counts()[3..],
+                        [1, 0],
+                        "{of:?}: the one cancel, made and returned beside the other callback"
+                    );
+                }
+                for get in gets {
+                    get.over();
+                }
+            });
+        }
+
+        /// A get whose first reply's callback cancels an unanswered one, whose drop cancels the
+        /// first in its turn, inside that callback: both cancels answer `Z_OK` and each get ends by
+        /// one drop, the first's after its callback.
+        pub(super) fn by_a_drop(of: Of) {
+            scene(|asking, _, keeper| {
+                // SAFETY: the session outlives the scenario.
+                let (first, unanswered) = unsafe { (Get::of(asking), Get::of(asking)) };
+                first
+                    .cancels
+                    .store(core::ptr::from_ref(unanswered).cast_mut(), Ordering::SeqCst);
+                unanswered
+                    .drop_cancels
+                    .store(core::ptr::from_ref(first).cast_mut(), Ordering::SeqCst);
+                let kept = keeper.kept.lock().len();
+                // SAFETY: as above.
+                unsafe { unanswered.ask(Of::Unanswered) };
+                assert!(
+                    until(|| keeper.kept.lock().len() > kept),
+                    "CONTROL: the unanswered get is under way"
+                );
+                // SAFETY: as above.
+                unsafe { first.ask(of) };
+                first.until_dropped("cancelled by another get's drop");
+                assert_eq!(unanswered.counts(), [0, 1, 0, 1, 0], "{of:?}: unanswered");
+                assert_eq!(first.counts(), [1, 1, 0, 1, 0], "{of:?}: the first");
+                first.over();
+                unanswered.over();
+            });
+        }
+
+        /// A get cancelled from outside every callback while its own runs on another thread: the
+        /// cancel returns once that callback has ended and the closure's drop has run.
+        pub(super) fn outside(of: Of) {
+            scene(|asking, _, _| {
+                // SAFETY: the session outlives the scenario.
+                let get = unsafe { Get::of(asking) };
+                get.until_cancelled.store(true, Ordering::SeqCst);
+                model::scope(|scope| {
+                    // SAFETY: the session stands while the scope does.
+                    scope.spawn(move || unsafe { get.ask(of) });
+                    assert!(
+                        until(|| get.entered.load(Ordering::SeqCst)),
+                        "the get's callback never began"
+                    );
+                    assert!(
+                        get.running.load(Ordering::SeqCst),
+                        "CONTROL: the callback still runs as the cancel begins"
+                    );
+                    assert_eq!(get.cancel(), Z_OK);
+                    assert!(
+                        !get.running.load(Ordering::SeqCst),
+                        "{of:?}: the cancel returned while the get's callback ran"
+                    );
+                    assert_eq!(get.counts(), [1, 1, 0, 0, 0], "{of:?}");
+                });
+                get.over();
+            });
+        }
+
+        /// `scenario` over a `z_get` and a `z_liveliness_get`, each searched.
+        pub(super) fn of_both(scenario: fn(Of)) {
+            for of in [Of::Query, Of::Tokens] {
+                model::check_with(SAMPLED, move || scenario(of));
+            }
+        }
+    }
+
+    /// A get's own callback cancels it (`cancels_inside::own`). Turned red by a cancel that waits for
+    /// the callback it is made in (`CancellationToken::cancel_unless_inside` asked nothing, or
+    /// `Session::is_in_any_call` that reads no session's deliveries).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_cancel_of_a_get_inside_its_own_callback_returns_and_ends_it() {
+        cancels_inside::of_both(cancels_inside::own);
+    }
+
+    /// The callbacks of two sessions' gets cancel each other's get at once
+    /// (`cancels_inside::each_other`). Turned red by a cancel that asks only the session of the get it
+    /// ends whether the thread is inside a call (`Session::cancel_get` that joins by its own
+    /// deliveries), or a token that waits all the same.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_cancels_two_sessions_callbacks_make_of_each_others_gets_both_return() {
+        cancels_inside::of_both(|of| cancels_inside::each_other(of, true));
+    }
+
+    /// One session's callback cancels the get of another whose callback runs, which cancels nothing
+    /// (`cancels_inside::each_other`). Turned red as the test above is.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_cancel_of_another_sessions_get_inside_a_callback_returns_beside_its_callback() {
+        cancels_inside::of_both(|of| cancels_inside::each_other(of, false));
+    }
+
+    /// A get's drop, run by a cancel made in another get's callback, cancels that other get
+    /// (`cancels_inside::by_a_drop`). Turned red by a cancel in the drop that waits for the callback
+    /// below it.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_cancel_a_gets_drop_makes_inside_another_gets_callback_returns() {
+        cancels_inside::of_both(cancels_inside::by_a_drop);
+    }
+
+    /// A cancel made outside every callback waits for the one that runs
+    /// (`cancels_inside::outside`). Turned red by a cancel that never waits
+    /// (`Session::is_in_any_call` answering `true` on a thread in no call).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_cancel_made_outside_every_callback_waits_for_the_gets_running_callback() {
+        cancels_inside::of_both(cancels_inside::outside);
     }
 
     /// Liveliness gets of a session whose peer answers its Interests, as its `interest-answer`
@@ -2572,8 +3095,7 @@ mod models {
         }
 
         /// A liveliness get whose peer reads nothing until its deadline passed ends at that deadline
-        /// with no token and no error, as zenoh-pico drops one it timed out, so its end alone does
-        /// not say that the peer holds none. The token is not lost: once the peer reads on, its late
+        /// with no token and one error that says so: its end does not say that the peer holds none. The token is not lost: once the peer reads on, its late
         /// answer is handed to nobody and the next get finds it.
         fn get_past_a_stall() {
             let streams = Streams::new();
@@ -2584,8 +3106,8 @@ mod models {
                 let (stalled, took_ms) = ask_alive(&asking);
                 assert_eq!(
                     stalled.counts(),
-                    (0, 0, 1),
-                    "a get its peer did not answer by its deadline ends with nothing (tokens, errors, ends)"
+                    (0, 1, 1),
+                    "a get its peer did not answer by its deadline is told of it (tokens, errors, ends)"
                 );
                 assert!(
                     (GET_TIMEOUT_MS..2 * GET_TIMEOUT_MS).contains(&took_ms),
@@ -2603,7 +3125,7 @@ mod models {
                 );
                 assert_eq!(
                     stalled.counts(),
-                    (0, 0, 1),
+                    (0, 1, 1),
                     "an ended get is handed no late answer (tokens, errors, ends)"
                 );
                 z_liveliness_token_drop(z_liveliness_token_move(&mut token));

@@ -1512,6 +1512,11 @@
 # so the program hears the end alone; no header, document or test of zenoh-pico's promises that.
 "z_get 0 scene-deadline-holding-a-reply" = "pico-defect `vendor/zenoh-pico/src/session/query.c` @ `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);` against `zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.` by crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico"
 
+# A get ends when its deadline passes, or when a link it was asked on does, with the end of an answer still
+# owed. zenoh-pico ends it as it ends one whose answer is whole, so a program that got part of it takes the
+# part for the whole; no header, document or test of zenoh-pico's promises that. zenoh tells the deadline.
+"z_get 0 scene-ended-before-every-final" = "pico-defect `vendor/zenoh-pico/src/session/query.c` @ `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);` against `zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.` by crates/wz-integration-tests/tests/it/files/pico_reply_consolidation_twice_and_diff.rs::reply_consolidation_delivers_identically_on_wz_and_libzenohpico switched by `get-tells-cut-short` = `on`"
+
 # A get's reply whose own chain carries an extension the reader does not know and need not: zenoh-pico
 # refuses the message, so the query is not handed a reply every other reader takes.
 "z_get 0 scene-reply-with-an-extension" = "pico-defect `vendor/zenoh-pico/src/protocol/codec/message.c` @ `z_result_t _z_reply_decode_extension(_z_msg_ext_t *extension, void *ctx) {` against `commons/zenoh-codec/src/common/extension.rs` @ `if u.is_mandatory() {` by crates/wz-integration-tests/tests/system/files/reply_ext_chain_twice_and_diff.rs::a_reply_carrying_an_extension_is_refused_by_zenoh_pico_alone_on_wz_and_on_the_original"
