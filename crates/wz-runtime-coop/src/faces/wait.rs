@@ -1048,7 +1048,7 @@ mod tests {
             told,
             entry: Some(entry),
         };
-        let mut gather = |rows: &mut WaitRows, look, faces: &[RowRead]| {
+        let mut gather = |rows: &mut WaitRows, look: Option<FacesNamed>, faces: &[RowRead]| {
             gather_faces(rows, &mut kept, look.is_some(), |put| {
                 let Some(put) = put else {
                     return look;
