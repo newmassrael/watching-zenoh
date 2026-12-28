@@ -83,14 +83,13 @@ impl PutOffAnswers {
 mod tests {
     use super::*;
     use crate::interest_broker::FaceAsk;
+    use wz_session_core::interest_build::InterestKinds;
 
     fn asked(id: u64, target: &str, future: bool) -> AskedNow {
         AskedNow {
             interest_id: id,
             ask: FaceAsk {
-                subscribers: true,
-                queryables: false,
-                tokens: false,
+                kinds: InterestKinds::SUBSCRIBERS,
                 aggregate: false,
                 target: Some(target.into()),
             },

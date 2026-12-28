@@ -80,9 +80,9 @@ where
         let everything = AskedNow {
             interest_id: INITIAL_INTEREST_ID,
             ask: FaceAsk {
-                subscribers: true,
-                queryables: true,
-                tokens: true,
+                kinds: InterestKinds::SUBSCRIBERS
+                    | InterestKinds::QUERYABLES
+                    | InterestKinds::TOKENS,
                 aggregate: false,
                 target: None,
             },

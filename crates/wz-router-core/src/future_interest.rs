@@ -447,7 +447,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// Hold `face`, whose role is `origin`, as one that asks for everything declared from now on,
     /// until it goes: what a node that answers no Interest tells the faces it tells what they ask
     /// for. Such a node keeps no interest of any face, so every face held here asks so.
-    pub(crate) fn ask_for_everything(&mut self, face: FaceId, origin: InterestOrigin) {
+    pub fn ask_for_everything(&mut self, face: FaceId, origin: InterestOrigin) {
         self.asked_for_everything = true;
         self.face_entry(face).origin = origin;
     }

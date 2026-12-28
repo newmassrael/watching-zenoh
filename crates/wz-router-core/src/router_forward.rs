@@ -475,6 +475,7 @@ use crate::linkstate_pending::{OpenQuery, PendingQueries, QueryReturn};
 #[cfg(test)]
 use crate::route_cache::TEST_KEYS;
 use wz_session_core::driver_loop::IterationEvent;
+use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::query_mode::QueryTarget;
 use wz_session_core::queryable_info::{read_queryable_info, QueryableInfo};
@@ -10045,9 +10046,15 @@ impl<
             }
         }
         let ask = FaceAsk {
-            subscribers: body.su(),
-            queryables: body.qu(),
-            tokens: body.to(),
+            kinds: [
+                (body.su(), InterestKinds::SUBSCRIBERS),
+                (body.qu(), InterestKinds::QUERYABLES),
+                (body.to(), InterestKinds::TOKENS),
+            ]
+            .into_iter()
+            .filter_map(|(asked, kind)| asked.then_some(kind))
+            .reduce(core::ops::BitOr::bitor)
+            .unwrap_or(InterestKinds::KEYEXPRS),
             aggregate,
             target,
         };
@@ -10118,17 +10125,17 @@ impl<
         // The faces whose interests are kept to push to, and not for the admin legs alone.
         let kept = future && (self.is_client_face(inbound) || self.asks_for_declarations(inbound));
         let self_zid = *self.north_net().self_zid();
-        if ask.subscribers {
+        if ask.kinds.contains(InterestKinds::SUBSCRIBERS) {
             self.dump_interest_subs(inbound, target, ask.aggregate, &self_zid, interest_id, kept);
         }
-        if ask.queryables {
+        if ask.kinds.contains(InterestKinds::QUERYABLES) {
             self.dump_interest_qabls(inbound, target, ask.aggregate, &self_zid, interest_id, kept);
         }
         // §5.21 routing-token-tables: the CURRENT liveliness-token dump, for the faces
         // [`asks_for_tokens`](Self::asks_for_tokens) names. A FUTURE interest's reply carries
         // the id the face is told the token under from then on, as its later pushes do.
         #[cfg(feature = "routing-token-tables")]
-        if ask.tokens && self.asks_for_tokens(inbound) {
+        if ask.kinds.contains(InterestKinds::TOKENS) && self.asks_for_tokens(inbound) {
             self.dump_interest_tokens(inbound, target, ask.aggregate, &self_zid, interest_id, kept);
         }
         // R311y512 (`routing-interest-pending-gc`) — the peer hat's BROKER leg. zenoh does
@@ -10220,7 +10227,7 @@ impl<
     /// history, as upstream's session sends it
     /// (`zenoh/src/api/session.rs` @ `InterestMode::CurrentFuture`).
     fn send_own_interest(&self, face: FaceId, id: u64, keyexpr: &str, plane: OwnInterestPlane) {
-        use wz_session_core::interest_build::{build_interest_propagated, InterestKinds};
+        use wz_session_core::interest_build::build_interest_propagated;
         // A publisher's or a querier's interest the node sends on, stamped as upstream's hat
         // stamps the ones it propagates; a liveliness subscriber's as its session sends it, in the
         // form the node's policies state (`liveliness-interest-keyexprs`,

@@ -53,19 +53,22 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_session_core::interest_build::InterestKinds;
+
 use crate::face::FaceId;
 use crate::hash::{LocalKeyMap, RemoteKeyHasher, RemoteKeyMap};
 use crate::tick::Tick;
 
-/// What an interest asks for: its kinds, whether its answers stand for all they match
-/// (as admitted: cleared where the dispatcher clears it), and its key, resolved when it was read;
-/// `None` asks for every key.
+/// What a face asks of the node by an interest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FaceAsk {
-    pub subscribers: bool,
-    pub queryables: bool,
-    pub tokens: bool,
+    /// The kinds of declaration it asks for, the key expressions left out where it asks for
+    /// another: alone they ask nothing a node answers.
+    pub kinds: InterestKinds,
+    /// Whether an answer stands for all it matches, as admitted: cleared where the dispatcher
+    /// clears it.
     pub aggregate: bool,
+    /// Its key, resolved when it was read; `None` asks for every key.
     pub target: Option<String>,
 }
 
@@ -367,9 +370,7 @@ mod tests {
         AskedNow {
             interest_id: id,
             ask: FaceAsk {
-                subscribers: true,
-                queryables: false,
-                tokens: false,
+                kinds: InterestKinds::SUBSCRIBERS,
                 aggregate: false,
                 target: Some(target.into()),
             },
