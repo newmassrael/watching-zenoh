@@ -11103,16 +11103,8 @@ impl<'k> PinnedFanOut<'k> {
     /// where this passed them all.
     pub fn alone<'r, Key, S, L, T, Q, M, O: OutlivedKind + 'r, Lt>(
         &mut self,
-        rows: impl IntoIterator<
-            Item = (
-                usize,
-                &'r SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>,
-            ),
-        >,
-    ) -> Option<(
-        usize,
-        &'r SubscriberRow<Key, Latched<Listener<S, L, T, Q, M, O>, Lt>>,
-    )>
+        rows: impl IntoIterator<Item = (usize, &'r KindsRow<Key, S, L, T, Q, M, O, Lt>)>,
+    ) -> Option<(usize, &'r KindsRow<Key, S, L, T, Q, M, O, Lt>)>
     where
         Key: KeyBacking + 'r,
         S: 'r,
