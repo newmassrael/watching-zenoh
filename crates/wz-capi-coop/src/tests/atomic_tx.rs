@@ -305,8 +305,8 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
         sim.withhold_room(full);
         // Blocking puts, each one frame, until one finds the full link's ring with no room and
         // waits its bound out: the ring is full then. The listener sends each to both faces, and
-        // the first face's link takes it, so that put is answered as sent (`SendWait::answer`)
-        // and only the time it waited tells the ring was full.
+        // the first face's link takes it, so that put is told as taken in part
+        // (`SendWait::answer`).
         let clock = sim.clock();
         let filled = (0..FILLS).find_map(|n| {
             let began_us = clock.now_us();
@@ -322,9 +322,9 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
         });
         assert_eq!(
             filled,
-            Some(Ok(0)),
-            "CONTROL: a put waited its bound for the full link's ring, answered as sent where the \
-             other face's link took it"
+            Some(Err(FanoutError::TookInPart)),
+            "CONTROL: a put waited its bound for the full link's ring, told as taken in part where \
+             the other face's link took it"
         );
         let answer = put_all_or_none(
             &listener,
