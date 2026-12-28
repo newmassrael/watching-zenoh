@@ -1098,6 +1098,8 @@ mod tests {
         let tls = session_tls(&config(&[
             (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64),
             (Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY, "false"),
+            // One that states none, whose link is made of the session's.
+            (Z_CONFIG_CONNECT_KEY, "tls/127.0.0.1:7448"),
             (
                 Z_CONFIG_CONNECT_KEY,
                 "tls/127.0.0.1:7447?rel=1#root_ca_certificate_base64=T1dO",
@@ -1303,18 +1305,136 @@ mod tests {
             (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, "/a/c.pem"),
             (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, "/a/k.pem"),
             (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, OWN_B64),
+            (Z_CONFIG_CONNECT_KEY, "tls/127.0.0.1:7448"),
             (Z_CONFIG_CONNECT_KEY, endpoint),
         ]);
-        let open = crate::session::open_config(&cfg).unwrap();
-        assert_eq!(
-            tls_files_named(
-                &cfg,
-                &open,
-                &crate::session::ReadEndpoints::of(&open, false)
-            ),
-            ["/a/ca.pem", "/a/c.pem", "/b/ca.pem"]
-        );
+        assert_eq!(files_named(&cfg), ["/a/ca.pem", "/a/c.pem", "/b/ca.pem"]);
     }
+
+    /// Where every `tls/` endpoint states keys of its own, the files named are those its own
+    /// keys, laid over the session's, name: a file of the session's that one leans on among them,
+    /// and one that each states over is not. Turned red by a list that names the session's files
+    /// whichever endpoint reads them.
+    #[cfg(feature = "device-requires")]
+    #[test]
+    fn a_session_file_every_endpoint_states_over_is_not_named() {
+        let cfg = config(&[
+            (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, "/a/ca.pem"),
+            (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, "/a/c.pem"),
+            (
+                Z_CONFIG_CONNECT_KEY,
+                "tls/127.0.0.1:7447#root_ca_certificate=/b/ca.pem",
+            ),
+        ]);
+        assert_eq!(files_named(&cfg), ["/b/ca.pem", "/a/c.pem"]);
+    }
+
+    #[cfg(feature = "device-requires")]
+    fn files_named(cfg: &ConfigState) -> Vec<String> {
+        let open = crate::session::open_config(cfg).unwrap();
+        tls_files_named(cfg, &open, &crate::session::ReadEndpoints::of(&open, false))
+    }
+
+    /// The session's keys of [`OWN_KEYS`], each naming what cannot be read: files that do not
+    /// exist and a root that is no base64.
+    const UNREADABLE: [(u8, &str); 3] = [
+        (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, "!"),
+        (Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, NO_FILE),
+        (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, NO_FILE),
+    ];
+
+    /// An endpoint's own root, chain and key.
+    const OWN_KEYS: &str = "root_ca_certificate_base64=T1dO;listen_certificate_base64=T1dO;\
+                            listen_private_key_base64=T1dO";
+
+    /// Material of the session's that every `tls/` endpoint states over is not read, so what
+    /// cannot be read of it refuses no open, as zenoh-pico's open reads the keys of each link it
+    /// makes and no others; a `tcp/` endpoint beside them reads none. The session's own material
+    /// then holds no certificate and checks the name. Turned red by [`read_session_tls`] reading
+    /// the session's keys whichever endpoint leans on them.
+    #[test]
+    fn a_session_file_every_endpoint_states_over_is_not_read() {
+        for (key, role) in [
+            (Z_CONFIG_CONNECT_KEY, TlsRole::Dial),
+            (Z_CONFIG_LISTEN_KEY, TlsRole::Listen),
+        ] {
+            // A listener is a peer, which reads the session's where the build gossips.
+            if cfg!(feature = "gossip") && role == TlsRole::Listen {
+                continue;
+            }
+            let endpoint = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
+            let mut keys = UNREADABLE.to_vec();
+            keys.push((Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY, "false"));
+            keys.push((Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7448"));
+            keys.push((key, endpoint.as_str()));
+            let tls = session_tls(&config(&keys)).expect("no endpoint reads the session's");
+            let own = material_of(&tls, role, &endpoint).expect("the endpoint's own");
+            assert_eq!(own.tls.root_ca_pem.as_deref(), Some(b"OWN".as_slice()));
+            assert_eq!(own.tls.listen_cert_pem.as_deref(), Some(b"OWN".as_slice()));
+            assert!(
+                !own.tls.verify_name_on_connect,
+                "the session's key fills the rest"
+            );
+            assert_eq!(tls.session.root_ca_pem, None);
+            assert_eq!(tls.session.listen_cert_pem, None);
+            assert!(tls.session.verify_name_on_connect);
+        }
+    }
+
+    /// One endpoint that leans on the session's unreadable material refuses the open, whatever
+    /// the others state: one that states no key, and one that states all but the key that is
+    /// unreadable. Turned red by [`reads_session`] asking whether some endpoint states its own, or
+    /// by an endpoint's material made without the session's key it leaves out.
+    #[test]
+    fn an_endpoint_that_leans_on_an_unreadable_session_file_refuses_the_open() {
+        let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
+        let leaning = "tls/127.0.0.1:7448#root_ca_certificate_base64=T1dO;\
+                       listen_private_key_base64=T1dO";
+        for other in ["tls/127.0.0.1:7448", leaning] {
+            for (first, last) in [(whole.as_str(), other), (other, whole.as_str())] {
+                let mut keys = UNREADABLE.to_vec();
+                keys.push((Z_CONFIG_CONNECT_KEY, first));
+                keys.push((Z_CONFIG_CONNECT_KEY, last));
+                assert_eq!(
+                    session_tls(&config(&keys)).err(),
+                    Some(Z_EINVAL),
+                    "{first} {last}"
+                );
+            }
+        }
+    }
+
+    /// A `quic/` link is made of the session's material whatever its locator states, so one
+    /// beside an endpoint of its own keys reads the session's. Turned red by [`reads_session`]
+    /// asking the `tls/` endpoints alone.
+    #[cfg(feature = "transport-link-quic")]
+    #[test]
+    fn a_quic_endpoint_reads_the_sessions_material() {
+        let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
+        let mut keys = UNREADABLE.to_vec();
+        keys.push((Z_CONFIG_CONNECT_KEY, whole.as_str()));
+        keys.push((Z_CONFIG_CONNECT_KEY, "quic/127.0.0.1:7448"));
+        assert_eq!(session_tls(&config(&keys)).err(), Some(Z_EINVAL));
+    }
+
+    /// A peer that gossips dials nodes no endpoint of its config names, over the session's
+    /// material, so it reads that whatever its endpoints state; a client, which does not gossip,
+    /// does not. Turned red by [`reads_session`] asking the config's endpoints alone.
+    #[cfg(feature = "gossip")]
+    #[test]
+    fn a_session_that_gossips_reads_its_own_material() {
+        use crate::config::Z_CONFIG_MODE_KEY;
+        let whole = format!("tls/127.0.0.1:7447#{OWN_KEYS}");
+        let opened = |mode| {
+            let mut keys = UNREADABLE.to_vec();
+            keys.push((Z_CONFIG_MODE_KEY, mode));
+            keys.push((Z_CONFIG_CONNECT_KEY, whole.as_str()));
+            session_tls(&config(&keys)).map(|_| ())
+        };
+        assert_eq!(opened("peer"), Err(Z_EINVAL));
+        assert_eq!(opened("client"), Ok(()));
+    }
+
     /// A `tls/` endpoint's pre-shared key and identity, at the bounds and between them.
     #[cfg(feature = "link-tls-psk")]
     mod psk {
@@ -1341,7 +1461,11 @@ mod tests {
         fn a_dials_key_and_identity_make_its_material_alone() {
             let tls = dial(
                 "psk=000102030405060708090A0B0C0D0E0F;psk_identity=wz-node",
-                &[(Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64)],
+                &[
+                    (Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, SESSION_B64),
+                    // One that states none, whose link is made of the session's.
+                    (Z_CONFIG_CONNECT_KEY, "tls/127.0.0.1:7448"),
+                ],
             )
             .expect("a key and its identity");
             let written =
