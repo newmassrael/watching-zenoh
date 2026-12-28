@@ -413,10 +413,23 @@ pub mod pubsub {
     /// A sample that deletes its key; of a transport event, a transport that closed.
     pub const Z_SAMPLE_KIND_DELETE: z_sample_kind_t = 1;
 
-    /// A put's options (pico `z_put_options_t`), only pointed at.
+    /// A put's options (pico `z_put_options_t`), whose destination a transfer endpoint's binding
+    /// sets after `z_put_options_default` where the arm has one: its layout is the arm's, as
+    /// `z_get_options_t`'s is.
     #[repr(C)]
     pub struct z_put_options_t {
-        _opaque: [u8; 0],
+        pub encoding: *mut core::ffi::c_void,
+        pub congestion_control: core::ffi::c_int,
+        pub priority: core::ffi::c_int,
+        pub timestamp: *mut core::ffi::c_void,
+        pub is_express: bool,
+        pub attachment: *mut super::abi::z_moved_bytes_t,
+        #[cfg(feature = "locality-options-sub")]
+        pub allowed_destination: core::ffi::c_int,
+        #[cfg(feature = "unstable-api")]
+        pub reliability: core::ffi::c_int,
+        #[cfg(feature = "unstable-api")]
+        pub source_info: *mut core::ffi::c_void,
     }
 
     /// A loaned publisher (pico `z_loaned_publisher_t`), four words of the core's: the replay
@@ -497,6 +510,8 @@ pub mod pubsub {
                 payload: *mut super::abi::z_moved_bytes_t,
                 options: *const z_publisher_put_options_t,
             ) -> crate::result::ZResult;
+            #[cfg(feature = "locality-options-sub")]
+            pub fn z_put_options_default(options: *mut z_put_options_t);
             pub fn z_sample_payload(
                 sample: *const z_loaned_sample_t,
             ) -> *const super::abi::z_loaned_bytes_t;
@@ -625,6 +640,20 @@ pub mod link_peer {
             ) -> crate::result::ZResult;
         }
     }
+}
+
+/// Where a put goes, which a transfer endpoint's binding states of its own (`crate::locality`).
+#[cfg(all(
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer",
+    feature = "connectivity",
+    feature = "locality-options-sub"
+))]
+pub mod locality {
+    /// Other nodes alone (pico `Z_LOCALITY_REMOTE`).
+    pub const Z_LOCALITY_REMOTE: core::ffi::c_int = 2;
 }
 
 /// The put a transfer endpoint's binding sends each sample by, to one node where the protocol

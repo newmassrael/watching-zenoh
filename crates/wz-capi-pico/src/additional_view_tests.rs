@@ -585,6 +585,41 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
     same_fn!(connectivity::z_undeclare_transport_events_listener(_));
     same_fn!(link_peer::zext_sample_get_link_peer(_, _));
     same_fn!(publication::zext_put(_, _, _, _, _));
+    same_size!(
+        view::pubsub::z_put_options_t,
+        crate::pubsub::z_put_options_t
+    );
+    same_fields!(
+        view::pubsub::z_put_options_t,
+        crate::pubsub::z_put_options_t;
+        encoding,
+        congestion_control,
+        priority,
+        timestamp,
+        is_express,
+        attachment
+    );
+    #[cfg(feature = "unstable-api")]
+    same_fields!(
+        view::pubsub::z_put_options_t,
+        crate::pubsub::z_put_options_t;
+        reliability,
+        source_info
+    );
+    // The arm whose options state a destination, which the binding states of its puts.
+    #[cfg(feature = "locality-options-sub")]
+    {
+        same_fn!(pubsub::z_put_options_default(_));
+        same_fields!(
+            view::pubsub::z_put_options_t,
+            crate::pubsub::z_put_options_t;
+            allowed_destination
+        );
+        assert_eq!(
+            view::locality::Z_LOCALITY_REMOTE as crate::locality::z_locality_t,
+            crate::locality::Z_LOCALITY_REMOTE
+        );
+    }
     assert_eq!(
         view::pubsub::Z_SAMPLE_KIND_DELETE,
         crate::pubsub::Z_SAMPLE_KIND_DELETE
