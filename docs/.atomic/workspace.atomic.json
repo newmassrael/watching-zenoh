@@ -12252,6 +12252,49 @@
       "carry_forward_bullets": [
         "Nothing is carried by this change. The unconstructed value of LinksSoFar in the default form of wz-capi-coop is repaired by another change."
       ]
+    },
+    "Round 8363": {
+      "decision_summary": "The tokio engine leaves, and what its tests promise must stand in a test of the cooperative engine or of what the two share before it does. Of the nineteen tests of the peer planner of its accept loop sixteen are held elsewhere: by the planner itself in the session core, by the held peers and by the cooperative engine. They go. Three stay, for a connect list that is changed while the node runs, which the cooperative engine does not do yet. The test that a planner is made and dials in less stack than one planner takes moves to the system tests of the session core, whose planner it is.",
+      "changes_bullets": [
+        "crates/wz-runtime-tokio/src/loop_peers.rs: sixteen tests go, three stay; their fixture makes its planner itself",
+        "crates/wz-session-core/src/peer_planner.rs: two of the tests that take their place say more",
+        "crates/wz-session-core/tests/system/files/peer_planner_stack.rs: the stack test, moved, and its line in mod.rs",
+        "scripts/lib/nondefault_test_legs.toml: the comment of the leg that runs the three",
+        "docs/design/tokio-engine-exit.md: the row of the twins names the file"
+      ],
+      "verification_bullets": [
+        "the tests left of loop_peers, in the build of their leg: 3 passed",
+        "the planner of the session core, unit and system tests: 14 passed",
+        "clippy of wz-runtime-tokio and of wz-session-core, each in its default form and with every feature: rc 0",
+        "the static gates of the lane and land_preflight --tip: rc 0",
+        "not run: the whole suites, Layer C1bnl; no size verdict, since only tests moved"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8364": {
+      "decision_summary": "A put that asks for the report of its links (link_report) and was made with no link up answered Z_OK with the outcome ZEXT_SEND_SENT and no link's entry, though nothing took it. A transfer endpoint bound to a peer's session reads that outcome, so a receiver whose only link had ended was ended as sent to, in both roles, where zext/transfer_endpoint.h promises GONE at once.\n\nSuch a put is now ZEXT_SEND_NO_ROUTE: its report names no link that was there (none noted, or each noted gone before it took anything) and no subscriber of the session's own was handed it. The code stays Z_OK. The endpoint already reads NO_ROUTE as unreachable, so its receiver ends GONE at the drive that puts the first sample. zext/publication.h says so.\n\nA bound endpoint puts through its session and not through a publisher, so no write filter is asked and HELD_BACK is not an answer it gets.",
+      "changes_bullets": [
+        "wz-capi-pico: WriteStatements::sent answers no route for a put no link was there for and no subscriber of the session's own took, where the put hands a link report (ReportOut::reached_none)",
+        "zext/publication.h: the text of ZEXT_SEND_NO_ROUTE names that put",
+        "no body is deleted"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico with the features of the bound endpoint: a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once and a_write_no_link_was_there_for_reads_no_route green, with the endpoint's other binding tests",
+        "clippy green: wz-capi-pico in the endpoint's form and its default form, wz-capi-pico-ext with all features",
+        "not judged here: three tests of publication::sessions, red in the same runs on writes a publisher's filter holds back, which hand no link report"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A put that hands report and no link_report still answers ZEXT_SEND_SENT with no link up; zext/publication.h says the answer is of a write with a link_report. It is widened with ZEXT_SEND_PARTIAL for a plain put.",
+        "The binding of the zenoh-c ABI (wz_capi_c_transfer_endpoint_*) reads every accepted put as sent (outcome_of) and has the same false answer where its put reaches no link."
+      ]
     }
   },
   "inventory_entries": {
