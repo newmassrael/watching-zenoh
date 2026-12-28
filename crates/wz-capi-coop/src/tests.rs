@@ -8914,7 +8914,10 @@ mod untold;
     feature = "std",
     feature = "push",
     feature = "listen",
-    feature = "interest-answer"
+    feature = "interest-answer",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
 ))]
 mod first_values;
 // A put's key named by the id of the build's key table, where the link agreed the table.
