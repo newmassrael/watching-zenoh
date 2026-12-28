@@ -4313,10 +4313,10 @@ pub(crate) struct Takes {
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) dues_walked: core::sync::atomic::AtomicUsize,
     /// The readings of the faces' dues a pass of the pump made for its wait (`direct`,
-    /// `Session::look_rows`).
+    /// `Session::walk_faces`).
     pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,
     /// The waits whose faces' entries were read off their rows (`direct`,
-    /// `Session::face_entries`), and not kept from the wait before.
+    /// `Session::walk_faces`), and not kept from the wait before.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) faces_entries_read: core::sync::atomic::AtomicUsize,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent

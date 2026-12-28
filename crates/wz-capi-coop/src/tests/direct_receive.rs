@@ -3168,7 +3168,7 @@ fn a_read_that_found_nothing_answers_by_its_links_flow() {
 /// A link that owes its stack a write has its row turned by each step, whatever the step's wait
 /// finds: the room withheld, the wait finds nothing, and the write goes out once there is room.
 /// CONTROL: before the put a step reached no row. Turned red by a pass that ends at its wait with a
-/// write owed (`Session::face_entries` leaving `SiteFacts::owes_write` out).
+/// write owed (`Session::walk_faces` leaving `SiteFacts::owes_write` out).
 #[cfg(all(
     feature = "threads",
     feature = "push",
@@ -3220,7 +3220,7 @@ fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
 /// the next step though its wait finds nothing: no input of the link's own ends that wait, so a
 /// step that ended there would leave the message, or the close, until other input came. CONTROL:
 /// before any is owed a step reaches no row. Turned red by a pass
-/// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row whose
+/// that ends at its wait with one of them owed (`Session::walk_faces` owing nothing to a row whose
 /// link waits for a buffer, `Session::seat_wait` quiet where a face's half of the wait is a look, or
 /// `Session::look_unwaited` without `Debts::link_over`).
 #[cfg(any(feature = "listen", feature = "group"))]

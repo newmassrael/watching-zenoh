@@ -133,7 +133,7 @@ fn a_read_while_a_lost_link_waits_to_be_dialled_again_waits_no_longer_than_that(
 /// no face's life and does not hold the session, however far the clock ran below the wait's end:
 /// the row's next look is its life's time, which its due holds alone. The CONTROLs are the session
 /// left down, and the dial the first steps past the wait's end make. Turned red by a row owed a
-/// turn for holding no link (`Session::face_entries`), by the end of the lost link left standing
+/// turn for holding no link (`Session::walk_faces`), by the end of the lost link left standing
 /// once a look read it (`Session::look`), and by a wait that puts the session's entries anew though
 /// no dial is under way (`Session::seat_wait`).
 #[cfg(any(feature = "listen", feature = "group"))]

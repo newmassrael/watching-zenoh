@@ -4860,7 +4860,7 @@ pub(crate) struct ReaderOwn {
     /// they were read off tell the same (`Self::faces`), the session's while nothing of its links
     /// moved (`SessionWaits::KEPT`).
     room: WaitRows,
-    /// What the faces' entries in `room` were read after (`Session::look_rows`).
+    /// What the faces' entries in `room` were read after (`Session::walk_faces`).
     #[cfg(any(feature = "listen", feature = "group"))]
     faces: wz_runtime_coop::faces::FacesNamed,
     /// What the last wait left the reader to know of the session's entries.
@@ -6123,7 +6123,7 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 }
 
 /// Hold the row `read` to a pump gone before its facts say it holds no link: a wait passes such a
-/// row over (`Session::face_entries`), so a pump still written would leave its link's input, or its
+/// row over (`Session::walk_faces`), so a pump still written would leave its link's input, or its
 /// close, until other input came. A debug build's alone.
 #[inline(always)]
 fn holds_no_pump<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
@@ -12481,7 +12481,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closed.released(Ordering::Acquire) && self.owners.owner_of(at).is_some()
     }
 
-    /// The earliest due of `face`'s row, as a wait over the faces reads it (`Self::face_entries`):
+    /// The earliest due of `face`'s row, as a wait over the faces reads it (`Self::walk_faces`):
     /// its entries' dues and its link's due word.
     #[inline(always)]
     fn row_due_us(&self, face: &DirectFace<L, C, Abi>) -> u64 {
@@ -14314,7 +14314,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the session's own (`Timing::own_waits`) and its wake, put under one take of the session's
     /// lock and kept in the rows from one wait to the next (`SessionWaits::KEPT`), so a quiet
     /// read's wait takes nothing of the session. The faces' are kept with them while their rows tell
-    /// the same (`Self::look_rows`), so a wait nothing moved before reads no entry. Bounded by what is due: the faces' by their rows,
+    /// the same (`Self::walk_faces`), so a wait nothing moved before reads no entry. Bounded by what is due: the faces' by their rows,
     /// the session's as its last hold left it (`SessionDue`), read with nothing held; a due that
     /// came is no wait, and the turn at the pass's end serves it (`Self::end_pass`). For at most
     /// `most_us` microseconds, each face whose row is `lent` to another read's step passed over. A
@@ -14326,7 +14326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// waits. The wait's bound (`wait_bound`, none for no wait, whatever the rows then hold), and
     /// whether such a wait, its end finding nothing, leaves nothing owed (`Self::pump_wait`): never
     /// where it ends at a due, where a link is owed a turn no entry of the wait tells
-    /// (`Self::face_entries`) or waits in its own loop, where a port is asked at every step, or
+    /// (`Self::walk_faces`) or waits in its own loop, where a port is asked at every step, or
     /// before the open's wait is over. A face or a group that holds input makes the wait none, but
     /// where a look at the session's own entries is owed beside it (`Self::looks_beside`). `None` once the session closed.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -14363,28 +14363,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // found holding input ends it, and the wait is none.
         let mut faces_due_us = u64::MAX;
         let mut owes = !self.dial_opened.load(Ordering::Relaxed);
-        let put = {
-            let (due_us, owes) = (&mut faces_due_us, &mut owes);
-            // The rows are looked at first only where the reader may have the wait already:
-            // elsewhere the one walk that puts the entries reads what the look does.
-            let look = beside_kept.then(|| {
-                self.look_rows(
+        // The rows are looked at first only where the reader may have the wait already: elsewhere the
+        // walk that puts the entries reads what the look does.
+        let put = wz_runtime_coop::faces::gather_faces(
+            &mut own.room,
+            &mut own.faces,
+            beside_kept,
+            |put| {
+                self.walk_faces(
                     lent,
                     |face, established| self.row_waits_until(face, established),
-                    due_us,
-                    owes,
+                    &mut faces_due_us,
+                    &mut owes,
+                    put,
                 )
-            });
-            match look {
-                Some(None) => None,
-                look => wz_runtime_coop::faces::gather_faces(
-                    &mut own.room,
-                    &mut own.faces,
-                    look.flatten(),
-                    move || self.face_entries(lent, due_us, owes),
-                ),
-            }
-        };
+            },
+        );
         #[cfg(test)]
         let put = put.filter(|_| !self.takes.finds_input_held());
         let looks = put.is_none();
@@ -15298,7 +15292,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where its link left it so (`DirectFace::read_word`), in the reader's seat, as a row's read
     /// slot is the seated reader's: a reader that sits there meanwhile reads it itself, and the row
     /// is due at once until it did. What a program asks between reads; a
-    /// read's wait reads them in its one look at the rows (`Self::look_rows`). No
+    /// read's wait reads them in its one look at the rows (`Self::walk_faces`). No
     /// bound over them is kept, so no write of a due reaches past its row.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
@@ -15316,7 +15310,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             self.row_due_us(face)
         };
-        match self.look_rows(NONE_LENT, row_us, &mut due_us, &mut false) {
+        match self.walk_faces(NONE_LENT, row_us, &mut due_us, &mut false, None) {
             Some(_) => due_us,
             None => 0,
         }
@@ -16391,43 +16385,77 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(wz_runtime_coop::session_drive::wait_ms(us))
     }
 
-    /// One look at the row of each face the read may turn, as its wait begins, with nothing of the
+    /// One walk of the rows of the faces the read may turn, as its wait begins, with nothing of the
     /// session held, a face whose row is `lent` to another read's step passed over: its dues are
     /// that step's, and a wait bounded by them would end at once, again and again, while the step
-    /// holds the face. The look brings `due_us` down to the earliest of the rows' dues, each read by
-    /// `row_us`, told whether the row's link is established, and sets
-    /// `owes` where a face is owed a look no wait brings (`Self::look_unwaited`). What the rows told
-    /// of the faces' entries (`wz_runtime_coop::faces::gather_faces`); `None` where a face holds
-    /// input already, so there is no wait.
+    /// holds the face. The walk brings `due_us` down to the earliest of the rows' dues, each read by
+    /// `row_us`, told whether the row's link is established, and sets `owes` where a face is owed a
+    /// look no wait brings (`Self::look_unwaited`). What the rows told of the faces' entries
+    /// (`wz_runtime_coop::faces::gather_faces`); `None` where a face holds input already, so there is
+    /// no wait.
+    ///
+    /// Handed the wait's rows (`put`), it puts each row's entry there (`Self::read_row`): where the
+    /// rows told other entries than the reader has, or its session's entries are put anew too. It then
+    /// sets `owes` also where the next pass may owe a face a turn whatever the wait finds: its link
+    /// waits for another's buffer, for the holder of its face's place, or for its own room, as it owes
+    /// its stack a write. A row that holds no link is owed none before its life's time, which its due
+    /// holds, or its dial's answer, which the wait names: a turn made earlier reads nothing
+    /// (`Self::row_turn`).
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
-    fn look_rows(
+    fn walk_faces(
         &self,
         lent: impl RowsLent,
         row_us: impl Fn(&DirectFace<L, C, Abi>, bool) -> u64,
         due_us: &mut u64,
         owes: &mut bool,
+        mut put: Option<&mut wz_runtime_coop::faces::FacesPut<'_>>,
     ) -> Option<wz_runtime_coop::faces::FacesNamed> {
-        use wz_runtime_coop::faces::FacesNamed;
+        use wz_runtime_coop::faces::{FaceEntry, FacesNamed};
+        #[cfg(test)]
+        if put.is_some() {
+            self.takes
+                .faces_entries_read
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        // A walk that passes a row over does not tell the entries of the next.
         let mut named = if lent.none() {
             FacesNamed::NO_ROW
         } else {
             FacesNamed::UNTOLD
         };
         for face in self.direct.walked().filter(|face| !lent.holds(face.at())) {
+            let facts = face.site.facts();
             // A row that rests has no due and is owed no look: its count alone is read.
             if !face.words.read.marks.turned() {
-                let row = face.site.facts().at_rest(face.at());
+                let row = facts.at_rest(face.at());
                 named = named.and(row.at, row.told);
                 continue;
             }
-            let look = face.site.facts().look_row();
+            let look = facts.look_row();
             if look.holds {
                 return None;
             }
             *due_us = (*due_us).min(row_us(face, look.established));
             *owes |= Self::look_unwaited(face);
-            named = named.and(face.at(), look.told);
+            let told = if let Some(put) = put.as_deref_mut() {
+                let row = self.read_row(face);
+                *owes |= match &row.entry {
+                    // A row that told its count waits for its input and no more.
+                    Some(FaceEntry::Wait { on, .. }) => {
+                        on.room || (row.told.is_none() && Self::waits_for_place(facts.read()))
+                    }
+                    Some(FaceEntry::Unnamed) => true,
+                    _ => false,
+                };
+                if !put.put(row.entry) {
+                    return None;
+                }
+                row.told
+            } else {
+                look.told
+            };
+            named = named.and(face.at(), told);
         }
         Some(named)
     }
@@ -16443,58 +16471,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .due
             .earliest_us()
             .min(face.held_word_due_us(self.epoch_us, established))
-    }
-
-    /// The faces' entries of a wait, each read off its row with nothing of the session held
-    /// (`read_row`), a face whose row is `lent` passed over: read where the rows told other entries
-    /// than the reader has (`Self::look_rows`), or its session's entries are put anew too. The same
-    /// walk reads the rows' dues into `due_us`, as the look does. It sets `owes` where the next pass may owe a face a
-    /// turn whatever the wait finds: its link waits for another's buffer, for the holder of its
-    /// face's place, or for its own room, as it owes its stack a write, or a look is owed it
-    /// (`Self::look_unwaited`). A row that holds no link is owed none before its life's time, which
-    /// its due holds, or its dial's answer, which the wait names: a turn made earlier reads nothing (`Self::row_turn`).
-    #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(always)]
-    fn face_entries<'s>(
-        &'s self,
-        lent: impl RowsLent + 's,
-        due_us: &'s mut u64,
-        owes: &'s mut bool,
-    ) -> impl Iterator<Item = wz_runtime_coop::faces::RowRead> + 's {
-        use wz_runtime_coop::faces::FaceEntry;
-        #[cfg(test)]
-        self.takes
-            .faces_entries_read
-            .fetch_add(1, Ordering::Relaxed);
-        self.direct
-            .walked()
-            .filter(move |face| !lent.holds(face.at()))
-            .map(move |face| {
-                let mut row = if face.words.read.marks.turned() {
-                    let established = face.site.facts().read().established;
-                    *due_us = (*due_us).min(self.row_waits_until(face, established));
-                    let row = self.read_row(face);
-                    *owes |= Self::look_unwaited(face)
-                        || match &row.entry {
-                            // A row that told its count waits for its input and no more.
-                            Some(FaceEntry::Wait { on, .. }) => {
-                                on.room
-                                    || (row.told.is_none()
-                                        && Self::waits_for_place(face.site.facts().read()))
-                            }
-                            Some(FaceEntry::Unnamed) => true,
-                            _ => false,
-                        };
-                    row
-                } else {
-                    face.site.facts().at_rest(face.at())
-                };
-                // A walk that passed a row over does not tell the entries of the next.
-                if !lent.none() {
-                    row.told = None;
-                }
-                row
-            })
     }
 
     /// Whether a face the read may turn holds input its link already took from its stack, as the

@@ -3011,7 +3011,7 @@ mod under_way {
         /// of a link with nothing on it returns at once: the step's wait reads the session's
         /// entries where the last wait kept them, and its faces' marks with nothing held. CONTROL:
         /// a put after the steps is heard. Turned red by a face with no link read as one whose dial
-        /// may be under way though it rests (`dials` in `Session::face_entries`), under which
+        /// may be under way though it rests (`dials` in `Session::walk_faces`), under which
         /// every wait of the listener takes the session's lock.
         #[test]
         fn a_driven_session_s_empty_steps_take_no_lock_and_walk_no_row() {
