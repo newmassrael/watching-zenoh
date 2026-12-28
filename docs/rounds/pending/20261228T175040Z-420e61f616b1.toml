@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of a group step without a wait holds the clock readings it makes
+
+A group's step that reads what its socket holds, with no time to wait, was tested to read no clock at all, over two datagrams. Since links are kept alive between the callbacks of one read, a datagram behind another of the same step is stamped by a reading made as it is read, because the callbacks of the one before may have run for long. The step was right and the test was not: it was red on main in the one form of its leg.
+
+The test now reads one datagram in one step and two in another. The step of one reads no clock. The step of two reads it once, and the member named by the second datagram keeps its lease from that reading, where the member heard at the step's own reading lapses first. The readings are stated by the test, and nothing in it waits.
+'''
+changes = '''
+- wz-session-core: a_run_with_no_time_to_wait_reads_what_is_held_once_and_waits_for_nothing states the clock readings of a step of one datagram and of two, and the lease each leaves.
+- wz-session-core: group_step.rs changes in its tests alone, so no image moves.
+'''
+verification = '''
+- The 24 tests of group_step pass in the form of their leg, with its features and its environment.
+- Clippy with warnings denied passes for wz-session-core in its default form, with all features, and in one narrow form of the slot profile.
+- The change that made the test stale was found by reading it, not by a bisection.
+'''
+carry = '''
+- None: the step's behaviour is unchanged.
+'''
