@@ -216,7 +216,7 @@ const LOSS_IN: u64 = 16;
 /// says the run deadlocked.
 #[cfg(all(feature = "threads", feature = "model"))]
 pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
-    search_schedules(true, test);
+    search_schedules(true, in_a_world(test));
 }
 
 /// The drawn sample of [`every_schedule`] alone: of a scenario whose sessions pass so many points
@@ -226,22 +226,40 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     feature = "model",
     any(
         feature = "router",
-        all(feature = "push", feature = "listen", feature = "lease-beside-read"),
-        all(
-            wz_atomic_tx,
-            feature = "group",
-            feature = "app-transport",
-            any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")
-        )
+        all(feature = "push", feature = "listen", feature = "lease-beside-read")
     )
 ))]
 pub(super) fn drawn_schedules(test: impl Fn(&Sim) + Sync + Send + 'static) {
+    search_schedules(false, in_a_world(test));
+}
+
+/// The sample [`drawn_schedules`] draws, of a test whose sessions are on the host's clock and a
+/// transport of its own. No world is made: a send of the thread that made one spends the world's
+/// clock in its sleep ([`passes_in_the_world`]), and so would look for room again and again with the
+/// model's clock standing and no other thread run.
+#[cfg(all(
+    feature = "threads",
+    feature = "model",
+    wz_atomic_tx,
+    feature = "group",
+    feature = "app-transport",
+    any(feature = "multicast-beside-unicast", feature = "multicast-send-hold")
+))]
+pub(super) fn drawn_schedules_of_the_host(test: impl Fn() + Sync + Send + 'static) {
     search_schedules(false, test);
+}
+
+/// `test` of a world made for the run.
+#[cfg(all(feature = "threads", feature = "model"))]
+fn in_a_world(test: impl Fn(&Sim) + Sync + Send + 'static) -> impl Fn() + Sync + Send + 'static {
+    use wz_host_test_support::seeds::SEEDS;
+
+    move || test(&Sim::new(SEEDS[0]))
 }
 
 /// The search of [`every_schedule`], or its drawn sample alone where not `bounded`.
 #[cfg(all(feature = "threads", feature = "model"))]
-fn search_schedules(bounded: bool, test: impl Fn(&Sim) + Sync + Send + 'static) {
+fn search_schedules(bounded: bool, test: impl Fn() + Sync + Send + 'static) {
     use wz_host_sync::model::{check_with, Sampled, Search};
     use wz_host_test_support::seeds::SEEDS;
 
@@ -256,13 +274,12 @@ fn search_schedules(bounded: bool, test: impl Fn(&Sim) + Sync + Send + 'static) 
         ..Search::default()
     };
     check_with(search, move || {
-        let sim = Sim::new(SEEDS[0]);
         #[cfg(wz_owners)]
         WORLD.with(|world| {
             let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
             world.searched_pool.set(Some(pool));
         });
-        test(&sim);
+        test();
     });
 }
 
