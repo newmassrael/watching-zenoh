@@ -2317,14 +2317,14 @@ pub enum Answered {
 /// whether its key names a declared one, and so is longer written out than on the wire. `None` of a
 /// message that answers nothing one by one, and of a `head` that ends before the id.
 pub fn answered_by(head: &[u8]) -> Option<(Answered, bool)> {
-    use wz_codecs::wire_const;
     let mut cursor = sce_forge_runtime::codec::SceCursor::new(head);
     let header = cursor.peek_u8().ok()?;
     if !answers(header) {
         return None;
     }
     cursor.advance(1).ok()?;
-    if header & 0x1F == wire_const::N_MID_RESPONSE {
+    #[cfg(feature = "codec-response")]
+    if header & 0x1F == wz_codecs::wire_const::N_MID_RESPONSE {
         let request = cursor.read_vle_u32().ok()?;
         let named = cursor.read_vle_u64().is_ok_and(|scope| scope != 0);
         return Some((Answered::Request(request), named));
@@ -2337,10 +2337,13 @@ pub fn answered_by(head: &[u8]) -> Option<(Answered, bool)> {
 /// made for an Interest.
 #[inline(always)]
 pub(crate) fn answers(header: u8) -> bool {
-    use wz_codecs::wire_const;
     match header & 0x1F {
-        wire_const::N_MID_RESPONSE => true,
-        wire_const::N_MID_DECLARE => header & wire_const::FLAG_N_DECLARE_I != 0,
+        #[cfg(feature = "codec-response")]
+        wz_codecs::wire_const::N_MID_RESPONSE => true,
+        #[cfg(feature = "codec-declare")]
+        wz_codecs::wire_const::N_MID_DECLARE => {
+            header & wz_codecs::wire_const::FLAG_N_DECLARE_I != 0
+        }
         _ => false,
     }
 }
