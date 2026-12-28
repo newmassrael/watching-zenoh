@@ -1879,6 +1879,68 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
     });
 }
 
+/// The datagram that carries the first declarations of a session that listens on `udp/` to the
+/// client that dialled it is refused by the stack, for want of room or as too long: the link stands
+/// at both ends, and the client is told the declarations on it all the same. The CONTROLs are that
+/// the refusal met the declarations' datagram, the one longer than the handshake's, and that it
+/// left the client untold. Turned red by a refused datagram read as its link's refusal
+/// (`replay::lost_alone`), or by declarations counted as told by a datagram that never left
+/// (`Replay::tell_again`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "udp-listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "declaration-refusal-excludes",
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_listeners_declarations_lost_with_their_datagram_are_told_again_on_their_link() {
+    use wz_runtime_coop::datagram_loss::DatagramLoss;
+
+    let key = format!("demo/{}", "k".repeat(200));
+    for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+                config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+            });
+            listener
+                .declare_entity_on_wire(
+                    &key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(
+                            |_: &QueryRef<'_>, _: QueryRow, _: wz_capi_port::QblId| {},
+                        ),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            sim.refuse_next_datagram_of(SESSION_HOST, key.len(), loss);
+            let client = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("the declarations to meet the refusal", || {
+                !sim.owes_a_refusal(SESSION_HOST)
+            });
+            assert_eq!(client.peers_answering(&key), 0, "CONTROL: {loss:?}: untold");
+            sim.turns_with_time(1, "the client to be told", || {
+                client.peers_answering(&key) == 1
+            });
+            assert_eq!(
+                (
+                    client.faces_up(),
+                    listener.faces_up(),
+                    listener.excluded_faces()
+                ),
+                (1, 1, 0),
+                "{loss:?}: the link stands"
+            );
+        });
+    }
+}
+
 /// The puts a client writes in one batch window reach a listener's subscriber over the stream
 /// link where they lie in the link's receive buffer: each put is handed once where it lies, none
 /// copied, and the listener hands them all out in a few reads however many the batch holds (one

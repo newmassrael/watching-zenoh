@@ -13354,10 +13354,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
-    /// gathered: what a message of it is answered whose frame the link failed
-    /// ([`Self::answer_loss`]), which the send that joined it could not answer yet.
+    /// gathered: whether the link failed a frame of it, whose messages the sends that joined them
+    /// answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
+    /// the session answers a lost write.
     #[cfg(all(feature = "transport-batching", wz_data_send))]
-    pub fn close_burst(&self, opened: bool) -> Result<(), SendWireError> {
+    pub fn close_burst(&self, opened: bool) -> bool {
         let mut lost = false;
         if opened {
             self.tx
@@ -13366,7 +13367,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     lost = self.flush_open_batch();
                 });
         }
-        self.answer_loss(lost)
+        lost
     }
 
     /// Whether a frame the link lost was one its stream took nothing of for the whole wait

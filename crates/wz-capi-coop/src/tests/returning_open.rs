@@ -225,50 +225,67 @@ fn the_declarations_of_an_open_that_returned_leave_together() {
     });
 }
 
-/// The frame of a replay its link lost is no declaration told: the link that lost it is ended, and
-/// the one dialled next is told them all. The one frame is lost as the stack refuses it once the
+/// The frame of a replay its datagram link lost is no declaration told, and no end of the link: the
+/// link stands, and its peer is told them all on it once the socket takes a datagram again, each
+/// once. The one frame is lost as the stack refuses it, for want of room or as too long, once the
 /// router opened the link and before the session read that it did, so the declarations were each
-/// answered as taken before it left. The CONTROLs are the link not up when the refusal is set, and
-/// the refusal met by the replay. Turned red by a replay that counts what a lost frame held as
-/// told (`Reach::scatter`).
+/// answered as taken before it left. The CONTROLs are the link not up when the refusal is set, the
+/// refusal met by the replay, and the router told nothing by it. Turned red by a replay that counts
+/// what a lost frame held as told (`Reach::scatter`), or by one that reads the loss as its link's
+/// refusal (`lost_alone`).
 #[cfg(all(
     feature = "query",
     feature = "declaration-refusal-excludes",
     not(wz_told_at_once)
 ))]
 #[test]
-fn a_replay_whose_frame_is_lost_ends_its_link() {
+fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
     use super::sim::SESSION_HOST;
     use wz_runtime_coop::datagram_loss::DatagramLoss;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.assembled_ip(sim.config());
-        engine.hold_links_to_first_step();
-        for key in keys(3, 4) {
-            subscribe(&engine, &key);
-        }
-        sim.steps_with_time(&engine, 10, "the router to open the link", || {
-            router.establishes_unread()
+    for loss in [DatagramLoss::NoRoom, DatagramLoss::Oversize] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.assembled_ip(sim.config());
+            engine.hold_links_to_first_step();
+            for key in keys(3, 4) {
+                subscribe(&engine, &key);
+            }
+            sim.steps_with_time(&engine, 10, "the router to open the link", || {
+                router.establishes_unread()
+            });
+            assert_eq!(
+                engine.faces_up(),
+                0,
+                "CONTROL: seed {seed:#x}: the session has not read it"
+            );
+            // Past a keep-alive, one byte long, which may leave before the replay.
+            sim.refuse_next_datagram_of(SESSION_HOST, 1, loss);
+            sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
+            assert!(
+                !sim.owes_a_refusal(SESSION_HOST),
+                "CONTROL: seed {seed:#x}: the replay met the refusal"
+            );
+            // The router reads only as it is asked what it was told.
+            let told_of = || {
+                let _ = router.establishes_unread();
+                told(&router).2.len()
+            };
+            assert_eq!(told_of(), 0, "CONTROL: seed {seed:#x}: the replay was lost");
+            sim.steps_with_time(&engine, 1, "the router to be told", || told_of() == 3);
+            assert_eq!(
+                (engine.faces_up(), engine.excluded_faces()),
+                (1, 0),
+                "seed {seed:#x}: {loss:?}: the link that lost the replay stands"
+            );
+            for _ in 0..20 {
+                sim.advance_ms(1);
+                let _ = SessionDrive::step_once(&*engine, 0);
+            }
+            assert_eq!(told_of(), 3, "seed {seed:#x}: {loss:?}: each once");
+            SessionDrive::close(&*engine);
         });
-        assert_eq!(
-            engine.faces_up(),
-            0,
-            "CONTROL: seed {seed:#x}: the session has not read it"
-        );
-        // Past a keep-alive, one byte long, which may leave before the replay.
-        sim.refuse_next_datagram_of(SESSION_HOST, 1, DatagramLoss::Oversize);
-        sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
-        assert!(
-            !sim.owes_a_refusal(SESSION_HOST),
-            "CONTROL: seed {seed:#x}: the replay met the refusal"
-        );
-        assert_eq!(
-            engine.excluded_faces(),
-            1,
-            "seed {seed:#x}: the link that lost the replay left the view"
-        );
-    });
+    }
 }
 
 /// The steps that open a session, the first and those that complete the handshake and the first

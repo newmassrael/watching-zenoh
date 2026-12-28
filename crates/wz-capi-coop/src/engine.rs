@@ -11191,7 +11191,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         let passed = self.ended_now.get();
         #[cfg(feature = "declaration-refusal-excludes")]
         self.left_now
-            .set(took != FaceTook::Sent && (passed || replay::ended_stream(actions)));
+            .set(took != FaceTook::Sent && (passed || replay::leaves_link(actions)));
         self.ended_now.set(passed || took == FaceTook::Ended);
         #[cfg(feature = "link-report")]
         self.cut_now.set(!actions.sends_open());
@@ -11507,8 +11507,9 @@ impl GetSend<'_> {
     }
 
     /// Whether the link of the face at `at`, which refused the request, leaves the view for it
-    /// (`Replays::exclude_refused_now`): any but a stream whose end its write found, which a
-    /// plan's write leaves to its receive as well (`replay::ended_stream`).
+    /// (`Replays::exclude_refused_now`): any but a stream whose end its write found and a
+    /// datagram link that lost the request alone, which a plan's write leaves as well
+    /// (`replay::leaves_link`).
     fn excludes(&self, at: usize) -> bool {
         // A face whose link took it, its gate's answer among them, has nothing to leave.
         #[cfg(feature = "declaration-refusal-excludes")]

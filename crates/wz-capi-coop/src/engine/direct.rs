@@ -15596,7 +15596,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(());
         }
         cold_path();
-        if ReplayPacing::REACHABLE
+        if super::replay::Replay::TIMED
             && owes == TurnOwes::ItsTime
             && self.take_replay_turn(face, pass.now_us)
         {
@@ -16222,7 +16222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // An up link's life has no wake of its own, and the turn of a replay that another write
             // took leaves the next one to be armed here.
-            if ReplayPacing::REACHABLE && !replays && wake_us.is_none() {
+            if super::replay::Replay::TIMED && !replays && wake_us.is_none() {
                 wake_us = place
                     .replay
                     .next_turn_ms()
@@ -20196,8 +20196,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A stream whose sends ended under the write is not ended here: its receive ends it
             // once it has read what its peer sent before its end, which an end asked of it now
-            // would lose.
-            if refused && !super::replay::ended_stream(&wire.actions) {
+            // would lose. Nor is a datagram link that lost the message alone.
+            if refused && !super::replay::leaves_link(&wire.actions) {
                 self.leg_refused(face, at);
             }
         } else {
