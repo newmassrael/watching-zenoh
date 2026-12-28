@@ -219,6 +219,60 @@ pub const ROW_FACES: usize = {
     }
 };
 
+/// The bit of place `at` in the byte of a set of the faces that holds it: a shift of a byte counts the
+/// places of one, the rest of `at` past them having named the byte.
+const fn place_bit(at: usize) -> u8 {
+    1u8.wrapping_shl(at as u32)
+}
+
+/// A set of the places of the engine's face table, a bit for each, handed on by value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaceMarks([u8; ROW_FACES.div_ceil(u8::BITS as usize)]);
+
+impl FaceMarks {
+    /// No face.
+    pub const NONE: Self = Self([0; ROW_FACES.div_ceil(u8::BITS as usize)]);
+
+    /// Whether the set holds the face at `at`.
+    pub fn has(&self, at: usize) -> bool {
+        self.0
+            .get(at / 8)
+            .is_some_and(|byte| byte & place_bit(at) != 0)
+    }
+
+    /// This set with the face at `at` in it where `held`, and without it otherwise. A place past the
+    /// set's is in none.
+    pub(super) fn marked(mut self, at: usize, held: bool) -> Self {
+        if let Some(byte) = self.0.get_mut(at / 8) {
+            *byte = if held {
+                *byte | place_bit(at)
+            } else {
+                *byte & !place_bit(at)
+            };
+        }
+        self
+    }
+
+    /// The faces of either set.
+    #[cfg(all(feature = "declaration-aggregation", feature = "keyexpr-includes"))]
+    pub(super) fn joined(mut self, other: Self) -> Self {
+        for (byte, more) in self.0.iter_mut().zip(other.0) {
+            *byte |= more;
+        }
+        self
+    }
+}
+
+/// What says that a face's peer told all it holds of what a write filter counts
+/// ([`SessionTables::told_all`]): until then what the peer did not declare is not known to be absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToldAll {
+    /// The end of the peer's answer to the Interest the filter is told by, heard over the faces named.
+    Answered(FaceMarks),
+    /// The end of the peer's initial declarations: the filter asks it nothing.
+    Initial,
+}
+
 /// The bytes a row counts its going in, before those of its faces.
 const GOING_BYTES: usize = u32::BITS.div_ceil(u8::BITS) as usize;
 
@@ -260,11 +314,10 @@ impl RowTold {
         self.0.get(GOING_BYTES..).unwrap_or(&[])
     }
 
-    /// The byte and the bit of place `at`: a shift of a byte counts the places of one, the rest of
-    /// `at` past them having named the byte.
+    /// The byte and the bit of place `at`.
     fn bit(&self, at: usize) -> Option<(&Cell<u8>, u8)> {
         let byte = self.faces().get(at / 8)?;
-        Some((byte, 1u8.wrapping_shl(at as u32)))
+        Some((byte, place_bit(at)))
     }
 
     /// Whether the face at `at` was told the row.

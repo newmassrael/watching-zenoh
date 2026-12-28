@@ -93,9 +93,11 @@ is named.
   `Fragment` the gate drops touches no buffer, zenoh's rule: zenoh-pico's clear there is judged a
   defect (`z_declare_subscriber 0 scene-stale-head-amid-fragments` in
   `deploy/capi-pico-differential/cells.toml`). For a fragment, whether its SN is the next one is the verdict of the head's gates (`admit_head_in_place`), judged against
-  the channel's baseline before they move it, a `Frame`'s SN included, as zenoh-pico reads
-  `consecutive` before it stores the SN (`FaceFragment::follows`); then pico's checks in pico's
-  order (consecutive, markers, the first fragment's buffer, overflow,
+  the channel's baseline before they move it (`FaceFragment::follows`), and whether it is the next of
+  its message is asked of the last fragment the buffer read: a `Frame` between the two ends the
+  message, as zenoh's defragmentation ends it, where zenoh-pico joins them, a defect
+  (`z_declare_subscriber 0 scene-fragment-across-a-frame` in the same file); then pico's checks in
+  pico's order (consecutive, markers, the first fragment's buffer, overflow,
   the last fragment); the last fragment's message walked by the session sink's one walk where the
   buffer holds it, then the buffer given back.
 - The buffer comes from the session's pool of chain buffers (`REASSEMBLY_CHAINS`, each
@@ -150,7 +152,8 @@ New tests of the off form, each red on the line named:
 |---|---|
 | `a_message_in_fragments_is_rejoined_in_its_faces_buffer_and_walked_once` | the last fragment's records are walked twice, or not where the buffer holds them |
 | `a_fragment_that_is_not_the_next_drops_the_partial_message` | the gate's verdict is not read |
-| `a_cut_chain_leaves_its_peer_the_next_chain_whole` (session-core's bundle tests) | a fragment is judged against the last fragment read rather than the channel's last `Frame` or `Fragment` |
+| `a_cut_chain_leaves_its_peer_the_next_chain_whole` (session-core's bundle tests) | the first fragment behind the frame that ended the message under way is dropped with it |
+| `a_frame_between_two_fragments_ends_a_links_message` (session-core's bundle tests) | a fragment is judged against the channel's last `Frame` or `Fragment` alone |
 | `a_message_past_the_bound_is_dropped_at_its_last_fragment_and_the_link_stays` | an overflow ends the link, or the message is handed |
 | `the_start_marker_resets_the_buffer_and_the_drop_marker_drops_it` | the markers are read with none negotiated, or not read with them |
 | `a_stale_head_leaves_the_message_under_way_on_its_channel` (session-core's bundle tests) | the gate's drop gives the channel's buffer back |

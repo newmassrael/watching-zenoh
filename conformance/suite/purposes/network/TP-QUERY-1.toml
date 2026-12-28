@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-QUERY-1", words = ["P (bit 6, parameters follow)", "the parameters when P is set, UTF-8 text after a variable-length integer length;"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b whose Query has the parameters x=1."
+then = "The UT indicates one query, on the selector a/b?x=1."

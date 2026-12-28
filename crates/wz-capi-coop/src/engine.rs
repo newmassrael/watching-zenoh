@@ -1620,7 +1620,7 @@ pub struct NodeClockAsk {
     /// The bound of the clock the session's configuration states, in milliseconds, held to the
     /// build's domain of `CLOCK_MAX_FORWARD_STEP_MS`: `None` states none, and the bound is then
     /// `limits`' (upstream's 500 ms by default), which `UHLC_MAX_DELTA_MS` may move
-    /// (`PlacedNodeHlc::for_node_configured_by`).
+    /// (`PlacedNodeHlc::bound_configured_by`).
     pub max_delta_ms: Option<usize>,
     /// Whether a Put whose timestamp the clock refuses as too far ahead is dropped rather than
     /// stamped again (`timestamping/drop_future_timestamp`, upstream's `false` when unstated).
@@ -2990,7 +2990,7 @@ fn node_clock_bound(
         return Ok(None);
     };
     wz_node_time::node_clock::PlacedNodeHlc::bound_configured_by(
-        &zid.to_padded(),
+        &zid.into_padded(),
         config.whatami,
         ask.enabled,
         ask.limits,
@@ -3000,10 +3000,9 @@ fn node_clock_bound(
     .map_err(OpenError::ClockRefused)
 }
 
-/// Write at `at` the node clock of the session opened with `config`, whose zid is `zid`, under `policy`, over
-/// the bound the open resolved (`bound`, [`node_clock_bound`]): the one its config asks for, over
-/// the zid as the session's ABI reads it (`wz_capi_port::SessionApi::zid`), or a disabled one where
-/// it asks for none. It stamps by the wall clock the session's own `clock` tells, where it tells
+/// Write at `at` the node clock of the session opened with `config` under `policy`: the one the open
+/// resolved (`bound`, [`node_clock_bound`]), over the zid as the session's ABI reads it
+/// (`wz_capi_port::SessionApi::zid`), or a disabled one where its config asks for none. It stamps by the wall clock the session's own `clock` tells, where it tells
 /// one, and by the host's otherwise. Written here and not answered, so a build that keeps this body
 /// apart moves the clock nowhere.
 ///
@@ -3014,7 +3013,6 @@ unsafe fn write_node_clock<C: ClockSource + Clone>(
     at: *mut wz_node_time::node_clock::PlacedNodeHlc,
     clock: &C,
     config: &CoopConfig,
-    zid: &SessionZid,
     policy: &SessionPolicy,
     bound: Option<wz_node_time::node_clock::NodeClockBound>,
 ) {
@@ -3023,12 +3021,9 @@ unsafe fn write_node_clock<C: ClockSource + Clone>(
         // SAFETY: the caller's.
         return unsafe { at.write(PlacedNodeHlc::disabled()) };
     };
-    let (zid, whatami, enabled) = (zid.to_padded(), config.whatami, ask.enabled);
     let made = match crate::wall::told_by(clock) {
-        None => PlacedNodeHlc::for_node_bounded(&zid, whatami, enabled, policy, bound),
-        Some(wall) => {
-            PlacedNodeHlc::for_node_over_source_bounded(&zid, whatami, enabled, wall, policy, bound)
-        }
+        None => PlacedNodeHlc::for_node_bounded(policy, bound),
+        Some(wall) => PlacedNodeHlc::for_node_over_source_bounded(wall, policy, bound),
     }
     .with_drop_future_timestamp(ask.drop_future_timestamp);
     // SAFETY: the caller's.
@@ -3305,13 +3300,13 @@ pub struct Session<
     next_local: AtomicU64,
     #[cfg(feature = "threads")]
     reader: Mutex<Option<ReadTask>>,
-    /// The run of read tasks, one past each stop, above the bit that says a read task runs in it
-    /// ([`TASK_RUNS`]): a read task steps the session while the run is the one it was started in,
-    /// so a stop needs no word made for it (`ReaderBody`), and a step of the program's reads that
+    /// The run of read tasks, one past each stop, above the bits that say a read task runs in it
+    /// ([`TASK_RUNS`]) and a stop is under way ([`STOPS`]): a read task steps the session while the
+    /// run is the one it was started in, so a stop needs no word made for it (`ReaderBody`), and a step of the program's reads that
     /// none runs with nothing held, as zenoh-pico's reads its task's flag
     /// (`vendor/zenoh-pico/src/runtime/background_executor.c` @
     /// `bool _z_background_executor_is_running(const _z_background_executor_t *be) {`).
-    /// The run is moved and the bit set under `reader`.
+    /// The run is moved and the bits written under `reader`.
     #[cfg(feature = "threads")]
     reader_run: crate::atomic::AtomicUsize,
     /// The threads handing deliveries out for this engine now, and the callbacks each runs
@@ -3388,7 +3383,8 @@ pub struct Session<
     changed: os::monitor::Condvar,
     lock: SessionMutex<()>,
     /// Notified, under the reader's lock, when a read task of the program's thread is withdrawn or
-    /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
+    /// its run returns, what a stop of such a task waits on, as it joins the library's thread; and
+    /// when a stop ends ([`STOPS`]), what a second one waits on.
     #[cfg(feature = "threads")]
     reader_ended: os::Condvar,
     /// Where a start of the read task that makes several threads stands ([`StartState`]), which
@@ -3399,15 +3395,16 @@ pub struct Session<
     #[cfg(all(feature = "threads", feature = "read-team"))]
     start_told: os::Condvar,
     /// What the program stated of the read task's threads (`Session::set_read_task_attributes`),
-    /// read at each start of the task: every thread of it is started with them.
+    /// read at each start of the task: every thread of it is started with them, none of which is
+    /// the process's owners' where one is stated.
     #[cfg(feature = "task-attributes")]
     read_attributes: os::Mutex<os::ThreadAttributes>,
     /// The deadlines the program stated of the read task's start and stop
     /// (`Session::set_read_task_timing`), read at each.
     #[cfg(feature = "task-deadlines")]
     read_timing: os::Mutex<ReadTaskTiming>,
-    /// A stop of the read task under way, or one that gave up at its deadline before it saw every
-    /// thread of its run end: written under the reader's lock.
+    /// Whether a stop of the read task gave up at its deadline before it saw every thread of its run
+    /// end: written under the reader's lock.
     #[cfg(feature = "task-deadlines")]
     stop_state: os::Mutex<StopState>,
     /// The config's bound of a read's wait for input (`CoopConfig::idle_wait_ms`): what a wait
@@ -4067,6 +4064,10 @@ pub(crate) struct Takes {
     /// The units of input the pumps of the links the read steps itself took (`direct`), however
     /// many a take brought.
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,
+    /// The walks of the links the read steps itself that were over with the record they ended at,
+    /// none made to go on past it (`Session::walk_read`).
+    #[cfg(feature = "queryable")]
+    pub(crate) walks_over: core::sync::atomic::AtomicUsize,
     /// The received samples a walk handed to its subscribers one row at a time (`pinned`), each
     /// counted once however many rows it reached.
     #[cfg(feature = "push")]
@@ -8364,10 +8365,8 @@ enum StartState {
 #[cfg(feature = "task-deadlines")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StopState {
-    /// No stop is under way, and none left threads of the task running.
+    /// None left threads of the task running.
     Ended,
-    /// A thread makes a stop now.
-    Making,
     /// A stop of the run gave up at its deadline before it saw every thread of the run end.
     Left(usize),
 }
@@ -8431,6 +8430,12 @@ fn start_refusal(refused: os::ThreadRefused) -> ReadTaskStartRefused {
 /// The bit of the engine's run of read tasks that says one runs in it (`Session::reader_run`).
 #[cfg(feature = "threads")]
 const TASK_RUNS: usize = 1;
+/// The bit beside it that says a stop of a read task is under way, which a second one waits for.
+#[cfg(feature = "threads")]
+const STOPS: usize = 2;
+/// How far above its two bits the run is.
+#[cfg(feature = "threads")]
+const RUN_SHIFT: u32 = 2;
 
 /// What the read task's thread runs, handed to whatever makes the thread: a hold of the engine,
 /// stepped until the engine's run of read tasks is no longer this one's (`reader_run`). A value
@@ -10663,19 +10668,6 @@ fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
     wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
         && state.engine.policy.send_without_link().refuses_unlinked()
         && !transport_under(state)
-}
-
-/// [`refuses_unlinked`] of a session no link of which came up since its open, read as a hold lets
-/// go: no peer has said anything its write filters could judge a write by. A face that stands and a
-/// group that is up each came up once, so a port that listens is the one transport it may hold.
-#[inline(always)]
-fn unspoken_yet<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
-    state: &EngineState<L, C, Abi>,
-) -> bool {
-    !state.engine.link_came_up
-        && wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
-        && state.engine.policy.send_without_link().refuses_unlinked()
-        && !state.engine.transport.holds_transport(0)
 }
 
 /// Whether a link of the session `state` is the take of came up, the session holds no transport now
@@ -13729,12 +13721,13 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r;
 
-    /// Whether `reach` takes its write or its get to `face`: its set of links admits the face's
-    /// and, under `write-filter-scope = link`, its peer declared what the filter counts; of one
+    /// Whether `reach` takes its write or its get to `face`, at place `at`: its set of links admits the
+    /// face's and, under `write-filter-scope = link`, its peer declared what the filter counts or is
+    /// still to say it told all it holds; of one
     /// addressed to a node or held by a gate, the node at its far end is one it takes. The one
     /// judgement of a face, which the walk of a take and the walk of the wires both make.
     #[cfg(any(wz_reaches, all(test, feature = "std")))]
-    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool;
+    fn reaches_face(&self, reach: &Reach<'_>, at: usize, face: &FaceLocked<C, L, Abi>) -> bool;
 
     /// Note in `report` each face of `reached`, the faces the take that decided a write read it
     /// goes to (`Session::faces_reached`), by its link and the node its peer announced, as a send
@@ -13860,14 +13853,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
         self.faces
             .placed()
-            .filter(move |(_, place)| self.reaches_face(&reach, place))
+            .filter(move |&(at, place)| self.reaches_face(&reach, at, place))
             .filter_map(|(at, place)| Some((at, FaceRec::up_wire(place)?)))
     }
 
     #[cfg(any(wz_reaches, all(test, feature = "std")))]
     #[inline(always)]
-    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
-        let goes = reach.face(&face.row, || {
+    fn reaches_face(&self, reach: &Reach<'_>, at: usize, face: &FaceLocked<C, L, Abi>) -> bool {
+        let goes = reach.face(at, &face.row, || {
             FaceRec::facts(face).is_some_and(UpFacts::meets_as_peers)
         });
         #[cfg(wz_reach_asks_peer)]
@@ -13934,9 +13927,8 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// is sent whatever the filter says (a filter addressed to one node excepted, whose node no
     /// group is), or `write-filter-scope` is off, under which the deployment's peers declare
     /// nothing and the filter's answer would hold every write back. A session that refuses a
-    /// write for want of a transport and holds none writes each filter's word as its last link
-    /// left it, and holds nothing back where no link came up yet: a write its filter lets on
-    /// reaches the take that refuses it (`Session::decide_put`).
+    /// write for want of a transport and holds none has no peer to judge one by, and holds nothing
+    /// back: every write reaches the take that refuses it (`Session::decide_put`).
     fn publish_verdicts(&self, published: Published<'_>);
 
     /// What the write filters' verdicts are read off as this hold leaves the session
@@ -13962,10 +13954,6 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// every other, as a hold that moved what they are read off would. Nothing for a filter the
     /// session does not hold.
     fn judge_first(&self, published: Published<'_>, filter: WriteFilterHandle);
-
-    /// [`Self::judge_first`] of every filter with no verdict yet: what a hold does before it
-    /// takes away what the filters would have been judged by.
-    fn judge_unasked(&self, published: Published<'_>);
 
     /// Whether a key held back for a peer's match has one now, which the verdicts' writer finds
     /// ([`Self::write_verdicts_at`]) and the hold's thread tells with the session free
@@ -14187,16 +14175,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         }
     }
 
-    #[inline(always)]
-    fn judge_unasked(&self, published: Published<'_>) {
-        let tables = tables(&self.app);
-        if !tables.keeps_no_write_filter() {
-            for (filter, _) in tables.kept_write_filter_rows() {
-                self.judge_first(published, filter);
-            }
-        }
-    }
-
     // Out of line: every hold's let-go that moves the verdicts' inputs comes here.
     #[inline(never)]
     fn write_verdicts_at(&self, published: Published<'_>) {
@@ -14222,10 +14200,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // on is left as it was last written: no plan is made before a filter stands, and each part
         // of it only grows.
         let keeps_none = tables.keeps_no_write_filter();
-        // Nor has one before any link of its came up, while no entity of its own stands that a filter
+        // Nor has one that refuses its writes for want of a transport, while no entity of its own stands that a filter
         // or a listener could count: a filter with no word holds nothing back and is wanted by none
         // here (`Session::holds_back_in`, `Session::way_of`), which is what its word would say.
-        if (keeps_none || (unspoken_yet(self) && tables.subscribers().is_empty()))
+        if (keeps_none || (refuses_unlinked(self) && tables.subscribers().is_empty()))
             && published.verdicts.names_none()
         {
             return;
@@ -14265,23 +14243,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let judged = true;
         let judged = judged && self.engine.policy.write_filter_scope() != WriteFilterScope::Off;
         // A session that refuses a write for want of a transport and holds none has no peer to
-        // judge a write by. Once a link came up, each filter answers as its last link left it, as
-        // zenoh-pico's client keeps its write filters' targets past the loss of its link, which
-        // clears its transport alone (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-        // `_z_transport_clear(&zs->_tp);`): a filter its router opened lets the write on to the
-        // take that refuses it (`Session::decide_put`), one nothing opened holds it back. Before
-        // any link, no router has said anything a filter could hold a write back by. Whether it
-        // holds a transport moves with the links' count the inputs read.
-        let unlinked = refuses_unlinked(self);
-        let stands = unlinked && self.engine.link_came_up;
-        let unspoken = unlinked && !self.engine.link_came_up;
-        #[cfg(all(test, feature = "std"))]
-        assert_eq!(
-            unspoken,
-            unspoken_yet(self),
-            "a face that stands or a group that is up came up once"
-        );
-        let judged = judged && !unspoken;
+        // judge one by, before its first link and after it lost its last: every write goes on to the
+        // take that refuses it (`Session::decide_put`), and none is answered as sent for what a
+        // peer that is gone had said. zenoh-pico's client keeps its write filters' targets past the
+        // loss of its link, which clears its transport alone
+        // (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_transport_clear(&zs->_tp);`), so
+        // a filter nothing opened drops the write there with nobody told. Whether the session holds
+        // a transport moves with the links' count the inputs read.
+        let judged = judged && !refuses_unlinked(self);
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         published.ways.publish(tables.kept_write_filter_rows());
@@ -14311,13 +14280,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                     row.forget_plan();
                 }
                 moved |= tables.matching_moved(row, &peers);
-                match before {
-                    Some(before) if stands => before,
-                    _ => {
-                        let stood = before.filter(|_| own_stands);
-                        tables.judge_filter(row, judging, stood, &peers)
-                    }
-                }
+                let stood = before.filter(|_| own_stands);
+                tables.judge_filter(row, judging, stood, &peers)
             });
         if moved {
             self.matching.owe();
@@ -15016,8 +14980,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// Whether an operation passes over a face whose link ended under it, before its send or in
     /// it ([`face_took`]), which no read has let go of yet, as over a face that is not up, rather
-    /// than answer the link's refusal: every session but one that answers a write no link took
-    /// (`wz_session_core::policy::SendWithoutLink::refuses_unlinked`).
+    /// than answer the link's refusal: every session but a client that answers a write no link
+    /// took (`wz_session_core::policy::SendWithoutLink::refuses_unlinked`), as zenoh-pico's peer
+    /// answers its get whatever its sockets' writes came to
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`).
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool;
 
@@ -15062,7 +15029,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
 {
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool {
-        !self.engine.policy.send_without_link().refuses_unlinked()
+        self.engine.config.whatami != WhatAmI::Client
+            || !self.engine.policy.send_without_link().refuses_unlinked()
     }
 
     fn end_closed_facts(
@@ -17131,7 +17099,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 addr_of_mut!((*engine_at.as_ptr()).node_clock),
                 &(*at).engine.clock,
                 &(*at).engine.config,
-                &wire,
                 &(*at).engine.policy,
                 node_clock,
             );
@@ -21128,7 +21095,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a write on `keyexpr` that `plane` receives asks the faces' peers
-    /// ([`FilterMatch::under`]), `holds` whether a write filter of its entity's holds it back. A
+    /// ([`FilterMatch::under`]), `filter` what the write filter of its entity that may hold it back is
+    /// told by (`SessionTables::told_all`), `None` where none may. A
     /// node that is no peer meets none as the peer hat does, so `peer-told` asks nothing of its
     /// faces, which its writes go to as under `session`.
     #[inline(always)]
@@ -21137,10 +21105,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: &EngineState<L, C, Abi>,
         plane: Plane,
         keyexpr: &'k str,
-        holds: bool,
+        filter: impl FnOnce() -> Option<wz_session_core::session_tables::told::ToldAll>,
     ) -> Option<FilterMatch<'k>> {
         let scope = core.engine.policy.write_filter_scope();
-        FilterMatch::under(scope, plane, keyexpr, holds).filter(|matching| {
+        FilterMatch::under(scope, plane, keyexpr, filter).filter(|matching| {
             !matching.asks_peer_hat() || core.engine.config.whatami == WhatAmI::Peer
         })
     }
@@ -21157,7 +21125,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         >,
         keyexpr: &'k str,
     ) -> Option<FilterMatch<'k>> {
-        Self::match_on(core, row.plane(), keyexpr, row.holds_writes())
+        Self::match_on(core, row.plane(), keyexpr, || {
+            row.holds_writes().then(|| tables(&core.app).told_all(row))
+        })
     }
 
     /// The one node write filter `filter`'s row is addressed to
@@ -23182,7 +23152,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let core = self.live()?;
             let row = Self::filter_row(&core.0, Some(filter))?;
             let filtered = (core.0.engine.policy.write_filter_scope() == WriteFilterScope::Link)
-                .then(|| row.plane());
+                .then(|| (row.plane(), tables(&core.0.app).told_all(row)));
             Some((filtered, row.links()))
         });
         // What the get asks: a query, as its door wrote it in the order, or a snapshot, which is none
@@ -23255,13 +23225,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             // The faces and groups the get is asked of: those of its set, and of a querier's under
-            // `write-filter-scope = link` those whose peers declared what its filter counts; of a
+            // `write-filter-scope = link` those whose peers declared what its filter counts or are
+            // still to say they told all they hold; of a
             // query addressed to one node, that node's face alone.
             let reach = Reach::new(
                 links,
                 filtered
                     .filter(|_| filter_scope::LINK_SCOPE_ALLOWED)
-                    .map(|plane| FilterMatch::counting(plane, keyexpr)),
+                    .map(|(plane, told_all)| FilterMatch::counting(plane, keyexpr, told_all)),
             );
             let reach = match query {
                 Some(query) => reach.of_query(query),
@@ -24580,15 +24551,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: wz_capi_port::QueryRow,
         node: NonNull<wz_capi_port::AfterAnswer>,
     ) -> Result<(), wz_capi_port::AfterRefused> {
+        use wz_capi_port::Awaited;
         // SAFETY: the caller's.
-        unsafe { self.answered.keep(node, row, |row| self.answers(row)) }
+        let awaited = unsafe { node.as_ref() }.awaited();
+        if awaited == Awaited::OverShort {
+            self.plane
+                .with_holds(|holds| holds.give_up(row.generation, row.rid));
+        }
+        #[cfg(wz_owes_answers)]
+        let waits = |row| self.answers(row) && (awaited != Awaited::Room || self.ask_room(row));
+        // Each reply waited for its link's room in its call, so no more comes after it.
+        #[cfg(not(wz_owes_answers))]
+        let waits = |row| self.answers(row) && awaited != Awaited::Room;
+        // SAFETY: the caller's.
+        unsafe { self.answered.keep(node, row, waits) }
     }
 
     /// Run what waits for the answer to `query`, where that is over: the answer whose end is told
     /// here, its Final sent by this call. Without one, what waits for any query of a link whose
     /// answer is over: where a Final a link had no room for waits in its row, its row going is what
     /// says it left. A query no row says that of (the session's own get's, the router's) is named by
-    /// the call that ends it alone. Called with nothing of the session held.
+    /// the call that ends it alone. What waits for the room to go on with an answer runs at either,
+    /// once its link was looked at again. Called with nothing of the session held.
     #[cfg(feature = "replay-cache")]
     #[inline(never)]
     fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
@@ -24600,7 +24584,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None if row.generation == query::LOCAL_QUERY => false,
             None => true,
         };
-        self.answered.run(&|row| names(row) && !self.answers(row));
+        self.answered.run(&|room, row| {
+            if room {
+                #[cfg(wz_owes_answers)]
+                let asked = self.room_asked(row);
+                #[cfg(not(wz_owes_answers))]
+                let asked = false;
+                !(asked && self.answers(row))
+            } else {
+                names(row) && !self.answers(row)
+            }
+        });
     }
 
     /// Whether the query `row` names is being answered: a callback runs on it, the program keeps
@@ -25019,7 +25013,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<wz_capi_port::FilterLinks> {
         let row = tables(&core.app).write_filter(row_of(id)?)?;
         let (plane, keyexpr) = (row.plane(), row.key());
-        let declared = FilterMatch::counting(plane, keyexpr);
+        let declared = FilterMatch::counting(plane, keyexpr, tables(&core.app).told_all(row));
         let reach = Reach::new(row.links(), Self::row_match(core, row, keyexpr));
         let goes = !Self::holds_back_in(core, published, id);
         // A gated publisher's write goes now where its gates stand open now.
@@ -25033,14 +25027,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A filter of an entity that sends to its own session alone counts no peer's declaration.
         let counted = row.counts_peers();
         let mut links = wz_capi_port::FilterLinks::default();
-        core.faces.each_placed(|_, face| {
+        core.faces.each_placed(|at, face| {
             if FaceRec::up(face).is_none() {
                 return;
             }
             links.note(
                 link_sets::face_link(&face.row).slot(),
                 counted && declared.declared_on(&face.row),
-                goes && core.reaches_face(&reach, face),
+                goes && core.reaches_face(&reach, at, face),
             );
         });
         #[cfg(feature = "group")]
@@ -25231,7 +25225,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// leave the C caller nothing to read on a build that aborts on one. With `read-team` the
     /// task is [`READ_TEAM`] threads, each made by `spawn`, or its first alone where the session has
     /// one reader ([`Self::has_one_reader`]) or the stack makes readiness sets, the faces going to
-    /// the process's owners (`owners`): a team the system gives fewer threads is answered
+    /// the process's owners (`owners`). A task `apart` gives them none: its threads have what the
+    /// program stated of them (`task-attributes`), which the owners, every session's, have not, so
+    /// it is the team on any stack. A team the system gives fewer threads is answered
     /// `NoThread` as well, the threads made joined, none of which ran anything
     /// (`Self::start_stands`), and a path's task of the program's left as it was. A start from a
     /// callback the pool's owner runs in a turn of this session is refused as one from the task's
@@ -25243,6 +25239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "threads")]
     pub(crate) fn start_reader(
         &self,
+        apart: bool,
         #[cfg(not(feature = "read-team"))] spawn: impl FnOnce(
             ReaderBody<L, C, Abi>,
         ) -> Result<
@@ -25293,12 +25290,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(engine) = self.hold() else {
             return Err(ReadTaskStartRefused::Closed);
         };
-        // The pool's owners are made here, the width's and no more, before anything of the run:
-        // none is made past the start, and a host that gives no thread refuses it, as zenoh-pico's
-        // start of its read task is refused.
+        // Where the stack makes readiness sets the faces go to the process's owners as each link
+        // is up, and the task is the seat alone, which serves the ports and the session's own entry
+        // (`owners`), but for a task apart. The pool's owners are made here, the width's and no
+        // more, before anything of the run: none is made past the start, and a host that gives no
+        // thread refuses it, as zenoh-pico's start of its read task is refused.
         #[cfg(wz_owners)]
-        if !self.open_owners() {
+        let pooled = !apart && self.makes_owner_sets();
+        #[cfg(not(wz_owners))]
+        let _ = apart;
+        #[cfg(wz_owners)]
+        if pooled && !self.open_owners() {
             return Err(ReadTaskStartRefused::NoThread);
+        }
+        // The owners stand for a session that gives them faces, which this one does no more.
+        #[cfg(all(wz_owners, feature = "task-attributes"))]
+        if apart {
+            self.pool().close_owners(&self.owners);
         }
         // Read under the reader's lock, which every stop moves the run under too. Begun before a
         // thread is made, so a callback it runs at once finds the task running.
@@ -25316,10 +25324,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "read-team")]
             self.tell_start(StartState::Stands);
         })?;
-        // Where the stack makes readiness sets the faces go to the process's owners as each link
-        // is up, and the task is the seat alone, which serves the ports and the session's own entry
-        // (`owners`); elsewhere the rest of a team of reads that lead and follow each other. A
-        // session with one reader has one read thread, as zenoh-pico has one read task a session.
+        // Past the seat of a task whose faces go to the owners no thread is the session's own;
+        // elsewhere the rest of a team of reads that lead and follow each other. A session with
+        // one reader has one read thread, as zenoh-pico has one read task a session.
         #[cfg(feature = "read-team")]
         let members = if self.has_one_reader() {
             0
@@ -25327,13 +25334,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             READ_TEAM - 1
         };
         #[cfg(wz_owners)]
-        let owning = if self.makes_owner_sets() {
-            self.pool().width()
-        } else {
-            0
-        };
-        #[cfg(wz_owners)]
-        let members = if owning == 0 { members } else { 0 };
+        let members = if pooled { 0 } else { members };
         // Written under the reader's lock, which the stop clears it under: a pass of the seat
         // reads whether the team leads and follows by it (`Session::team_follows`).
         #[cfg(all(
@@ -25429,25 +25430,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         *start == StartState::Stands
     }
 
-    /// Stop the read task as the program stated a stop of it: with `task-deadlines` given up at
-    /// the deadline it stated (`Session::set_read_task_timing`).
-    #[cfg(feature = "threads")]
-    fn stop_reader_as_stated(&self) -> Result<(), ReadTaskStopRefused> {
-        #[cfg(not(feature = "task-deadlines"))]
-        {
-            self.stop_reader()
-        }
-        #[cfg(feature = "task-deadlines")]
-        {
-            self.stop_reader(os::Deadline::after_ms(lock(&self.read_timing).stop_ms))
-        }
-    }
-
     /// The run of read tasks now (`Self::reader_run`).
     #[cfg(feature = "threads")]
     #[inline(always)]
     fn run_now(&self) -> usize {
-        self.reader_run.load(Ordering::Acquire) >> 1
+        self.reader_run.load(Ordering::Acquire) >> RUN_SHIFT
     }
 
     /// Move the engine's run of read tasks to `run`, no task running in it: a test reaches a run
@@ -25460,14 +25447,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         target_os = "linux"
     ))]
     pub(crate) fn move_run_to(&self, run: usize) {
-        self.reader_run.store(run << 1, Ordering::Release);
+        self.reader_run.store(run << RUN_SHIFT, Ordering::Release);
     }
 
     /// A read task is started or armed in the run now, which is answered, its caller holding the
     /// reader's lock.
     #[cfg(feature = "threads")]
     fn begin_run(&self) -> usize {
-        let run = self.reader_run.fetch_or(TASK_RUNS, Ordering::AcqRel) >> 1;
+        let run = self.reader_run.fetch_or(TASK_RUNS, Ordering::AcqRel) >> RUN_SHIFT;
         // A step beside the task is refused past its door alone (`Self::step_past_door`).
         #[cfg(any(feature = "listen", feature = "group"))]
         self.look_moved();
@@ -25484,14 +25471,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Move the engine past its run of read tasks, which is answered, to one no task runs in, its
-    /// caller holding the reader's lock, as every writer of the word does.
+    /// Move the engine past its run of read tasks, which is answered, to one no task runs in, a stop
+    /// under way still under way, its caller holding the reader's lock, as every writer of the word
+    /// does.
     #[cfg(feature = "threads")]
     fn end_run(&self) -> usize {
         let ended = self.reader_run.load(Ordering::Acquire);
-        self.reader_run
-            .swap((ended | TASK_RUNS).wrapping_add(1), Ordering::AcqRel);
-        ended >> 1
+        self.reader_run.swap(
+            (ended | TASK_RUNS | STOPS).wrapping_add(1) | (ended & STOPS),
+            Ordering::AcqRel,
+        );
+        ended >> RUN_SHIFT
     }
 
     /// Have the session's read task read that its run is over, which its caller counted, or that
@@ -25510,12 +25500,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether this thread is in a callback of the session, in a read of it or in an owner's turn of
+    /// its faces: the read task may be this thread or wait for it, so nothing here waits for a stop.
+    #[cfg(feature = "threads")]
+    fn task_may_wait_here(&self) -> bool {
+        #[cfg(wz_owners)]
+        if self.owner_turns_here() {
+            return true;
+        }
+        self.delivers_here() || self.seat.sits_here()
+    }
+
     /// Stop the read task, from a thread that is not it: the library's thread is joined, and a
-    /// task of the program's is waited for until its run returns or it is withdrawn. With
+    /// task of the program's is waited for until its run returns or it is withdrawn. One stop is
+    /// made at a time: a second waits for the end of the one under way, as the task it was asked to
+    /// stop runs until then, and then stops what it finds. From a callback, whichever thread runs
+    /// it, both are refused, as zenoh-pico refuses its executor's thread. With
     /// `task-deadlines` each wait is given up at `by`: a stop that gives up leaves the threads it
     /// did not see end to the next stop, or the close, which goes on with that stop rather than
-    /// ending a run of its own, and no start or arm begins in between (`Self::stop_under_way`); a
-    /// stop made while another is under way stops nothing, as one that finds no task does.
+    /// ending a run of its own, and no start or arm begins in between (`Self::stop_under_way`).
     #[cfg(feature = "threads")]
     fn stop_reader(
         &self,
@@ -25525,11 +25528,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut team: Team = [const { None }; TEAM_PLACES];
         let (own, stopped) = {
             let mut reader = lock(&self.reader);
+            while self.reader_run.load(Ordering::Acquire) & STOPS != 0 {
+                if self.task_may_wait_here() {
+                    return Err(ReadTaskStopRefused::CalledFromReadTask);
+                }
+                #[cfg(not(feature = "task-deadlines"))]
+                {
+                    reader = self.reader_ended.wait(reader);
+                }
+                #[cfg(feature = "task-deadlines")]
+                {
+                    if by.is_some_and(|by| by.passed()) {
+                        return Err(ReadTaskStopRefused::TimedOut);
+                    }
+                    reader = wait_by(&self.reader_ended, reader, by);
+                }
+            }
             // The run a stop that gave up ended, whose threads this one waits for.
             #[cfg(feature = "task-deadlines")]
             let left = match *lock(&self.stop_state) {
                 StopState::Ended => None,
-                StopState::Making => return Ok(()),
                 StopState::Left(run) => Some(run),
             };
             match reader.as_ref() {
@@ -25544,11 +25562,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Some(task) if task.team_runs_here() => {
                     return Err(ReadTaskStopRefused::CalledFromReadTask)
                 }
-                #[cfg(wz_owners)]
-                Some(_) if self.owner_turns_here() => {
+                _ if self.task_may_wait_here() => {
                     return Err(ReadTaskStopRefused::CalledFromReadTask)
                 }
                 _ => {
+                    self.reader_run.fetch_or(STOPS, Ordering::AcqRel);
                     // The task's run is over: it ends after the step it is in, and a run of the
                     // program's that has not begun begins over.
                     #[cfg(not(feature = "task-deadlines"))]
@@ -25556,10 +25574,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A stop left by one that gave up ended its run already.
                     #[cfg(feature = "task-deadlines")]
                     let stopped = left.unwrap_or_else(|| self.end_run());
-                    #[cfg(feature = "task-deadlines")]
-                    {
-                        *lock(&self.stop_state) = StopState::Making;
-                    }
                     match reader.take() {
                         Some(ReadTask::Own {
                             thread,
@@ -25686,6 +25700,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 *lock(&self.stop_state) = StopState::Left(stopped);
                 // What was left still runs.
                 self.begin_run();
+                self.stop_told();
                 return Err(ReadTaskStopRefused::TimedOut);
             }
         }
@@ -25700,13 +25715,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             self.back_unowned(stopped);
         }
+        let _reader = lock(&self.reader);
         #[cfg(feature = "task-deadlines")]
         {
-            let _reader = lock(&self.reader);
             *lock(&self.stop_state) = StopState::Ended;
             self.reader_run.fetch_and(!TASK_RUNS, Ordering::AcqRel);
         }
+        self.stop_told();
         Ok(())
+    }
+
+    /// The stop under way ended, or gave up: the stops that wait for it are told, its caller holding
+    /// the reader's lock.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn stop_told(&self) {
+        self.reader_run.fetch_and(!STOPS, Ordering::AcqRel);
+        self.reader_ended.notify_all();
     }
 
     /// Whether a stop of the read task is under way, or one gave up at its deadline and no stop
@@ -25714,7 +25739,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Read under the reader's lock, which a stop marks and clears it under.
     #[cfg(feature = "task-deadlines")]
     fn stop_under_way(&self) -> bool {
-        *lock(&self.stop_state) != StopState::Ended
+        self.reader_run.load(Ordering::Acquire) & STOPS != 0
+            || *lock(&self.stop_state) != StopState::Ended
     }
 
     /// The queryables of the session's history caches: the rows its open kept for them, the
@@ -28005,7 +28031,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         static READ_TASK: os::ThreadRole = os::ThreadRole::new("zext-read");
         #[cfg(feature = "task-attributes")]
         let attributes = *lock(&self.read_attributes);
-        self.start_reader(|body| {
+        #[cfg(feature = "task-attributes")]
+        let apart = !attributes.is_host();
+        #[cfg(not(feature = "task-attributes"))]
+        let apart = false;
+        self.start_reader(apart, |body| {
             #[cfg(feature = "task-deadlines")]
             let start_by = body.start_by;
             let caller = wz_platform::caller_span::CallerSpan::current();
@@ -28030,7 +28060,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// stack, its CPUs and its priority (`os::ThreadAttributes`), each the host's default where it
     /// is not stated. What the host does not take, as far as it tells before a thread is made, is
     /// refused here with nothing changed; what it refuses as a thread sets it on itself, its start.
-    /// A task of the program's thread is the program's to place, so this reaches none.
+    /// A session with any stated reads with threads of its own, none of its faces going to the
+    /// process's owners, which other sessions share: so each session states its own whatever
+    /// another did, and one started with none stated again shares the owners again. A task of the
+    /// program's thread is the program's to place, so this reaches none, and a driven team
+    /// (`Session::arm_driven_team`) of such a session leaves every face to its driver.
     #[cfg(feature = "task-attributes")]
     pub fn set_read_task_attributes(
         &self,
@@ -28067,12 +28101,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// deadline the program stated (`Self::set_read_task_timing`).
     #[cfg(feature = "threads")]
     pub fn stop_read_task(&self) -> Result<(), ReadTaskStopRefused> {
-        // Whichever thread the call of the session's runs on: the task may be in one that waits
-        // for it.
-        if self.delivers_here() && lock(&self.reader).is_some() {
-            return Err(ReadTaskStopRefused::CalledFromReadTask);
+        #[cfg(not(feature = "task-deadlines"))]
+        {
+            self.stop_reader()
         }
-        self.stop_reader_as_stated()
+        #[cfg(feature = "task-deadlines")]
+        {
+            // The timing's lock is let go of here: held through the stop, it would keep a second
+            // stop past its own deadline, and a callback's from its refusal for good.
+            let by = os::Deadline::after_ms(lock(&self.read_timing).stop_ms);
+            self.stop_reader(by)
+        }
     }
 
     /// The session's [`SessionDrive::stop_read_task`].

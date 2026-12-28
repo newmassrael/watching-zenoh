@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-7 (purposes/transport.toml): an extension of a known id in another encoding is unknown.
+  TP-EXT-7 (purposes/transport): an extension of a known id in another encoding is unknown.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

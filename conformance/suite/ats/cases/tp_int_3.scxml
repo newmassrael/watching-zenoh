@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-3 (purposes/network.toml): what follows an Interest of mode future, or current and future, is
+  TP-INT-3 (purposes/network): what follows an Interest of mode future, or current and future, is
   declared and undeclared with no interest id.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-13 (purposes/transport.toml): a Response whose Reply has a mandatory
+  TP-EXT-13 (purposes/transport): a Response whose Reply has a mandatory
   extension the implementation does not know is refused.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

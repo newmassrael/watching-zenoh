@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-2 (purposes/transport.toml): a client's InitSyn states the resolutions and the batch
+  TP-INIT-2 (purposes/transport): a client's InitSyn states the resolutions and the batch
   size the PICS states, or leaves them to the defaults where those are what the PICS states.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

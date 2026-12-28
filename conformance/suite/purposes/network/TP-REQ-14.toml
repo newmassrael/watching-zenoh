@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-CLOSE-5", words = ["A node that reads a Close ends the link it came on"] },
+]
+configuration = "CF-UC-TWO-DIAL"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "The UT has opened a peer session that listens and has declared a queryable on a/b, and lt1 and lt2 have each established a session with it."
+when = "lt1 and lt2 each send the Request 5 on a/b, the UT is indicated a query of each, lt1 closes its session, and once its link has ended the UT replies to its query and ends it, which the implementation may refuse, then replies to that of lt2 and ends it, and lt2 sends the Request 6 on a key no queryable is on."
+then = "Before the ResponseFinal of the id 6 lt2 reads one Response of the id 5, whose payload is that of the reply to its own query, and then exactly one ResponseFinal of the id 5."

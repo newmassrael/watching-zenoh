@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-12 (purposes/transport.toml): a Frame of another priority between the Fragments of a message
+  TP-FRAG-12 (purposes/transport): a Frame of another priority between the Fragments of a message
   is read, and so is the message.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
