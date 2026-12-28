@@ -543,7 +543,8 @@ config WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS
 	  is told of every later subscriber by the subscriber's own key until its link
 	  is lost. A zenoh-pico client's publisher is opened only by a declaration on
 	  its own key, so past it such a publisher hears of a later subscriber on that
-	  very key and of none on a wider one. The cooperative engine keeps 16 rows for every peer, and
+	  very key and of none on a wider one, and such a querier of a later queryable
+	  the same. The cooperative engine keeps 16 rows for every peer, and
 	  the rows past them are shared by its peers: address space a host reserves at
 	  the open and touches only as a peer asks. A build whose sessions lie in a
 	  static block or a heap's, or whose faces keep their rows in themselves, lays

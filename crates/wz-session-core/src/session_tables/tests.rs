@@ -10163,7 +10163,7 @@ fn subscriber_moved(
     let moved = crate::pubsub::Moved {
         kind: crate::declare_form::DeclaredKind::Subscriber,
         key,
-        stands,
+        stands: stands.then_some(false),
     };
     peer.settle_aggregates(
         &keys,
@@ -10292,6 +10292,81 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     assert!(end(&mut peer, true), "and once told is told no more");
     assert_eq!(gone, [aggregate_id], "retracted after the last that met it");
     assert_eq!(aggregates(&peer), Vec::new(), "and held no more");
+}
+
+/// The declaration that answers a peer's Interest in the queryables on a key is told again only where
+/// one that came or went changes what it says, and the session's queryables are read only where it
+/// may: not for one that comes and is no more complete than was told, nor for the end of one while
+/// nothing is told. The CONTROL is the read for each other. Turned red by a read for each queryable
+/// that meets the key (`Moved::may_change`), which a client's queriers times its own would cost.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-queryable",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
+    use sce_forge_runtime::codec::SceCursor;
+    let keys = crate::bounded::InlineKeys;
+    let mut tables = of_build::<Sinks>();
+    let mut peer = crate::pubsub::SubscriberPeer::default();
+    let kinds = crate::interest_build::InterestKinds::QUERYABLES;
+    let wire = lent_interest(7, kinds, (false, true, true), "a/*");
+    let view =
+        wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
+    peer.take_link_interest(
+        &keys,
+        &mut tables,
+        &view,
+        0,
+        true,
+        crate::pubsub::OnLinkInterest::new(&mut |_, _| {
+            unreachable!("a FUTURE Interest alone is not answered")
+        }),
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+    );
+    // What came (complete or not) or went, what stands then, whether the queryables are read, and
+    // the word told, if one is.
+    let (came, complete, went) = (Some(false), Some(true), None);
+    for (step, (stands, now, reads, word)) in [
+        (went, None, false, None),
+        (came, came, true, Some(came)),
+        (came, came, false, None),
+        (complete, complete, true, Some(complete)),
+        (came, complete, false, None),
+        (complete, complete, false, None),
+        (went, complete, true, None),
+        (went, came, true, Some(came)),
+        (went, None, true, Some(None)),
+        (went, None, false, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let read = core::cell::Cell::new(false);
+        let mut told = None;
+        let settled = peer.settle_aggregates(
+            &keys,
+            &tables,
+            Some(crate::pubsub::Moved {
+                kind: crate::declare_form::DeclaredKind::Queryable,
+                key: "a/b",
+                stands,
+            }),
+            &|_, _| {
+                read.set(true);
+                now
+            },
+            &mut |_, _, _, word| {
+                told = Some(word);
+                true
+            },
+        );
+        assert!(settled, "step {step}");
+        assert_eq!((read.get(), told), (reads, word), "step {step}");
+    }
 }
 
 /// A peer whose FUTURE Interest found no row is told every subscriber that comes or goes from then

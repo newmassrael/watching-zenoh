@@ -1752,6 +1752,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             at,
             row: &mut face.row,
             sends_ended: false,
+            #[cfg(feature = "interest-answer")]
+            took_any: false,
         };
         let mut from = 0_usize;
         // Whether the face holds the entity's own key: not where it was passed over for one.
@@ -2370,6 +2372,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             at,
             row: &mut face.row,
             sends_ended,
+            #[cfg(feature = "interest-answer")]
+            took_any: false,
         };
         // Whether the face is owed the operation's change as the write begins, and whether the
         // operation takes back a refused one: a retraction's row went.
@@ -2388,6 +2392,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Telling::Again
         } else {
             Telling::AsMade
+        };
+        // A refusal outside a turn is the refusing face's miss alone, as zenoh-pico's peer reads no
+        // peer's refusal: the face is held to hold it, and told the rest. One a standing link lost is
+        // owed still.
+        let misses_alone = |offer: &Offer<'_, '_, C, L, Abi>| {
+            !(offer.sends_ended
+                || offer.reach.lost_alone(offer.wire)
+                || cfg!(feature = "declaration-refusal-excludes")
+                || turn)
         };
         let mut gathered = false;
         // The walk of the row told ahead of the replay's turns, where one is, and then the walk of
@@ -2453,18 +2466,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             {
                                 refused = true;
                             }
-                            // A refusal outside a turn is the refusing face's miss alone, as
-                            // zenoh-pico's peer reads no peer's refusal: the face is held to hold
-                            // it, and told the rest. One a standing link lost is owed still.
-                            if offer.sends_ended
-                                || offer.reach.lost_alone(offer.wire)
-                                || cfg!(feature = "declaration-refusal-excludes")
-                                || turn
-                                || (taken_back && whole_refused)
-                            {
-                                wrote
-                            } else {
+                            if misses_alone(&offer) && !(taken_back && whole_refused) {
                                 Wrote::Took
+                            } else {
+                                wrote
                             }
                         }
                         Wrote::Untold | Wrote::Held | Wrote::NoRoom | Wrote::Apart => wrote,
@@ -2485,6 +2490,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 replay.ahead = Ahead::Nothing;
             }
+            #[cfg(feature = "interest-answer")]
+            {
+                offer.took_any = false;
+            }
         };
         #[cfg(not(wz_initial_final))]
         let _ = sent;
@@ -2498,16 +2507,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Wrote::Untold
                 };
                 match settled {
-                    Wrote::Took | Wrote::Untold => {
+                    Wrote::NoRoom => WriteEnd::NoRoom,
+                    Wrote::Refused if !misses_alone(&offer) => WriteEnd::Refused,
+                    // One refused as the refusing face's miss alone is asked of its link no more.
+                    _ => {
                         replay.unsettled = false;
                         WriteEnd::Done
                     }
-                    Wrote::Refused => WriteEnd::Refused,
-                    _ => WriteEnd::NoRoom,
                 }
             }
             ended => ended,
         };
+        #[cfg(feature = "interest-answer")]
+        let told = told || offer.took_any;
         Some(OwedWalked {
             ended,
             turn,
@@ -4268,6 +4280,10 @@ struct Offer<'f, 'r, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Engi
     row: &'f mut super::registry::FaceRow,
     /// Whether a stream refused a change with its sends ended: they stay so, so the write stops.
     sends_ended: bool,
+    /// Whether the link took a message of what the peer is told as it asks, one that takes no part of
+    /// a paced turn or one of a change it did not take whole: progress of the replay all the same.
+    #[cfg(feature = "interest-answer")]
+    took_any: bool,
 }
 
 #[cfg(not(wz_told_at_once))]
@@ -4309,6 +4325,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         tells: impl FnOnce(&mut TellOne<'_>, AskingPeer<'_>) -> Option<bool>,
     ) -> Wrote {
         let ended = &mut self.sends_ended;
+        let took_any = &mut self.took_any;
         let mut wrote = false;
         let took = tells(
             &mut |delta: &Delta<'_>, asked| match self.reach.send(
@@ -4320,6 +4337,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             ) {
                 Wrote::NoRoom | Wrote::Apart => None,
                 told => {
+                    *took_any |= told == Wrote::Took;
                     wrote |= asked && told == Wrote::Took;
                     Some(told != Wrote::Refused)
                 }
@@ -4423,10 +4441,15 @@ pub(super) fn tell_asked<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
 ) -> Option<bool> {
     let moved = match *delta {
-        Delta::Entity { kind, key, .. } => Moved {
+        Delta::Entity {
+            kind,
+            key,
+            complete,
+            ..
+        } => Moved {
             kind,
             key: key.text(),
-            stands: true,
+            stands: Some(complete),
         },
         Delta::EntityGone {
             kind,
@@ -4435,7 +4458,7 @@ pub(super) fn tell_asked<Abi: EngineCallbacks>(
         } => Moved {
             kind,
             key,
-            stands: false,
+            stands: None,
         },
         _ => return tell(delta, true),
     };
@@ -4452,7 +4475,7 @@ pub(super) fn tell_asked<Abi: EngineCallbacks>(
             Itself::Unasked => asked = false,
         }
         if let (false, true, Some(key)) = (
-            moved.stands,
+            moved.stands.is_some(),
             peer.tells_every(),
             NamedKey::literal(moved.key),
         ) {

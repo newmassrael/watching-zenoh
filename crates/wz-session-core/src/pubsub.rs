@@ -622,8 +622,26 @@ pub struct Moved<'a> {
     pub kind: DeclaredKind,
     /// The key it is declared on.
     pub key: &'a str,
-    /// Whether it stands.
-    pub stands: bool,
+    /// Whether it is complete where it stands, a subscriber never; `None` where it went.
+    pub stands: Option<bool>,
+}
+
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare",
+    feature = "declare-queryable"
+))]
+impl Moved<'_> {
+    /// Whether a peer told `told` of the queryables on a key may be owed another word for this one:
+    /// not where it came and adds nothing to what was told, nor where it went and nothing was.
+    fn may_change(&self, told: Option<bool>) -> bool {
+        match (self.stands, told) {
+            (Some(complete), Some(told)) => complete && !told,
+            (Some(_), None) => true,
+            (None, told) => told.is_some(),
+        }
+    }
 }
 
 /// What a session's peer asked to be told about our subscriptions. See [`SubscriberPeer`].
@@ -5992,10 +6010,10 @@ impl<P: Storage> SubscriberPeer<P> {
             let key = moved.map_or(&*row.keyexpr, |moved| moved.key);
             // One whose peer was told what the change leaves it saying is not matched against its key.
             if of(DeclaredKind::Subscriber)
-                && moved.is_none_or(|moved| moved.stands != row.announced)
+                && moved.is_none_or(|moved| moved.stands.is_some() != row.announced)
                 && row.asks_for(key)
             {
-                let now = moved.is_some_and(|moved| moved.stands)
+                let now = moved.is_some_and(|moved| moved.stands.is_some())
                     || any_matches(subs, Some(&*row.keyexpr), face);
                 if now != row.announced {
                     let word = now.then_some(false);
@@ -6011,7 +6029,10 @@ impl<P: Storage> SubscriberPeer<P> {
                 }
             }
             #[cfg(feature = "declare-queryable")]
-            if of(DeclaredKind::Queryable) && row.asks_for_queryable(key) {
+            if of(DeclaredKind::Queryable)
+                && moved.is_none_or(|moved| moved.may_change(row.asks.told()))
+                && row.asks_for_queryable(key)
+            {
                 let now = queryable(&row.keyexpr, face);
                 if now != row.asks.told() {
                     let kind = DeclaredKind::Queryable;
