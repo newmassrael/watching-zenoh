@@ -1030,4 +1030,37 @@ same and left: the first has more than a comparison to it, the second is in its 
 
 Estimated at 8 L1 lines less for a message received in the build of one thread. The images may move by a call's bytes at
 each caller, either way. The step itself is not measured.
-||||||| parent of 280e6aa979b (docs(size): Design a link's names in the room of its kept Push)
+
+## 13. The faces owed, walked once (ST-RX3-LK2)
+
+What a session owes its faces was found by three bodies and judged by two: `owing_changes` walked the marked faces and asked
+each whether it is owed, `owing_faces` walked that answer again to take out those that wait for their replay's turn, and
+`tell_owed` asked the question a face at a time before it called `tell_owing`.
+
+| | before | now |
+|---|---|---|
+| the reader's walk (`owing_faces`) | the marked faces, then those found | the marked faces, each judged owed and waiting where it is met |
+| an operation's (`tell_owed_faces`) | the set of the owed joined with the set held back, then both asked of each face | the marked faces told, then those held back sent their message |
+| one face told (`tell_owed`) | a question in line and `tell_owing` behind it | one body that asks first |
+
+A face owed something behind one held back is told before that one's message leaves: each face keeps its own order, and
+faces have none between them.
+
+Deleted: `owing_changes`, `tell_owing`, the wrapper in line, `FaceBits::join`.
+
+Estimated at 3 to 5 L1 lines less for an open, from a trace of 065e639af00 whose three bodies touch 13. Not measured.
+
+## 14. What the start of an accepted link reads twice (UP-1)
+
+The first turns of a session that listens and takes one link, in the build of one thread, from the same trace.
+
+| the body | lines first touched | what it did again | now |
+|---|---:|---|---|
+| `refuse_unplaced` | 8 | the walk that took the last link its handshakes admit went round once more, into the cold body that takes a connection to close it, and asked ports the session had just held | the walk ends once the ports are held and none owes its open an answer |
+| `listen_row` | 27 | room for a named host's addresses was written before the endpoint was read, and an address went through the loop over them | an address is listened on at once; the room is written for a name |
+| `refuse_stated_options` | in `listen_row` | the endpoint was read whole again to find no option in it | an endpoint with no config is not read |
+| `socket_of` | 12 | two searches of its own for the separators of the program's locator | the core's one search |
+
+A port whose open is under way or refused is still walked while the ports are held, so its answer waits for no handshake.
+
+Estimated at 16 to 25 L1 lines less for the first link taken. Not measured.
