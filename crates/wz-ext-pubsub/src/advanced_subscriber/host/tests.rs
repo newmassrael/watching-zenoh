@@ -3876,7 +3876,7 @@ fn the_first_sample_of_a_source_asks_its_cache_while_a_peer_declares() {
     let (_subscriber, delivered, misses) = told_of_room(&script);
     script.end_leg(0, 0);
     script.telling.store(true, Ordering::SeqCst);
-    let live = script.callback(0);
+    let mut live = script.callback(0);
     live(&sample(5, 15).record());
     let asked = keys_asked(&script);
     assert_eq!(asked.len(), 2, "{asked:?}");

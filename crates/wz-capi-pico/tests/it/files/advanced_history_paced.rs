@@ -174,11 +174,13 @@ unsafe fn publisher(
 }
 
 /// A subscriber on `key` that recovers what it missed and asks for the last [`ASKED`] values, of the
-/// publishers it `detects` later too.
+/// publishers it `detects` later too. Where `tail`, it hears the publisher's beacon, which tells the
+/// last values of an answer the link had no room for when nothing is put after them.
 unsafe fn subscriber(
     node: &z_owned_session_t,
     key: &z_view_keyexpr_t,
     detects: bool,
+    tail: bool,
     told: &Told,
 ) -> ze_owned_advanced_subscriber_t {
     let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
@@ -187,6 +189,7 @@ unsafe fn subscriber(
     options.history.is_enabled = true;
     options.history.detect_late_publishers = detects;
     options.history.max_samples = ASKED;
+    options.recovery.last_sample_miss_detection.is_enabled = tail;
     let mut closure = std::mem::zeroed();
     let context = told as *const Told as *mut c_void;
     let made = z_closure_sample(&mut closure, Some(on_sample), None, context);
@@ -234,7 +237,10 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
     };
     let joins = |hears: &z_owned_session_t| {
         let held = others(hears, "h", case.extra);
-        (held, subscriber(hears, &key, case.detects, &told))
+        (
+            held,
+            subscriber(hears, &key, case.detects, case.puts == 0, &told),
+        )
     };
     let put_on = |publisher: &_, turns: u32| {
         for _ in 0..turns {
