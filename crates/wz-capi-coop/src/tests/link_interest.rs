@@ -1000,9 +1000,11 @@ fn a_client_is_told_no_end_of_a_subscriber_that_went_before_its_turn() {
             sim.advance_ms(super::declaration_pace::INTERVAL_MS);
             sim.turns_to_rest();
         };
+        // In the envelope of the interest whose end the push is ended with, or in none.
+        let unasked = || [told(&client, Some(0)), told(&client, None)].concat();
         // The subscriber every listener here holds took the first turn.
         turn();
-        let pushed = told(&client, None);
+        let pushed = unasked();
         assert_eq!(pushed.len(), 2, "CONTROL: a turn each, {pushed:?}");
         let id = pushed[1].0;
         assert_eq!(pushed[1].1, whole(KEYS[0]));
@@ -1015,10 +1017,8 @@ fn a_client_is_told_no_end_of_a_subscriber_that_went_before_its_turn() {
             turn();
         }
         assert_eq!(client.seen(|s| s.initial_finals.len()), 1, "the push ended");
-        assert_eq!(
-            told_keys(&client, None),
-            ["demo/**", KEYS[0], KEYS[2], KEYS[3]].map(whole),
-        );
+        let keys: Vec<_> = unasked().into_iter().map(|(_, key)| key).collect();
+        assert_eq!(keys, ["demo/**", KEYS[0], KEYS[2], KEYS[3]].map(whole),);
         assert_eq!(client.seen(|s| s.undeclared_subscribers.clone()), [id]);
     });
 }
