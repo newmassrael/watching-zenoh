@@ -14393,6 +14393,46 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8459": {
+      "decision_summary": "A get its program closed answers the close as zenoh-pico does",
+      "changes_bullets": [
+        "A peer answered a get cut by its own program's close as unheard",
+        "A callback told of nothing leaves the call to say the get was cut",
+        "A get and a liveliness get of a closed session have rows with pico",
+        "A full link's snapshot is asked over a stream and of its own link",
+        "A one-thread session reads its link's end before the test asks"
+      ],
+      "verification_bullets": [
+        "85 and 115 tests of the get forms and 62 of the one-thread form",
+        "The own-queryable test is red with the answer from before the fix",
+        "The program on both pico libraries prints the same five lines",
+        "Clippy of the engine in four forms and of the integration tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A close on another thread inside a get is compared on wz alone"
+      ]
+    },
+    "Round 8460": {
+      "decision_summary": "A test of the coop engine kept the place of its late peer's face in every build, and read it only where the links' facts are built: the builds of its tests without them stopped at the unread field. The field is there now where it is read. With it, the header says how a program sends a write that may not be dropped again to the peers it missed, which it left to the caller before: the report names their nodes, and a write with those nodes as its targets goes to them alone, under a policy that is off by default. The words of the ABI's revision 176 are corrected to say so too.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/final_first.rs: the late face's place is a field of the builds with link-facts alone",
+        "crates/wz-capi-port/include/zext/publication.h: ZEXT_SEND_PARTIAL names the way to the nodes that missed the write",
+        "docs/abi/pending/correct-rev-176-send-again.toml: the same words for a reader of revision 176; no signature, value or layout changes"
+      ],
+      "verification_bullets": [
+        "clippy of wz-capi-coop in the form interest-answer,listen,push,query,queryable,std,threads, which stopped at the field, and in the default form; final_first over two links with link-facts passed",
+        "the landing preflight of the tip answered 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
