@@ -278,7 +278,7 @@ mod publish_code_tests {
     }
 
     /// A blocking publication a standing link did not take among those that did answers pico's
-    /// failed send, never `Z_OK`. Turned red by `FanoutError::TookInPart` answered as success.
+    /// failed send, never `Z_OK`.
     #[test]
     fn a_publication_a_standing_link_missed_answers_picos_failed_send() {
         assert_eq!(

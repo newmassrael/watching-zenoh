@@ -765,8 +765,7 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
 /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`): its put fails only
 /// where it wrote the message to no peer. CONTROL: a put waited the whole wait, and the first
 /// face's peer, reading again, was sent fewer puts than the second's. Turned red by a link's
-/// expiry another link's taking hides (`SendWait::answer`), or by one that hands the session's own
-/// subscribers nothing (`Session::put`).
+/// expiry another link's taking hides (`SendWait::answer`).
 #[cfg(feature = "listen")]
 #[test]
 fn a_blocking_put_one_face_took_is_told_that_another_faces_wait_was_spent() {

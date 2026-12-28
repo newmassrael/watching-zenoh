@@ -572,6 +572,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/sync_timeout.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/two_groups.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/told_at_once.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/took_in_part.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/ticker.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/timestamps.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/transmit_hold.rs` | excluded: test | Test-only file by its name. |

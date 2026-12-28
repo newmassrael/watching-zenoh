@@ -220,9 +220,7 @@ impl World {
 /// second client hears it once, with every write before it, and so does the session's own
 /// subscriber; the first client, which reads again, hears those answered as sent and not that one;
 /// and the full link alone counts it lost. The CONTROL is a write answered as sent before the link
-/// is full. Turned red by a failure another link's taking hides (`folded`), by one the session's
-/// own subscribers' taking hides (`Session::put`), or by a told expiry the link does not count
-/// (`answer_no_room`).
+/// is full. Turned red by a miss another link's taking hides (`SendWait::answer`).
 #[test]
 fn a_write_that_may_not_be_dropped_is_told_that_a_standing_link_missed_it() {
     for write in [Write::Put, Write::Declared, Write::Delete, Write::Fragments] {
@@ -271,8 +269,7 @@ fn a_write_that_may_not_be_dropped_is_told_that_a_standing_link_missed_it() {
 }
 
 /// A write that may not be dropped, whose full link has room again within its wait, is answered as
-/// sent and heard once by each client. The CONTROL is that the room came inside a wait. Turned red
-/// by a pass that found no room kept as a miss once a later one took the write.
+/// sent and heard once by each client. The CONTROL is that the room came inside a wait.
 #[test]
 fn a_write_whose_full_link_has_room_again_in_its_wait_is_sent() {
     for write in [Write::Put, Write::Fragments] {
@@ -308,7 +305,7 @@ fn a_write_whose_full_link_has_room_again_in_its_wait_is_sent() {
 /// A write that may be dropped, made while the first client's link takes nothing more, is answered
 /// as sent each time, the second client hearing every one: what zenoh-pico answers a write any of
 /// its peers took. The full link counts each it dropped, once. Turned red by a drop told as a miss
-/// (`SendWait::failed_on`), or by one no link counts.
+/// (`SendWait::misses`).
 #[test]
 fn a_write_that_may_be_dropped_is_sent_where_any_link_took_it() {
     each_seed(|seed| {
@@ -338,7 +335,6 @@ fn a_write_that_may_be_dropped_is_sent_where_any_link_took_it() {
 
 /// A write that may not be dropped, one of whose links was reset by its client, is answered as
 /// sent where the other took it: the client's end is told by itself, and its link owes nothing.
-/// Turned red by a lost link counted as a standing one that missed the write.
 #[test]
 fn a_write_one_link_of_which_was_reset_is_sent_where_the_other_took_it() {
     each_seed(|seed| {

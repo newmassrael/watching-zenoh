@@ -1809,8 +1809,7 @@ mod tests {
     /// message, one with no room or one that took nothing among them. Once a face's link took it,
     /// a drop, a refusal and a lost link are answered as sent, as zenoh-pico reads none of its
     /// peers' writes, and a want of room only a message that may not be dropped comes to as taken
-    /// in part. Turned red by an answer that tells every drop, by one that hides an expiry, or by
-    /// one that reads a face with no room as one that took the message.
+    /// in part. Turned red by an answer that tells every drop, or by one that hides an expiry.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     #[test]
     fn a_drop_told_on_a_face_is_answered_sent_once_another_face_took_the_message() {
@@ -1878,8 +1877,8 @@ mod tests {
     /// such face is told once another face took it, whichever came first and whatever failure of
     /// another link follows, and told as it is where none took it. A lost link and a retry's
     /// refusal are answered as sent. The CONTROL is a message that may be dropped, answered as sent
-    /// past a face's drop and refusal. Turned red by a failure a later one hides
-    /// (`SendWait::failed_on`), or by one told of a message that may be dropped.
+    /// past a face's drop and refusal. Turned red by a miss another face's
+    /// taking hides (`SendWait::answer`), or by one told of a message that may be dropped.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     #[test]
     fn a_message_owed_to_every_face_is_told_of_the_one_that_missed_it() {
@@ -1916,8 +1915,8 @@ mod tests {
     /// A put whose groups are all it reaches is told of a drop on one group only while no group
     /// took it, whichever row came first. A wait one group spent is told as taken in part once
     /// another took the put, as a put on faces is, whichever failure of another group follows.
-    /// Turned red by rows whose took is lost as they are added (`GroupsSent::and_row`), by an
-    /// answer that tells every drop, or by a spent wait a later row's failure replaces.
+    /// Turned red by rows whose took is lost as they are added (`GroupsSent::and_row`), or by an
+    /// answer that tells every drop.
     #[cfg(all(
         feature = "group",
         any(feature = "multicast-beside-unicast", wz_send_lock)
