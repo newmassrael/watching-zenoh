@@ -4890,6 +4890,77 @@
         "A blocking put a callback makes on a full link is refused to it and counted lost nowhere, as before: it is its caller's to send again",
         "No test here asks the count of transport-stats of a drop made in a callback"
       ]
+    },
+    "Round 8514": {
+      "decision_summary": "A message longer than the longest a session rejoins is told in the log and counted\n\nA message received in fragments whose joined length, its key and headers with it, passes PICO_FRAG_MAX_BYTES (or the session's transport/link/rx/max_message_size) is dropped by its receiver and the link goes on. The drop was said nowhere: the engine told and counted only the messages refused a chain buffer. A put, a reply and a query were lost alike, and a program had nothing to read.\n\nThe drop is now a warning in the library's log, at the first and at each doubling, that names the limit, and one more in rx.n_dropped where the build counts. A payload just under the limit can be past it, because the key and the headers count. Where the policy reassembly-router is on, the Router already warned of the first such message; it stays the only line, names the limit too, and the count is the same. The sender is told nothing: it does not know the bound of its peer.\n\nHistory, so that the older behaviour is not looked for again: the -78 that release 0.1.0 answered near this size was no check of a message's length. It was the refusal of the block a copying constructor asked for, whose largest was 300,272 bytes. It went with the payload arena, by the owner's decision of 2026-12-18 that -78 answers only a request the memory cannot hold. A put never measured its message against this limit in either version.",
+      "changes_bullets": [
+        "wz-session-core: Dropped::Overlong is a drop of its own with its text, and Dropped::of_chain names what an ended chain lost here, read by the log and by the count.",
+        "wz-session-core: DroppedLog keeps the two causes in the 4 bytes one counter took, 16 bits each, so it stays 40 bytes and the first overlong message is told whatever was refused a buffer before it.",
+        "wz-session-core: the reassembly Router's warning names PICO_FRAG_MAX_BYTES.",
+        "wz-capi-coop: the engine tells and counts a chain ended by the bound; it adds no line of its own where the Router rejoins.",
+        "docs/design/reassembly-pool.md says what is counted, what is logged and that the sender is told nothing."
+      ],
+      "verification_bullets": [
+        "The 11 tests of tests::dropped in wz-capi-coop pass with transport-stats and reassembly-router on together: a put, a reply and a query just within the bound and past it, and a put with the policy on; 9 pass with transport-stats alone and 11 with the Router alone.",
+        "The tests of dropped in wz-session-core pass, two of them new: the separate counts with the unchanged size, and what each ended chain is named.",
+        "Clippy with warnings denied passes for wz-capi-coop and wz-session-core, each in its default form, with all features, and in one narrow form.",
+        "The type checks of the shipped library for linux-x86_64-glibc and of host-peer-ext-admin-st passed on this change merged with two other items, as the coordinating session ran them; they were not run on this commit alone.",
+        "The images were not yet measured when this was written."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The size verdict of this change is open: it was still running when the change was submitted.",
+        "The host-peer-ext-admin profiles build the log and not transport-stats, so there the log alone tells of the drop; a build without the log and without the counts says nothing, as before."
+      ]
+    },
+    "Round 8515": {
+      "decision_summary": "A subscriber that recovers asks for a hole before it tells it as missed",
+      "changes_bullets": [
+        "When a get of a source ends, a subscriber with recovery hands on what it holds up to the first hole no recovery asked for, and asks for that hole. It handed everything on and told every hole, so what a bounded history left out after a lost link was told as missed while its publisher's cache still held it (wz-ext-pubsub advanced_subscriber)",
+        "A hole is given up only once a get that asked for it from its first number, with a later sample held, ended with none of it. A get that brought a part of it is followed by one for the rest, as its answer may have been cut short on the way. A heartbeat's bounded get, and one asked with nothing held, do not count as asking",
+        "The same at the end of a history get of every publisher, one source after another once the last such get ended",
+        "The tokio runtime issues the recoveries a get's end asks for with the state's lock let go of, and gives the hole up where its session is gone (wz-runtime-tokio advanced_subscriber)",
+        "zenoh and zenoh-pico give such a hole up unasked; a subscriber without recovery still does as they do"
+      ],
+      "verification_bullets": [
+        "The shipped threaded form, the subscriber's six tests of the C doors with a link lost and dialled again: 32 forms (paced or not, who dialled, 40 more declarations or none, 32 or 1000 bytes, a history of 2 or without bound) each hand on every value once, in order, with no miss; what the cache had let go of is told as one miss",
+        "The machine's 208 tests with every feature, the 14 of the tokio runtime and 17 of the coop engine whose names hold \"advanced\"",
+        "Without the fix, both new tests of the C doors and 8 of the machine's are red",
+        "Clippy with warnings refused: wz-ext-pubsub by default, wz-runtime-tokio with every feature, wz-capi-pico in the threaded form. The single-thread form was checked by the compiler and its tests were not run",
+        "All of the above on the tip but for the merge of main, except the C doors' tests, run on it as well",
+        "Not run at the time of writing: the other clippy forms, the size verdict, Windows, real sockets, the zenoh interop tests"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A recovery get that ended because its link was lost, or that reached nobody, still counts as asked: the reason of a get's end does not reach the subscriber's machine",
+        "A hold-back with no room left gives its holes up without asking, as before",
+        "A value lost at the end of what a publisher put, with no later value and no heartbeat heard, is not noticed",
+        "Each hole left behind another costs one more get, asked after the one before it ended"
+      ]
+    },
+    "Round 8516": {
+      "decision_summary": "A port a session does not listen on is told in the log by its address and why, at each doubling.",
+      "changes_bullets": [
+        "a listener the host refuses, one another program holds among them, is a warning of the session at its first refusal and at each doubling of the refusals in a row, and once more where it is tried no more; with `listen-in-background` the open went on without it and nothing said so",
+        "each port is counted on its own, by the pace of its retry; the line names its locator, without the configuration written after it",
+        "why is the word of the refusal; a tcp, udp, tls, ws, unixsock or vsock port refused for another reason than its address in use is told with the code the host left",
+        "the group's warning and the port's are written by one body; the group is told of at each try as before",
+        "a build without the log holds no count, no code and no text"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop, simulated network: a tcp port another holds is told at refusals 1, 2, 4 and 8 of nine, listened on once free and a peer's link up; a udp port counted beside it on its own; a port let go of at its time's end told so: 3 tests",
+        "wz-session-core: transport_refusal 6 tests, link_life 66; wz-runtime-coop faces 149; wz-runtime-posix: the code of a refused port, 1 test"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a quic, serial or unixpipe port refused is told by its word alone, without the host's code"
+      ]
     }
   },
   "inventory_entries": {

@@ -621,6 +621,14 @@ pub trait DatagramSocket: Sized {
         false
     }
 
+    /// The code the system left with `error`, for the log to tell of a port that was not bound
+    /// ([`LinkOpenError::with_code`](wz_session_core::transport_refusal::LinkOpenError::with_code)).
+    /// The provided answer is none, for a platform whose error holds none.
+    fn error_code(error: &Self::Error) -> Option<i32> {
+        let _ = error;
+        None
+    }
+
     /// Whether the platform answers a host name with the addresses it stands for
     /// ([`Self::resolve`]). A constant, so that the dial of a name over a platform without a
     /// resolver is refused where the endpoint is read, and an image over one carries no resolver.
@@ -916,12 +924,16 @@ pub fn listen_socket<S: DatagramSocket>(
     endpoint: &str,
     binding: UdpInterfaceBind,
 ) -> Result<S, wz_session_core::transport_refusal::LinkOpenError> {
+    let refused = |error: S::Error| {
+        let code = S::error_code(&error);
+        bind_refused::<S>(error).with_code(code)
+    };
     let place = SocketPlace::listened(endpoint, S::resolve)?;
-    let socket = S::bind(net, at).map_err(bind_refused::<S>)?;
+    let socket = S::bind(net, at).map_err(refused)?;
     if let (Some(iface), UdpInterfaceBind::Device) =
         (endpoint_interface(endpoint), binding.in_build())
     {
-        socket.bind_to_device(iface).map_err(bind_refused::<S>)?;
+        socket.bind_to_device(iface).map_err(refused)?;
     }
     mark_socket(&socket, &place, at)?;
     Ok(socket)

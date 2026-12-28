@@ -3402,6 +3402,12 @@ impl<P: Storage> EndpointTexts<P> {
         self.text(EndpointRole::Listen, at)
     }
 
+    /// The locator of the endpoint to listen on at `at`, without the configuration written after
+    /// it (`#...`), which may hold a key: what a log names the port by. Empty past the last.
+    pub fn listen_locator(&self, at: usize) -> &str {
+        locator_of(self.listen_text(at))
+    }
+
     /// The endpoint of `role` at `row`, for a link made on it.
     #[inline]
     pub fn on(&self, role: EndpointRole, row: usize) -> MadeOn<'_> {
@@ -4902,6 +4908,13 @@ impl<
     pub fn port_tries_at(&self, row: usize, now_us: u64) -> bool {
         self.port_kept_pace(row)
             .is_none_or(|pace| pace.tries_at(now_us))
+    }
+
+    /// How many times in a row the port in `row`, to be listened on again, was refused so far
+    /// (`RetryPace::waits`): `0` for one that listens, and in a build whose log is told of none.
+    #[cfg(feature = "listen-in-background")]
+    pub fn port_refusals(&self, row: usize) -> u32 {
+        self.port_kept_pace(row).map_or(0, |pace| pace.waits())
     }
 
     /// The pace the refusals of the port in `row` left it, where one did.

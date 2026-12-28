@@ -146,6 +146,13 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
     }
 }
 
+wz_runtime_coop::with_heap_link_seams! {
+/// [`open_refused`] of a port listened on, with the code the system left for the log to tell.
+fn listen_refused(error: WindowsNetError) -> LinkOpenError {
+    open_refused(error).with_code(crate::group::CallFailure::code(&error))
+}
+}
+
 impl WindowsTcpSocket {
     /// Connect to `to`, blocking until the connection is made or refused.
     pub fn connect(to: SocketAddr) -> Result<Self, WindowsNetError> {
@@ -412,7 +419,7 @@ impl StreamDial for WindowsTcpDial {
         type Listener = WindowsTcpListener;
 
         fn listen(&self, at: SocketAddr) -> Result<WindowsTcpListener, LinkOpenError> {
-            WindowsTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(open_refused)
+            WindowsTcpListener::bind_with(at, self.layer(), self.keepalive).map_err(listen_refused)
         }
 
         // The port's socket is sized and marked as the endpoint states, and a connection it accepts
@@ -421,7 +428,7 @@ impl StreamDial for WindowsTcpDial {
         fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<WindowsTcpListener, LinkOpenError> {
             let buffers = self.buffers_for(endpoint)?;
             let place = SocketPlace::listened(endpoint, super::resolve)?;
-            WindowsTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(open_refused)
+            WindowsTcpListener::bind_placed(at, buffers, self.keepalive, place).map_err(listen_refused)
         }
     }
 }

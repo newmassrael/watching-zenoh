@@ -633,6 +633,10 @@ impl DatagramSocket for WindowsUdpSocket {
         *error == WindowsNetError::Bind(ws::WSAEADDRINUSE)
     }
 
+    fn error_code(error: &WindowsNetError) -> Option<i32> {
+        crate::group::CallFailure::code(error)
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = super::WindowsWaits;
 

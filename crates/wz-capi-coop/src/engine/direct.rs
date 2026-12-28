@@ -1826,15 +1826,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// holds.
     #[inline(always)]
     fn hand(&mut self, event: IterationEvent<'_, '_>) {
-        // A message dropped for want of a chain buffer is the session's count, which outlives the
-        // face that dropped it.
+        // A message dropped for want of a chain buffer, or past the longest the session rejoins, is
+        // the session's count, which outlives the face that dropped it.
         #[cfg(feature = "transport-stats")]
-        if matches!(
-            event,
-            IterationEvent::ReassemblyDropped(
-                wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted
-            )
-        ) {
+        if matches!(event, IterationEvent::ReassemblyDropped(why)
+            if wz_session_core::dropped::Dropped::of_chain(why).is_some())
+        {
             self.engine.reassembly_drops.fetch_add(1, Ordering::Relaxed);
         }
         // A verdict that ends the link, or an outcome of its loop that is no side effect, named
@@ -2936,14 +2933,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     );
                     return;
                 }
-                IterationEvent::ReassemblyDropped(
-                    wz_session_core::driver_loop::ReassemblyDropReason::PoolExhausted,
-                ) => self.tell_dropped(
-                    // The fragment's member is not named ahead of it, as a record's is.
-                    #[cfg(wz_group_senders)]
-                    None,
-                    wz_session_core::dropped::Dropped::Fragments,
-                ),
+                IterationEvent::ReassemblyDropped(why) => {
+                    if let Some(what) = wz_session_core::dropped::Dropped::of_chain(why) {
+                        self.tell_dropped(
+                            // The fragment's member is not named ahead of it, as a record's is.
+                            #[cfg(wz_group_senders)]
+                            None,
+                            what,
+                        );
+                    }
+                }
                 _ => {}
             }
         }
