@@ -12553,6 +12553,30 @@
       "carry_forward_bullets": [
         "stop-one-wait: 176 bytes in pdef and in api. What the start's wait added to the images is not read yet."
       ]
+    },
+    "Round 8377": {
+      "decision_summary": "A step reads its thread's word once, and a declaration asks what a match needs in one place\n\nThe word the door of a program's step refused no one by goes to the engine's step, whose read sits by it. The end of a pass flushes the log's sink only where this library installed one. A declaration asks what a peer's match needs of its rows behind one question past its row's write, and reads the caller's row only where it is another than the entity's own.",
+      "changes_bullets": [
+        "Session::step_reported_by and ReaderSeat::sit_as take the calling thread's word where the caller read it; the doors of both C libraries hand it",
+        "diag::flush calls the facade's logger only once diag::install made a sink's logger the process's; a logger the program gives the facade itself is flushed by the program",
+        "SessionTables::declare asks holds_for_match once for both rows, and looks up the caller's row only beside the entity's own",
+        "Sections 66 and 67 of decl-receive.md, and the rows DRX-80 and DRX-82"
+      ],
+      "verification_bullets": [
+        "On 19cd8c4c72, the code of both steps: cargo clippy -p wz-capi-coop --all-targets in the default form and with all features, -p wz-session-core with all features, -p wz-capi-pico with threads and -p wz-capi-c, exit 0; cargo check -p wz-capi-pico with the features of the host-peer-admin library, threads and one thread, exit 0",
+        "On the same code cargo test -p wz-capi-pico --lib by name, 22 passed; its log_sink test, 4 passed; -p wz-capi-coop with one thread, 19 passed",
+        "cargo test -p wz-capi-coop with app-transport-lend, listen, local-subscriber, query and queryable: 52 passed and 1 failed, a_door_called_inside_the_transports_own_send_is_refused_and_waits_for_nothing, which fails alike on main cefeb78bcc and is mended by fc1c69ef47",
+        "The declaration's step alone, 17edb9cbc4: cargo test -p wz-session-core --lib by name, 109 passed with the shipped features and 107 with tx-lend-only",
+        "Size over the two steps before them: ship -172, nostd -128, pdef -160 and api -128 bytes of code, no RAM",
+        "On 02b0e90745, the documents and register rows over it: 18 static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lines and instructions of both steps are not measured yet; asked for",
+        "The declaration's named tests of wz-session-core ran on its step alone and not on the stack of both"
+      ]
     }
   },
   "inventory_entries": {
