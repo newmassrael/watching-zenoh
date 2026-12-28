@@ -11627,8 +11627,9 @@ current through interest-future, which a session that turns this on turns on
 too, as zenoh's and zenoh-c's sessions answer. A build without the
 interest-answer capability has only off. A peer that routes for other nodes does
 the same for each of them: off, a client is told everything the peer holds as it
-connects and each later declaration as it comes, whatever it asked for. A router
-answers its faces' Interests in every build, whatever this says.
+connects and each later declaration as it comes, whatever it asked for, and of its
+Interests only a liveliness get is answered, which nothing told unasked ends. A
+router answers its faces' Interests in every build, whatever this says.
 '''
 
 [policy.original_default]

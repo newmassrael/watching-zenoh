@@ -9829,13 +9829,13 @@ impl<
     ///
     /// This is the interest's read: its end and its FUTURE half are taken here, and its CURRENT
     /// half, if it has one, is handed back for [`Self::answer_now`], at once or at the end of its
-    /// frame ([`PutOffAnswers`]). A node that answers no Interest reads nothing of one: what it
-    /// tells its faces asks for none ([`Self::tell_unasked`]).
+    /// frame ([`PutOffAnswers`]). A node that answers no Interest reads one liveliness get and no
+    /// other ([`Self::reads_interest`]).
     fn respond_to_interest(&mut self, inbound: FaceId, interest: &InterestOwned) -> Option<AskedNow>
     where
         T: std::ops::DerefMut,
     {
-        if !self.answers_interests() {
+        if !self.reads_interest(interest) {
             return None;
         }
         let form = self.declare_form();
@@ -10068,6 +10068,17 @@ impl<
     where
         T: std::ops::DerefMut,
     {
+        if self.tell_asked(inbound, asked) {
+            self.end_answer(inbound, asked.interest_id);
+        }
+    }
+
+    /// Tell `inbound` what the node holds of what `asked` asks, and answer whether the end of it is
+    /// owed now: not where a gateway asked in its turn has yet to answer.
+    fn tell_asked(&mut self, inbound: FaceId, asked: &AskedNow) -> bool
+    where
+        T: std::ops::DerefMut,
+    {
         let AskedNow {
             interest_id,
             ref ask,
@@ -10075,7 +10086,7 @@ impl<
         } = *asked;
         #[cfg(feature = "routing-interest-pending-gc")]
         if self.answer_goes_on(inbound, asked) {
-            return;
+            return false;
         }
         let target = ask.target.as_deref();
         // The faces whose interests are kept to push to, and not for the admin legs alone.
@@ -10105,8 +10116,13 @@ impl<
         // this line.
         #[cfg(feature = "routing-interest-pending-gc")]
         if self.broker_current_interest(inbound, asked) > 0 {
-            return;
+            return false;
         }
+        true
+    }
+
+    /// End the answer `inbound` was given to its interest `interest_id`.
+    fn end_answer(&self, inbound: FaceId, interest_id: u64) {
         let ended = LentDeclaration::FinalReply { interest_id };
         if let Some(message) = keyless_declaration(self.declare_form(), &ended) {
             self.send_one_to_face(inbound, message);
@@ -10324,7 +10340,7 @@ impl<
                 per_ke.insert(k, ());
             }
         }
-        self.leave_told_out(&self.tables.future_subs, inbound, &mut per_ke);
+        self.leave_told_out(&self.tables.future_subs, inbound, future, &mut per_ke);
         // An unrestricted interest cannot aggregate: the aggregate reply is keyed on the
         // interest's own keyexpr, which it does not carry.
         let aggregate = aggregate && target.is_some();
@@ -10439,7 +10455,7 @@ impl<
                 }
             }
         }
-        self.leave_told_out(&self.tables.future_qabls, inbound, &mut per_ke);
+        self.leave_told_out(&self.tables.future_qabls, inbound, future, &mut per_ke);
         // An unrestricted interest cannot aggregate (see `dump_interest_subs`).
         let aggregate = aggregate && target.is_some();
         let mut replies = Vec::new();
@@ -10514,7 +10530,7 @@ impl<
     {
         let form = self.declare_form();
         let mut per_ke = self.interest_token_keys(inbound, target, self_zid);
-        self.leave_told_out(&self.tables.future_tokens, inbound, &mut per_ke);
+        self.leave_told_out(&self.tables.future_tokens, inbound, future, &mut per_ke);
         // An unrestricted interest cannot aggregate: the aggregate reply is keyed on the
         // interest's own keyexpr, which it does not carry. Upstream never aggregates a token
         // dump (its peer hat emits one `DeclareToken` per match,
@@ -17159,7 +17175,7 @@ impl<
         let flood_done = self.now_us();
         self.replay_declarations_to_new_face(id, tier);
         if coming == taken_over::Coming::New {
-            self.tell_unasked(id);
+            self.tell_unasked(id, false);
             self.end_initial_declarations(id, tier);
             // Behind the declarations. A face taken over is asked once every face is
             // ([`FaceRouter::ask_gateways`]).
@@ -37896,7 +37912,7 @@ mod tests {
             WhatAmI::Peer,
             zid(0x01),
             wz_node_time::node_clock::TimestampingEnabled::default(),
-            &wz_session_core::policy::SessionPolicy::defaults(),
+            &RouterForwarder::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         );
         let (peer, sink_p) = face(zid(0xAA), WIRE_PEER);
