@@ -569,7 +569,7 @@ fn issue_history_query<R, T>(
         opts,
         dest,
         timeout_ms,
-        |state| {
+        |state: &mut State| {
             state.finish_history();
             None
         },
@@ -759,7 +759,7 @@ fn issue_unidentified_late_publisher_query<R, T>(
         opts,
         // The GLOBAL finish, not a per-source one: this GET was counted
         // globally because it has no source to be counted against.
-        |state| {
+        |state: &mut State| {
             state.finish_history();
             None
         },

@@ -113,14 +113,15 @@ unsafe fn put(publisher: &ze_owned_advanced_publisher_t, len: usize) -> i32 {
 
 /// One loss of the link of a subscriber that detects late publishers and recovers holes, in one
 /// form: `lost` values are put while no link stands, `max_samples` bounds its history gets and
-/// `cached` its publisher's cache. What the subscriber was handed and told.
+/// `cached` its publisher's cache. What the subscriber was handed and told, and how
+/// many values its publisher put.
 unsafe fn relinked(
     paced: bool,
     publisher_dials: bool,
     extra: usize,
     len: usize,
     (lost, max_samples, cached): (u32, usize, usize),
-) -> (Vec<u32>, Vec<u32>) {
+) -> (Vec<u32>, Vec<u32>, u32) {
     let told = Told::default();
     let context = &told as *const Told as *mut c_void;
     let world = World::new();
@@ -186,7 +187,7 @@ unsafe fn relinked(
     }
     world.until("the first values", || handed() == 5);
 
-    // A put made while no link stands may answer that it was sent to none, and is cached.
+    // A put a link has no room for is refused, numbered and cached all the same.
     streams.lose();
     for _ in 0..lost {
         put(&publisher, len);
@@ -195,7 +196,9 @@ unsafe fn relinked(
         put(&publisher, len);
         world.for_ms(10);
     }
-    // Past the end of every get.
+    // Past the end of every get. The last put, made at rest, shows a hole at the end of the others.
+    world.for_ms(15_000);
+    assert_eq!(put(&publisher, len), i32::from(Z_OK));
     world.for_ms(15_000);
     let delivered = told.delivered.lock().unwrap().clone();
     let missed = told.missed.lock().unwrap().clone();
@@ -208,7 +211,7 @@ unsafe fn relinked(
     }
     world.close(dialler);
     world.close(listener);
-    (delivered, missed)
+    (delivered, missed, 106 + lost)
 }
 
 /// What was put while a subscriber's link was down reaches it once the link is up again, each value
@@ -225,12 +228,12 @@ fn what_a_lost_link_left_out_is_asked_for_and_handed_on() {
         let (extra, len) = (if on(2) { 40 } else { 0 }, if on(3) { 1_000 } else { 32 });
         let max_samples = if on(4) { 2 } else { 0 };
         // SAFETY: every value is a live local of the call, let go of once.
-        let (delivered, missed) =
+        let (delivered, missed, puts) =
             unsafe { relinked(on(0), on(1), extra, len, (10, max_samples, 200)) };
-        if !missed.is_empty() || !delivered.iter().copied().eq(0..115) {
+        if !missed.is_empty() || !delivered.iter().copied().eq(0..puts) {
             wrong.push(format!(
                 "paced {}, dials {}, {extra} more, {len} B, at most {max_samples}: \
-                 missed {missed:?}, delivered {delivered:?}",
+                 {puts} puts, missed {missed:?}, delivered {delivered:?}",
                 on(0),
                 on(1)
             ));
@@ -245,10 +248,10 @@ fn what_a_lost_link_left_out_is_asked_for_and_handed_on() {
 fn what_the_cache_let_go_of_while_the_link_was_down_is_told_once() {
     let _program = crate::programs::admit();
     // SAFETY: every value is a live local of the call, let go of once.
-    let (delivered, missed) = unsafe { relinked(false, false, 0, 32, (40, 2, 10)) };
+    let (delivered, missed, puts) = unsafe { relinked(false, false, 0, 32, (40, 2, 10)) };
     let missed_in_all: u32 = missed.iter().sum();
     assert_eq!(missed.len(), 1, "{missed:?}");
     assert!((1..=40).contains(&missed_in_all), "{missed:?}");
     let first = 5 + missed_in_all;
-    assert_eq!(delivered, (0..5).chain(first..145).collect::<Vec<u32>>());
+    assert_eq!(delivered, (0..5).chain(first..puts).collect::<Vec<u32>>());
 }
