@@ -78,7 +78,7 @@ const SERVING_SESSION_ID: SessionId = sce_rust_runtime::session_id!("replay-serv
 
 /// The header of a ring cell: time (u64), sequence (u64), length plus one (u32, 0 for a cell that
 /// holds no frame), the answers that have yet to send the frame (u32), a bit each, and whom it is owed
-/// to beside them (u64: [`Owed`]'s bits, [`PERIODIC`] and [`GOING`]).
+/// to beside them (u64: [`Owed`]'s bits, [`PERIODIC`], [`GOING`] and [`AHEAD`]).
 const RING_HEADER: usize = 32;
 /// The header of a frame kept out of its ring: a ring cell's, and the instance (u32). One that no
 /// answer needs and that is owed to none is a free cell.
@@ -92,6 +92,9 @@ const OWED: u64 = ALL | u32::MAX as u64;
 const PERIODIC: u64 = ALL << 1;
 /// The bit of a frame whose own send has not returned.
 const GOING: u64 = PERIODIC << 1;
+/// Beside [`GOING`], the bit of a frame whose send was under way as an answer began: it goes to that
+/// answer's link by itself, which is sent none of what is behind it before then.
+const AHEAD: u64 = GOING << 1;
 
 /// How a cache is laid out: its depth, its instances and the longest frame it keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +215,8 @@ pub struct OwedFrame {
     /// Whether it is the frame handed out before this for the same link, which the caller did not
     /// say the end of. Where it is not, that frame is gone.
     pub again: bool,
+    /// Of one every link is owed, [`Sent::as_of`].
+    pub as_of: u32,
     seq: u64,
 }
 
@@ -278,7 +283,22 @@ pub struct Sent {
     pub goes: bool,
     /// What its sender is told.
     pub told: Dispatch,
+    /// By which it passes a link over, where the number that link's answer began with is no later
+    /// ([`Begun::from`]): 0 for one that passes none over.
+    pub as_of: u32,
     seq: u64,
+}
+
+/// From where on a link is passed over for an answer ([`ReplayPublisher::begin_answer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Begun {
+    /// The answer's number, as sends have it ([`Sent::as_of`]): the sends of this number and of later
+    /// ones pass its link over, and those before go there by themselves. 0 for an answer whose link
+    /// cannot be told apart.
+    pub from: u32,
+    /// The answers that stood for the same link, a bit each: what passed that over for one of them
+    /// passes it over for this one.
+    pub beside: u32,
 }
 
 /// What the cache counts, each saturating.
@@ -390,9 +410,13 @@ pub struct ReplayPublisher<'a> {
     holds_sends: bool,
     /// Whether the sends are held now: from an answer's start until no link is owed anything.
     holding: bool,
-    answers_in_progress: usize,
+    answers_in_progress: u32,
     /// Those of them whose link cannot be told apart.
-    unlinked: usize,
+    unlinked: u32,
+    /// The number of the last answer begun with a link, and that the frame has which was handed out last
+    /// for every link.
+    begun: u32,
+    handed_as: u32,
     /// The answers whose frames go, a bit each, as the sets below.
     answering: u32,
     /// Those of them a frame is gone of ([`Next::Lost`]).
@@ -482,6 +506,8 @@ impl<'a> ReplayPublisher<'a> {
             holding: false,
             answers_in_progress: 0,
             unlinked: 0,
+            begun: 0,
+            handed_as: 0,
             answering: 0,
             lost: 0,
             linked: 0,
@@ -727,6 +753,7 @@ impl<'a> ReplayPublisher<'a> {
         Ok(Sent {
             goes: !for_all,
             told,
+            as_of: self.begun,
             seq,
         })
     }
@@ -737,7 +764,7 @@ impl<'a> ReplayPublisher<'a> {
         for place in 0..self.places() {
             let owed = self.owed_at(place);
             if self.holds(place) && owed & GOING != 0 && self.place_seq(place) == sent.seq {
-                self.set_owed(place, owed & !GOING);
+                self.set_owed(place, owed & !(GOING | AHEAD));
             }
         }
     }
@@ -760,6 +787,20 @@ impl<'a> ReplayPublisher<'a> {
         (0..self.places())
             .filter(|&place| self.owed_at(place) & to != 0)
             .min_by_key(|&place| self.place_seq(place))
+    }
+
+    /// Where the frame lies that those `to` says are sent next. A frame that goes to a link by itself,
+    /// having been under way as its answer began, is ahead of all that link is owed.
+    fn next_place(&self, to: u64) -> Option<usize> {
+        let next = self.oldest_owed(to)?;
+        let ahead = (0..self.places()).any(|place| {
+            let owed = self.owed_at(place);
+            let goes = owed & AHEAD != 0 || self.handed_at(place) & ALL != 0;
+            goes && owed & to == 0
+                && self.holds(place)
+                && self.place_seq(place) < self.place_seq(next)
+        });
+        (!ahead || self.handed & to != 0).then_some(next)
     }
 
     /// Whose frame at `place` was handed out and is not told the end of: each has its oldest so.
@@ -933,8 +974,7 @@ impl<'a> ReplayPublisher<'a> {
     /// [`MOST_ANSWERS`] are under way or have a link that is owed something. It is let go of by
     /// [`Self::leave_answer`].
     ///
-    /// Taken before the sends pass its link over: one that was under way as they begin to may have
-    /// left the link to who stands for it, which is not told, so the link is owed each from here on.
+    /// No send passes its link over before it begins.
     pub fn take_place(&mut self) -> Option<Answer> {
         let taken = self.answering | self.standing;
         let answer = Answer::at((!taken).trailing_zeros() as usize)?;
@@ -942,41 +982,38 @@ impl<'a> ReplayPublisher<'a> {
         for set in [&mut self.linked, &mut self.short, &mut self.gone] {
             *set &= !answer.bit();
         }
-        self.owing |= answer.bit();
-        for place in 0..self.places() {
-            let owed = self.owed_at(place);
-            if owed & (GOING | ALL) != 0 && self.holds(place) {
-                self.set_owed(place, owed | u64::from(answer.bit()));
-            }
-        }
         Some(answer)
     }
 
-    /// `answer` begins, of every frame the rings hold now. Where `link` is the number of its link
-    /// the sends pass that over from before this on, and it is over by [`Self::answer_over`]; an
-    /// answer whose link cannot be told apart has a zero, and is over by [`Self::end_answer`].
+    /// `answer` begins, of every frame the rings hold now. Where `link` is the number of its link the
+    /// sends pass that over as [`Begun`] says, and it is over by [`Self::answer_over`]; an answer whose
+    /// link cannot be told apart has a zero, and is over by [`Self::end_answer`].
     ///
-    /// What the link is owed goes behind this answer, though this has it too: who asked for this one
-    /// need not be who hears the sends. Where an earlier one stands that is what that was owed.
-    pub fn begin_answer(&mut self, answer: Answer, link: u64) {
+    /// What the link is owed and what it is passed over for are the one decision of this call: a send
+    /// recorded before goes there by itself, whenever it does, and one from here on is owed there. What is
+    /// owed goes behind this answer, though this has it too: who asked for this one need not be who hears
+    /// the sends. Where an earlier one stands that is what that was owed, and the frames held for every
+    /// link, none of which went.
+    pub fn begin_answer(&mut self, answer: Answer, link: u64) -> Begun {
         self.begin();
         let bit = u64::from(answer.bit());
+        let mut begun = Begun { from: 0, beside: 0 };
         if link == 0 {
             self.unlinked = self.unlinked.saturating_add(1);
-            self.owing &= !answer.bit();
-            for place in 0..self.places() {
-                self.set_owed(place, self.owed_at(place) & !bit);
-            }
         } else {
+            self.begun = self.begun.checked_add(1).unwrap_or(1);
             let before = self.standing & self.on_link(link);
             for place in 0..self.places() {
-                let owed = self.owed_at(place);
-                let moves = u64::from(before) & owed & !self.handed_at(place);
-                if moves != 0 {
-                    self.set_owed(place, owed & !moves | bit);
-                } else if before != 0 {
-                    self.set_owed(place, owed & !bit);
+                let mut owed = self.owed_at(place);
+                let handed = self.handed_at(place);
+                let moves = u64::from(before) & owed & !handed;
+                if moves != 0 || (before == 0 && owed & !handed & ALL != 0) {
+                    owed = owed & !moves | bit;
                 }
+                if owed & GOING != 0 {
+                    owed |= AHEAD;
+                }
+                self.set_owed(place, owed);
             }
             if let Some(of) = self.links.get_mut(answer.index()) {
                 *of = link;
@@ -984,6 +1021,10 @@ impl<'a> ReplayPublisher<'a> {
             self.linked |= answer.bit();
             self.standing |= answer.bit();
             self.owing = self.owing & !before | answer.bit();
+            begun = Begun {
+                from: self.begun,
+                beside: before,
+            };
         }
         for cell in 0..self.shape.ring_cells() {
             if self.ring_full(cell) {
@@ -993,6 +1034,7 @@ impl<'a> ReplayPublisher<'a> {
         if self.gone & self.linked & answer.bit() != 0 {
             self.link_gone(answer);
         }
+        begun
     }
 
     /// An answer begins that gives no frame, for a query past [`MOST_ANSWERS`], and is over by
@@ -1150,13 +1192,17 @@ impl<'a> ReplayPublisher<'a> {
         if !self.is_sent_to(to) {
             return None;
         }
-        let place = self.oldest_owed(to.bit())?;
+        let place = self.next_place(to.bit())?;
         let frame = self.frame(place);
         let len = frame.len();
         room.get_mut(..len)?.copy_from_slice(frame);
         let again = self.handed & to.bit() != 0;
         self.handed |= to.bit();
+        if to == Owed::All && !again {
+            self.handed_as = self.begun;
+        }
         Some(OwedFrame {
+            as_of: self.handed_as,
             len,
             again,
             seq: self.place_seq(place),
@@ -1192,7 +1238,9 @@ impl<'a> ReplayPublisher<'a> {
                 if owed & to.bit() == 0 {
                     self.lets_go(answer, owed)
                 } else {
-                    self.handed & to.bit() == 0 && self.is_sent_to(to)
+                    self.handed & to.bit() == 0
+                        && self.is_sent_to(to)
+                        && self.next_place(to.bit()).is_some()
                 }
             })
             .fold(0, |due, answer| due | answer.bit())
@@ -1922,38 +1970,116 @@ mod tests {
         assert_eq!(cache.counts().answers_short, 0);
     }
 
-    /// A frame whose send is under way as an answer's place is taken, or that is recorded before the
-    /// answer begins, is owed to the link of the answer behind it: the send may leave that link to the
-    /// answer. One whose send returned before is not, nor is any where the link cannot be told apart.
-    /// Turned red by a frame left to the answer alone, which the link's subscriber need not have asked
-    /// for, or by one sent again that went.
+    /// A subscriber on a link has each frame once and in order whichever of a send and the queries of that
+    /// link is first: every order of the steps of who sends (a frame recorded, the links chosen, the
+    /// frame put on them, the end told) and of two who answer (a place taken, the link passed over, the
+    /// answer begun, its end), one frame against two answers and two against one. The link is passed over
+    /// as the numbers of both say, for what stands for it as the send chooses. The CONTROL is that some
+    /// frames went by themselves and some as owed. Turned red by a number read where the link is chosen,
+    /// by an answer beside another that passes over from its own number on, or by a frame sent ahead of
+    /// one that goes by itself.
     #[test]
-    fn a_link_is_owed_the_frame_that_was_under_way_as_its_answer_began() {
+    fn a_link_has_each_frame_once_whichever_of_a_send_and_a_query_is_first() {
+        /// Who answers one query, and what stands for its link from the number it says on.
+        #[derive(Default)]
+        struct Asked {
+            steps: usize,
+            place: Option<Answer>,
+            stands: Option<u32>,
+        }
+        fn run(order: &[usize], holds: bool) -> (Vec<u8>, usize) {
+            let s = shape(4, 1, 4);
+            let mut bytes = storage_keeping(s, 4);
+            let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, holds).unwrap();
+            let mut asked = [(); 2].map(|()| Asked::default());
+            let (mut steps, mut sent, mut passes) = (0_usize, None, false);
+            let (mut live, mut by_themselves) = (Vec::new(), 0);
+            for &who in order {
+                if let Some(at) = who.checked_sub(1) {
+                    let step = asked[at].steps;
+                    asked[at].steps += 1;
+                    match step {
+                        0 => asked[at].place = cache.take_place(),
+                        1 => asked[at].stands = Some(0),
+                        2 => {
+                            let begun = cache.begin_answer(asked[at].place.unwrap(), 7);
+                            let beside = asked.iter().filter(|other| {
+                                other.place.is_some_and(|of| begun.beside & of.bit() != 0)
+                            });
+                            let from = beside.filter_map(|other| other.stands).min();
+                            asked[at].stands = Some(from.unwrap_or(begun.from));
+                        }
+                        _ => {
+                            cache.leave_answer(asked[at].place.unwrap(), true);
+                            cache.answer_over(asked[at].place.unwrap(), false);
+                        }
+                    }
+                } else {
+                    let frame = [(steps / 4) as u8];
+                    match steps % 4 {
+                        0 => sent = Some(cache.send(0, 1, &frame, SendKind::Event).unwrap()),
+                        1 => {
+                            let as_of = sent.as_ref().unwrap().as_of;
+                            let over = |from: u32| as_of != 0 && from != 0 && as_of >= from;
+                            passes = asked.iter().any(|by| by.stands.is_some_and(over));
+                        }
+                        2 if passes => {}
+                        2 => {
+                            live.extend(frame);
+                            by_themselves += 1;
+                        }
+                        _ => cache.send_went(&sent.take().unwrap()),
+                    }
+                    steps += 1;
+                }
+                for by in &mut asked {
+                    let Some(answer) = by.place.filter(|_| by.steps > 2 && by.stands.is_some())
+                    else {
+                        continue;
+                    };
+                    live.extend(drain(&mut cache, Owed::Link(answer)).concat());
+                    if cache.may_let_go(answer) {
+                        cache.let_go(answer);
+                        by.stands = None;
+                    }
+                }
+            }
+            for by in &mut asked {
+                if let Some(answer) = by.place.filter(|_| by.stands.is_some()) {
+                    live.extend(drain(&mut cache, Owed::Link(answer)).concat());
+                    cache.let_go(answer);
+                }
+            }
+            assert_eq!((cache.held(), cache.standing()), (0, 0), "{order:?}");
+            (live, by_themselves)
+        }
+        /// Every order of as many steps of each as `left` says, onto `order`.
+        fn orders(left: &mut [usize; 3], order: &mut Vec<usize>, each: &mut dyn FnMut(&[usize])) {
+            if left.iter().all(|&steps| steps == 0) {
+                return each(order);
+            }
+            for who in 0..left.len() {
+                if left[who] > 0 {
+                    left[who] -= 1;
+                    order.push(who);
+                    orders(left, order, each);
+                    order.pop();
+                    left[who] += 1;
+                }
+            }
+        }
         for holds in [true, false] {
-            for link in [7, 0] {
-                let s = shape(4, 1, 4);
-                let mut bytes = storage_keeping(s, 4);
-                let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, holds).unwrap();
-                put(&mut cache, b"went", SendKind::Event);
-                let going = cache.send(0, 2, b"goes", SendKind::Event).unwrap();
-                let answer = cache.take_place().unwrap();
-                let beside = cache.send(0, 3, b"next", SendKind::Event).unwrap();
-                assert!(going.goes && beside.goes);
-                cache.begin_answer(answer, link);
-                for sent in [&going, &beside] {
-                    cache.send_went(sent);
-                }
-                let frames = [b"went", b"goes", b"next"];
-                assert_eq!(send(&mut cache, answer, usize::MAX).0, frames);
-                cache.leave_answer(answer, true);
-                if link == 0 {
-                    cache.end_answer(false);
-                    assert_eq!(cache.held(), 0);
-                    continue;
-                }
-                cache.answer_over(answer, false);
-                assert_eq!(drain(&mut cache, Owed::Link(answer)), frames[1..]);
-                assert!(cache.may_let_go(answer));
+            for (frames, answers) in [(1_u8, 2), (2, 1)] {
+                let mut left = [usize::from(frames) * 4, 4, (answers - 1) * 4];
+                let (mut whole, mut by_themselves) = (0, 0);
+                orders(&mut left, &mut Vec::new(), &mut |order| {
+                    let (live, went) = run(order, holds);
+                    let want: Vec<u8> = (0..frames).collect();
+                    assert_eq!(live, want, "held {holds}, {order:?}");
+                    whole += live.len();
+                    by_themselves += went;
+                });
+                assert!(0 < by_themselves && by_themselves < whole, "CONTROL");
             }
         }
     }
