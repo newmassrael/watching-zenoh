@@ -1072,12 +1072,14 @@ impl Shared {
     /// calling one, since `from`: by the runs of its node, which wait for no room, asked for until
     /// nothing is owed or [`LAST_SENDS_MS`] passed. The runs that are asked for then give up the rest,
     /// which the session counts as lost on the link. The `session` is stepped meanwhile where its program
-    /// drives it, so what a link takes again is seen.
+    /// drives it, so what a link takes again is seen; from a callback of that, where it is not and no one
+    /// else sees it, none is waited for.
     fn send_to_links(&self, from: Instant, thread: usize, session: Option<&PicoSessionHandle>) {
         // Inside a send of an answer no other goes on, however long this waits.
         let waits = self.answering.load(Ordering::Acquire) != thread;
+        let mut looked_at = true;
         loop {
-            let over = !waits || from.elapsed().as_millis() >= LAST_SENDS_MS;
+            let over = !waits || !looked_at || from.elapsed().as_millis() >= LAST_SENDS_MS;
             self.out_of_time.store(over, Ordering::Release);
             let owed = || {
                 locked(&self.cache)
@@ -1092,13 +1094,13 @@ impl Shared {
             }
             // Another thread that is in the run makes the one asked for, but none that waits for this.
             let spent = from.elapsed().as_millis() >= LAST_SENDS_MS + LAST_RUNS_MS;
-            if owed() == 0 || !waits || spent {
+            if owed() == 0 || !waits || !looked_at || spent {
                 return;
             }
-            if let Some(session) = session {
-                step_while_waiting(session);
+            looked_at = session.is_some_and(step_while_waiting);
+            if looked_at {
+                wz_host_sync::sleep_us(1_000);
             }
-            wz_host_sync::sleep_us(1_000);
         }
     }
 

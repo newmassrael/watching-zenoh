@@ -1166,6 +1166,8 @@ mod held {
             each(|mut stopped| {
                 stopped.put(0..3);
                 let pair = &mut stopped.pair;
+                // The stack of a peer that reads takes what comes, which is not stepped in the drop.
+                pair.streams.keep_refused(1 << 20);
                 pair.stops_reading(false);
                 zext_replay_publisher_drop(zext_replay_publisher_move(&mut pair.peer.cache));
                 pair.world.for_ms(100);
@@ -1199,11 +1201,12 @@ mod held {
                     links.counts.messages_lost_this_life
                 };
                 if begun {
-                    stopped
-                        .pair
-                        .streams
-                        .give_room(stopped.pair.answers, Some(1));
-                    stopped.pair.world.for_ms(10);
+                    let pair = &stopped.pair;
+                    pair.streams.give_room(pair.answers, Some(1));
+                    pair.stops_reading(false);
+                    pair.world.for_ms(10);
+                    pair.stops_reading(true);
+                    pair.streams.give_room(pair.answers, None);
                 }
                 stopped.put(0..3);
                 let pair = &mut stopped.pair;
