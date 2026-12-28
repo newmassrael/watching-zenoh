@@ -28,24 +28,35 @@
 //! the oldest frame in it are the ones that lag behind, and they are cut ([`Next::Lost`]): one that
 //! keeps up is not.
 //!
-//! # Holding the sends while an answer is served
+//! # What an answer's link is owed
 //!
-//! Under the `replay-serve-holds-sends` policy, a send of the message that comes while an answer
-//! is in progress is held, so no newer frame reaches a subscriber before the replay that precedes
-//! it. A PERIODIC send keeps only the latest frame of its instance; an EVENT send goes to a queue
-//! of `max(1, depth / 2)` frames which, when full, gives up its oldest. Once the last answer is
-//! over the held frames go out oldest first (by sequence), and a send that comes while they go
-//! out is held behind them. The phases are the `replay_serving` machine
-//! (`sources/session/replay_serving.scxml`): Idle, Serving, Releasing. Under the policy's `off`,
-//! nothing is held, and a send goes out at once in every phase.
+//! A link that is answered may be passed over by the message's sends ([`ReplayPublisher::begin_answer`]
+//! with its number): a send goes to every other link at once, whatever that one takes, and the frame
+//! is owed to it. The rings have the frame already, so nothing is copied: a second word of the frame
+//! says, a bit for each such link, whom it has yet to be sent to, and it is moved out of the ring like
+//! one an answer needs. The caller sends the link what it is owed, oldest first by sequence
+//! ([`ReplayPublisher::next_owed`]), and once nothing is left and no send is under way the link is
+//! passed over no more ([`ReplayPublisher::may_let_go`]), so each frame reaches it once. Of several
+//! answers to one link the last is behind them all: it is of the frames the link was still owed, and
+//! the sends from then on are owed behind it.
+//!
+//! Under the `replay-serve-holds-sends` policy the link is sent what it is owed once its answers are
+//! over, so no newer frame reaches a subscriber before the replay that precedes it, and of a PERIODIC
+//! send only the latest frame of its instance is owed. Under `off` it is sent that at once, as far as
+//! it has room. Where the storage for the frames that left their rings is full, the oldest frame that
+//! is owed and that no answer needs is given up, and counted.
+//!
+//! An answer whose link cannot be told apart is one to every link: under the policy the sends are
+//! owed to all of them, and go out once the last such answer is over. The phases are the
+//! `replay_serving` machine (`sources/session/replay_serving.scxml`): Idle, Serving, and Releasing
+//! while the answers are over and a link is owed something still.
 //!
 //! # What is the host's
 //!
 //! The cache performs no I/O and reads no clock. Its storage is one byte area the caller gives,
-//! [`Shape::storage_bytes`] long or longer, which the cache owns for its life: the rings, the queue
-//! of deferred events and the cell of the latest periodic frame of each instance, written when it is
-//! made, and past them the frames kept for the answers under way, each cell a little-endian header
-//! and room for one frame. The tables are keyed by
+//! [`Shape::storage_bytes`] long or longer, which the cache owns for its life: the rings, written when
+//! it is made, and past them the frames kept for the answers under way and the links that are owed
+//! them, each cell a little-endian header and room for one frame. The tables are keyed by
 //! instance and by sequence, which a statechart cannot hold; they are this sans-I/O host, and the
 //! machine says only when sends are held and when they are released.
 
@@ -65,19 +76,19 @@ pub use crate::replay_serving::ReplayServingState as Phase;
 const SERVING_SESSION_ID: SessionId = sce_rust_runtime::session_id!("replay-serving");
 
 /// The header of a ring cell: time (u64), sequence (u64), length plus one (u32, 0 for a cell that
-/// holds no frame), and the answers that have yet to send the frame (u32), a bit each.
-const RING_HEADER: usize = 24;
-/// The header of a frame kept out of its ring: a ring cell's, and the instance (u32). One no answer
-/// needs is a free cell.
-const KEPT_HEADER: usize = 28;
-/// The header of a deferred event's cell: sequence (u64), instance (u32), length plus one (u32,
-/// 0 for a free cell).
-const DEFER_HEADER: usize = 16;
-/// The header of an instance's latest periodic cell: sequence (u64), length (u32), flags (u32).
-const LATEST_HEADER: usize = 16;
+/// holds no frame), the answers that have yet to send the frame (u32), a bit each, and whom it is owed
+/// to beside them (u64: [`Owed`]'s bits and [`PERIODIC`]).
+const RING_HEADER: usize = 32;
+/// The header of a frame kept out of its ring: a ring cell's, and the instance (u32). One that no
+/// answer needs and that is owed to none is a free cell.
+const KEPT_HEADER: usize = 36;
 
-/// A cell's flag: it holds a frame.
-const FULL: u32 = 1;
+/// The bit of a frame owed to every link.
+const ALL: u64 = 1 << u32::BITS;
+/// The bits that say whom a frame is owed to.
+const OWED: u64 = ALL | u32::MAX as u64;
+/// The bit of a frame that was sent on a period.
+const PERIODIC: u64 = ALL << 1;
 
 /// How a cache is laid out: its depth, its instances and the longest frame it keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,24 +103,12 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// How many event sends the queue of held sends keeps: `max(1, depth / 2)`.
-    pub fn deferral_capacity(&self) -> usize {
-        (self.depth / 2).max(1)
-    }
-
-    /// How many bytes of storage a cache of this shape takes, or `None` when the count overflows.
+    /// How many bytes of storage the rings of this shape take, the least a cache is made over, or
+    /// `None` when the count overflows.
     pub fn storage_bytes(&self) -> Option<usize> {
-        let ring = self
-            .instances
+        self.instances
             .checked_mul(self.depth)?
-            .checked_mul(RING_HEADER.checked_add(self.frame_max)?)?;
-        let deferred = self
-            .deferral_capacity()
-            .checked_mul(DEFER_HEADER.checked_add(self.frame_max)?)?;
-        let latest = self
-            .instances
-            .checked_mul(LATEST_HEADER.checked_add(self.frame_max)?)?;
-        ring.checked_add(deferred)?.checked_add(latest)
+            .checked_mul(RING_HEADER.checked_add(self.frame_max)?)
     }
 
     /// How many ring cells there are: one per frame every instance keeps.
@@ -123,15 +122,7 @@ impl Shape {
         RING_HEADER.saturating_add(self.frame_max)
     }
 
-    fn defer_cell(&self) -> usize {
-        DEFER_HEADER.saturating_add(self.frame_max)
-    }
-
-    fn latest_cell(&self) -> usize {
-        LATEST_HEADER.saturating_add(self.frame_max)
-    }
-
-    /// The bytes one frame kept for an answer takes past [`Self::storage_bytes`].
+    /// The bytes one frame kept out of its ring takes past [`Self::storage_bytes`].
     pub fn kept_cell(&self) -> usize {
         KEPT_HEADER.saturating_add(self.frame_max)
     }
@@ -186,6 +177,36 @@ pub struct NextFrame {
     seq: u64,
 }
 
+/// Whom a frame is owed to that its send did not take there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owed {
+    /// The link of this answer, which the sends pass over.
+    Link(Answer),
+    /// Every link: the sends wait for answers whose links cannot be told apart.
+    All,
+}
+
+impl Owed {
+    const fn bit(self) -> u64 {
+        match self {
+            Self::Link(answer) => answer.bit() as u64,
+            Self::All => ALL,
+        }
+    }
+}
+
+/// A frame that is owed, copied out for the caller, which says what became of it
+/// ([`ReplayPublisher::owed_went`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct OwedFrame {
+    /// Its bytes in the room it was copied into, the first ones.
+    pub len: usize,
+    /// Whether it is the frame handed out before this for the same link, which the caller did not
+    /// say the end of. Where it is not, that frame is gone.
+    pub again: bool,
+    seq: u64,
+}
+
 /// Says that every frame of an answer went; the cache alone makes one.
 #[derive(Debug, PartialEq, Eq)]
 pub struct EveryFrameWent(());
@@ -217,28 +238,38 @@ pub enum RecordRefused {
 /// What kind of send a frame is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendKind {
-    /// One of a message sent on a period: while sends are held only the latest of its instance
-    /// is kept.
+    /// One of a message sent on a period: while the sends are held a link is owed only the latest of
+    /// its instance.
     Periodic,
-    /// One sent when something happened: while sends are held it is deferred to the queue.
+    /// One sent when something happened: a link is owed each.
     Event,
+}
+
+/// What became of a frame recorded through [`ReplayPublisher::send`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dispatch {
+    /// No link waits for it to be sent behind an answer.
+    Now,
+    /// A periodic frame, held for a link that is answered as its instance's latest.
+    Held {
+        /// Whether an earlier one of its instance will not go to such a link.
+        replaced: bool,
+    },
+    /// An event frame, held for a link that is answered.
+    Deferred {
+        /// Whether an earlier event was given up for it.
+        overwrote: bool,
+    },
 }
 
 /// What the caller does with a frame it recorded through [`ReplayPublisher::send`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dispatch {
-    /// Send it now.
-    Now,
-    /// A periodic frame held as its instance's latest.
-    Held {
-        /// Whether a held frame of the same instance was replaced, and will not go out.
-        replaced: bool,
-    },
-    /// An event frame deferred to the queue.
-    Deferred {
-        /// Whether the queue was full and gave up its oldest frame for it.
-        overwrote: bool,
-    },
+pub struct Sent {
+    /// Send it now, to every link that is not passed over, and say so once that returned
+    /// ([`ReplayPublisher::send_went`]).
+    pub goes: bool,
+    /// What its sender is told.
+    pub told: Dispatch,
 }
 
 /// What the cache counts, each saturating.
@@ -246,16 +277,15 @@ pub enum Dispatch {
 pub struct Counts {
     /// Frames recorded.
     pub recorded: u64,
-    /// Deferred event frames that will not go out: the queue was full, the frame did not fit the
-    /// buffer it was released into, or no link was left to send it on.
+    /// Event frames that a link was owed and will not be sent, once for each such link: the storage
+    /// had no place for one more, or the link was gone or refused it.
     pub deferred_overwritten: u64,
-    /// Held periodic frames that will not go out: replaced by a later one of their instance, too
-    /// long for the buffer they were released into, or no link was left to send them on.
+    /// Periodic frames that a link was owed and will not be sent, once for each such link: replaced
+    /// by a later one of their instance, or as an event's.
     pub periodic_replaced: u64,
     /// Answers begun.
     pub answers: u64,
-    /// Answers whose requester was not sent the whole with the final behind it
-    /// ([`ReplayPublisher::answer_was_short`]).
+    /// Answers whose requester was not sent the whole with the final behind it.
     pub answers_short: u64,
 }
 
@@ -275,8 +305,8 @@ impl ReplayServingActions for ServingBinding {
         self.duties.record(Self::HOLD_SENDS);
     }
 
-    // The release is the host's loop over what it held (`ReplayPublisher::next_held`), which
-    // runs only in `Releasing`; the phase is what it reads, so the duty itself carries nothing.
+    // The release is the host's loop over what is owed (`ReplayPublisher::next_owed`), which asks
+    // which answers are over, so the duty itself carries nothing.
     fn release_sends(&mut self) {}
 }
 
@@ -349,13 +379,35 @@ pub struct ReplayPublisher<'a> {
     storage: &'a mut [u8],
     shape: Shape,
     holds_sends: bool,
-    /// Whether the sends are held now: from an answer's start to the end of the release.
+    /// Whether the sends are held now: from an answer's start until no link is owed anything.
     holding: bool,
     answers_in_progress: usize,
-    /// The answers under way, a bit each.
+    /// Those of them whose link cannot be told apart.
+    unlinked: usize,
+    /// The answers whose frames go, a bit each, as the sets below.
     answering: u32,
     /// Those of them a frame is gone of ([`Next::Lost`]).
     lost: u32,
+    /// The answers begun with a link, until their places are taken again.
+    linked: u32,
+    /// Those of them that did not send the whole.
+    short: u32,
+    /// Those of them whose link the sends pass over, over or not.
+    standing: u32,
+    /// Those of these that are over.
+    over: u32,
+    /// Those of these that the sends from now on are owed for: the last one begun of each link.
+    owing: u32,
+    /// Those whose link went before they began.
+    gone: u32,
+    /// The number of each one's link.
+    links: [u64; MOST_ANSWERS],
+    /// Whose oldest frame was handed out and is not told the end of, as [`Owed`]'s bits.
+    handed: u64,
+    /// How many sends are recorded and not told the end of ([`Self::send_went`]).
+    sending: usize,
+    /// Nothing more is recorded, so nothing that is owed waits for an answer.
+    closing: bool,
     /// How many frames the storage past the shape's has room for.
     kept_room: usize,
     /// How many cells of that room, from the first on, may hold a frame an answer needs.
@@ -365,11 +417,18 @@ pub struct ReplayPublisher<'a> {
     engine: ReplayServingMachine<ServingBinding>,
 }
 
+/// Each answer of `answers`, a bit each.
+pub fn each_answer(answers: u32) -> impl Iterator<Item = Answer> {
+    (0..u32::BITS)
+        .map(Answer)
+        .filter(move |answer| answers & answer.bit() != 0)
+}
+
 impl<'a> ReplayPublisher<'a> {
     /// A cache of `shape` over `storage`, empty. `depth_max` is the `REPLAY_DEPTH_MAX` of the
     /// session limits the cache is made under, and `holds_sends` the `replay-serve-holds-sends`
     /// policy of that session's snapshot. What `storage` has past [`Shape::storage_bytes`] keeps, a
-    /// [`Shape::kept_cell`] each, the frames an answer still needs as the rings give them up: with as
+    /// [`Shape::kept_cell`] each, the frames still needed or owed as the rings give them up: with as
     /// many as the rings have cells one answer that lags behind is never cut. A refusal writes none
     /// of `storage`.
     pub fn new(
@@ -413,8 +472,19 @@ impl<'a> ReplayPublisher<'a> {
             holds_sends,
             holding: false,
             answers_in_progress: 0,
+            unlinked: 0,
             answering: 0,
             lost: 0,
+            linked: 0,
+            short: 0,
+            standing: 0,
+            over: 0,
+            owing: 0,
+            gone: 0,
+            links: [0; MOST_ANSWERS],
+            handed: 0,
+            sending: 0,
+            closing: false,
             kept_room,
             kept: 0,
             next_seq: 0,
@@ -461,33 +531,6 @@ impl<'a> ReplayPublisher<'a> {
         cell.saturating_mul(self.shape.ring_cell())
     }
 
-    /// Where the queue of deferred events starts, past the rings.
-    fn defer_base(&self) -> usize {
-        self.shape
-            .ring_cells()
-            .saturating_mul(self.shape.ring_cell())
-    }
-
-    // Out of line, as `latest_at` is: the record, the send and the release each
-    // reach it at several places, and every inlined copy carried the shape's
-    // saturating arithmetic.
-    #[inline(never)]
-    fn defer_at(&self, slot: usize) -> usize {
-        self.defer_base()
-            .saturating_add(slot.saturating_mul(self.shape.defer_cell()))
-    }
-
-    #[inline(never)]
-    fn latest_at(&self, instance: usize) -> usize {
-        self.defer_base()
-            .saturating_add(
-                self.shape
-                    .deferral_capacity()
-                    .saturating_mul(self.shape.defer_cell()),
-            )
-            .saturating_add(instance.saturating_mul(self.shape.latest_cell()))
-    }
-
     fn ring_full(&self, cell: usize) -> bool {
         self.u32_at(self.ring_at(cell).saturating_add(16)) != 0
     }
@@ -511,7 +554,7 @@ impl<'a> ReplayPublisher<'a> {
         match self.kept_of(place) {
             None => self.ring_at(place),
             Some(kept) => self
-                .latest_at(self.shape.instances)
+                .ring_at(self.shape.ring_cells())
                 .saturating_add(kept.saturating_mul(self.shape.kept_cell())),
         }
     }
@@ -524,6 +567,20 @@ impl<'a> ReplayPublisher<'a> {
     fn set_needed(&mut self, place: usize, answers: u32) {
         let at = self.place_at(place).saturating_add(20);
         write_u32(self.storage, at, answers);
+    }
+
+    fn owed_at(&self, place: usize) -> u64 {
+        self.u64_at(self.place_at(place).saturating_add(24))
+    }
+
+    fn set_owed(&mut self, place: usize, owed: u64) {
+        let at = self.place_at(place).saturating_add(24);
+        write_u64(self.storage, at, owed);
+    }
+
+    /// Whether no answer needs the frame at `place` and none is owed it.
+    fn is_free(&self, place: usize) -> bool {
+        self.needed(place) == 0 && self.owed_at(place) & OWED == 0
     }
 
     fn place_seq(&self, place: usize) -> u64 {
@@ -552,26 +609,24 @@ impl<'a> ReplayPublisher<'a> {
         read_bytes(self.storage, at.saturating_add(header), len)
     }
 
-    /// The length of the frame a deferred slot holds; `None` for a free slot, whose word is 0.
-    fn defer_len(&self, slot: usize) -> Option<usize> {
-        (self.u32_at(self.defer_at(slot).saturating_add(12)) as usize).checked_sub(1)
-    }
-
-    fn defer_seq(&self, slot: usize) -> u64 {
-        self.u64_at(self.defer_at(slot))
-    }
-
-    fn latest_held(&self, instance: usize) -> bool {
-        self.u32_at(self.latest_at(instance).saturating_add(12)) & FULL != 0
-    }
-
     /// Record `frame`, sent at `time` on instance `instance`, and give its sequence number. The
-    /// oldest frame of a full ring is given up for it.
+    /// oldest frame of a full ring is given up for it. A link the sends pass over is owed it.
     pub fn record(
         &mut self,
         instance: usize,
         time: u64,
         frame: &[u8],
+    ) -> Result<u64, RecordRefused> {
+        self.record_owed(instance, time, frame, u64::from(self.owing))
+    }
+
+    /// [`Self::record`], the frame owed as the bits `owed` say.
+    fn record_owed(
+        &mut self,
+        instance: usize,
+        time: u64,
+        frame: &[u8],
+        owed: u64,
     ) -> Result<u64, RecordRefused> {
         match admit(
             instance,
@@ -582,6 +637,9 @@ impl<'a> ReplayPublisher<'a> {
             Admission::NoSuchInstance => return Err(RecordRefused::NoSuchInstance),
             Admission::TooLong => return Err(RecordRefused::FrameTooLong),
             Admission::Record => {}
+        }
+        if self.holding && owed & PERIODIC != 0 {
+            self.replace_periodic(instance);
         }
         let first = instance.saturating_mul(self.shape.depth);
         let last = first.saturating_add(self.shape.depth);
@@ -607,81 +665,111 @@ impl<'a> ReplayPublisher<'a> {
             (frame.len() as u32).saturating_add(1),
         );
         write_u32(bytes, at.saturating_add(20), 0);
+        write_u64(bytes, at.saturating_add(24), owed);
         write_bytes(bytes, at.saturating_add(RING_HEADER), frame);
         self.counts.recorded = self.counts.recorded.saturating_add(1);
         Ok(seq)
     }
 
-    /// Record `frame` as [`ReplayPublisher::record`] does, and say whether it goes out now or is
-    /// held: held only while an answer is in progress or the held frames are going out, and only
-    /// under the `replay-serve-holds-sends` policy.
+    /// Record `frame` as [`ReplayPublisher::record`] does, and say whether it goes out now: to every
+    /// link that is not passed over, but where the sends wait for an answer whose link cannot be told
+    /// apart, which holds each for every link.
     pub fn send(
         &mut self,
         instance: usize,
         time: u64,
         frame: &[u8],
         kind: SendKind,
-    ) -> Result<Dispatch, RecordRefused> {
-        let seq = self.record(instance, time, frame)?;
-        if !self.holding {
-            return Ok(Dispatch::Now);
+    ) -> Result<Sent, RecordRefused> {
+        let before = self.counts;
+        let for_all = self.holding && (self.unlinked != 0 || self.owed_to_any() & ALL != 0);
+        let mut owed = u64::from(self.owing);
+        if for_all {
+            owed |= ALL;
         }
-        Ok(match kind {
-            SendKind::Periodic => {
-                let replaced = self.latest_held(instance);
-                let at = self.latest_at(instance);
-                let bytes = &mut *self.storage;
-                write_u64(bytes, at, seq);
-                write_u32(bytes, at.saturating_add(8), frame.len() as u32);
-                write_u32(bytes, at.saturating_add(12), FULL);
-                write_bytes(bytes, at.saturating_add(LATEST_HEADER), frame);
-                if replaced {
-                    self.counts.periodic_replaced = self.counts.periodic_replaced.saturating_add(1);
-                }
-                Dispatch::Held { replaced }
-            }
-            SendKind::Event => {
-                let capacity = self.shape.deferral_capacity();
-                let free = (0..capacity).find(|&slot| self.defer_len(slot).is_none());
-                let (slot, overwrote) = match free {
-                    Some(slot) => (slot, false),
-                    None => {
-                        let oldest = (0..capacity)
-                            .min_by_key(|&slot| self.defer_seq(slot))
-                            .unwrap_or(0);
-                        (oldest, true)
-                    }
-                };
-                let at = self.defer_at(slot);
-                let bytes = &mut *self.storage;
-                write_u64(bytes, at, seq);
-                // The instance is below `instances`, which `new` holds to 32 bits.
-                write_u32(bytes, at.saturating_add(8), instance as u32);
-                // Below `frame_max`, itself below 2^32 - 1: the length plus one fits.
-                write_u32(
-                    bytes,
-                    at.saturating_add(12),
-                    (frame.len() as u32).saturating_add(1),
-                );
-                write_bytes(bytes, at.saturating_add(DEFER_HEADER), frame);
-                if overwrote {
-                    self.counts.deferred_overwritten =
-                        self.counts.deferred_overwritten.saturating_add(1);
-                }
-                Dispatch::Deferred { overwrote }
-            }
+        if kind == SendKind::Periodic {
+            owed |= PERIODIC;
+        }
+        self.record_owed(instance, time, frame, owed)?;
+        if !for_all {
+            self.sending = self.sending.saturating_add(1);
+        }
+        let told = match kind {
+            _ if !self.holding => Dispatch::Now,
+            SendKind::Periodic => Dispatch::Held {
+                replaced: self.counts.periodic_replaced != before.periodic_replaced,
+            },
+            SendKind::Event => Dispatch::Deferred {
+                overwrote: self.counts.deferred_overwritten != before.deferred_overwritten,
+            },
+        };
+        Ok(Sent {
+            goes: !for_all,
+            told,
         })
     }
 
-    /// How many frames are held: deferred events and latest periodic frames.
+    /// A send that [`Self::send`] said goes returned, whatever it came to.
+    pub fn send_went(&mut self) {
+        self.sending = self.sending.saturating_sub(1);
+    }
+
+    /// Whom any frame is owed to.
+    fn owed_to_any(&self) -> u64 {
+        (0..self.places()).fold(0, |owed, place| owed | self.owed_at(place)) & OWED
+    }
+
+    /// Where the oldest frame lies that is owed as the bit `to` says.
+    fn oldest_owed(&self, to: u64) -> Option<usize> {
+        (0..self.places())
+            .filter(|&place| self.owed_at(place) & to != 0)
+            .min_by_key(|&place| self.place_seq(place))
+    }
+
+    /// Whose frame at `place` was handed out and is not told the end of: each has its oldest so.
+    fn handed_at(&self, place: usize) -> u64 {
+        let mut left = self.owed_at(place) & self.handed;
+        let mut handed = 0;
+        while left != 0 {
+            let to = left & left.wrapping_neg();
+            left &= !to;
+            if self.oldest_owed(to) == Some(place) {
+                handed |= to;
+            }
+        }
+        handed
+    }
+
+    /// The frame at `place` is not sent to those `to` says, which are owed it.
+    fn give_up(&mut self, place: usize, to: u64) {
+        let owed = self.owed_at(place);
+        self.handed &= !(self.handed_at(place) & to);
+        self.set_owed(place, owed & !(to & OWED));
+        let count = if owed & PERIODIC != 0 {
+            &mut self.counts.periodic_replaced
+        } else {
+            &mut self.counts.deferred_overwritten
+        };
+        *count = count.saturating_add((owed & to & OWED).count_ones().into());
+    }
+
+    /// The periodic frames of `instance` go to no one who is owed them, a later one being recorded.
+    fn replace_periodic(&mut self, instance: usize) {
+        for place in 0..self.places() {
+            let owed = self.owed_at(place);
+            let (_, of, _) = self.order_key(place);
+            if of == instance && owed & PERIODIC != 0 && owed & OWED != 0 {
+                self.give_up(place, !self.handed_at(place));
+            }
+        }
+        self.give_back();
+    }
+
+    /// How many frames are owed to a link.
     pub fn held(&self) -> usize {
-        let deferred = (0..self.shape.deferral_capacity())
-            .filter(|&slot| self.defer_len(slot).is_some())
-            .count();
-        let latest = (0..self.shape.instances)
-            .filter(|&instance| self.latest_held(instance))
-            .count();
-        deferred.saturating_add(latest)
+        (0..self.places())
+            .filter(|&place| self.owed_at(place) & OWED != 0)
+            .count()
     }
 
     /// How many frames the rings hold.
@@ -696,24 +784,17 @@ impl<'a> ReplayPublisher<'a> {
         self.len() == 0
     }
 
-    /// Move the frame of the ring cell `cell`, which a record takes, to where the answers that have
-    /// yet to send it find it. With no room left the answers that need the oldest frame kept are cut,
-    /// which lag the furthest behind.
+    /// Move the frame of the ring cell `cell`, which a record takes, to where those that have yet to
+    /// send it find it. With no room left [`Self::make_room`] gives one up.
     fn keep(&mut self, cell: usize) {
-        loop {
-            let needed = self.needed(cell);
-            if needed == 0 {
-                return;
-            }
+        while !self.is_free(cell) {
             let cells = self.shape.ring_cells();
-            let kept = cells..self.places();
-            let free = kept.clone().find(|&place| self.needed(place) == 0);
+            let free = (cells..self.places()).find(|&place| self.is_free(place));
             let place = match free {
                 Some(place) => place,
                 None if self.kept < self.kept_room => self.places(),
                 None => {
-                    let oldest = kept.min_by_key(|&place| self.place_seq(place));
-                    self.cut(oldest.map_or(needed, |place| self.needed(place)));
+                    self.make_room(cell);
                     continue;
                 }
             };
@@ -738,6 +819,32 @@ impl<'a> ReplayPublisher<'a> {
         }
     }
 
+    /// Give up the oldest frame, of those kept out of the rings and that of `cell`, that no answer
+    /// needs and that no link has a part of. With none, the answers that need the oldest frame kept
+    /// are cut, which lag the furthest behind; and with no answer either, a frame a link has a part
+    /// of is given up, one that waits for every link last.
+    fn make_room(&mut self, cell: usize) {
+        let places = core::iter::once(cell).chain(self.shape.ring_cells()..self.places());
+        let oldest = |of: &dyn Fn(usize) -> bool| {
+            places
+                .clone()
+                .filter(|&place| of(place))
+                .min_by_key(|&place| self.place_seq(place))
+        };
+        let owed_alone = |place| self.needed(place) == 0;
+        if let Some(place) = oldest(&|place| owed_alone(place) && self.handed_at(place) == 0) {
+            self.give_up(place, OWED);
+        } else if let Some(place) = oldest(&|place| place != cell && !owed_alone(place))
+            .or_else(|| oldest(&|place| !owed_alone(place)))
+        {
+            self.cut(self.needed(place));
+        } else if let Some(place) =
+            oldest(&|place| self.handed_at(place) & ALL == 0).or_else(|| oldest(&|_| true))
+        {
+            self.give_up(place, OWED);
+        }
+    }
+
     /// Cut the answers of `answers`, a bit each: they are sent nothing more.
     fn cut(&mut self, answers: u32) {
         self.lost |= answers;
@@ -755,35 +862,70 @@ impl<'a> ReplayPublisher<'a> {
         self.give_back();
     }
 
-    /// The cells past the last kept frame an answer needs are looked at no more.
+    /// The cells past the last kept frame that is needed or owed are looked at no more.
     fn give_back(&mut self) {
         while let Some(last) = self.kept.checked_sub(1) {
-            if self.needed(self.shape.ring_cells().saturating_add(last)) != 0 {
+            if !self.is_free(self.shape.ring_cells().saturating_add(last)) {
                 return;
             }
             self.kept = last;
         }
     }
 
-    /// An answer begins, of every frame the rings hold now: `None`, with nothing begun, where
-    /// [`MOST_ANSWERS`] are under way. It is let go of by [`Self::leave_answer`], and is over by
-    /// [`Self::end_answer`].
-    pub fn begin_answer(&mut self) -> Option<Answer> {
-        let answer = Answer::at((!self.answering).trailing_zeros() as usize)?;
+    /// A place for the answer to a query, which then begins ([`Self::begin_answer`]): `None` where
+    /// [`MOST_ANSWERS`] are under way or have a link that is owed something. It is let go of by
+    /// [`Self::leave_answer`].
+    pub fn take_place(&mut self) -> Option<Answer> {
+        let taken = self.answering | self.standing;
+        let answer = Answer::at((!taken).trailing_zeros() as usize)?;
         self.answering |= answer.bit();
+        for set in [&mut self.linked, &mut self.short, &mut self.gone] {
+            *set &= !answer.bit();
+        }
+        Some(answer)
+    }
+
+    /// `answer` begins, of every frame the rings hold now. Where `link` is the number of its link
+    /// the sends pass that over from before this on, and it is over by [`Self::answer_over`]; an
+    /// answer whose link cannot be told apart has a zero, and is over by [`Self::end_answer`].
+    ///
+    /// What an earlier answer's link is owed, the same, goes before the sends that are owed from now
+    /// on, so this answer has it: of what the rings gave up as well.
+    pub fn begin_answer(&mut self, answer: Answer, link: u64) {
         self.begin();
+        if link == 0 {
+            self.unlinked = self.unlinked.saturating_add(1);
+        } else {
+            let before = self.standing & self.on_link(link);
+            for place in 0..self.places() {
+                let moves = u64::from(before) & self.owed_at(place) & !self.handed_at(place);
+                if moves != 0 {
+                    self.set_owed(place, self.owed_at(place) & !moves);
+                    self.set_needed(place, self.needed(place) | answer.bit());
+                }
+            }
+            if let Some(of) = self.links.get_mut(answer.index()) {
+                *of = link;
+            }
+            self.linked |= answer.bit();
+            self.standing |= answer.bit();
+            self.owing = self.owing & !before | answer.bit();
+        }
         for cell in 0..self.shape.ring_cells() {
             if self.ring_full(cell) {
                 self.set_needed(cell, self.needed(cell) | answer.bit());
             }
         }
-        Some(answer)
+        if self.gone & self.linked & answer.bit() != 0 {
+            self.link_gone(answer);
+        }
     }
 
     /// An answer begins that gives no frame, for a query past [`MOST_ANSWERS`], and is over by
     /// [`Self::end_answer`].
     pub fn begin_no_frame(&mut self) {
         self.begin();
+        self.unlinked = self.unlinked.saturating_add(1);
     }
 
     fn begin(&mut self) {
@@ -795,6 +937,14 @@ impl<'a> ReplayPublisher<'a> {
         {
             self.holding = self.holds_sends;
         }
+    }
+
+    /// The answers whose link has the number `link`, whether it stands or not.
+    fn on_link(&self, link: u64) -> u32 {
+        (0..u32::BITS)
+            .zip(&self.links)
+            .filter(|(_, &of)| of == link)
+            .fold(0, |answers, (at, _)| answers | Answer(at).bit())
     }
 
     /// What `answer` sends next, a frame copied into `room`, which has the bytes of the longest.
@@ -838,100 +988,191 @@ impl<'a> ReplayPublisher<'a> {
         }
     }
 
-    /// `answer` sends nothing more, whole or not: its place is the next query's.
-    pub fn leave_answer(&mut self, answer: Answer) {
+    /// `answer` sends nothing more, `whole` or not: its place is the next query's once its link is
+    /// owed nothing. Whether it began with a link, by which it is over ([`Self::answer_over`]).
+    pub fn leave_answer(&mut self, answer: Answer, whole: bool) -> bool {
         self.need_no_more(answer.bit());
         self.answering &= !answer.bit();
         self.lost &= !answer.bit();
-    }
-
-    /// An answer in progress was cut, or its final did not leave: counted, and ended apart
-    /// ([`Self::end_answer`]). With no answer in progress it counts nothing.
-    pub fn answer_was_short(&mut self) {
-        if self.answers_in_progress != 0 {
-            self.counts.answers_short = self.counts.answers_short.saturating_add(1);
+        if !whole {
+            self.short |= answer.bit();
         }
+        self.linked & answer.bit() != 0
     }
 
-    /// An answer that [`Self::begin_answer`] or [`Self::begin_no_frame`] began is over: its final was sent, or it
-    /// was given up. When it was the last one in progress the held frames start going out, through
-    /// [`ReplayPublisher::next_held`]. An end with no answer in progress changes nothing.
-    pub fn end_answer(&mut self) {
-        if self.answers_in_progress == 0 {
+    /// The final of `answer`, one with a link, was sent, or never will be: counted as short where it
+    /// was `cut` or did not send the whole. Told again it changes nothing.
+    pub fn answer_over(&mut self, answer: Answer, cut: bool) {
+        if self.standing & !self.over & answer.bit() == 0 {
             return;
         }
+        self.over |= answer.bit();
+        self.count_over(cut || self.short & answer.bit() != 0);
+    }
+
+    /// An answer with no link is over: its final was sent, or it was given up; `cut` where the final
+    /// did not leave behind the whole. An end with no such answer in progress changes nothing.
+    pub fn end_answer(&mut self, cut: bool) {
+        if self.unlinked == 0 {
+            return;
+        }
+        self.unlinked = self.unlinked.saturating_sub(1);
+        self.count_over(cut);
+    }
+
+    fn count_over(&mut self, short: bool) {
+        self.counts.answers_short = self.counts.answers_short.saturating_add(short.into());
         self.answers_in_progress = self.answers_in_progress.saturating_sub(1);
         if self.answers_in_progress == 0 {
             let _ = self.drive(ReplayServingEvent::AnswerEnded);
         }
+        self.release_ends();
     }
 
-    /// While the held frames go out: copy the oldest held frame into `out` and give its length and
-    /// kind, or, once none is left, end the release and give `None`. The frame is the caller's from
-    /// there: one it cannot send it gives up ([`Self::give_up`]). In any other phase it gives `None`
-    /// and moves nothing. A frame longer than `out` is given up (counted as its kind is) so that
-    /// the release always ends; an `out` of the cache's longest frame never gives one up.
-    pub fn next_held(&mut self, out: &mut [u8]) -> Option<(usize, SendKind)> {
-        if self.phase() != Phase::Releasing {
+    /// The release is over once no link is passed over and none is owed anything.
+    fn release_ends(&mut self) {
+        if self.phase() == Phase::Releasing && self.standing == 0 && self.owed_to_any() == 0 {
+            self.holding = false;
+            let _ = self.drive(ReplayServingEvent::Released);
+        }
+    }
+
+    /// Whether `to` is sent what it is owed now: at once where the sends are not held, and else once
+    /// its answers are over. A frame a link may have a part of goes on whatever began since.
+    fn is_sent_to(&self, to: Owed) -> bool {
+        self.handed & to.bit() != 0
+            || self.closing
+            || match to {
+                Owed::All => self.unlinked == 0,
+                Owed::Link(answer) => !self.holds_sends || self.beside(answer) & !self.over == 0,
+            }
+    }
+
+    /// Whether every link is owed a frame that is sent now.
+    pub fn is_due_to_all(&self) -> bool {
+        self.holding && self.owed_to_any() & ALL != 0 && self.is_sent_to(Owed::All)
+    }
+
+    /// The frame handed out last for `to` is not gone on with: the next is handed out as a new one.
+    pub fn hands_out_anew(&mut self, to: Owed) {
+        self.handed &= !to.bit();
+    }
+
+    /// The answers of `answer`'s link that stand, itself among them.
+    fn beside(&self, answer: Answer) -> u32 {
+        let link = self.links.get(answer.index()).copied().unwrap_or(0);
+        self.standing & self.on_link(link)
+    }
+
+    /// The oldest frame `to` is owed, copied into `room`, which has the bytes of the longest, for the
+    /// caller to send with the cache let go of. Until it said what became of it
+    /// ([`Self::owed_went`]) the same one is handed out, and is not given up for another but where the
+    /// storage has room for no frame else. `None` where nothing is owed, or waits for an answer.
+    pub fn next_owed(&mut self, to: Owed, room: &mut [u8]) -> Option<OwedFrame> {
+        if !self.is_sent_to(to) {
             return None;
         }
-        loop {
-            let deferred = (0..self.shape.deferral_capacity())
-                .filter(|&slot| self.defer_len(slot).is_some())
-                .map(|slot| (self.defer_seq(slot), false, slot))
-                .min_by_key(|(seq, _, _)| *seq);
-            let latest = (0..self.shape.instances)
-                .filter(|&instance| self.latest_held(instance))
-                .map(|instance| (self.u64_at(self.latest_at(instance)), true, instance))
-                .min_by_key(|(seq, _, _)| *seq);
-            let oldest = match (deferred, latest) {
-                (Some(d), Some(l)) => Some(if d.0 <= l.0 { d } else { l }),
-                (one, None) | (None, one) => one,
-            };
-            let Some((_, periodic, index)) = oldest else {
-                self.holding = false;
-                let _ = self.drive(ReplayServingEvent::Released);
-                return None;
-            };
-            let (at, header, len) = if periodic {
-                let at = self.latest_at(index);
-                (
-                    at,
-                    LATEST_HEADER,
-                    self.u32_at(at.saturating_add(8)) as usize,
-                )
-            } else {
-                let at = self.defer_at(index);
-                (at, DEFER_HEADER, self.defer_len(index).unwrap_or(0))
-            };
-            // Free the cell: the flags of a latest cell and the length of a deferred one share
-            // the word at 12.
-            write_u32(self.storage, at.saturating_add(12), 0);
-            let kind = if periodic {
-                SendKind::Periodic
-            } else {
-                SendKind::Event
-            };
-            if len > out.len() {
-                self.give_up(kind);
-                continue;
-            }
-            let held = read_bytes(self.storage, at.saturating_add(header), len);
-            if let Some(into) = out.get_mut(..held.len()) {
-                into.copy_from_slice(held);
-            }
-            return Some((len, kind));
-        }
+        let place = self.oldest_owed(to.bit())?;
+        let frame = self.frame(place);
+        let len = frame.len();
+        room.get_mut(..len)?.copy_from_slice(frame);
+        let again = self.handed & to.bit() != 0;
+        self.handed |= to.bit();
+        Some(OwedFrame {
+            len,
+            again,
+            seq: self.place_seq(place),
+        })
     }
 
-    /// Count a held frame of `kind` that will not go out: taken by [`Self::next_held`], and no link
-    /// is left to send it on.
-    pub fn give_up(&mut self, kind: SendKind) {
-        let count = match kind {
-            SendKind::Periodic => &mut self.counts.periodic_replaced,
-            SendKind::Event => &mut self.counts.deferred_overwritten,
+    /// `frame` was `sent` to those of `to`, or never will be, which is counted.
+    pub fn owed_went(&mut self, to: Owed, frame: &OwedFrame, sent: bool) {
+        let place = self.oldest_owed(to.bit());
+        let Some(place) = place.filter(|&place| self.place_seq(place) == frame.seq) else {
+            return;
         };
-        *count = count.saturating_add(1);
+        if sent {
+            self.handed &= !to.bit();
+            self.set_owed(place, self.owed_at(place) & !to.bit());
+        } else {
+            self.give_up(place, to.bit());
+        }
+        self.give_back();
+        self.release_ends();
+    }
+
+    /// The answers whose links have something to be sent, or may be passed over no more, a bit each:
+    /// a link that has a part of a frame is not among them, as its sends go on by themselves.
+    pub fn due(&self) -> u32 {
+        if self.standing == 0 {
+            return 0;
+        }
+        let owed = self.owed_to_any();
+        each_answer(self.standing)
+            .filter(|&answer| {
+                let to = Owed::Link(answer);
+                if owed & to.bit() == 0 {
+                    self.lets_go(answer, owed)
+                } else {
+                    self.handed & to.bit() == 0 && self.is_sent_to(to)
+                }
+            })
+            .fold(0, |due, answer| due | answer.bit())
+    }
+
+    /// Whether the link of `answer` need not be passed over for it any more: the answer is over and
+    /// the link is owed nothing. The last answer of a link that stands has the sends that are under
+    /// way waited for, and those that wait for every link, which passed it over or will.
+    pub fn may_let_go(&self, answer: Answer) -> bool {
+        self.lets_go(answer, self.owed_to_any())
+    }
+
+    fn lets_go(&self, answer: Answer, owed: u64) -> bool {
+        let bit = answer.bit();
+        self.standing & self.over & bit != 0
+            && owed & u64::from(bit) == 0
+            && (self.owing & bit == 0
+                || (self.sending == 0 && owed & ALL == 0 && self.beside(answer) == bit))
+    }
+
+    /// The link of `answer` is passed over for it no more.
+    pub fn let_go(&mut self, answer: Answer) {
+        for set in [&mut self.standing, &mut self.over, &mut self.owing] {
+            *set &= !answer.bit();
+        }
+        if let Some(link) = self.links.get_mut(answer.index()) {
+            *link = 0;
+        }
+        self.release_ends();
+    }
+
+    /// The link of `answer` is gone: the answer is over, short where it was not over before, and each
+    /// frame the link was still owed is counted. Told of one that did not begin yet, it is so as that
+    /// begins.
+    pub fn link_gone(&mut self, answer: Answer) {
+        if self.standing & answer.bit() == 0 {
+            self.gone |= answer.bit();
+            return;
+        }
+        self.answer_over(answer, true);
+        let to = u64::from(answer.bit());
+        for place in 0..self.places() {
+            if self.owed_at(place) & to != 0 {
+                self.give_up(place, to);
+            }
+        }
+        self.give_back();
+        self.let_go(answer);
+    }
+
+    /// Nothing more is recorded: what is owed waits for no answer.
+    pub fn close(&mut self) {
+        self.closing = true;
+    }
+
+    /// The answers whose links are passed over, a bit each.
+    pub fn standing(&self) -> u32 {
+        self.standing
     }
 }
 
@@ -1060,6 +1301,40 @@ impl<Q> AnswerLine<Q> {
     }
 }
 
+/// What stands for the links of the answers at the first places, one `N` each, made with the cache.
+#[cfg(feature = "alloc")]
+pub struct Lanes<N> {
+    rows: alloc::boxed::Box<[N]>,
+}
+
+#[cfg(feature = "alloc")]
+impl<N> Lanes<N> {
+    /// Those of the first `links` places, each as `make` makes it.
+    pub fn new(links: usize, make: impl FnMut() -> N) -> Self {
+        Self {
+            rows: core::iter::repeat_with(make)
+                .take(links.min(MOST_ANSWERS))
+                .collect(),
+        }
+    }
+
+    /// The one at the place of `answer`; `None` where its link is not kept apart.
+    pub fn get(&self, answer: Answer) -> Option<&N> {
+        self.rows.get(answer.index())
+    }
+
+    /// Each of them.
+    pub fn iter(&self) -> core::slice::Iter<'_, N> {
+        self.rows.iter()
+    }
+
+    /// Whose place `lane` is, one of these.
+    pub fn place_of(&self, lane: &N) -> Option<Answer> {
+        let at = self.iter().position(|of| core::ptr::eq(of, lane))?;
+        Answer::at(at)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -1109,36 +1384,51 @@ mod tests {
         (sent, None)
     }
 
+    /// An answer begun on the link `link`, zero for one that cannot be told apart.
+    fn begin(cache: &mut ReplayPublisher<'_>, link: u64) -> Answer {
+        let answer = cache.take_place().expect("a place among the answers");
+        cache.begin_answer(answer, link);
+        answer
+    }
+
     /// The frames an answer gives, in order.
     fn answer(cache: &mut ReplayPublisher<'_>) -> Vec<Vec<u8>> {
-        let answer = cache.begin_answer().expect("a place among the answers");
+        let answer = begin(cache, 0);
         let (sent, ended) = send(cache, answer, usize::MAX);
         assert!(matches!(ended, Some(Next::Whole(_))));
-        cache.leave_answer(answer);
-        cache.end_answer();
+        assert!(!cache.leave_answer(answer, true));
+        cache.end_answer(false);
         sent
     }
 
-    /// Every held frame the release hands out, until it ends.
-    fn drain(cache: &mut ReplayPublisher<'_>) -> Vec<Vec<u8>> {
+    /// Send `to` every frame it is owed now, until none is left.
+    fn drain(cache: &mut ReplayPublisher<'_>, to: Owed) -> Vec<Vec<u8>> {
         let mut out = vec![0u8; cache.shape().frame_max];
         let mut sent = Vec::new();
-        while let Some((len, _)) = cache.next_held(&mut out) {
-            sent.push(out[..len].to_vec());
+        while let Some(frame) = cache.next_owed(to, &mut out) {
+            sent.push(out[..frame.len].to_vec());
+            cache.owed_went(to, &frame, true);
         }
         sent
     }
 
+    /// Send `frame` as `kind` at its own time, and say so once it went: what its sender is told.
+    fn put(cache: &mut ReplayPublisher<'_>, frame: &[u8], kind: SendKind) -> Dispatch {
+        let sent = cache.send(0, 1, frame, kind).unwrap();
+        if sent.goes {
+            cache.send_went();
+        }
+        sent.told
+    }
+
+    /// What an event is told that a link is owed, with none given up for it.
+    const DEFERRED: Dispatch = Dispatch::Deferred { overwrote: false };
+
     #[test]
-    fn the_storage_is_the_rings_the_queue_and_one_latest_cell_per_instance() {
+    fn the_storage_is_the_rings() {
         let s = shape(4, 3, 10);
-        assert_eq!(s.deferral_capacity(), 2);
-        assert_eq!(
-            s.storage_bytes(),
-            Some(3 * 4 * (24 + 10) + 2 * (16 + 10) + 3 * (16 + 10))
-        );
-        assert_eq!(shape(1, 1, 1).deferral_capacity(), 1, "never below one");
-        assert_eq!(shape(3, 1, 1).deferral_capacity(), 1);
+        assert_eq!(s.storage_bytes(), Some(3 * 4 * (32 + 10)));
+        assert_eq!(s.kept_cell(), 36 + 10);
         assert_eq!(shape(usize::MAX, 2, 1).storage_bytes(), None);
     }
 
@@ -1182,9 +1472,7 @@ mod tests {
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
         assert!(cache.is_empty());
         assert!(answer(&mut cache).is_empty());
-        assert_eq!(cache.phase(), Phase::Releasing, "the answer is over");
-        assert!(drain(&mut cache).is_empty());
-        assert_eq!(cache.phase(), Phase::Idle);
+        assert_eq!(cache.phase(), Phase::Idle, "over, and nothing is owed");
     }
 
     /// The order is (time, instance, sequence) over every instance: an older frame of a later
@@ -1265,12 +1553,12 @@ mod tests {
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
         cache.record(0, 1, b"one").unwrap();
         cache.record(0, 2, b"two").unwrap();
-        let first = cache.begin_answer().unwrap();
+        let first = begin(&mut cache, 0);
         cache.record(0, 3, b"thr").unwrap();
         let (sent, _) = send(&mut cache, first, usize::MAX);
         assert_eq!(sent, vec![b"one".to_vec(), b"two".to_vec()]);
-        cache.leave_answer(first);
-        cache.end_answer();
+        cache.leave_answer(first, true);
+        cache.end_answer(false);
         assert_eq!(answer(&mut cache).len(), 3, "the next answer has it");
     }
 
@@ -1289,7 +1577,7 @@ mod tests {
             cache.record(at % 2, at as u64, &frames[at]).unwrap();
         };
         (0..4).for_each(|at| record(&mut cache, at));
-        let stopped = cache.begin_answer().unwrap();
+        let stopped = begin(&mut cache, 0);
         assert_eq!(send(&mut cache, stopped, 1).0, frames[..1]);
         let mut room = [0u8; 4];
         let Next::Frame(under_way) = cache.next_frame(stopped, &mut room) else {
@@ -1297,12 +1585,12 @@ mod tests {
         };
         for at in 4..12 {
             record(&mut cache, at);
-            let other = cache.begin_answer().unwrap();
+            let other = begin(&mut cache, 0);
             let (sent, ended) = send(&mut cache, other, usize::MAX);
             assert!(matches!(ended, Some(Next::Whole(_))));
             assert_eq!(sent, frames[at - 3..=at]);
-            cache.leave_answer(other);
-            cache.end_answer();
+            cache.leave_answer(other, true);
+            cache.end_answer(false);
         }
         let Next::Frame(again) = cache.next_frame(stopped, &mut room) else {
             panic!("the second frame");
@@ -1327,9 +1615,9 @@ mod tests {
             cache.record(0, at.into(), &[at]).unwrap();
         };
         (0..2).for_each(|at| record(&mut cache, at));
-        let behind = cache.begin_answer().unwrap();
+        let behind = begin(&mut cache, 0);
         (2..4).for_each(|at| record(&mut cache, at));
-        let later = cache.begin_answer().unwrap();
+        let later = begin(&mut cache, 0);
         let mut room = [0u8; 4];
         assert!(
             matches!(cache.next_frame(behind, &mut room), Next::Frame(_)),
@@ -1340,8 +1628,8 @@ mod tests {
         let (sent, ended) = send(&mut cache, later, usize::MAX);
         assert_eq!(sent, [[2], [3]]);
         assert!(matches!(ended, Some(Next::Whole(_))));
-        cache.leave_answer(behind);
-        assert_eq!(cache.begin_answer(), Some(behind), "the next query's place");
+        cache.leave_answer(behind, true);
+        assert_eq!(begin(&mut cache, 0), behind, "the next query's place");
         assert!(matches!(
             cache.next_frame(behind, &mut room),
             Next::Frame(_)
@@ -1357,7 +1645,7 @@ mod tests {
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
         cache.record(0, 1, b"one").unwrap();
-        let [sent, cut] = [(); 2].map(|()| cache.begin_answer().unwrap());
+        let [sent, cut] = [(); 2].map(|()| begin(&mut cache, 0));
         assert_eq!(send(&mut cache, sent, 1).0, [b"one"]);
         cache.record(0, 2, b"two").unwrap();
         let mut room = [0u8; 4];
@@ -1403,203 +1691,345 @@ mod tests {
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
         for at in 0..MOST_ANSWERS {
-            assert_eq!(cache.begin_answer().map(Answer::index), Some(at));
+            assert_eq!(begin(&mut cache, 0).index(), at);
         }
-        assert_eq!(cache.begin_answer(), None);
+        assert_eq!(cache.take_place(), None);
         assert_eq!(cache.counts().answers, MOST_ANSWERS as u64);
         cache.begin_no_frame();
         assert_eq!(cache.counts().answers, MOST_ANSWERS as u64 + 1);
         assert_eq!(Answer::at(MOST_ANSWERS), None);
     }
 
+    /// With the policy off no send is held for an answer, and one on a link the sends pass over has
+    /// what it is owed handed out while it is under way. Turned red by a send held, or one owed behind
+    /// the answer.
     #[test]
-    fn with_the_policy_off_no_send_is_held_even_while_an_answer_is_in_progress() {
+    fn with_the_policy_off_no_send_waits_for_an_answer() {
         let s = shape(2, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
-        cache.begin_answer().unwrap();
+        let first = begin(&mut cache, 0);
         assert_eq!(cache.phase(), Phase::Serving);
-        assert_eq!(
-            cache.send(0, 1, b"p", SendKind::Periodic),
-            Ok(Dispatch::Now)
-        );
-        assert_eq!(cache.send(0, 2, b"e", SendKind::Event), Ok(Dispatch::Now));
-        cache.end_answer();
-        assert!(drain(&mut cache).is_empty());
+        for kind in [SendKind::Periodic, SendKind::Event] {
+            let sent = cache.send(0, 1, b"now", kind).unwrap();
+            assert_eq!((sent.goes, sent.told), (true, Dispatch::Now));
+            cache.send_went();
+        }
         assert_eq!(cache.held(), 0);
+        cache.leave_answer(first, true);
+        cache.end_answer(false);
+        assert_eq!(cache.phase(), Phase::Idle);
+
+        let on = Owed::Link(begin(&mut cache, 5));
+        for frame in [b"p1", b"p2"] {
+            assert_eq!(put(&mut cache, frame, SendKind::Periodic), Dispatch::Now);
+        }
+        assert_eq!(cache.due(), 1);
+        assert_eq!(drain(&mut cache, on), [b"p1", b"p2"], "each of them");
+        assert_eq!(cache.due(), 0, "its answer is under way");
+        assert_eq!(cache.counts().periodic_replaced, 0);
     }
 
-    /// Held: the latest periodic frame of each instance, and the events in a queue of
-    /// max(1, depth/2) that gives up its oldest. They go out oldest first once the last answer is
-    /// over, and not while any answer is still out.
+    /// Where an answer's link cannot be told apart every link waits for the sends: the latest
+    /// periodic frame of each instance and every event, none of which goes at once. They go out
+    /// oldest first once the last such answer is over, and not while any is still out. Turned red by
+    /// one that goes at once, or before the last answer is over.
     #[test]
-    fn with_the_policy_on_the_sends_wait_for_the_answer_and_go_out_oldest_first() {
+    fn sends_owed_to_every_link_wait_for_the_last_answer_and_go_out_oldest_first() {
         let s = shape(4, 2, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        assert_eq!(cache.send(0, 1, b"now", SendKind::Event), Ok(Dispatch::Now));
-        cache.begin_answer().unwrap();
+        assert_eq!(put(&mut cache, b"now", SendKind::Event), Dispatch::Now);
         // A second subscriber asks while the first answer is still out.
-        cache.begin_answer().unwrap();
-        assert_eq!(
-            cache.send(0, 2, b"p0a", SendKind::Periodic),
-            Ok(Dispatch::Held { replaced: false })
-        );
-        assert_eq!(
-            cache.send(1, 3, b"e1", SendKind::Event),
-            Ok(Dispatch::Deferred { overwrote: false })
-        );
-        assert_eq!(
-            cache.send(0, 4, b"p0b", SendKind::Periodic),
-            Ok(Dispatch::Held { replaced: true })
-        );
-        assert_eq!(
-            cache.send(1, 5, b"e2", SendKind::Event),
-            Ok(Dispatch::Deferred { overwrote: false })
-        );
-        assert_eq!(
-            cache.send(0, 6, b"e3", SendKind::Event),
-            Ok(Dispatch::Deferred { overwrote: true }),
-            "a queue of depth/2 = 2 gives up its oldest, e1"
-        );
-        assert_eq!(cache.held(), 3);
-        cache.end_answer();
+        for _ in 0..2 {
+            begin(&mut cache, 0);
+        }
+        let held = |replaced| Dispatch::Held { replaced };
+        for (instance, frame, kind, told) in [
+            (0, b"p0a", SendKind::Periodic, held(false)),
+            (1, b"e1_", SendKind::Event, DEFERRED),
+            (0, b"p0b", SendKind::Periodic, held(true)),
+            (1, b"p1a", SendKind::Periodic, held(false)),
+            (0, b"e2_", SendKind::Event, DEFERRED),
+        ] {
+            let sent = cache.send(instance, 2, frame, kind).unwrap();
+            assert_eq!((sent.goes, sent.told), (false, told));
+        }
+        assert_eq!(cache.held(), 4);
+        cache.end_answer(false);
         assert_eq!(cache.phase(), Phase::Serving, "one answer is still out");
         let mut out = [0u8; 4];
-        assert_eq!(
-            cache.next_held(&mut out),
-            None,
-            "nothing goes out while serving"
-        );
-        cache.end_answer();
+        assert_eq!(cache.next_owed(Owed::All, &mut out), None);
+        cache.end_answer(false);
         assert_eq!(cache.phase(), Phase::Releasing);
         assert_eq!(
-            drain(&mut cache),
-            vec![b"p0b".to_vec(), b"e2".to_vec(), b"e3".to_vec()]
+            drain(&mut cache, Owed::All),
+            [b"e1_", b"p0b", b"p1a", b"e2_"]
         );
         assert_eq!(cache.phase(), Phase::Idle);
-        assert_eq!(
-            cache.send(0, 8, b"aft", SendKind::Periodic),
-            Ok(Dispatch::Now)
-        );
-        let counts = cache.counts();
-        assert_eq!(counts.deferred_overwritten, 1);
-        assert_eq!(counts.periodic_replaced, 1);
-        assert_eq!(counts.answers, 2);
-        assert_eq!(counts.recorded, 7, "every send is recorded, held or not");
-    }
-
-    #[test]
-    fn a_send_during_the_release_waits_behind_what_is_held() {
-        let s = shape(6, 1, 4);
-        let mut bytes = storage(s);
-        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        cache.begin_answer().unwrap();
-        cache.send(0, 1, b"e1", SendKind::Event).unwrap();
-        cache.send(0, 2, b"e2", SendKind::Event).unwrap();
-        cache.end_answer();
-        let mut out = [0u8; 4];
-        let (len, _) = cache.next_held(&mut out).unwrap();
-        assert_eq!(&out[..len], b"e1");
-        assert_eq!(
-            cache.send(0, 3, b"e3", SendKind::Event),
-            Ok(Dispatch::Deferred { overwrote: false })
-        );
-        assert_eq!(drain(&mut cache), vec![b"e2".to_vec(), b"e3".to_vec()]);
-        assert_eq!(cache.phase(), Phase::Idle);
-    }
-
-    #[test]
-    fn a_new_answer_during_the_release_holds_the_rest_again() {
-        let s = shape(2, 1, 4);
-        let mut bytes = storage(s);
-        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        cache.begin_answer().unwrap();
-        cache.send(0, 1, b"e1", SendKind::Event).unwrap();
-        cache.end_answer();
-        assert_eq!(cache.phase(), Phase::Releasing);
-        cache.begin_answer().unwrap();
-        assert_eq!(cache.phase(), Phase::Serving);
-        let mut out = [0u8; 4];
-        assert_eq!(cache.next_held(&mut out), None);
-        assert_eq!(cache.held(), 1, "the held frame waits for the new answer");
-        cache.end_answer();
-        assert_eq!(drain(&mut cache), vec![b"e1".to_vec()]);
-        assert_eq!(cache.phase(), Phase::Idle);
-    }
-
-    #[test]
-    fn a_held_frame_too_long_for_the_buffer_is_given_up_and_the_release_still_ends() {
-        let s = shape(2, 1, 4);
-        let mut bytes = storage(s);
-        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        cache.begin_answer().unwrap();
-        cache.send(0, 1, b"long", SendKind::Event).unwrap();
-        cache.end_answer();
-        let mut out = [0u8; 2];
-        assert_eq!(cache.next_held(&mut out), None);
-        assert_eq!(cache.phase(), Phase::Idle);
-        assert_eq!(cache.counts().deferred_overwritten, 1);
-    }
-
-    /// A held frame is handed out with its kind, and one its caller gives up is counted as that kind
-    /// is, nothing counted for one that went. Turned red by a kind told of the other, or by a frame
-    /// given up uncounted.
-    #[test]
-    fn a_held_frame_given_up_is_counted_as_its_kind() {
-        let s = shape(4, 1, 4);
-        let mut bytes = storage(s);
-        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        cache.begin_answer().unwrap();
-        cache.send(0, 1, b"e1", SendKind::Event).unwrap();
-        cache.send(0, 2, b"p1", SendKind::Periodic).unwrap();
-        cache.send(0, 3, b"e2", SendKind::Event).unwrap();
-        cache.end_answer();
-        let mut out = [0u8; 4];
-        let mut kinds = Vec::new();
-        while let Some((len, kind)) = cache.next_held(&mut out) {
-            kinds.push(kind);
-            if &out[..len] != b"e1" {
-                cache.give_up(kind);
-            }
-        }
-        assert_eq!(
-            kinds,
-            [SendKind::Event, SendKind::Periodic, SendKind::Event]
-        );
+        assert_eq!(put(&mut cache, b"aft", SendKind::Periodic), Dispatch::Now);
         let counts = cache.counts();
         assert_eq!(
             (counts.deferred_overwritten, counts.periodic_replaced),
-            (1, 1)
+            (0, 1)
+        );
+        assert_eq!((counts.answers, counts.recorded), (2, 7));
+    }
+
+    /// A send that comes while the frames every link waits for go out is behind them, and an answer
+    /// that begins then has the rest wait again, but for the frame that was handed out: a link may
+    /// have a part of it. Turned red by a send that passes them, or by that frame let go of.
+    #[test]
+    fn a_send_during_the_release_is_behind_what_is_owed() {
+        let s = shape(6, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        begin(&mut cache, 0);
+        for frame in [b"e1", b"e2"] {
+            put(&mut cache, frame, SendKind::Event);
+        }
+        cache.end_answer(false);
+        let mut out = [0u8; 4];
+        let first = cache.next_owed(Owed::All, &mut out).unwrap();
+        assert_eq!((&out[..first.len], first.again), (&b"e1"[..], false));
+        assert_eq!(put(&mut cache, b"e3", SendKind::Event), DEFERRED);
+        begin(&mut cache, 0);
+        assert_eq!(cache.phase(), Phase::Serving);
+        let first = cache.next_owed(Owed::All, &mut out).unwrap();
+        assert_eq!((&out[..first.len], first.again), (&b"e1"[..], true));
+        cache.owed_went(Owed::All, &first, true);
+        assert_eq!(cache.next_owed(Owed::All, &mut out), None, "the rest waits");
+        cache.end_answer(false);
+        assert_eq!(drain(&mut cache, Owed::All), [b"e2", b"e3"]);
+        assert_eq!(cache.phase(), Phase::Idle);
+    }
+
+    /// A link that is answered has what is sent meanwhile behind its answer, every other link at
+    /// once, and is passed over until its last frame went, no send being under way. Turned red by a
+    /// send held for all, by one owed before the answer is over, or by a link let go of while a send
+    /// that passed it over is not told the end of.
+    #[test]
+    fn a_link_that_is_answered_is_owed_what_the_others_are_sent() {
+        let s = shape(4, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        put(&mut cache, b"old", SendKind::Event);
+        let answer = begin(&mut cache, 7);
+        let to = Owed::Link(answer);
+        let sent = cache.send(0, 2, b"new", SendKind::Event).unwrap();
+        assert_eq!((sent.goes, sent.told), (true, DEFERRED));
+        let mut out = [0u8; 4];
+        assert_eq!(cache.next_owed(to, &mut out), None, "its answer is first");
+        assert_eq!(send(&mut cache, answer, usize::MAX).0, [b"old"]);
+        assert!(cache.leave_answer(answer, true), "it is over by its link");
+        assert_eq!(cache.due(), 0);
+        cache.answer_over(answer, false);
+        assert_eq!(cache.phase(), Phase::Releasing);
+        assert_eq!(cache.due(), 1);
+        assert_eq!(drain(&mut cache, to), [b"new"]);
+        assert!(!cache.may_let_go(answer), "that send is under way");
+        assert_eq!(cache.due(), 0);
+        cache.send_went();
+        assert!(cache.may_let_go(answer));
+        assert_eq!(cache.due(), 1);
+        cache.let_go(answer);
+        assert_eq!((cache.phase(), cache.standing()), (Phase::Idle, 0));
+        assert_eq!(put(&mut cache, b"aft", SendKind::Event), Dispatch::Now);
+        assert_eq!(cache.held(), 0, "it goes there by itself");
+        assert_eq!(cache.counts().answers_short, 0);
+    }
+
+    /// Of two answers to one link the second has what the link was still owed, the rings having it or
+    /// not, and what is sent from then on goes behind it, once. A frame the link has a part of goes on
+    /// for the first. Turned red by a frame owed before the second answer, one owed twice, or one of
+    /// the first's that neither sends.
+    #[test]
+    fn the_last_answer_of_a_link_has_what_the_link_was_owed() {
+        let s = shape(1, 2, 4);
+        let mut bytes = storage_keeping(s, 4);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        let first = begin(&mut cache, 7);
+        for (time, frame) in (1..).zip([b"a", b"b", b"c"]) {
+            cache.send(0, time, frame, SendKind::Event).unwrap();
+            cache.send_went();
+        }
+        cache.leave_answer(first, true);
+        cache.answer_over(first, false);
+        let mut out = [0u8; 4];
+        let part = cache.next_owed(Owed::Link(first), &mut out).unwrap();
+        assert_eq!(out[..part.len], *b"a");
+        let last = begin(&mut cache, 7);
+        cache.send(0, 4, b"d", SendKind::Event).unwrap();
+        cache.send_went();
+        assert_eq!(cache.next_owed(Owed::Link(last), &mut out), None);
+        cache.owed_went(Owed::Link(first), &part, true);
+        assert!(cache.may_let_go(first), "the last stands for its link");
+        cache.let_go(first);
+        assert_eq!(send(&mut cache, last, usize::MAX).0, [b"b", b"c"]);
+        cache.leave_answer(last, true);
+        cache.answer_over(last, false);
+        assert_eq!(drain(&mut cache, Owed::Link(last)), [b"d"]);
+        assert!(cache.may_let_go(last));
+        cache.let_go(last);
+        assert_eq!(cache.phase(), Phase::Idle);
+        assert_eq!(cache.counts().deferred_overwritten, 0);
+    }
+
+    /// An answer on another link than a stopped one's is over by itself, and what is sent behind it
+    /// goes to its link though the first is stopped still. Turned red by one link's debt that waits
+    /// for another's.
+    #[test]
+    fn a_link_is_sent_what_it_is_owed_while_another_is_stopped() {
+        let s = shape(4, 1, 4);
+        let mut bytes = storage_keeping(s, 4);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        let [stopped, other] = [7, 8].map(|link| begin(&mut cache, link));
+        put(&mut cache, b"one", SendKind::Event);
+        cache.leave_answer(other, true);
+        cache.answer_over(other, false);
+        assert_eq!(cache.due(), other.bit());
+        assert_eq!(drain(&mut cache, Owed::Link(other)), [b"one"]);
+        assert!(cache.may_let_go(other));
+        cache.let_go(other);
+        assert_eq!(cache.phase(), Phase::Serving);
+        put(&mut cache, b"two", SendKind::Event);
+        cache.leave_answer(stopped, true);
+        cache.answer_over(stopped, false);
+        assert_eq!(drain(&mut cache, Owed::Link(stopped)), [b"one", b"two"]);
+    }
+
+    /// Where the storage is full the oldest frame that is owed alone is given up and told to its
+    /// sender, no frame an answer needs is, and the one a link has a part of is not. Turned red by an
+    /// answer cut for a frame that is owed, a frame lost uncounted, or by one given up half sent.
+    #[test]
+    fn with_no_room_left_the_oldest_frame_owed_is_given_up_and_no_answer_cut() {
+        let s = shape(2, 1, 4);
+        let mut bytes = storage_keeping(s, 3);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        for frame in [b"h1", b"h2"] {
+            put(&mut cache, frame, SendKind::Event);
+        }
+        let sent = begin(&mut cache, 7);
+        for frame in [b"e1", b"e2", b"e3"] {
+            assert_eq!(put(&mut cache, frame, SendKind::Event), DEFERRED);
+        }
+        let overwrote = Dispatch::Deferred { overwrote: true };
+        assert_eq!(put(&mut cache, b"e4", SendKind::Event), overwrote, "e1");
+        assert_eq!(cache.counts().deferred_overwritten, 1);
+        assert_eq!(send(&mut cache, sent, usize::MAX).0, [b"h1", b"h2"]);
+        cache.leave_answer(sent, true);
+        cache.answer_over(sent, false);
+        let mut out = [0u8; 4];
+        let to = Owed::Link(sent);
+        let part = cache.next_owed(to, &mut out).unwrap();
+        assert_eq!(out[..part.len], *b"e2");
+        for frame in [b"e5", b"e6"] {
+            put(&mut cache, frame, SendKind::Event);
+        }
+        assert_eq!(put(&mut cache, b"e7", SendKind::Event), overwrote, "e3");
+        let part = cache.next_owed(to, &mut out).unwrap();
+        assert_eq!((&out[..part.len], part.again), (&b"e2"[..], true));
+        assert_eq!(drain(&mut cache, to), [b"e2", b"e4", b"e5", b"e6", b"e7"]);
+        assert_eq!(cache.counts().deferred_overwritten, 2);
+        assert_eq!(cache.kept, 0);
+    }
+
+    /// With no place for any other frame the one a link has a part of is given up too, and the link
+    /// is told apart that the next is another. Turned red by a frame that follows the part of one
+    /// that is gone as though it were the rest of it.
+    #[test]
+    fn a_frame_given_up_half_sent_is_not_handed_out_again() {
+        let s = shape(1, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
+        let to = Owed::Link(begin(&mut cache, 7));
+        put(&mut cache, b"e1", SendKind::Event);
+        let mut out = [0u8; 4];
+        let part = cache.next_owed(to, &mut out).unwrap();
+        put(&mut cache, b"e2", SendKind::Event);
+        assert_eq!(cache.counts().deferred_overwritten, 1);
+        cache.owed_went(to, &part, true);
+        let next = cache.next_owed(to, &mut out).unwrap();
+        assert_eq!((&out[..next.len], next.again), (&b"e2"[..], false));
+    }
+
+    /// A frame its link never took is counted as its kind is, one its caller gives up and each one
+    /// that is owed as the link goes, whose answer is short; one that was sent is not. Turned red by a
+    /// frame neither sent nor counted, or a link that is gone passed over still.
+    #[test]
+    fn what_a_link_that_is_gone_was_owed_is_counted() {
+        let s = shape(4, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        let answer = begin(&mut cache, 7);
+        for (frame, kind) in [
+            (b"e1", SendKind::Event),
+            (b"p1", SendKind::Periodic),
+            (b"e2", SendKind::Event),
+            (b"e3", SendKind::Event),
+        ] {
+            put(&mut cache, frame, kind);
+        }
+        let given_up = |cache: &ReplayPublisher<'_>| {
+            let counts = cache.counts();
+            (counts.deferred_overwritten, counts.periodic_replaced)
+        };
+        cache.leave_answer(answer, false);
+        cache.answer_over(answer, false);
+        cache.answer_over(answer, true);
+        assert_eq!(cache.counts().answers_short, 1, "it did not send the whole");
+        let mut out = [0u8; 4];
+        for sent in [true, false] {
+            let frame = cache.next_owed(Owed::Link(answer), &mut out).unwrap();
+            cache.owed_went(Owed::Link(answer), &frame, sent);
+        }
+        assert_eq!(given_up(&cache), (0, 1), "p1");
+        cache.link_gone(answer);
+        assert_eq!(given_up(&cache), (2, 1), "e2 and e3");
+        assert_eq!((cache.phase(), cache.standing()), (Phase::Idle, 0));
+        assert_eq!(cache.counts().answers_short, 1);
+
+        let early = cache.take_place().unwrap();
+        cache.link_gone(early);
+        cache.begin_answer(early, 8);
+        assert_eq!((cache.phase(), cache.standing()), (Phase::Idle, 0));
+        assert_eq!(cache.counts().answers_short, 2);
+    }
+
+    /// A frame recorded for its sender to send by itself is owed to the links that are passed over,
+    /// as that send passes them over too. Turned red by one that such a link never has.
+    #[test]
+    fn a_frame_recorded_alone_is_owed_to_a_link_that_is_passed_over() {
+        let s = shape(2, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        let answer = begin(&mut cache, 7);
+        cache.record(0, 1, b"r1").unwrap();
+        cache.close();
+        assert_eq!(
+            drain(&mut cache, Owed::Link(answer)),
+            [b"r1"],
+            "a cache that is let go of waits for no answer"
         );
     }
 
+    /// An answer is counted as short where its final did not leave behind the whole, whole ones not.
+    /// Turned red by an end counted for no answer.
     #[test]
-    fn an_answer_cut_is_counted_apart_from_its_end() {
+    fn an_answer_cut_is_counted() {
         let s = shape(1, 1, 4);
         let mut bytes = storage(s);
         let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        cache.answer_was_short();
+        cache.end_answer(true);
         assert_eq!(cache.counts().answers_short, 0, "no answer in progress");
+        assert_eq!(cache.phase(), Phase::Idle);
         for cut in [true, false] {
-            cache.begin_answer().unwrap();
-            if cut {
-                cache.answer_was_short();
-            }
+            begin(&mut cache, 0);
             assert_eq!(cache.phase(), Phase::Serving);
-            cache.end_answer();
+            cache.end_answer(cut);
         }
         let counts = cache.counts();
         assert_eq!((counts.answers, counts.answers_short), (2, 1));
-    }
-
-    #[test]
-    fn an_end_with_no_answer_changes_nothing() {
-        let s = shape(1, 1, 1);
-        let mut bytes = storage(s);
-        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
-        cache.end_answer();
-        assert_eq!(cache.phase(), Phase::Idle);
-        assert_eq!(cache.send(0, 0, b"x", SendKind::Event), Ok(Dispatch::Now));
+        assert_eq!(put(&mut cache, b"x", SendKind::Event), Dispatch::Now);
     }
 }

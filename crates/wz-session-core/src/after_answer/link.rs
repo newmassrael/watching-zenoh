@@ -434,7 +434,10 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         let (last, ended) = (goes(node), ended(node));
         let cut = last || (ended && !node.is(WHOLE));
         if last || ended {
-            node.after.mark(if cut { ENDED | CUT } else { ENDED }, 0);
+            // One that is let go of says so by its bit, as when its program lets go of it.
+            let cleared = if last { super::LINK } else { 0 };
+            node.after
+                .mark(if cut { ENDED | CUT } else { ENDED }, cleared);
             node.set(TOLD);
         }
         let carried = node.state.get() & !(AGAIN | WAITS | RESUMES);
