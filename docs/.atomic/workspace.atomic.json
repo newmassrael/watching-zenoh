@@ -12218,6 +12218,25 @@
       "carry_forward_bullets": [
         "The doors that arm a read for the program's own thread or its driver begin one beside a stop under way in a build without the deadlines, which one with them refuses. Read in the code, not run."
       ]
+    },
+    "Round 8361": {
+      "decision_summary": "wz's three libraries are expected to pass the test case of 17 key expressions of one peer",
+      "changes_bullets": [
+        "`conformance/suite/ats/expected/TP-DECL-12.toml` expects pass of wz-pico, wz-zenoh and wz-zenoh-c. The reason it gave, a limit of 16 key expressions a peer, is gone: wz holds every id a peer can declare.",
+        "The record of wz-zenoh-c for TP-DECL-12 is of a run that indicated both samples."
+      ],
+      "verification_bullets": [
+        "A run of every test case on the six libraries at fd1b500acad, whose product code is main's at 8f1bb059b06, gave pass for TP-DECL-12 on all six. It was red for that expectation alone.",
+        "On 6f625995c76 wz-conformance-suite passed its 171 unit tests, and the committed records replayed to their expected verdicts in 8 tests.",
+        "The static gates and the landing preflight passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The six libraries were not run again on this commit itself.",
+        "Nothing ties an expected fail to the limit it names, so a repair of the product still turns the run on the six libraries red until the expectation is changed."
+      ]
     }
   },
   "inventory_entries": {
