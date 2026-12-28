@@ -1,0 +1,16 @@
+title = "a query, its calls and what its callback is shown are one frame"
+design = "docs/size/steps/session2-stack.md"
+section = "9.37"
+status = "branch"
+branch = "s2k14-1228"
+change = "I9cf03492bff5a0626d652fd3bad85815a6943029"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+deletes = [
+    "Session::hand_owned_query, the second body of a query's hand-out",
+    "Session::hand_projected_query",
+    "the frame of OneThreadDeliveries::within under each callback",
+]
+adds = ["DirectSink::request_projected"]
+after = ["S2K-13"]

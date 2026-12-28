@@ -335,20 +335,16 @@ fn filter_key(
 
 /// What a client's publisher that sends with `levels` asks of its row: a filter that always asks,
 /// for an aggregated answer, its put of nothing of its own going the plain way where `plain`.
-fn publisher_ask<'k, C>(
+fn publisher_ask<'k>(
     levels: wz_session_core::qos::QosLevels,
     plain: bool,
-) -> wz_session_core::session_tables::own_key::RowAsk<'k, 'static, C> {
-    wz_session_core::session_tables::own_key::RowAsk::WriteFilter {
-        plane: wz_session_core::session_tables::Plane::Subscribers,
-        word: levels.to_bits(),
-        timeout_ms: 0,
-        node: None,
-        aggregate: true,
-        asks: wz_session_core::session_tables::own_key::Asking::Always,
-        schema: None,
-        plain,
-    }
+) -> wz_session_core::session_tables::own_key::FilterAsk<'k> {
+    use wz_session_core::session_tables::own_key::{Asking, FilterAsk};
+    let publishers = wz_session_core::session_tables::Plane::Subscribers;
+    let mut ask = FilterAsk::new(publishers, levels.to_bits(), Asking::Always);
+    ask.aggregate = true;
+    ask.plain = plain;
+    ask
 }
 
 /// The levels of a put with no options of its own that goes to `destination`.
@@ -578,7 +574,7 @@ enum Command {
     /// Send the final of the initial declarations, as a peer does once it has declared what it
     /// held when the link came up.
     #[cfg(any(
-        all(feature = "push", feature = "listen"),
+        all(feature = "push", feature = "listen", feature = "declare"),
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         feature = "declaration-sync-lose-link"
@@ -1716,7 +1712,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 #[cfg(feature = "push")]
                 if matches!(event, IterationEvent::Poll(_))
                     && closing.handshake_loss()
-                        == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer
+                        == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer)
                 {
                     counted.lock().unwrap().read_a_close = true;
                 }
@@ -2642,7 +2638,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 return false;
             }
             #[cfg(any(
-                all(feature = "push", feature = "listen"),
+                all(feature = "push", feature = "listen", feature = "declare"),
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event",
                 feature = "declaration-sync-lose-link"
@@ -4547,6 +4543,9 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
 /// Each operation lets the session go as it ends, its lock let go in the drop of its hold: the same
 /// operation on another thread right after takes the session at once. Turned red by a hold whose
 /// drop leaves the lock held, where the other thread waits past the bound.
+///
+/// The other thread is joined before the session is let go of: a thread that outlived the test's
+/// own hold would close the session itself, beside whichever test runs by then.
 #[test]
 fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let router = Router::start(CatchAll::None);
@@ -4554,14 +4553,16 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let _ = engine.declarations_synced();
     let other = engine.clone();
     let (done, finished) = channel();
-    std::thread::spawn(move || {
+    let asker = std::thread::spawn(move || {
         let _ = other.declarations_synced();
         let _ = done.send(());
     });
+    // The bound comes before the join, which has none: a lock left held fails the test here.
     assert!(
         finished.recv_timeout(Duration::from_secs(10)).is_ok(),
         "the hold before let the session go"
     );
+    asker.join().expect("the other thread ends");
     let _ = engine.declarations_synced();
 }
 
@@ -8187,7 +8188,7 @@ mod link_accessors_host;
 #[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
 mod link_facts_host;
 // The second face is dialled beside the dial role's (`attach_face`).
-#[cfg(all(feature = "push", feature = "listen"))]
+#[cfg(all(feature = "push", feature = "listen", feature = "declare"))]
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
@@ -8388,7 +8389,11 @@ mod joins_host;
 #[cfg(feature = "key-set-closed")]
 mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
-#[cfg(all(any(feature = "push", feature = "interest-answer"), feature = "listen"))]
+#[cfg(all(
+    any(feature = "push", feature = "interest-answer"),
+    feature = "listen",
+    feature = "declare"
+))]
 mod link_interest;
 // A session asks no node it stands north of: its Interests and snapshots go to the others alone.
 #[cfg(feature = "listen")]
@@ -8616,6 +8621,10 @@ mod calls_beside_a_loss;
 // The sends of a read task's session whose faces share the session's send lock.
 #[cfg(wz_send_lock)]
 mod send_lock;
+// The sends that wait for room as their link's peer leaves: in every form but the one whose send
+// waits on its link while another thread reads it, whose peer's end that thread tells the wait.
+#[cfg(all(feature = "push", any(not(wz_in_place), not(feature = "threads"))))]
+mod lost_in_a_wait;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
@@ -8703,7 +8712,12 @@ mod plain_put;
 #[cfg(feature = "push")]
 mod key_at_first_match;
 // The same told to the links whose peer declared it alone (`write-filter-scope = link`).
-#[cfg(all(feature = "push", feature = "listen", not(wz_told_at_once)))]
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "declare",
+    not(wz_told_at_once)
+))]
 mod key_told_by_link;
 mod program_clock;
 // The Pushes of one publisher a link's read hands as a run.

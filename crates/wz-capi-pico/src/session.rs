@@ -1041,9 +1041,25 @@ pub(crate) struct PicoSessionHandle {
 
 impl PicoSessionHandle {
     /// The code `z_open` answers with where the engine refused the session's links for `refused`.
-    #[cfg(any(feature = "session-state", feature = "open-declared"))]
+    #[cfg(any(
+        feature = "session-state",
+        feature = "open-declared",
+        feature = "session-step",
+        not(feature = "multi-thread")
+    ))]
     pub(crate) fn open_refusal(&self, refused: &wz_capi_coop::OpenError) -> ZResult {
         walk_answer(self.passed_over, coop_open_refusal(refused))
+    }
+
+    /// The code a call that steps the session answers with where it finds the session closed: what
+    /// `z_open` would have answered, where the open returned before the links
+    /// (`link-activation` `at-first-run`) and they did not come up; `closed` for any other close.
+    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+    #[cold]
+    pub(crate) fn closed_code(&self, closed: ZResult) -> ZResult {
+        self.drive
+            .opening_failed()
+            .map_or(closed, |refused| self.open_refusal(&refused))
     }
 
     /// Make the handle of the session `drive` runs where it lies, at `at`, the handle written
@@ -1299,6 +1315,10 @@ crate::abi::impl_type_facts!(
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is
 /// made: no table of its functions is made, so the operations the build never calls are not linked.
 pub(crate) type Engine = wz_capi_coop::Session<PicoLinks, SessionClockOf, Callbacks>;
+
+// What the engine asserts of its own types, read here so that a check of this crate reads it too
+// (`wz_capi_coop::Session::BUILD_HOLDS`).
+const _: () = Engine::BUILD_HOLDS;
 
 /// The cooperative engine lies in its session's arena, counted there by its holders.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
@@ -2664,23 +2684,14 @@ fn open_retry(timeout_ms: i32) -> wz_capi_coop::OpenRetry {
 /// Read [`OpenPersistence`] off `cfg` for a session of `whatami` under `policy`, refusing a value
 /// pico's reading refuses with `_Z_ERR_CONFIG_INVALID_VALUE`: a timeout that is not a 32-bit
 /// integer or is below `-1`, a flag that is neither `true` nor `false`. The keys are read with
-/// the unstable API alone, as pico reads them only with `Z_FEATURE_UNSTABLE_API`, in its order:
-/// the listen timeout, the listen flag, the connect timeout, the connect flag; a key the config
-/// does not state is its default, which a client's connect flag is `true` of and a peer's `false`
-/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
-/// `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`), and the connect timeout's is
-/// [`unstated_connect_timeout_ms`].
+/// the unstable API alone, as pico reads them only with `Z_FEATURE_UNSTABLE_API`. A key the config
+/// does not state is what [`UnstatedKeys`] says, the listen keys and the connect keys alike.
 fn open_persistence(
     cfg: &ConfigState,
     whatami: WhatAmI,
     policy: &SessionPolicy,
 ) -> Result<OpenPersistence, ZResult> {
-    let unstated = OpenPersistence {
-        listen_timeout_ms: 0,
-        listen_exit_on_failure: true,
-        connect_timeout_ms: unstated_connect_timeout_ms(whatami, policy),
-        connect_exit_on_failure: whatami == WhatAmI::Client,
-    };
+    let unstated = UnstatedKeys::of(whatami, policy);
     #[cfg(feature = "unstable-api")]
     {
         use crate::config::{
@@ -2697,46 +2708,75 @@ fn open_persistence(
         }
         // Most configs state none of the four, which follow one another, and one question tells it.
         if cfg.entries.holds_any::<FIRST, LAST>() {
+            let listen_exit_on_failure = open_flag(
+                cfg.get(Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY),
+                unstated.listen_exit_on_failure,
+            )?;
+            let connect_exit_on_failure = open_flag(
+                cfg.get(Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY),
+                unstated.connect_exit_on_failure,
+            )?;
             return Ok(OpenPersistence {
                 listen_timeout_ms: open_timeout(
                     cfg.get(Z_CONFIG_LISTEN_TIMEOUT_KEY),
-                    unstated.listen_timeout_ms,
+                    unstated.timeout_ms(listen_exit_on_failure),
                 )?,
-                listen_exit_on_failure: open_flag(
-                    cfg.get(Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY),
-                    unstated.listen_exit_on_failure,
-                )?,
+                listen_exit_on_failure,
                 connect_timeout_ms: open_timeout(
                     cfg.get(Z_CONFIG_CONNECT_TIMEOUT_KEY),
-                    unstated.connect_timeout_ms,
+                    unstated.timeout_ms(connect_exit_on_failure),
                 )?,
-                connect_exit_on_failure: open_flag(
-                    cfg.get(Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY),
-                    unstated.connect_exit_on_failure,
-                )?,
+                connect_exit_on_failure,
             });
         }
     }
     #[cfg(not(feature = "unstable-api"))]
     let _ = cfg;
-    Ok(unstated)
+    Ok(OpenPersistence {
+        listen_timeout_ms: unstated.timeout_ms(unstated.listen_exit_on_failure),
+        listen_exit_on_failure: unstated.listen_exit_on_failure,
+        connect_timeout_ms: unstated.timeout_ms(unstated.connect_exit_on_failure),
+        connect_exit_on_failure: unstated.connect_exit_on_failure,
+    })
 }
 
-/// The connect timeout of an open whose config states none. zenoh-pico's is `0`, each endpoint
-/// dialled once (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
-/// `#define Z_CONFIG_CONNECT_TIMEOUT_DEFAULT "0"`). A peer under `listen-in-background` starts
-/// alone where nothing it does not require answers, as zenoh's peer does, so it dials as zenoh's
-/// peer dials too: `-1`, its endpoints dialled again behind the open until one answers
-/// (`commons/zenoh-config/src/defaults.rs` @ `peer: Some(-1),`,
-/// `zenoh/src/net/runtime/orchestrator.rs` @
-/// `if let Err(e) = self.spawn_peer_connector(endpoint.clone()).await {`); without it the peer
-/// would start alone and never dial again. A client's is `0` under both
-/// (`commons/zenoh-config/src/defaults.rs` @ `client: Some(0),`).
-fn unstated_connect_timeout_ms(whatami: WhatAmI, policy: &SessionPolicy) -> i32 {
-    if whatami != WhatAmI::Client && policy.listen_in_background() {
-        -1
-    } else {
-        0
+/// What a session's open keys mean where its config does not state them: the one reading of the
+/// listen keys and the connect keys.
+///
+/// zenoh-pico's open tries each locator once and fails on a listener it could not open and, a
+/// client's, on a node it did not reach (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_CONNECT_TIMEOUT_DEFAULT "0"`, `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`).
+/// A peer or a router under `listen-in-background` starts with what it could open and goes on with the
+/// rest behind its open, so it requires neither.
+struct UnstatedKeys {
+    behind: bool,
+    listen_exit_on_failure: bool,
+    connect_exit_on_failure: bool,
+}
+
+impl UnstatedKeys {
+    fn of(whatami: WhatAmI, policy: &SessionPolicy) -> Self {
+        let client = whatami == WhatAmI::Client;
+        let behind = !client && policy.listen_in_background();
+        Self {
+            behind,
+            listen_exit_on_failure: !behind,
+            connect_exit_on_failure: client,
+        }
+    }
+
+    /// The timeout of the locators the open fails on where `required`. One the session goes on
+    /// without is tried again behind the open for good, as zenoh's peer dials
+    /// (`commons/zenoh-config/src/defaults.rs` @ `peer: Some(-1),`,
+    /// `zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if let Err(e) = self.spawn_peer_connector(endpoint.clone()).await {`): tried once, it would
+    /// never be opened. One the open fails on is tried once, or the open would never fail.
+    fn timeout_ms(&self, required: bool) -> i32 {
+        if self.behind && !required {
+            -1
+        } else {
+            0
+        }
     }
 }
 
@@ -3212,17 +3252,25 @@ mod open_persistence_tests {
         );
     }
 
-    /// A peer under `listen-in-background` that states no connect timeout dials its endpoints
-    /// again without end, as zenoh's peer does, where under pico's policy it dials them once; a
-    /// client dials once under both, and a stated timeout is read as stated under both. Turned red
-    /// by the policy read past (`unstated_connect_timeout_ms`), by a client given the peer's
-    /// default, or by the default read over a stated `0`.
+    /// A peer under `listen-in-background` that states no open key requires neither its listeners
+    /// nor its endpoints and tries both again without end, where under pico's policy it tries each
+    /// once and requires its listeners; a client's keys mean the same under both. A stated key is
+    /// read as stated, the one beside it keeping its meaning: one stated required is tried once
+    /// where no timeout is. Turned red by the listen keys or the connect keys read past the policy
+    /// (`UnstatedKeys`), by a client given the peer's meaning, by a default read over a stated `0`,
+    /// or by a required locator tried without end.
     #[cfg(feature = "listen-in-background")]
     #[test]
-    fn a_peer_starting_alone_dials_without_end_where_nothing_is_stated() {
+    fn a_peer_starting_alone_tries_all_it_names_without_end_where_nothing_is_stated() {
         use super::SessionPolicy;
         use wz_session_core::policy::ListenInBackground;
         let pico = opening_policy();
+        const BEHIND: OpenPersistence = OpenPersistence {
+            listen_timeout_ms: -1,
+            listen_exit_on_failure: false,
+            connect_timeout_ms: -1,
+            connect_exit_on_failure: false,
+        };
         let mut alone = opening_policy();
         alone
             .select_listen_in_background(ListenInBackground::On)
@@ -3242,10 +3290,59 @@ mod open_persistence_tests {
             Ok(wz_capi_coop::OpenRetry::Endless)
         );
         assert_eq!(connect(&nothing, WhatAmI::Client, &alone), Ok(0));
+        let read = |cfg: &ConfigState, whatami, policy: &SessionPolicy| {
+            open_persistence(cfg, whatami, policy)
+        };
+        assert_eq!(read(&nothing, WhatAmI::Peer, &alone), Ok(BEHIND));
+        assert_eq!(
+            read(&nothing, WhatAmI::Client, &alone),
+            read(&nothing, WhatAmI::Client, &pico),
+            "a client's keys mean what they do under pico's policy"
+        );
         #[cfg(feature = "unstable-api")]
         {
-            let once = config(&[(crate::config::Z_CONFIG_CONNECT_TIMEOUT_KEY, "0")]);
-            assert_eq!(connect(&once, WhatAmI::Peer, &alone), Ok(0));
+            use crate::config::{
+                Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
+                Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
+            };
+            for (stated, expected) in [
+                (
+                    (Z_CONFIG_CONNECT_TIMEOUT_KEY, "0"),
+                    OpenPersistence {
+                        connect_timeout_ms: 0,
+                        ..BEHIND
+                    },
+                ),
+                (
+                    (Z_CONFIG_LISTEN_TIMEOUT_KEY, "0"),
+                    OpenPersistence {
+                        listen_timeout_ms: 0,
+                        ..BEHIND
+                    },
+                ),
+                (
+                    (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, "true"),
+                    OpenPersistence {
+                        connect_timeout_ms: 0,
+                        connect_exit_on_failure: true,
+                        ..BEHIND
+                    },
+                ),
+                (
+                    (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, "true"),
+                    OpenPersistence {
+                        listen_timeout_ms: 0,
+                        listen_exit_on_failure: true,
+                        ..BEHIND
+                    },
+                ),
+            ] {
+                assert_eq!(
+                    read(&config(&[stated]), WhatAmI::Peer, &alone),
+                    Ok(expected),
+                    "{stated:?}"
+                );
+            }
         }
     }
 
@@ -8289,10 +8386,10 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
 unsafe fn start_session(zs: *mut z_owned_session_t, opening: &Opening) -> ZResult {
     #[cfg(feature = "multi-thread")]
     if opening.start_read_task && !opening.starts_later() {
-        let code = read_task_start_code(
+        let code = read_task_start_code(ReadTaskStartRefused::of_an_open(
             session_handle(z_session_loan_mut(zs))
                 .map_or(Ok(()), |handle| handle.drive.start_read_task()),
-        );
+        ));
         if code != Z_OK {
             return code;
         }
@@ -8341,12 +8438,148 @@ struct LinkSources<'a> {
 /// of them are made of ([`session_links`]).
 struct LinkParts<'a> {
     stage: LinkSources<'a>,
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "link-dtls"
+    ))]
+    channels: HostChannels,
+}
+
+/// The secure channels of the links over the host's sockets, or their place left unwritten for a
+/// session none of whose links takes one ([`LinkSources::parts`]).
+#[cfg(any(
+    feature = "tls-mbedtls",
+    feature = "transport-link-tls",
+    feature = "link-dtls"
+))]
+struct HostChannels {
+    /// Whether the channels lie here whole. A build with no other transport always makes them.
+    #[cfg(feature = "app-transport")]
+    made: bool,
     /// The secure channel of the `tls/` links over the host's streams.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-    tls: wz_capi_coop::tls::HostTls<crate::coop_host::TcpDial, SessionClockOf>,
+    tls: core::mem::MaybeUninit<
+        wz_capi_coop::tls::HostTls<crate::coop_host::TcpDial, SessionClockOf>,
+    >,
     /// The sessions of the `dtls/` links over the host's UDP sockets.
     #[cfg(feature = "link-dtls")]
-    dtls: crate::coop_host::HostDtls<SessionClockOf>,
+    dtls: core::mem::MaybeUninit<crate::coop_host::HostDtls<SessionClockOf>>,
+}
+
+#[cfg(any(
+    feature = "tls-mbedtls",
+    feature = "transport-link-tls",
+    feature = "link-dtls"
+))]
+impl HostChannels {
+    /// Whether the channels lie here whole.
+    #[inline(always)]
+    fn are_made(&self) -> bool {
+        #[cfg(feature = "app-transport")]
+        {
+            self.made
+        }
+        #[cfg(not(feature = "app-transport"))]
+        {
+            true
+        }
+    }
+}
+
+#[cfg(any(
+    feature = "tls-mbedtls",
+    feature = "transport-link-tls",
+    feature = "link-dtls"
+))]
+impl Drop for HostChannels {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.are_made() {
+            // SAFETY: made whole, as the check says, and read by nothing after this.
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            unsafe {
+                self.tls.assume_init_drop()
+            };
+            // SAFETY: as above.
+            #[cfg(feature = "link-dtls")]
+            unsafe {
+                self.dtls.assume_init_drop()
+            };
+        }
+    }
+}
+
+impl LinkSources<'_> {
+    /// Whether a link of the session may ride the host's sockets: not where the program's
+    /// transport carries every one.
+    #[cfg(all(
+        feature = "app-transport",
+        any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "link-dtls"
+        )
+    ))]
+    #[inline(always)]
+    fn over_host(&self) -> bool {
+        #[cfg(feature = "link-settings")]
+        if self.both_stacks {
+            return true;
+        }
+        self.app_transport.is_none()
+    }
+
+    /// The secure channels of the links over the host's sockets, written at `at`: `Err` with
+    /// nothing left there where the material cannot make one.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a [`HostChannels`], aligned for it and reached by nothing
+    /// else.
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "link-dtls"
+    ))]
+    #[inline(always)]
+    unsafe fn make_channels(
+        &self,
+        clock: &SessionClockOf,
+        at: *mut HostChannels,
+    ) -> Result<(), ZResult> {
+        // The `tls/` link's secure channel over the host's streams, for the dial and the listen,
+        // made from the material the config's keys named. A config whose material cannot make a
+        // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
+        // value does at the keys, and never degrades to a session without the protection asked
+        // for. An inbound handshake is timed on the session's clock, as the session's own is.
+        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+        wz_capi_coop::tls::HostTls::<crate::coop_host::TcpDial, SessionClockOf>::from_session_in(
+            crate::coop_host::tcp_dial(self.policy),
+            self.tls,
+            self.limits.pico_accept_timeout_ms() as u64,
+            clock,
+            // SAFETY: a field of the caller's place, which nothing else reaches.
+            unsafe { &mut *core::ptr::addr_of_mut!((*at).tls) },
+        )
+        .map_err(|_| crate::result::Z_EINVAL)?;
+        // The sessions of the `dtls/` links, each of the key its endpoint states: a key the
+        // library refuses fails the open, as a `tls/` link's does, and the channel written above
+        // is let go of where it lies.
+        #[cfg(feature = "link-dtls")]
+        {
+            let Some(dtls) = crate::coop_host::dtls(self.tls, clock) else {
+                // SAFETY: written whole above, reached by nothing else, and read by nothing after.
+                #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+                unsafe {
+                    (*core::ptr::addr_of_mut!((*at).tls)).assume_init_drop()
+                };
+                return Err(crate::result::Z_EINVAL);
+            };
+            // SAFETY: a field of the caller's place.
+            unsafe { core::ptr::addr_of_mut!((*at).dtls).write(core::mem::MaybeUninit::new(dtls)) };
+        }
+        Ok(())
+    }
 }
 
 // SAFETY: the clock goes to the `tls/` links' channel and the `dtls/` links' sessions made here,
@@ -8367,47 +8600,42 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
     ) -> Result<(), ZResult> {
         // Each part is written where the parts lie: no frame holds a copy of it on its way.
         let at = place.as_mut_ptr();
-        // The `tls/` link's secure channel over the host's streams, for the dial and the listen,
-        // made from the material the config's keys named. A config whose material cannot make a
-        // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
-        // value does at the keys, and never degrades to a session without the protection asked
-        // for. An inbound handshake is timed on the session's clock, as the session's own is.
-        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-        wz_capi_coop::tls::HostTls::<crate::coop_host::TcpDial, SessionClockOf>::from_session_in(
-            crate::coop_host::tcp_dial(self.policy),
-            self.tls,
-            self.limits.pico_accept_timeout_ms() as u64,
-            clock,
-            // SAFETY: the place of the parts' channel, valid for its write, aligned for it and
-            // reached by nothing else; a `MaybeUninit` is laid out as the value it holds.
-            unsafe { &mut *core::ptr::addr_of_mut!((*at).tls).cast() },
-        )
-        .map_err(|_| crate::result::Z_EINVAL)?;
-        // The sessions of the `dtls/` links, each of the key its endpoint states: a key the
-        // library refuses fails the open, as a `tls/` link's does, and the channel written above
-        // is let go of where it lies.
-        #[cfg(feature = "link-dtls")]
-        let Some(dtls) = crate::coop_host::dtls(self.tls, clock) else {
-            // SAFETY: written whole above, reached by nothing else, and read by nothing after.
-            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+        // A session whose links all ride the program's transport takes no channel of the host's,
+        // so one that states no material has none made; material it does state is judged as any
+        // session's is.
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "link-dtls"
+        ))]
+        {
+            // SAFETY: a field of the parts' place.
+            let channels = unsafe { core::ptr::addr_of_mut!((*at).channels) };
+            #[cfg(feature = "app-transport")]
+            {
+                let made = self.over_host() || self.tls.states_material();
+                if made {
+                    // SAFETY: the channels' place among the parts, which nothing else reaches.
+                    unsafe { self.make_channels(clock, channels)? };
+                }
+                // SAFETY: as above.
+                unsafe { core::ptr::addr_of_mut!((*channels).made).write(made) };
+            }
+            #[cfg(not(feature = "app-transport"))]
+            // SAFETY: the channels' place among the parts, which nothing else reaches.
             unsafe {
-                core::ptr::drop_in_place(core::ptr::addr_of_mut!((*at).tls))
+                self.make_channels(clock, channels)?
             };
-            return Err(crate::result::Z_EINVAL);
-        };
+        }
         #[cfg(not(any(
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
             feature = "link-dtls"
         )))]
         let _ = clock;
-        // SAFETY: the places of the parts' other fields, valid for their writes and reached by
-        // nothing else: the parts lie whole once they are written.
-        unsafe {
-            core::ptr::addr_of_mut!((*at).stage).write(self);
-            #[cfg(feature = "link-dtls")]
-            core::ptr::addr_of_mut!((*at).dtls).write(dtls);
-        }
+        // SAFETY: the place of the parts' other field, valid for its write and reached by nothing
+        // else: the parts lie whole once it is written.
+        unsafe { core::ptr::addr_of_mut!((*at).stage).write(self) };
         Ok(())
     }
 
@@ -8476,12 +8704,13 @@ fn session_links(
     // SAFETY: the parts' own fields, each asked once, and the parts are kept below.
     let stage = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).stage)) };
     let stage = ValueWritten::into_value(stage);
-    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "link-dtls"
+    ))]
     // SAFETY: as above.
-    let tls = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).tls)) };
-    #[cfg(feature = "link-dtls")]
-    // SAFETY: as above.
-    let dtls = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).dtls)) };
+    let mut channels = unsafe { parts.part(|at| core::ptr::addr_of_mut!((*at).channels)) };
     parts.keep();
     let LinkSources {
         limits,
@@ -8501,9 +8730,29 @@ fn session_links(
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
         both_stacks,
     } = stage;
-    // The channel of links that ride the program's transport alone is let go of with this, where
-    // it lies.
+    // The channels of links that ride the program's transport alone, where its config stated
+    // material to make them of, are let go of with this, where they lie.
     let system = move |at: core::ptr::NonNull<HostLinks>| {
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "link-dtls"
+        ))]
+        debug_assert!(channels.are_made(), "a link over the host has its channel");
+        // SAFETY: made, as links over the host's sockets are asked for here alone, where
+        // `LinkSources::over_host` answered so; a `MaybeUninit` is laid out as the value it
+        // holds, each is asked once, and the channels are kept below.
+        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+        let tls = unsafe { channels.part(|at| core::ptr::addr_of_mut!((*at).tls).cast()) };
+        // SAFETY: as above.
+        #[cfg(feature = "link-dtls")]
+        let dtls = unsafe { channels.part(|at| core::ptr::addr_of_mut!((*at).dtls).cast()) };
+        #[cfg(any(
+            feature = "tls-mbedtls",
+            feature = "transport-link-tls",
+            feature = "link-dtls"
+        ))]
+        channels.keep();
         host_links(
             at,
             policy,
@@ -8730,7 +8979,8 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A message this end's step does not wait for is
 /// pico's unexpected one too, and an answer past the sizes offered is pico's own code for it
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), as one of a newer patch than was offered is its
+/// generic one (there, `ret = _Z_ERR_GENERIC;`).
 const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) -> ZResult {
     use wz_session_core::transport_refusal::HandshakeLoss;
     match how {
@@ -8740,6 +8990,7 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
         }
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
+        HandshakeLoss::PatchRefused => Z_ERR_GENERIC,
     }
 }
 
@@ -8783,6 +9034,141 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
             crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
         }
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    any(feature = "tls-mbedtls", feature = "transport-link-tls")
+))]
+mod host_channel_tests {
+    use super::*;
+    use crate::app_transport as abi;
+    use core::ffi::{c_char, c_void};
+    use wz_platform::tls_material::CapiTlsConfig;
+    use wz_session_core::app_transport::TransportHold;
+
+    unsafe extern "C" fn refuse_open(
+        _context: *mut c_void,
+        _link: abi::zext_link_t,
+        _kind: abi::zext_link_kind_t,
+        _locator: *const c_char,
+    ) -> abi::zext_link_result_t {
+        abi::ZEXT_LINK_FAILED
+    }
+
+    unsafe extern "C" fn refuse_send(
+        _context: *mut c_void,
+        _link: abi::zext_link_t,
+        _data: *const u8,
+        _len: usize,
+        _written: *mut usize,
+    ) -> abi::zext_link_result_t {
+        abi::ZEXT_LINK_FAILED
+    }
+
+    unsafe extern "C" fn ignore_close(_context: *mut c_void, _link: abi::zext_link_t) {}
+
+    /// A hold of a transport of the program's, whose links are never asked for here.
+    fn program_transport() -> TransportHold {
+        let calls = abi::zext_transport_t {
+            struct_size: core::mem::size_of::<abi::zext_transport_t>(),
+            context: core::ptr::null_mut(),
+            open: Some(refuse_open),
+            send: Some(refuse_send),
+            close: Some(ignore_close),
+            drained: None,
+            drop: None,
+            datagram_facts: 0,
+            reserved: 0,
+        };
+        let mut this = abi::zext_owned_transport_t {
+            handle: core::ptr::null_mut(),
+        };
+        // The storage is the transport's for the test process: its last hold may go anywhere.
+        let storage = Box::leak(Box::new(abi::zext_transport_storage_t::new()));
+        // SAFETY: a writable slot, a storage nothing else is given and a whole table.
+        assert_eq!(
+            unsafe { abi::zext_transport_new(&mut this, storage, &calls) },
+            crate::result::Z_OK
+        );
+        // SAFETY: the hold the door made, taken from its slot once.
+        unsafe { TransportHold::from_raw(this.handle) }
+    }
+
+    /// Whether the channels were made for a session over `transport` of material `tls`, whose
+    /// links ride the host's sockets too where `both` says so; the parts are let go of as a
+    /// refused open lets go of them.
+    fn made(
+        transport: Option<TransportHold>,
+        both: bool,
+        tls: &SessionTls,
+    ) -> Result<bool, ZResult> {
+        #[cfg(not(feature = "link-settings"))]
+        assert!(!both, "a build whose links ride one stack");
+        let limits = SessionLimits::defaults();
+        let policy = SessionPolicy::defaults();
+        #[cfg(feature = "time-base")]
+        // SAFETY: a clock over no time base reads the host's.
+        let clock =
+            unsafe { wz_capi_coop::time_base::TimeBaseClock::of(None, crate::coop_host::clock()) };
+        #[cfg(not(feature = "time-base"))]
+        let clock = crate::coop_host::clock();
+        let sources = LinkSources {
+            limits: &limits,
+            tls,
+            #[cfg(feature = "transport-link-quic")]
+            quic: wz_capi_coop::quic::quic_tls(&CapiTlsConfig::default())
+                .unwrap_or_else(|_| panic!("a session of no material has its quic")),
+            policy: &policy,
+            #[cfg(feature = "transport-link-ws")]
+            accept_pending: 1,
+            app_transport: transport,
+            #[cfg(feature = "link-settings")]
+            both_stacks: both,
+        };
+        let mut place = core::mem::MaybeUninit::uninit();
+        wz_capi_coop::session_time::MakeLinks::parts(sources, &clock, &mut place)?;
+        // SAFETY: `Ok` says the parts lie whole at their place, and they are dropped once.
+        unsafe {
+            let made = place.assume_init_ref().channels.are_made();
+            place.assume_init_drop();
+            Ok(made)
+        }
+    }
+
+    /// A session whose links all ride the program's transport has no channel made where it states
+    /// no material, whatever its switches say, and one with a link over the host's sockets has.
+    /// Turned red by `LinkSources::parts` making the channels for every session, or for none over
+    /// a program's transport.
+    #[test]
+    fn a_session_over_the_programs_transport_alone_makes_no_channel() {
+        let none = crate::tls_config::unstated(true);
+        assert_eq!(made(Some(program_transport()), false, &none), Ok(false));
+        assert_eq!(made(None, false, &none), Ok(true));
+        #[cfg(feature = "link-settings")]
+        assert_eq!(made(Some(program_transport()), true, &none), Ok(true));
+    }
+
+    /// Material a session states is judged though no link of its takes it: half a listener's pair
+    /// refuses the open over the program's transport as it does over the host's sockets, and
+    /// material a channel can be made with is taken and let go of. Turned red by
+    /// `LinkSources::parts` asking for a link over the host alone.
+    #[test]
+    fn stated_material_is_judged_over_the_programs_transport_too() {
+        let half = SessionTls::from(CapiTlsConfig {
+            listen_cert_pem: Some(b"a chain without its key".to_vec()),
+            ..CapiTlsConfig::default()
+        });
+        for transport in [None, Some(program_transport())] {
+            assert_eq!(made(transport, false, &half), Err(crate::result::Z_EINVAL));
+        }
+        let dial = SessionTls::from(CapiTlsConfig {
+            connect_cert_pem: Some(b"a chain no mutual dial presents".to_vec()),
+            ..CapiTlsConfig::default()
+        });
+        assert_eq!(made(Some(program_transport()), false, &dial), Ok(true));
     }
 }
 
@@ -8924,9 +9310,10 @@ mod coop_open_refusal_tests {
     /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`); a message out of its step is pico's
     /// unexpected one, and an answer past the sizes offered pico's own
     /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). A dial nothing answered in time, and a
+    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), one of a newer patch its generic one (there,
+    /// `ret = _Z_ERR_GENERIC;`). A dial nothing answered in time, and a
     /// handshake this end closed for another reason, stay a failed open (the CONTROL). Turned red
-    /// by any of the five left to the failed open's arm, or a dial unanswered read as a handshake
+    /// by any of the six left to the failed open's arm, or a dial unanswered read as a handshake
     /// unanswered.
     #[test]
     fn a_handshakes_end_answers_as_picos_open_answers_it() {
@@ -8957,6 +9344,10 @@ mod coop_open_refusal_tests {
         assert_eq!(
             first(Refusal::HandshakeEnded(HandshakeLoss::SizesRefused)),
             crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION
+        );
+        assert_eq!(
+            first(Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)),
+            crate::result::Z_ERR_GENERIC
         );
         for control in [
             Refusal::NoAnswerInTime,
@@ -9388,8 +9779,8 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 // accept tasks together. `zp_start_read_task` and `zp_stop_read_task` start and
 // stop it (`vendor/zenoh-pico/src/api/api.c` @
 // `z_result_t zp_stop_read_task(z_loaned_session_t *zs) {`), and while it is
-// stopped the session reads nothing and sends no keep-alive; the lease pair is a
-// literal no-op (`zp_start_lease_task` returns `_Z_RES_OK` and touches nothing).
+// stopped the session reads nothing and sends no keep-alive; the lease pair starts
+// and stops nothing (`zp_start_lease_task` returns `_Z_RES_OK` and touches nothing).
 // The engine's read task answers all of it (`SessionDrive::start_read_task`). pico declares
 // the family only in its multi-threaded arm (`Z_FEATURE_MULTI_THREAD == 1`), and so
 // does this crate, under `multi-thread`.
@@ -9405,7 +9796,8 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
 /// thread. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
 /// pico's task creation does where `pthread_create` refuses, and the task is
-/// not running. The task of a session whose open returned before its links
+/// not running. A closed session answers `_Z_ERR_SESSION_CLOSED`, as its other
+/// doors do (cell `zp_start_read_task 1 live-empty`). The task of a session whose open returned before its links
 /// (`link-activation` `at-first-run`) opens them on its own thread, and the
 /// start does not wait for them: a refusal of them closes the session.
 #[cfg(feature = "multi-thread")]
@@ -9462,6 +9854,7 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
     match started {
         Ok(()) => Z_OK,
         Err(ReadTaskStartRefused::CalledFromReadTask) => Z_EINVAL,
+        Err(ReadTaskStartRefused::Closed) => Z_ERR_SESSION_CLOSED,
         Err(ReadTaskStartRefused::NoThread) => Z_ERR_SYSTEM_GENERIC,
         Err(ReadTaskStartRefused::NoRoom) => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
         // What the program stated of the task's threads and the host did not take
@@ -9517,15 +9910,23 @@ pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResu
     }
 }
 
-/// pico `zp_start_lease_task` — a no-op in pico 1.10.1 too: the lease is checked
-/// by the executor `zp_start_read_task` starts.
+/// pico `zp_start_lease_task`: starts nothing, as pico's does not, the lease being checked by the
+/// executor `zp_start_read_task` starts. No session, and a closed one, are refused as that start
+/// refuses them (cell `zp_start_lease_task 1 live-empty`).
+///
+/// # Safety
+/// `zs` must be null or a live loaned session.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_start_lease_task(
-    _zs: *mut z_loaned_session_t,
+    zs: *mut z_loaned_session_t,
     _options: *const c_void,
 ) -> ZResult {
-    Z_OK
+    match session_of(zs) {
+        Ok(handle) if handle.drive.is_closed() => Z_ERR_SESSION_CLOSED,
+        Ok(_) => Z_OK,
+        Err(refused) => refused,
+    }
 }
 
 /// pico `zp_stop_lease_task` — a no-op in pico 1.10.1 too.
@@ -9674,7 +10075,9 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 /// `z_result_t _z_read(_z_transport_t *zt, bool single_read) {`), and so does this one:
 ///
 /// - a session with no transport, one closed (its close let its links go) or a client's whose
-///   link is gone, answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and reads nothing;
+///   link is gone, answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and reads nothing; one whose open
+///   returned before its links (`link-activation` `at-first-run`) and whose links did not come up
+///   answers the code `z_open` would have;
 /// - one whose transport carries no peer and joined no group, a peer that listens and that no
 ///   peer dialled, as the read's own facts of its faces tell it, answers
 ///   `_Z_ERR_TRANSPORT_RX_FAILED`, the code of zenoh-pico's guard against
@@ -9731,7 +10134,7 @@ pub unsafe extern "C" fn zp_read(
             }
             Ok(ReadTook::Nothing | ReadTook::NoDatagram) => Z_NO_DATA_PROCESSED,
             // Closed before or while it read: its links went with the close.
-            Ok(ReadTook::NoTransport) | Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            Ok(ReadTook::NoTransport) | Err(_) => handle.closed_code(Z_ERR_TRANSPORT_NOT_AVAILABLE),
         }
     })
 }
@@ -9772,12 +10175,12 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         driven(handle, || {
             engine_ref(handle).make_first_step();
             if !engine_ref(handle).has_transport() {
-                return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+                return handle.closed_code(Z_ERR_TRANSPORT_NOT_AVAILABLE);
             }
             match handle.drive.send_keep_alive() {
                 Ok(()) => Z_OK,
                 // Closed while it sent: its links went with the close.
-                Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                Err(_) => handle.closed_code(Z_ERR_TRANSPORT_NOT_AVAILABLE),
             }
         })
         .unwrap_or_else(|code| code)
@@ -9823,7 +10226,7 @@ pub unsafe extern "C" fn zp_send_join(
             {
                 return Z_OK;
             }
-            Z_ERR_TRANSPORT_NOT_AVAILABLE
+            handle.closed_code(Z_ERR_TRANSPORT_NOT_AVAILABLE)
         })
         .unwrap_or_else(|code| code)
     })
@@ -11139,6 +11542,7 @@ mod read_task_start_codes {
             read_task_start_code(Err(ReadTaskStartRefused::NoThread)),
             -80
         );
+        assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::Closed)), -73);
         assert_eq!(read_task_start_code(Err(ReadTaskStartRefused::NoRoom)), -78);
         #[cfg(feature = "task-deadlines")]
         assert_eq!(
@@ -11591,6 +11995,50 @@ mod session_place_tests {
             z_session_drop(z_session_move(&mut copy));
             assert!(copy._val.is_null(), "dropping the copy lets go of nothing");
             drop(engine);
+        }
+    }
+
+    /// A task of a closed session is refused as closed by the read task's start and by the lease
+    /// task's, and runs in neither's sight; no session is refused by the lease task's as by every
+    /// other door. The CONTROL is each start on the open session. Turned red by a start that answers
+    /// 0 for a task that does not run.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    fn a_closed_session_starts_no_task_and_says_so() {
+        // SAFETY: the session is live and owned by this frame, and let go of once at the end.
+        unsafe {
+            let starts = [
+                zp_start_read_task
+                    as unsafe extern "C" fn(*mut z_loaned_session_t, *const c_void) -> ZResult,
+                zp_start_lease_task,
+            ];
+            let mut session = listening_on_loopback();
+            for start in starts {
+                assert_eq!(
+                    start(z_session_loan_mut(&mut session), core::ptr::null()),
+                    Z_OK,
+                    "CONTROL"
+                );
+            }
+            assert!(zp_read_task_is_running(z_session_loan(&session)), "CONTROL");
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            for start in starts {
+                assert_eq!(
+                    start(z_session_loan_mut(&mut session), core::ptr::null()),
+                    Z_ERR_SESSION_CLOSED
+                );
+                assert_eq!(start(core::ptr::null_mut(), core::ptr::null()), Z_ERR_NULL);
+            }
+            assert!(!zp_read_task_is_running(z_session_loan(&session)));
+            z_session_drop(z_session_move(&mut session));
         }
     }
 

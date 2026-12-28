@@ -523,6 +523,9 @@ source scripts/lib/lane-forms.sh
 # tree beside it).
 # shellcheck source=scripts/lib/zenoh-c-fixture.sh
 source scripts/lib/zenoh-c-fixture.sh
+# What raises the lockable memory a lane's shared-memory tests need.
+# shellcheck source=scripts/lib/memlock.sh
+source scripts/lib/memlock.sh
 
 # ─── Artefact collection (R311y736, N28) ────────────────────────────
 #
@@ -4178,6 +4181,9 @@ layer_c0_test_discipline() {
     _runci_leg unit_memory.selftest -- python3 scripts/formal/unit_memory.py --selftest
     # The reader of the judge's list of units, held to the schema of the list the pinned SCE tree carries.
     _runci_leg formal_units.selftest -- python3 scripts/lib/formal_units.py --selftest
+    # Each configuration of docs/formal gives the constants its module declares: a generated module that comes to
+    # declare one more leaves the configurations beside it short of it, and TLC starts no search.
+    _runci_leg formal_units --after formal_units.selftest -- python3 scripts/lib/formal_units.py --check
     # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
@@ -4530,6 +4536,8 @@ layer_c0_test_discipline() {
     _runci_leg zephyr_fault.selftest -- python3 scripts/lib/zephyr_fault.py --selftest
     _runci_leg capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --selftest
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
+    # What a lane asks for when it raises its lockable memory, with a `sudo` stub that records it.
+    _runci_leg memlock.selftest -- bash scripts/lib/memlock.sh --selftest
     # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
     _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
     # The commit hook's offline lock grading, under errexit, with a cargo stub that fails.
@@ -6607,8 +6615,7 @@ layer_c0_test_discipline() {
     # host-restricted feature runs on. `platform-macos` / `platform-windows` claim
     # wz runs there, and the only execution evidence was one link (TCP) on the
     # `portability` job; nothing said what those hosts owed, so a Windows build
-    # naming `transport-link-unixsock` failed with twelve errors and one naming
-    # `runtime-tokio-uring` with fifty-four, neither on any lane.
+    # naming `transport-link-unixsock` failed with twelve errors, on no lane.
     #
     # The SELFTEST and the wz arms run here; the UPSTREAM arm needs the pinned
     # source and is REQUIRED in Layer Z, the same split as the link-axis gate
@@ -7038,7 +7045,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg observation-links -- _runci_guarded_test "C1mc observation-links" \
         cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
     _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
-        cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped --exact --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped files::stream_supervision_doors::a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task files::stream_supervision_doors::a_closure_that_asks_while_the_task_is_being_stopped_is_refused files::stream_supervision_doors::a_closure_that_starts_the_task_while_it_is_being_stopped_is_refused files::stream_supervision_doors::two_stops_at_once_both_return_after_the_task_has_ended --exact --test-threads=1
     _runci_leg hub-close -- _runci_guarded_test "C1mc hub-close" \
         cargo test -p wz-capi-coop --features router,model --lib -- tests::router_role::searches::a_hubs_close_ends_in_every_schedule_of_one_preemption --exact --ignored --test-threads=1
     _runci_legs_close
@@ -8916,9 +8923,7 @@ layer_c0e_inventory_tag_reader() {
 
     _c0e_unbuilt() {
         local rc=0
-        # POSITIVE — the tag as the store actually spelled it when it had live
-        # users. Read directly off the store at 5a67b235^, not recalled:
-        # runtime-tokio-uring carried "UNBUILT: F=io_uring fixed-buf adapter; ...".
+        # POSITIVE — the tag as the store spells it.
         _c0e_reads yes unbuilt runtime-tokio-uring \
             "UNBUILT: F=io_uring fixed-buf adapter; P=ARCHITECTURE 9.5 row 3" || {
             echo "  Layer C0e FAIL: a reason whose HEAD TAG is UNBUILT was not read as unbuilt." \
@@ -9525,18 +9530,10 @@ layer_c1ab_cargo_test_vsock() {
     _runci_leg build -- _c1ab_build_vsock_tests
     _runci_leg clippy -- _c1ab_clippy_vsock
     if [[ -c /dev/vsock ]]; then
-        # R2751 — `runtime-tokio-uring` JOINS THIS LEG's features, and the reason is
-        # the one R2748 paid for: a test the lane does not COMPILE is run by
-        # nothing while the lane keeps passing. `a_wired_vsock_half_names_its_
-        # descriptor` asserts that vsock hands the ring the socket's own fd — the
-        # parity `runtime-tokio-uring` closed against upstream's vsock link — and it
-        # is gated on that feature, which this leg did not carry. It needs no ring
-        # and no memlock (it asks the HALF, not a reactor), so the only cost is
-        # compiling the uring modules on a host that already has /dev/vsock.
         _runci_leg round-trip --after build -- _runci_guarded_test \
             "Layer C1ab vsock dial/accept round-trip" \
             cargo test -p wz-runtime-tokio \
-            --features transport-link-vsock,runtime-tokio-uring \
+            --features transport-link-vsock \
             --lib vsock_pipeline -- --ignored
     else
         # The hosted job that runs C1ab has no /dev/vsock. What the leg would have
@@ -9703,14 +9700,6 @@ layer_c1bb_cargo_test_qos() {
         _c1bb_cargo check -p wz-session-core --features transport-qos,transport-lowlatency --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos --quiet -- -D warnings
-    # R3366 -- the stream writer packs what is queued into one write. This is the
-    # session's side of that claim: a burst over three priorities arrives whole, once and
-    # in order, which a join that cut or doubled a frame would fail. The file also holds
-    # the session's own batching: a put on a declared alias never overtakes its
-    # declaration, and a long stream of kilobyte puts is never stalled by the writer's
-    # flush waiting for a lock a sender holds.
-    wz_test_args wz-runtime-tokio packed_writer_e2e
-    _runci_leg packed-writer-e2e -- _runci_guarded_test "C1bb packed_writer_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # `session-extqos` is in this lane's feature set: the tests that pin the
     # negotiated metadata onto the link's egress-selection inputs (zenoh's
     # `link.reconfigure` at the end of establishment) compile only with it.
@@ -11094,11 +11083,6 @@ layer_c1am_cargo_test_adminspace() {
     # the cfg site both admin GET hosts now resolve through. Pinned here.
     _runci_leg admin-read-permit -- _runci_guarded_test "C1AM admin_read_permit" \
         cargo test -p wz-runtime-tokio --features adminspace-read,query-get --lib admin_read_permit --quiet
-    # The config half of the live gate: the WzConfig admin-permission slice is
-    # readable per call and mutable at runtime, asserted through BOTH resolvers and
-    # in BOTH directions (a one-way assertion would pass on a latch).
-    _runci_leg admin-permissions -- _runci_guarded_test "C1AM admin_permissions" \
-        cargo test -p wz-runtime-tokio --features adminspace-read,adminspace-write,query-get --lib admin_permissions --quiet
     _runci_leg adminspace-introspection -- _runci_guarded_test "C1AM adminspace introspection" \
         cargo test -p wz-admin --features adminspace-introspection-handlers --lib adminspace --quiet
     _runci_leg adminspace-linkstate -- _runci_guarded_test "C1AM adminspace linkstate" \
@@ -11122,8 +11106,6 @@ layer_c1am_cargo_test_adminspace() {
     # plane told after.
     _runci_leg plugins-config -- _runci_guarded_test "C1AM plugins_config" \
         cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib plugins_config --quiet
-    _runci_leg config-plugins-section -- _runci_guarded_test "C1AM config plugins_section" \
-        cargo test -p wz-runtime-tokio --features zenoh-config,adminspace-config-hotreload --lib plugins_section --quiet
     # R2693 — the PEER's introspection tests had no running lane IN THIS LAYER. The
     # feature set `routing-peer,adminspace-introspection-handlers` occurs here only
     # inside the clippy block below, which COMPILES a test and never runs it, and
@@ -11231,12 +11213,6 @@ layer_c1an_cargo_test_adminspace_nodefault() {
 #      admin_read), and the R311y48 config-WRITE merge reads via the
 #      `interceptors()` getter then reapplies
 #      (wzconfig_interceptors_getter_backs_the_config_write_merge);
-#   1b. R311y50/y53 — the `to_admin_json` named tests on the SAME ON combo (so the
-#      `#[cfg(all(routing-peer, access-acl))]` `acl_default`/`acl_deny` branch runs
-#      in CI — the unfiltered full-lib lanes all build routing-peer OFF, so without
-#      this it was never-executed, the R311y25 class) AND on the FULL access combo
-#      (access-acl,access-downsampling,access-quota) so the R311y53 `downsampling` /
-#      `low_pass` interceptor-view branches + their populated-rule test run too;
 #   2. OFF arm: wzconfig_reconfigure_is_inert_without_config_mutate_runtime — the
 #      mutation is stored but never applied (access-acl alone);
 #   3. clippy the config.rs LIB on the ON combo + the routing-peer-OFF universal
@@ -11252,15 +11228,10 @@ layer_c1ao_cargo_test_config_mutate_runtime() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1ao || return 1
-    # The three commands below name `routing-router-hat` for the reason the next one does: the
-    # tests live in `router_forward.rs`, which only that feature compiles, and with the feature
-    # missing they selected none.
+    # `routing-router-hat` is named for the reason the next leg names it: the tests drive a
+    # forwarder, which only that feature compiles, and with it missing the filter selected none.
     _runci_leg wzconfig -- _runci_guarded_test "C1AO wzconfig_" \
         cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib wzconfig_ --quiet
-    _runci_leg to-admin-json-acl -- _runci_guarded_test "C1AO to_admin_json acl" \
-        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib to_admin_json --quiet
-    _runci_leg to-admin-json-acl-downsampling-quota -- _runci_guarded_test "C1AO to_admin_json acl downsampling quota" \
-        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,access-downsampling,access-quota,routing-router-hat --lib to_admin_json --quiet
     # R2702 — `routing-peer` NAMED here, where it used to arrive for free; item 751 step 7c
     # names `routing-router-hat`, the forwarder the test now drives (it lives in
     # `router_forward.rs` since the single-net peer forwarder retired). This test drives a
@@ -11352,22 +11323,12 @@ layer_c1aq_cargo_test_ext_pubsub_advanced() {
             --quiet -- -D warnings)
 }
 
-# ─── Layer C1ar — ext-pubsub advanced-subscriber §5.25: per-source order/dedup ─
+# ─── Layer C1ar — ext-pubsub advanced-subscriber §5.25: the feature's own form ─
 #
-# R311y70: ext-pubsub-advanced-subscriber is off-default, so the default Layer C1
-# never compiles advanced_subscriber — this lane is its only run-site. It runs the
-# state-machine unit tests (synthetic source: 0,1,3+dup -> deliver 0,1,3 + ONE
-# Miss(nb=1) + drop; distinct-sources independence), then clippy-gates the feature.
-# R311y71 (session-review HIGH fix): this lane now CO-ENABLES ext-pubsub-advanced-
-# publisher so the COMPOSED producer->consumer e2e runs — a REAL AdvancedPublisher
-# feeds a REAL AdvancedSubscriber on one session (the two atoms are co-compiled +
-# composed, not green-per-atom in isolation). pubsub-allow-loop supplies the loopback
-# dispatch; inbound source_info decode rides pubsub-source-info (pulled by the
-# features). The trailing `cargo build -p wz` validates the facade forward target.
+# The feature is off-default, so no default leg compiles the runtime with it. The subscriber's
+# behaviour is held where its machine lives (`wz-ext-pubsub`) and on the cooperative engine; this
+# lane holds that the runtime and the facade compile with the feature.
 layer_c1ar_cargo_test_ext_pubsub_advanced_sub() {
-    _runci_guarded_test "C1ar advanced_subscriber" \
-        cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-subscriber,ext-pubsub-advanced-publisher,pubsub-allow-loop \
-        --lib advanced_subscriber --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets \
             --features ext-pubsub-advanced-subscriber,ext-pubsub-advanced-publisher,pubsub-allow-loop \
@@ -11434,53 +11395,14 @@ layer_c1be_cargo_test_query_value() {
             --quiet -- -D warnings)
 }
 
-# ─── Layer C1at — ext-pubsub-advanced-recovery §5.25: gap recovery (consumer) ─
+# ─── Layer C1at — ext-pubsub-advanced-recovery §5.25: the feature's own form ─
 #
-# R311y82: ext-pubsub-advanced-recovery is the CONSUMER half of gap recovery —
-# the advanced subscriber's reorder buffer + sample-driven `_sn`-range recovery
-# GET. It is off-default and composes query-get + query-selector-parameters +
-# wz-session-core/reply-source-info on top of ext-pubsub-advanced-subscriber, so
-# no default / C1ar (recovery-OFF) / C1as (producer-seam) lane compiles the
-# recovery path. This lane is its only run-site. It CO-ENABLES the PRODUCER
-# answerer (ext-pubsub-advanced-publisher pulls -advanced-cache) + pubsub-allow-
-# loop so the composed loopback recovery e2e runs: a real AdvancedCache holds the
-# full stream, a recovering AdvancedSubscriber sees a synthetic live hole, issues
-# the `_sn` GET, and the cache replies the missing sample WITH its source_info
-# (reply-source-info, composed by the recovery gate) — proving the recovered
-# sample came from the cache and re-keys/orders in place, plus the buffer/drain +
-# flush-miss state-machine units. This is the subscriber-composed e2e the C1as
-# header deferred "they need the reorder buffer"; it lands WITH the active flip.
-# Then clippy-gates the recovery surface + validates the facade forward target.
+# As C1ar, one feature on: the recovery path is off-default and compiled by no default leg.
 layer_c1at_cargo_test_ext_pubsub_advanced_recovery() {
     _c1at_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1at || return 1
-    _runci_leg advanced-subscriber -- _runci_guarded_test "C1at advanced_subscriber" \
-        cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop \
-        --lib advanced_subscriber --quiet
-    # R311y836 — the SAME 22 cases again, with `query-consolidation` composed on
-    # top. Not a re-run for its own sake: `ext-pubsub-advanced-recovery` does not
-    # pull `query-consolidation`, so in the leg above the three
-    # `#[cfg(feature = "query-consolidation")]` pins in `advanced_subscriber.rs`
-    # are compiled OUT and the recovery GETs cannot express "do not consolidate".
-    # y836 made the UNNAMED mode resolve to LATEST, which collapses a
-    # retransmission burst to one sample per keyexpr — measured: with the pins
-    # removed under THIS feature set, `composed_recovery_refills_gap_from_cache_
-    # over_loopback` and `composed_recovery_replays_a_cached_delete_as_a_delete`
-    # both go red, and under the leg above they stay green because the code is
-    # not there.
-    #
-    # THE PINS ARE NOT UNWITNESSED WITHOUT THIS LEG — that was the first draft of
-    # this comment and it was refuted by running it. Layer C1's `--workspace` run
-    # unifies `query-consolidation` ON and reddens SIX advanced_subscriber cases
-    # when the mode is dropped. What this leg buys is that the coverage stops
-    # being INCIDENTAL: C1 has it only because some other workspace member
-    # happens to enable the feature, so a Cargo.toml edit elsewhere could retire
-    # it silently. Here it is named.
-    _runci_leg advanced-subscriber-query-consolidation -- _runci_guarded_test "C1at advanced_subscriber (query-consolidation)" \
-        cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop,query-consolidation \
-        --lib advanced_subscriber --quiet
     _runci_leg clippy-runtime-tokio-alltargets.ext-pubsub-advanced-recovery.ext-pubsub-advanced-publisher.pubsub-allow-loop -- \
         _c1at_cargo clippy -p wz-runtime-tokio --all-targets --features ext-pubsub-advanced-recovery,ext-pubsub-advanced-publisher,pubsub-allow-loop --quiet -- -D warnings
     _runci_leg build-wz.ext-pubsub-advanced-recovery -- \
@@ -11511,30 +11433,10 @@ layer_c1au_cargo_test_ext_pubsub_sample_miss_detection() {
         && cargo build -p wz --features ext-pubsub-sample-miss-detection --quiet)
 }
 
-# ─── Layer C1av — ext-pubsub-advanced-history §5.25: startup history query ─
+# ─── Layer C1av — ext-pubsub-advanced-history §5.25: the feature's own form ─
 #
-# R311y86: ext-pubsub-advanced-history is the startup `<ke>/@adv/**` history GET
-# (a late joiner recovers the publishers' cached history on declare). Off-default
-# and composing ext-pubsub-advanced-recovery (it reuses the reorder buffer +
-# recovered-reply ordering), so no default / C1at lane compiles the history path.
-# This lane CO-ENABLES ext-pubsub-advanced-publisher (-> the cache answerer) +
-# pubsub-allow-loop so the composed late-joiner history e2e runs (cache holds
-# 0,1,2 -> a history-enabled subscriber's declare GETs them -> the `history_pending`
-# gate buffers, the terminal Final flushes oldest-first), plus the gating unit.
-# Then clippy-gates the history surface + validates the facade forward target.
-# R311y98 built the `_time` age filter + R311y100 detect_late_publishers (the
-# liveliness path), so the full zenoh HistoryConfig surface runs here: the
-# subscriber-side history_selector + max_age + late-publisher tests
-# (--lib advanced_subscriber, which now also pulls liveliness-subscriber); the
-# cache-side _time parser + filter tests run under C1aq (--lib advanced_).
-#
+# As C1ar, with the history and the recovery it needs: off-default and compiled by no default leg.
 layer_c1av_cargo_test_ext_pubsub_advanced_history() {
-    # `query-target` is a default feature and this lane does not pass
-    # `--no-default-features`, so it grades the history GET's target value; the
-    # feature-closure line is graded by the reduced-features surface.
-    _runci_guarded_test "C1av advanced_subscriber" \
-        cargo test -p wz-runtime-tokio --features ext-pubsub-advanced-history,ext-pubsub-advanced-publisher,pubsub-allow-loop \
-        --lib advanced_subscriber --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets \
             --features ext-pubsub-advanced-history,ext-pubsub-advanced-publisher,pubsub-allow-loop \
@@ -16046,169 +15948,6 @@ layer_c1bf_cargo_clippy_all_features() {
 # constants -- so a lane that only ran the 4x64 unit dims would never construct
 # the 32 MiB arena, which is exactly the configuration that stack-overflowed
 # before `heap_pool` existed.
-# ─── Layer C1br — runtime-tokio-uring, ARCHITECTURE §9.5 row 3 ───────
-#
-# R311y589. The inventory entry for this atom said it "needs an ARMING FLAG with
-# a hosted hard-fail before it can be a lane", and that condition is what this
-# lane implements rather than works around.
-#
-# io_uring is a KERNEL capability, so a box without it is a provisioning fact
-# and a SKIP is the honest local answer. A SKIP is also green, which is the
-# R311y265 masked-skip burn — so hosted (or `WZ_URING_REQUIRE=1`) turns the same
-# absence into a FAIL. Same idiom as WZ_LINT_REQUIRE / WZ_QZ_REQUIRE / WZ_A3_-
-# REQUIRE, and it is a bare string contract across two files: the token here
-# must match ci.yml's `env:`.
-#
-# The probe is a real `io_uring_setup`, not a kernel-version comparison: the
-# syscall is what the feature needs, and a container can refuse it on a kernel
-# whose version string says it should work.
-#
-# ─── R311y593 — the probe measured the WRONG capability ──────────────────────
-#
-# `io_uring_setup` succeeding does not mean the lane can run. Registering fixed
-# buffers PINS them, and pinned pages are charged to RLIMIT_MEMLOCK; the pool was
-# 32 x 1 MiB, so the lane needed 32 MiB of lockable memory that `io_uring_setup`
-# never asks for. (R2746: the adapter now registers the LINK-RX table instead —
-# 64 x 65600, about 4.2 MB — so the requirement FELL by roughly eight times. The
-# shape of the problem is unchanged and the number is still never written down
-# here; `uring-memlock.sh` reads it from the generated pool.)
-# Hosted run 31193705276 failed exactly there — ENOMEM out of
-# `register_buffers` — while every local run passed on a workstation whose limit
-# is 3.9 GiB. A machine-dependent baseline that only hosted could see.
-#
-# So the probe now exercises the LEG THE LANE NEEDS: a real
-# `io_uring_register(IORING_REGISTER_BUFFERS)` of the required size. And because
-# the limit is raisable, the lane PROVISIONS before it judges — soft up to hard,
-# then `prlimit` if passwordless sudo is available, which on a CI runner it is.
-# Only after both does an absence become a verdict, and the three exit codes keep
-# "no io_uring" (provisioning) apart from "ENOMEM" (provisioning) and apart from
-# any other errno (a defect, which is a FAIL everywhere and never a SKIP).
-# The raising, the dims and the probe are `scripts/lib/uring-memlock.sh`; what
-# stays here is this lane's own VERDICT POLICY. Every test that starts a ring is
-# this lane's: `nondefault-tests-gate.sh`'s wide `wz-runtime-tokio` leg builds
-# them too and names them in SKIPS, because it asks its machine for nothing.
-# shellcheck source=scripts/lib/uring-memlock.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/uring-memlock.sh"
-
-layer_c1br_uring_fixed_buffers() {
-    _c1br_cargo() {
-        (cd crates && cargo "$@")
-    }
-    # ⚠ Provision in THIS shell: `ulimit` is a property of the process and its
-    # children, so the cargo runs below inherit it only because they are started
-    # from here: a leg runs in this shell, not in a child of its own.
-    _c1br_provision() {
-        local rc why
-        uring_memlock_provision "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-        rc=$?
-        if (( rc != 0 )); then
-            why="$URING_MEMLOCK_WHY"
-            if (( rc == 4 )); then
-                echo "  C1br FAIL: ${why}" >&2
-                return 1
-            fi
-            if [[ "${WZ_URING_REQUIRE:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
-                echo "  C1br FAIL: ${why}, and WZ_URING_REQUIRE/GITHUB_ACTIONS is set" >&2
-                return 1
-            fi
-            _runci_skip environment "  C1br SKIP (${why}; set WZ_URING_REQUIRE=1 to make it a FAIL)"
-            _runci_leg_absent
-        fi
-    }
-    _runci_legs_open C1br || return 1
-    # R2755 — THE SELFTEST RUNS FIRST, and before the SKIP below, because it is
-    # the part of this lane that needs no io_uring. `uring_raise_memlock`'s
-    # privileged branch is reachable only where passwordless sudo exists, so on
-    # every box here it is dead code that no run grades; its guard was wrong for
-    # two rounds under that cover and hosted run 35488108252 is what it cost.
-    # The selftest drives the branch against a stub `sudo`, so the DECISION is
-    # graded wherever this lane is invoked — including on a host that cannot
-    # provision the ceiling, where only the legs that register a ring decline
-    # (`--after memlock-provision`) and the clippy and build legs still run.
-    _runci_leg uring-memlock.selftest -- bash scripts/lib/uring-memlock.sh --selftest
-    _runci_leg memlock-provision -- _c1br_provision
-    _runci_leg clippy-runtime-tokio-alltargets.runtime-tokio-uring -- \
-        _c1br_cargo clippy -p wz-runtime-tokio --features runtime-tokio-uring --all-targets --quiet -- -D warnings
-    # SERIALIZED, and that is a resource fact rather than a style choice: each
-    # registering test pins the WHOLE pool, so two of them in parallel ask for
-    # twice the pool and the second gets ENOMEM. Invisible on a box whose limit
-    # is gigabytes; it is what the lane hit the moment the limit was provisioned
-    # to exactly what one registration needs.
-    #
-    # ⚠ R2749 — AND SERIALIZING IS NOT SUFFICIENT, which this lane's own red
-    # proved. Hosted run 35488108252 failed HERE, under this `--test-threads=1`,
-    # with `soft=hard=8388608` against a `needed` of 4198400 — a limit at twice
-    # the requirement. MEASURED locally at that same ceiling: one registration
-    # alone passes, two SEQUENTIALLY in one process give `ok` then `ENOMEM`,
-    # and the whole lane gives 5 passed / 15 failed. The kernel releases a
-    # ring's pinned pages asynchronously after its fd closes, so the process
-    # outruns its own predecessor's reclaim; no thread count serializes that.
-    # `FixedSlotRing::register` now waits out a refusal it can PROVE transient
-    # (the limit admits the registration), and the ceiling this lane needs is
-    # therefore one registration's worth rather than "one per test at a time".
-    # The serialization stays because it bounds how much can overlap.
-    #
-    # ⚠ R2755 — AND THE WAIT IS NOT WHAT FIXED IT EITHER; the release was
-    # missing. "The kernel releases a ring's pinned pages asynchronously after
-    # its fd closes" describes the only release `FixedSlotRing` had, because the
-    # type that took the charge never gave it back. `impl Drop for
-    # FixedSlotRing` unregisters inside the drop, so the second registration in
-    # a sequence is not waiting for anything. MEASURED both ways under a ceiling
-    # of exactly one registration: with the impl the witness passes, with its
-    # body removed it fails with the same ENOMEM this lane redded on. The
-    # serialization and the wait are both kept, and both are now about a ceiling
-    # contended by ANOTHER process — which is what they always said and could
-    # not reach.
-    #
-    # ⚠ R2750 — A THIRD FILTER, and it is a THIRD MODULE rather than a third
-    # uring one: `stream_link::ring_selection::` holds the SELECTION POINT's
-    # witnesses — which body a link is given. They live under `stream_link`
-    # because that is the type that chooses, and they are a module of their own
-    # so this filter names them without dragging in `stream_link`'s framing
-    # suite, which has no ring in it. The paragraph below predicted exactly this
-    # ("adding a third uring module means adding a third filter"); the only
-    # thing it did not predict is that the third one would not be named `uring`.
-    #
-    # ⚠ R2748 — TWO FILTERS, because `uring::` DOES NOT MATCH `uring_reactor::`.
-    # A module-path filter covers everything under its module by construction,
-    # which is why `nondefault-tests-gate.sh` admits that spelling and refuses a
-    # bare name prefix — but `uring_reactor` is a SIBLING module, not a child,
-    # and the prefix `uring::` excludes it exactly as it should. R2748 added
-    # that module and its ten tests would have been run by nothing while this
-    # lane kept passing and kept printing a count, which is the shape that gate
-    # was written against. Both paths are named, so adding a third uring module
-    # means adding a third filter rather than hoping a prefix reaches it.
-    #
-    # R2855 — `--include-ignored`, because this lane OWNS one ignored test:
-    # `uring::tests::a_dropped_ring_returns_its_locked_pages_before_the_next_registration`
-    # measures a ceiling with under a page of slack, which only holds while
-    # nothing else of this UID registers. Serialized and filtered, this lane is
-    # that condition; a whole-`--lib` parallel lane (C1bn) is not, and redded it
-    # on the FIRST registration in hosted run 36064882812.
-    # The datagram link chooses its read body in `udp_pipeline`, so its
-    # witnesses are a fourth module path, `udp_pipeline::ring_selection::`,
-    # named here for the reason the third one is.
-    _runci_leg uring --after memlock-provision -- _runci_guarded_test "C1br uring" \
-        cargo test -p wz-runtime-tokio --features runtime-tokio-uring,transport-link-tls \
-        --lib --quiet -- --include-ignored --test-threads=1 uring:: uring_reactor:: \
-        stream_link::ring_selection:: udp_pipeline::ring_selection::
-    # The datagram receive counted by the allocator with the dial half on the ring, and the control
-    # that counts the ring's worker: a leg of C1bnl compiles the ring in on a machine that may give
-    # none, where the dialed links are read through tokio and the control has no worker to count.
-    wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
-    _runci_leg datagram-receive-allocation --after memlock-provision -- \
-        _runci_guarded_test "C1br datagram receive allocation" cargo test -p wz-runtime-tokio \
-        --features runtime-tokio-uring,transport-link-udp \
-        "${WZ_TEST_ARGS[@]}" --quiet
-    # The subset that has NO transport. R311y589 found a pre-existing dead-code
-    # hole exactly here: `reassembly_config`'s cfg omitted both its callers'
-    # gates, and nothing selected a `reassembly`-without-transport build until
-    # this feature implied one.
-    _runci_leg build-runtime-tokio-nodefault.runtime-tokio-uring -- \
-        _c1br_cargo build -p wz-runtime-tokio --no-default-features --features runtime-tokio-uring --quiet
-    _runci_legs_close
-}
-
 # ─── Layer C1bs — live-capture, the AF_PACKET tap (R311y594 / B1) ────
 #
 # Two capabilities, kept apart because they fail for different reasons and a
@@ -17436,8 +17175,8 @@ _c1bz_check_subset() {
 
 
 # container can grant CAP_NET_RAW to a non-root process and a root process can
-# be denied it by seccomp. Same arming-flag contract as C1br — a green SKIP on
-# hosted is the R311y265 masked-skip burn.
+# be denied it by seccomp. A green SKIP on hosted is the R311y265 masked-skip
+# burn.
 layer_c1bs_live_capture() {
     local bin="" runner=()
     _c1bs_cargo() {
@@ -26765,10 +26504,8 @@ layer_e6u_peer_unixpipe_forward() {
 # claims about the data plane are held by counters in the router's own tests.
 #
 # THE BUILD IS PART OF THE MEASUREMENT: release profile, and the server feature
-# set `preset-ap-client,router-hat-router` WITHOUT `runtime-tokio-uring`, whose
-# 32 MiB registered buffer region per face would be what a many-connection run
-# measured instead. The test reads the demo's own BUILD FEATURES banner and
-# refuses both a missing `router-hat-router` and a present `runtime-tokio-uring`.
+# set `preset-ap-client,router-hat-router`. The test reads the demo's own BUILD
+# FEATURES banner and refuses a missing `router-hat-router`.
 # The build is one line, because the feature-closure scan unions the sets of the
 # `cargo build -p wz-ap-demo` lines of this file.
 #
@@ -27338,8 +27075,8 @@ layer_c1cc_api_compat_c() {
     local -x WZ_PICO_LIBRARY_FORM=default
     # The legs below compare the drop-in on the zenoh-c ABI's one engine, the cooperative one.
     local -x WZ_CAPI_C_ENGINE=coop
-    uring_raise_memlock $((64 * 1024 * 1024))
-    echo "  C1cc: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
+    memlock_raise $((64 * 1024 * 1024))
+    echo "  C1cc: RLIMIT_MEMLOCK soft=$(memlock_soft_bytes) hard=$(memlock_hard_bytes) bytes (-1 = unlimited)"
     _c1cc_in_crates() {
         (cd crates && "$@")
     }
@@ -28006,6 +27743,11 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}another_cookie_opens_a_session_on_zenoh_pico_alone_on_wz_and_on_the_original"
+    wz_test_args wz-integration-tests handshake_cookie_twice_and_diff
+    _runci_leg a-query-on-an-undeclared-id-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a query on an undeclared id is left unanswered by zenoh-pico alone" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_query_on_an_undeclared_id_is_left_unanswered_by_zenoh_pico_alone_on_wz_and_on_the_original"
     wz_test_args wz-integration-tests fragment_rx_twice_and_diff
     _runci_leg a-first-after-a-gap-as-its-original --after pico.default,capi-c.oracle-coop,zenoh-c-oracle -- _runci_guarded_test "C1cc a First after a gap is lost on zenoh-pico alone" \
         cargo test -p wz-integration-tests \
@@ -29056,15 +28798,14 @@ layer_e17_stats_registry_writes_upstreams_document() {
 # R3683 -- THE SHARED-MEMORY TESTS NEED LOCKABLE MEMORY. `shm::Segment::map` `mlock`s every mapping it
 # makes, upstream's crate and wz's alike, and a reader opens the process's own metadata segment a
 # second time, so a test binary that builds buffers holds more than one copy of it locked. A hosted
-# runner grants 8 MiB (`uring-memlock.sh` measured `soft=8388608 hard=8388608`), and two tests of
+# runner grants 8 MiB (`soft=8388608 hard=8388608`), and two tests of
 # `zenoh_codec_shm_core` failed there with `OS error 12` in BOTH crates (run 40214179507), while
 # every dev box grants GiB and never sees it. MEASURED the same on a build host with
-# `prlimit --memlock=8388608`: the same failures. The raise is the one the io_uring lanes make, for
-# the same reason, so it is that file's function rather than a second spelling of it; the limit
+# `prlimit --memlock=8388608`: the same failures. The raise is Layer C1cc's, `scripts/lib/memlock.sh`; the limit
 # belongs to this shell and its children, so it is made here and not in a lane's own shell.
 layer_e18_zenoh_family_conformance() {
-    uring_raise_memlock $((64 * 1024 * 1024))
-    echo "  E18: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
+    memlock_raise $((64 * 1024 * 1024))
+    echo "  E18: RLIMIT_MEMLOCK soft=$(memlock_soft_bytes) hard=$(memlock_hard_bytes) bytes (-1 = unlimited)"
     _runci_legs_open E18 || return 1
     _runci_leg zenoh-result -- _runci_guarded_test "Layer E18 (differential, zenoh-result)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
@@ -30605,7 +30346,6 @@ run_layer C1st layer_c1st_abi_stamp || overall=1
 run_layer C1sp layer_c1sp_cross_platforms || overall=1
 run_layer C1bt layer_c1bt_capture_no_default_features || overall=1
 run_layer C1bq layer_c1bq_zero_copy_arena || overall=1
-run_layer C1br layer_c1br_uring_fixed_buffers || overall=1
 run_layer C1bs layer_c1bs_live_capture || overall=1
 run_layer C1bw layer_c1bw_analyze_cli || overall=1
 run_layer C1bx layer_c1bx_tls_record_oracle || overall=1

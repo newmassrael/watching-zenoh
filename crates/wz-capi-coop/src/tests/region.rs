@@ -219,6 +219,7 @@ fn a_prepared_session_is_built_of_what_was_declared_into_it() {
             let made = unsafe {
                 IpEngine::declare_prepared(
                     &engine,
+                    IpEngine::prepared_rules(&engine),
                     key,
                     own_key(OwnPrefix::Whole, None),
                     EntityLinks::ANY,
@@ -307,6 +308,7 @@ fn a_set_declared_into_a_prepared_session_is_ruled_by_its_policy() {
         let declared = unsafe {
             IpEngine::declare_prepared(
                 &engine,
+                IpEngine::prepared_rules(&engine),
                 "demo/set",
                 own_key(OwnPrefix::Whole, None),
                 EntityLinks::of(link_sets::slots([1])),
@@ -633,7 +635,7 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
             crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>(),
             bytes,
             #[cfg(wz_rows_late)]
-            false,
+            None,
             None,
             AnyMemory::of(&OPENED),
         )
@@ -688,7 +690,7 @@ fn a_state_its_memory_refuses_is_refused_by_the_bytes_of_its_whole_block() {
             rows,
             bytes,
             #[cfg(wz_rows_late)]
-            false,
+            None,
             None,
             AnyMemory::of(&NoMemory)
         )

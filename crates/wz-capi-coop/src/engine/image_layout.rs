@@ -192,8 +192,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("owners", offset_of!(Engine, owners)));
     #[cfg(feature = "link-tasks")]
     engine.push(("paths", offset_of!(Engine, paths)));
-    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-    engine.push(("lead_clock", offset_of!(Engine, lead_clock)));
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     engine.push(("handed_limits", offset_of!(Engine, handed_limits)));
     #[cfg(feature = "transport-stats")]
@@ -269,8 +267,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("idle_wait_ms", offset_of!(Engine, idle_wait_ms)));
     #[cfg(wz_window_waits)]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
-    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
-    engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
+    #[cfg(wz_answers_unsent)]
+    engine.push(("refuses_unlinked", offset_of!(Engine, refuses_unlinked)));
     #[cfg(feature = "group")]
     engine.push(("groups_joined", offset_of!(Engine, groups_joined)));
     #[cfg(feature = "group")]

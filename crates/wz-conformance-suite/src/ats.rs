@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::ac::{message_stem, AcFile, AcSide};
 use crate::documents::{document, imported};
 use crate::names::{feature_name, module_parameter};
 use crate::selection::Selection;
@@ -461,6 +462,9 @@ pub struct CaseNeeds {
     /// The module parameters its components read, by id, each once, in the order they declare
     /// them.
     pub parameters: Vec<String>,
+    /// The messages of `ac.toml` its components send their adapter control ports, by name, in that
+    /// file's order: what the system adapter has to carry out for the case to be run.
+    pub asks_adapter: Vec<String>,
 }
 
 /// What the test case of the purpose `id` needs.
@@ -476,12 +480,30 @@ pub fn case_needs(id: &str) -> Result<CaseNeeds, String> {
         return Err(format!("{case}: runs in no one configuration"));
     };
     let components = imports_of(configuration, "test-component")?;
-    let components = components.iter().map(|path| text_of(path));
-    needs_of(
+    let texts = components.iter().map(|path| text_of(path));
+    let mut needs = needs_of(
         text_of(configuration)?,
-        &components.collect::<Result<Vec<_>, _>>()?,
+        &texts.collect::<Result<Vec<_>, _>>()?,
     )
-    .map_err(|e| format!("{id}: {e}"))
+    .map_err(|e| format!("{id}: {e}"))?;
+    needs.asks_adapter = asked_of_adapter(&components)?;
+    Ok(needs)
+}
+
+/// The messages of `ac.toml` the documents `components` have a template to send.
+fn asked_of_adapter(components: &[String]) -> Result<Vec<String>, String> {
+    let mut held = BTreeSet::new();
+    for component in components {
+        for template in imports_of(component, "test-template")? {
+            held.extend(imports_of(&template, "event-schema")?);
+        }
+    }
+    let messages = AcFile::committed()?.messages.into_iter();
+    Ok(messages
+        .filter(|message| message.from == AcSide::Lower)
+        .map(|message| message.name)
+        .filter(|name| held.contains(&format!("ac/{}.scxml", message_stem(name))))
+        .collect())
 }
 
 fn text_of(path: &str) -> Result<&'static str, String> {
@@ -509,6 +531,7 @@ fn needs_of(configuration: &str, components: &[&str]) -> Result<CaseNeeds, Strin
         upper_tester: None,
         links: Vec::new(),
         parameters: Vec::new(),
+        asks_adapter: Vec::new(),
     };
     let mut controls = 0;
     let document = parse(configuration)?;
@@ -1013,6 +1036,25 @@ guard = "60s"
         assert!(
             refused.contains("1 adapter control ports for 0"),
             "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_case_says_what_it_asks_of_the_adapter() {
+        let ids = AtsFile::committed().unwrap().purposes;
+        let asked = ids.iter().filter_map(|id| {
+            let asked = case_needs(id).unwrap().asks_adapter;
+            (!asked.is_empty()).then(|| (id.as_str(), asked.join(" ")))
+        });
+        // The cases that only hear of their link's end ask nothing.
+        assert_eq!(
+            asked.collect::<Vec<_>>(),
+            [
+                ("TP-OPEN-3", "join-next-write".to_string()),
+                ("TP-BATCH-1", "split-next-write".to_string()),
+                ("TP-CLOSE-9", "close-link".to_string()),
+                ("TP-FRAG-18", "hold-reads".to_string()),
+            ]
         );
     }
 

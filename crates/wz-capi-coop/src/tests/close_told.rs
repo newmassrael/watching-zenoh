@@ -4,10 +4,38 @@
 //! Whether the peer of a session closed beside another call of it reads the session's Close, under
 //! every schedule of the two threads (`wz_host_sync::model`).
 
+#[cfg(all(
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use wz_capi_port::{SessionDrive, WireKey};
-use wz_host_sync::{model::scope, Parker};
+#[cfg(all(
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+use wz_host_sync::model::now_ns;
+use wz_host_sync::{
+    model::{clock_reads, scope},
+    Parker,
+};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+#[cfg(all(
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
 
 use super::sim::{every_schedule, IpEngine, Sim, STAND_IN_AT};
 use super::{CatchAll, ROUTER_ZID};
@@ -154,6 +182,144 @@ fn a_close_whose_wait_a_hold_outlasts_is_told_to_the_peer_by_the_holder() {
         });
         sim.turns_to_rest();
         assert!(router.read_a_close(), "the peer read the session's Close");
+    });
+}
+
+/// A session on a clock its program gives reads no other: from its open to the end of its close no
+/// thread of it reads the host's, the close finding every send place free. Turned red by a close
+/// that makes the due of its wait for the holders before it tried a place (`HoldersWait`).
+#[test]
+fn a_session_on_a_given_clock_opens_and_closes_with_no_read_of_the_hosts() {
+    every_schedule(|sim| {
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let before = clock_reads();
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        assert_eq!(
+            clock_reads(),
+            before,
+            "the open's reads of the host's clock"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(clock_reads(), before, "the close's");
+        sim.turns_to_rest();
+        assert!(router.read_a_close(), "CONTROL: the link was up");
+    });
+}
+
+/// The host's time a close took beside holds of the send places of the first `rows` faces, each of
+/// which outlasts it, the session's clock moved on by `step_ms` each millisecond of the host's
+/// meanwhile.
+#[cfg(all(
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+fn closed_under_holds(sim: &Sim, rows: usize, step_ms: u64) -> std::time::Duration {
+    let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
+    let _router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let _second = sim.tcp_stand_in(second_at, 0xd9, CatchAll::None);
+    let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+    if rows > 1 {
+        engine
+            .attach_face(&format!("tcp/{second_at}"))
+            .expect("a free face is dialled");
+    }
+    sim.rest(&engine);
+    assert_eq!(engine.faces_up(), rows, "CONTROL: a link on each row");
+    let clock = sim.clock();
+    let parkers = [const { (Parker::new(), Parker::new()) }; 2];
+    let over = AtomicBool::new(false);
+    let mut took_ns = 0;
+    scope(|threads| {
+        let engine = &engine;
+        let holders: Vec<_> = parkers[..rows]
+            .iter()
+            .enumerate()
+            .map(|(row, (held, closed))| {
+                let holder = threads.spawn(move || {
+                    let ran = engine.holding_the_send_place_of(row, || {
+                        held.unpark();
+                        closed.park();
+                    });
+                    assert!(ran.is_some(), "CONTROL: the row has a link to hold");
+                });
+                held.park();
+                holder
+            })
+            .collect();
+        let program = threads.spawn(|| {
+            while step_ms > 0 && !over.load(Ordering::SeqCst) {
+                clock.advance_ms(step_ms);
+                wz_host_sync::sleep_ms(1);
+            }
+        });
+        let from_ns = now_ns();
+        SessionDrive::close(&**engine);
+        took_ns = now_ns() - from_ns;
+        over.store(true, Ordering::SeqCst);
+        for (_, closed) in &parkers {
+            closed.unpark();
+        }
+        program.join();
+        for holder in holders {
+            holder.join();
+        }
+    });
+    std::time::Duration::from_nanos(took_ns)
+}
+
+/// The wait of a close for the holder of a send place ends when the session's clock passed its
+/// `wait_before_close`, however little of the host's time went by; and, where the program leaves
+/// that clock where it stands, when its own waits came to that long, so no close hangs on a clock
+/// that nothing moves. Turned red by a due on the host's clock, or by one on the session's alone,
+/// which the second close never comes to.
+#[cfg(all(
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+#[test]
+fn a_close_waits_for_a_holder_by_the_sessions_clock_and_by_its_waits_where_that_stands() {
+    let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
+    every_schedule(move |sim| {
+        let step_ms = u64::try_from(bound.as_millis()).expect("a bound of seconds") / 4;
+        let took = closed_under_holds(sim, 1, step_ms);
+        assert!(
+            took < bound / 2,
+            "the session's clock passed the bound, the host's {took:?}"
+        );
+    });
+    every_schedule(move |sim| {
+        let took = closed_under_holds(sim, 1, 0);
+        assert!(
+            took >= bound,
+            "the holder was given its time by the close's waits, {took:?}"
+        );
+    });
+}
+
+/// The close's wait for the holders is one for every row: two places held past it hold the close no
+/// longer than one. Turned red by a wait begun again at each row.
+#[cfg(all(
+    wz_face_places,
+    wz_close_waits_place,
+    feature = "query",
+    feature = "queryable",
+    debug_assertions
+))]
+#[test]
+fn a_close_gives_the_holders_of_two_places_the_one_time() {
+    let bound = std::time::Duration::from_micros(WAIT_BEFORE_CLOSE_US);
+    every_schedule(move |sim| {
+        let took = closed_under_holds(sim, 2, 0);
+        assert!(
+            (bound..bound * 3 / 2).contains(&took),
+            "one time for both rows, {took:?}"
+        );
     });
 }
 

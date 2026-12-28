@@ -1,0 +1,12 @@
+title = "a declaring door's rare arms lie behind it"
+design = "docs/size/steps/decl-receive.md"
+section = "59"
+status = "branch"
+branch = "drx-declare-side-1228"
+change = "Ib00c5b59c05be1b75cc71f0e157a555a3f21685b"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-65"]
+estimate = [-100, 40]
+deletes = ["the second weak hold of a session a door takes for its block", "the write of a handle spelt again where an open declares"]

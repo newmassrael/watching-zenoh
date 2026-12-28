@@ -25,11 +25,10 @@ use wz_session_core::link_settings::{
 use wz_session_core::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
-use crate::ffi::guarded;
+use crate::config::{stating, ConfigState};
 use crate::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY,
 };
 // Refused for what a build leaves out: the program's transport, the times, a dispatch task, or the
 // tasks.
@@ -399,29 +398,20 @@ pub unsafe extern "C" fn zext_config_set_link_settings(
     locator: *const c_char,
     settings: *const zext_link_settings_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() || locator.is_null() {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        if locator.is_null() {
+            return Err(Z_ERR_NULL);
         }
-        let stated = match stated_at(settings) {
-            Ok(stated) => stated,
-            Err(code) => return code,
-        };
-        let Ok(locator) = CStr::from_ptr(locator).to_str() else {
-            return Z_EINVAL;
-        };
+        let stated = stated_at(settings)?;
+        let locator = CStr::from_ptr(locator).to_str().map_err(|_| Z_EINVAL)?;
         if locator.is_empty() {
-            return Z_EINVAL;
+            return Err(Z_EINVAL);
         }
-        let settings = match stated {
-            Ok(settings) => settings,
-            Err(code) => return code,
-        };
-        let state = &mut *((*config).handle as *mut ConfigState);
-        match state.beside_mut().link_settings.state(locator, settings) {
-            Ok(()) => Z_OK,
-            Err(refused) => refusal_code(refused),
-        }
+        state
+            .beside_mut()
+            .link_settings
+            .state(locator, stated?)
+            .map_err(refusal_code)
     })
 }
 
@@ -447,23 +437,16 @@ pub unsafe extern "C" fn zext_config_set_node_settings(
     zid: *const crate::zid::z_id_t,
     settings: *const zext_link_settings_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() || zid.is_null() {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        if zid.is_null() {
+            return Err(Z_ERR_NULL);
         }
-        let settings = match stated_at(settings).and_then(|stated| stated) {
-            Ok(settings) => settings,
-            Err(code) => return code,
-        };
-        let state = &mut *((*config).handle as *mut ConfigState);
-        match state
+        let settings = stated_at(settings)??;
+        state
             .beside_mut()
             .link_settings
             .state_node(&(*zid).id, settings)
-        {
-            Ok(()) => Z_OK,
-            Err(refused) => refusal_code(refused),
-        }
+            .map_err(refusal_code)
     })
 }
 
@@ -620,60 +603,41 @@ pub unsafe extern "C" fn zext_config_set_path(
     settings: *const zext_link_settings_t,
     tasks: *const zext_path_tasks_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null()
-            || (*config).handle.is_null()
-            || name.is_null()
-            || (endpoints.is_null() && count != 0)
-        {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        if name.is_null() || (endpoints.is_null() && count != 0) {
+            return Err(Z_ERR_NULL);
         }
         let settings = if settings.is_null() {
             LinkSettings::default()
         } else {
-            match stated_at(settings).and_then(|stated| stated) {
-                Ok(settings) => settings,
-                Err(code) => return code,
-            }
+            stated_at(settings)??
         };
         let tasks = if tasks.is_null() {
             PathTasks::default()
         } else {
-            match crate::sized_in::read_in(tasks).and_then(|raw| tasks_of(&raw)) {
-                Ok(tasks) => tasks,
-                Err(code) => return code,
-            }
+            tasks_of(&crate::sized_in::read_in(tasks)?)?
         };
-        let Ok(name) = CStr::from_ptr(name).to_str() else {
-            return Z_EINVAL;
-        };
+        let name = CStr::from_ptr(name).to_str().map_err(|_| Z_EINVAL)?;
         let named: &[*const c_char] = if count == 0 {
             &[]
         } else {
             core::slice::from_raw_parts(endpoints, count)
         };
         let mut members = alloc::vec::Vec::new();
-        if members.try_reserve_exact(named.len()).is_err() {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        }
+        members
+            .try_reserve_exact(named.len())
+            .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         for endpoint in named {
             if endpoint.is_null() {
-                return Z_ERR_NULL;
+                return Err(Z_ERR_NULL);
             }
-            let Ok(member) = CStr::from_ptr(*endpoint).to_str() else {
-                return Z_EINVAL;
-            };
-            members.push(member);
+            members.push(CStr::from_ptr(*endpoint).to_str().map_err(|_| Z_EINVAL)?);
         }
-        let state = &mut *((*config).handle as *mut ConfigState);
-        match state
+        state
             .beside_mut()
             .link_settings
             .state_path(name, &members, settings, tasks)
-        {
-            Ok(()) => Z_OK,
-            Err(refused) => path_refusal_code(refused),
-        }
+            .map_err(path_refusal_code)
     })
 }
 
@@ -758,9 +722,7 @@ pub(crate) fn admit_at_open(
     open: &OpenConfig<'_>,
 ) -> Result<LinkStatements, ZResult> {
     match cfg.beside() {
-        Some(beside) if !beside.link_settings.is_empty() => {
-            admit_stated(cfg, open, &beside.link_settings)
-        }
+        Some(beside) if !beside.link_settings.is_empty() => admit_stated(cfg, open),
         _ => Ok(LinkStatements::new()),
     }
 }
@@ -769,11 +731,10 @@ pub(crate) fn admit_at_open(
 // Out of line: a statement is some 200 bytes and a path's more, and the open's other tables are
 // admitted under a frame that holds none.
 #[inline(never)]
-fn admit_stated(
-    cfg: &ConfigState,
-    open: &OpenConfig<'_>,
-    statements: &LinkStatements,
-) -> Result<LinkStatements, ZResult> {
+fn admit_stated(cfg: &ConfigState, open: &OpenConfig<'_>) -> Result<LinkStatements, ZResult> {
+    let Some(statements) = cfg.beside().map(|beside| &beside.link_settings) else {
+        return Ok(LinkStatements::new());
+    };
     // A group a row of the config joins is a link of the session as the keys' are.
     #[cfg(feature = "session-groups")]
     let joined = |locator: &str| {
@@ -808,7 +769,7 @@ mod tests {
     use super::*;
     use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
     use crate::config_limits::Stated;
-    use crate::result::Z_EINVAL;
+    use crate::result::{Z_EINVAL, Z_OK};
     use crate::session::{open_config, read_open, OpenRefused, ReadEndpoints};
     use wz_session_core::policy::SessionPolicy;
 

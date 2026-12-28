@@ -4829,7 +4829,7 @@ reason = "No key of upstream's configuration bounds it: a zenoh session keeps ea
 
 [limit.no_os]
 value = 11984
-reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the build's defaults (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
+reason = "A microcontroller's image reserves the arena's memory whether a key goes there or not. The value holds, with keys of the 20 bytes the keys of zenoh-pico's c11 examples average (`vendor/zenoh-pico/examples/unix/c11/z_pub.c` @ `demo/example/zenoh-pico-pub`) in blocks of 28 bytes, one key for each of the 332 entities a session holds at the defaults for no operating system (100 subscribers, 100 queryables, 100 publishers, 16 queriers, 8 tokens and 8 liveliness subscribers, whose declarations, write filters, Interests and matching listeners name the same key and share its block), the 16 of one face's pending gets and the 80 rows of what one face's peer declares and asks, 428 keys and 11,984 bytes. Every keyed row holding a key of MAX_KEYEXPR_BYTES (256) apart would take 908 blocks of 264 bytes, 239,712 bytes (the one table set's 548, the engine record's 264, then 16 and 80). A declaration past the budget is refused with an out-of-memory error (crates/wz-capi-pico/src/keyexpr.rs, KeyNotHeld::NoRoom)."
 
 [[limit]]
 id = "OPEN_COMMITTED_ROWS"
@@ -5300,7 +5300,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5318,8 +5318,12 @@ reason = "zenoh-pico keeps its liveliness subscribers on its heap, bounded by no
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds it: a zenoh session holds its liveliness subscribers in a map that grows with each declaration."
+reason = "No key of upstream's configuration bounds it: a zenoh session holds its liveliness subscribers in a map that grows with each declaration. The default is that of MAX_SUBSCRIPTIONS, as a session of upstream's holds both kinds alike."
 cite = ["`zenoh/src/api/session.rs` @ `pub(crate) liveliness_subscribers: HashMap<Id, Arc<SubscriberState>>,`"]
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves the row of each, and of the key it declares, whether one is declared or not. An advanced subscriber holds two at once: the one its history detects late publishers with and the one its program detects publishers with."
 
 [[limit]]
 id = "MAX_LOCAL_TOKENS"
@@ -5328,7 +5332,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 8
+default = 100
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5348,7 +5352,11 @@ reason = "zenoh-pico keeps its liveliness tokens on its heap, bounded by no cons
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the liveliness tokens a session declares."
+reason = "No key of upstream's configuration bounds the liveliness tokens a session declares. The default is that of MAX_SUBSCRIPTIONS, the most entities of one kind zenoh-pico's own tests hold on one session at once, so a program that marks each entity of a kind with a token is refused none."
+
+[limit.no_os]
+value = 8
+reason = "A microcontroller's image reserves the row of each token, and of the key it declares, whether one is declared or not. zenoh-pico's own test of tokens holds two on one session at once (`vendor/zenoh-pico/tests/z_api_liveliness_test.c` @ `assert_ok(z_liveliness_declare_token(z_session_loan(&s2), &t2, z_view_keyexpr_loan(&k2), NULL));`)."
 
 [[limit]]
 id = "MAX_PUBLISHERS"
@@ -5556,7 +5564,7 @@ kind = "bound"
 open_count = true
 driven = "local"
 on_heap = "advisory"
-default = 332
+default = 516
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -5575,7 +5583,11 @@ reason = "zenoh-pico keeps the key expressions it declared on its heap, bounded 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the key expressions a session declares, and zenoh-pico has no constant for them; the default is one key for each entity the other defaults admit (100 subscribers, 100 queryables, 8 tokens, 8 liveliness subscribers, 100 publishers, 16 queriers)."
+reason = "No key of upstream's configuration bounds the key expressions a session declares, and zenoh-pico has no constant for them; the default is one key for each entity the other defaults admit (100 subscribers, 100 queryables, 100 tokens, 100 liveliness subscribers, 100 publishers, 16 queriers)."
+
+[limit.no_os]
+value = 332
+reason = "One key for each entity the defaults for no operating system admit: 8 tokens and 8 liveliness subscribers in place of a hundred of each."
 
 [[limit]]
 id = "HELD_SESSIONS"
@@ -6177,7 +6189,8 @@ kconfig = "WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"
 kind = "bound"
 driven = "remote"
 on_heap = "advisory"
-default = 16
+# Every id a declaration's `u16` names but zero, which names no key.
+default = 65535
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -6189,7 +6202,12 @@ wire = "none"
 help = '''
 The key expressions one peer may have declared to this session at a time,
 to name them by a short id. One more is refused and counted, and a message
-that names it is dropped, as one naming an undeclared id is.
+that names it is dropped, as one naming an undeclared id is. The default is
+every id the wire can name. The cooperative engine keeps 16 for every peer,
+and those past them are shared by its peers
+(SESSION_MAX_PEER_KEYEXPR_ALIASES): address space a host reserves at the
+open and touches only as a peer declares. A build whose faces keep their
+rows in themselves holds 16 where this is more than 1024.
 '''
 
 [limit.pico]
@@ -6200,6 +6218,10 @@ reason = "zenoh-pico keeps the key expressions a peer declared on its heap, boun
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids a peer declared in a map of its face that grows with each declaration."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
+
+[limit.no_os]
+value = 16
+reason = "The peer of a microcontroller's image is one node that declares a few keys, and each row of the table is memory the image reserves for every link whether a peer declares or not."
 
 [[limit]]
 id = "MAX_SHARED_KEY_IDS"
@@ -7068,8 +7090,8 @@ and counted, and a message that names it is dropped, as one naming an
 undeclared id is. The group's face reserves this many aliases for each of
 its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
 zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
-A session with that policy off reserves MAX_PEER_KEYEXPR_ALIASES, one
-peer's, for the whole group. The default is MAX_PEER_KEYEXPR_ALIASES.
+A session with that policy off holds one peer's for the whole group
+(MAX_PEER_KEYEXPR_ALIASES).
 '''
 
 [limit.pico]
@@ -7612,7 +7634,7 @@ kind = "bound"
 open_count = true
 driven = "remote"
 on_heap = "advisory"
-default = 16016
+default = 65535
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -7625,11 +7647,11 @@ help = '''
 The key expressions all the peers of a session may have declared to it at
 a time, each peer also held to MAX_PEER_KEYEXPR_ALIASES. One more is
 refused and counted as one past a peer's own bound is. The cooperative
-engine keeps them in one pool its faces share, the fewer of this and as
-many as its faces could hold, so a peer that declares few leaves its share
-to the others. The default is MAX_PEER_KEYEXPR_ALIASES for each face of
-the default MAX_FACES and the dial's, so it refuses nothing a face's bound
-admits.
+engine keeps them in one pool its faces share: 16 rows for every face, and
+more that any face takes for what its peer declares past them. The pool
+holds the fewer of this and as many as its faces could hold. The default
+is the most rows one pool names, and a microcontroller's image has 16 for
+each face of the default MAX_FACES and the dial's.
 '''
 
 [limit.pico]
@@ -7640,6 +7662,10 @@ reason = "zenoh-pico keeps the key expressions its peers declared on its heap, b
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids each peer declared in a map of its face that grows with each declaration, and bounds the session by its heap."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
+
+[limit.no_os]
+value = 16016
+reason = "A microcontroller's image keeps MAX_PEER_KEYEXPR_ALIASES (16) for each face of the default MAX_FACES and the dial's, so this refuses nothing a face's bound admits, and an image of fewer faces reserves what they could hold."
 
 [[limit]]
 id = "SESSION_MAX_REMOTE_DECLS"
@@ -9583,14 +9609,15 @@ wire = "none"
 on_node = "session"
 since = 2
 help = '''
-What a client's write tells its program where its link failed it: a put, a
+What a write tells its program where its link failed it: a put, a
 delete, a publisher's put or a get whose link was gone or failed the write,
 and the flush or the stop of a batch window whose link failed what it held,
 where no other link or group took it. `refuse`, as zenoh-pico's client does,
 answers that the transport did not send it, and hands the session's own
 subscribers nothing of the put. `accept`, as zenoh does, answers it sent, and
-a get so answered reached nobody. A peer writes to each of its peers and
-answers by none of their writes under either value.
+a get so answered reached nobody. A peer answers as a client does where a
+link it sent on, or waited on, failed and no other took the message; one that
+had no link when the call was made answers it sent under either value.
 '''
 
 [policy.original_default]
@@ -10673,8 +10700,9 @@ id = "query-unanswerable-final"
 kind = "choice"
 kconfig = "WZ_POLICY_QUERY_UNANSWERABLE_FINAL"
 choices = ["none", "empty-final"]
-default = "none"
-upstream = "Drops a query from a peer whose key it cannot resolve (an id the peer never declared to it) before the query reaches any queryable, and sends nothing back, so the asker waits out its own timeout."
+default = "empty-final"
+defect = "z_open 0 scene-query-on-an-undeclared-id"
+upstream = "Answers a query from a peer whose key it cannot resolve (an id the peer never declared to it) at once with a RESPONSE_FINAL and no reply. zenoh-pico drops the query before it reaches any queryable and sends nothing back, `none`, so the asker waits out its own timeout."
 scope = "session"
 binding = "open"
 mutability = "fixed"
@@ -10686,11 +10714,11 @@ on_node = "any"
 since = 2
 help = '''
 How a node answers a query from a peer that it cannot run at all because the
-query's key names an id the peer never declared to this node. `none` sends
-nothing, as upstream does, and the asker's query ends only at its own timeout.
-`empty-final` answers it at once with a RESPONSE_FINAL and no reply, the answer
-a query that matched no queryable gets, so the asker learns now that nothing
-will come. A query whose parameters or attachment are longer than the build
+query's key names an id the peer never declared to this node. `empty-final`,
+as zenoh does, answers it at once with a RESPONSE_FINAL and no reply, the
+answer a query that matched no queryable gets, so the asker learns now that
+nothing will come. `none` sends nothing, as zenoh-pico does, and the asker's
+query ends only at its own timeout. A query whose parameters or attachment are longer than the build
 allows is answered with that final under either value, and a query that
 arrives while the node has no room left to hold another final is refused and
 counted under either value, since the final it would owe has nowhere to wait.
@@ -10700,10 +10728,15 @@ too, since the key may be one the peer did declare.
 '''
 
 [policy.original_default]
+# zenoh and zenoh-c send the Final (`zenoh/src/net/routing/dispatcher/queries.rs` @
+# `Route query with unknown scope`), the default.
 # zenoh-pico leaves a query whose key it cannot resolve before it runs a queryable or sends a Final
 # (`vendor/zenoh-pico/src/session/queryable.c` @
 # `_Z_CLEAN_RETURN_IF_ERR(_z_session_queryable_get_infos(zn, &qle_infos, q_key, peer), _z_wireexpr_clear(q_key);`).
 zenoh-pico = "none"
+
+[policy.basis]
+empty-final = "upstream: zenoh ends a query whose key names an id it was never told with a Final, sent at once (`zenoh/src/net/routing/dispatcher/queries.rs` @ `Route query with unknown scope`)."
 
 [[policy]]
 id = "zid-derivation"
@@ -10762,7 +10795,10 @@ is the message its step awaits carrying what the step does not take.
 `fail` ends the attempt and closes the link with INVALID, as upstream does.
 `ignore` drops the message before anything is taken from it and the step goes
 on waiting, under the deadline it already had: nothing a peer sends extends an
-establishment. Under `ignore` an Init or Open that reaches an established
+establishment. The message the step awaits, refused for what it carries (that
+OpenSyn, or an InitAck past what the InitSyn offered), ends the attempt under
+`ignore` too over a link that brings each message once (a stream), where its
+peer sends no other. Under `ignore` an Init or Open that reaches an established
 session is dropped as well, and is not counted as a sign of the peer's life for
 the lease, nor does it change anything the session negotiated.
 `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step
@@ -11865,8 +11901,10 @@ tried once and the open goes on: one the network refuses is listened on again
 behind the open at the pace of its retry, and a locator it could not listen on
 fails no open, as zenoh's and zenoh-c's opens add such a listener on a task of
 their own; a peer or a router left with nothing to open starts alone, as theirs
-do. A locator the open requires is waited for either way. A build without
-the listen-in-background capability has only off.
+do. A locator the open requires is waited for either way. In zenoh-pico's API a
+peer or a router whose config states neither listen key requires no listen
+locator under it and tries each again without end, as it does its connect
+locators. A build without the listen-in-background capability has only off.
 '''
 
 [policy.original_default]
@@ -13211,7 +13249,8 @@ before it returns, and fails when the session's links do not come up.
 took the session's memory: the first step made of the session begins them and
 the steps after it complete them, on the thread that makes each, the library's
 read task, a task the program runs or a step or a read of the program's. Links
-that do not come up then close the session, and the time the config gives its
+that do not come up then close the session, a step, a read or a run of the
+program's answering what the open would have, and the time the config gives its
 connection counts from the first step. A session never stepped, as one whose
 task is withdrawn before it runs, has no link, and its close has none to end.
 What the program declared meanwhile goes out in each link's first replay.
@@ -13498,7 +13537,7 @@ fragment-first-after-gap = "restart"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
-query-unanswerable-final = "none"
+query-unanswerable-final = "empty-final"
 zid-derivation = "random"
 handshake-stray-message = "fail"
 handshake-cookie = "drawn"
@@ -13622,7 +13661,7 @@ fragment-first-after-gap = "restart"
 link-tie-order = "zid-number"
 crossing-links = "keep-each"
 group-tx-coalesce = "off"
-query-unanswerable-final = "none"
+query-unanswerable-final = "empty-final"
 zid-derivation = "random"
 handshake-stray-message = "fail"
 handshake-cookie = "drawn"

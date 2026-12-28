@@ -704,13 +704,10 @@ impl<T: TransportFaces> Drop for RowWritten<T> {
 }
 
 /// A link whose session its owner steps itself, made ([`TransportState::place_wire`]): what its
-/// face's place keeps of it, what the session hands its reads to, and the link's record, in its
-/// place.
-pub struct PlacedWire<
-    'p,
-    T: TransportFaces,
-    K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
-> {
+/// face's place keeps of it and what the session hands its reads to. The link's record lies in the
+/// place its owner lent, its session not begun ([`LinkRecord::begin`]).
+pub struct PlacedWire<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>>
+{
     /// The session's half of the link.
     pub session: K::Session,
     /// What the owner waits on for the link's input, when its stack gives one, read off the link
@@ -718,8 +715,6 @@ pub struct PlacedWire<
     pub input_wait: Option<WaitOn>,
     /// What the owner waits on for room on the link, as [`Self::input_wait`].
     pub room_wait: Option<WaitOn>,
-    /// The link's record, in its place.
-    pub record: &'p mut LinkRecordOf<T, LinkOf<T>>,
     /// The link in the owner's row, with the gate's place on it ([`PumpPlace::gate`]): the owner
     /// keeps it until no send holds the link, and lets the link go with it, its drop retiring the
     /// gate first.
@@ -898,23 +893,44 @@ impl<T: TransportFaces> TransportState<T> {
         self.key_forms.form_of(endpoint)
     }
 
-    /// The offer of the link dialled to or taken on `endpoint`: the session's, with the QoS band
-    /// and class the endpoint states (`prio`, `rel`) in place of the session's, on a session that
-    /// offers the QoS transport (`session-extqos`). An endpoint that states neither gives a link
-    /// that states neither, as upstream reads the metadata of the link's endpoint alone, and only
-    /// where it offers QoS
+    /// The offer of the link dialled to or taken on `endpoint` as `role`: the session's, with the
+    /// QoS band and class the endpoint states (`prio`, `rel`) in place of the session's, on a
+    /// session that offers the QoS transport (`session-extqos`). An endpoint that states neither
+    /// gives a link that states neither, as upstream reads the metadata of the link's endpoint
+    /// alone, and only where it offers QoS
     /// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @ `let metadata = endpoint.metadata();`).
+    ///
+    /// The endpoint of a link taken is its own source locator, not the listener's
+    /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `let endpoint = link.get_src().to_endpoint();`), which states nothing but the pipe's, which
+    /// repeats the listener's metadata (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @
+    /// `endpoint.metadata(),`), and that of QUIC's datagrams, which states their class
+    /// (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @ `"rel=0"`). So a listener's
+    /// band refuses no dialler: the link's is the one the dialler states.
     #[cfg(feature = "session-extqos")]
-    fn offer_of(&self, endpoint: Option<&str>) -> SessionOffer {
+    fn offer_of(&self, endpoint: Option<&str>, role: SessionRole) -> SessionOffer {
+        use wz_session_core::endpoint::Scheme;
+        use wz_session_core::extqos::QosLinkState;
+        use wz_session_core::reliability::Reliability;
         use wz_session_core::transport_mode::TransportMode;
         let qos_link = match endpoint {
             Some(endpoint) if self.offer.mode == TransportMode::Qos => {
                 let view = wz_session_core::endpoint::read_endpoint(endpoint);
                 // Every endpoint a link is made on was read by the reader of its text first
                 // (`crate::locator_text`), which refuses one whose values do not read.
-                wz_session_core::extqos::qos_link_from_metadata(view.metadata)
+                let stated = wz_session_core::extqos::qos_link_from_metadata(view.metadata)
                     .ok()
-                    .flatten()
+                    .flatten();
+                match (role, view.scheme) {
+                    (SessionRole::Initiator, _) | (_, Scheme::Unixpipe) => stated,
+                    (_, Scheme::Quic) => stated
+                        .filter(|stated| stated.reliability == Some(Reliability::BestEffort))
+                        .map(|stated| QosLinkState {
+                            priorities: None,
+                            ..stated
+                        }),
+                    _ => None,
+                }
             }
             _ => None,
         };
@@ -1009,7 +1025,8 @@ impl<T: TransportFaces> TransportState<T> {
     /// The record of a link built in `place`, which its owner
     /// holds, steps itself and drops once no step of it is under way
     /// ([`LinkRecord::with_router_in`]). Its receive stages its fragments in `stage`, written in
-    /// the transport's field. `None` when it could not be written in its place.
+    /// the transport's field. Its owner begins its session ([`LinkRecord::begin`]). `None` when
+    /// it could not be written in its place.
     // Always inlined: its one caller holds these values in its own frame.
     #[inline(always)]
     pub fn place_link<'p, P>(
@@ -1184,15 +1201,15 @@ impl<T: TransportFaces> TransportState<T> {
             .map(|(row, at)| PortLocator::of(at, self.endpoints.listen_text(row)))
     }
 
-    /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
-    /// for it, else `loss`, how its session's one record of the end reads
-    /// (`LinkSupervisor::end_handshake`). Its task is told to stop, and ends
-    /// in the session's next pass of its tasks; the face holds no link after.
+    /// End the handshake of the face at `at` that is over, and say why, `loss` being how its
+    /// session's one record of the end reads (`LinkSupervisor::end_handshake`). Its
+    /// task is told to stop, and ends in the session's next pass of its tasks; the face holds no
+    /// link after.
     pub fn end_handshake(
         &mut self,
         faces: &mut FaceRowsOf<T>,
         at: usize,
-        loss: wz_session_core::transport_refusal::HandshakeLoss,
+        loss: Option<wz_session_core::transport_refusal::HandshakeLoss>,
     ) -> Refusal {
         Refusal::from(self.links.end_handshake(faces, at, loss))
     }
@@ -1212,15 +1229,15 @@ impl<T: TransportFaces> TransportState<T> {
     /// answers `Ok`, and dropped there, holding nothing, on a refusal.
     // Always inlined: its one caller is never inlined.
     #[inline(always)]
-    pub fn place_wire<'p, 'r, K>(
+    pub fn place_wire<K>(
         &self,
         calls: &mut K,
         opened: PlacedOf<T>,
         opened_as: OpenedAs<'_>,
         params: ValueWritten<'_, LentInitParams>,
         making: WireMaking<'_, T::Clock, SharedOf<T>>,
-        (place, records): (PumpPlace<'p, T>, ValuePlace<'r, K::Dispatch>),
-    ) -> Result<PlacedWire<'p, T, K>, TransportRefusal>
+        (place, records): (PumpPlace<'_, T>, ValuePlace<'_, K::Dispatch>),
+    ) -> Result<PlacedWire<T, K>, TransportRefusal>
     where
         K: LinkCalls<T::Clock, T::Lock, StackLinkOf<T>, SinkOf<T>>,
     {
@@ -1359,7 +1376,7 @@ impl<T: TransportFaces> TransportState<T> {
             #[cfg(not(feature = "session-extqos"))]
             let staged = actions.apply_offer(&self.offer);
             #[cfg(feature = "session-extqos")]
-            let staged = actions.apply_offer(&self.offer_of(endpoint));
+            let staged = actions.apply_offer(&self.offer_of(endpoint, role));
             debug_assert!(
                 staged.is_ok(),
                 "the open admits only an offer its build carries: {staged:?}"
@@ -1443,8 +1460,7 @@ impl<T: TransportFaces> TransportState<T> {
                 max_iters: None,
             },
         };
-        let record = self
-            .place_link(place, fields, stage)
+        self.place_link(place, fields, stage)
             .ok_or(TransportRefusal::NoTask(SpawnRefusal::NoTaskCell))?;
         let (records, session) = made;
         records.keep();
@@ -1453,7 +1469,6 @@ impl<T: TransportFaces> TransportState<T> {
             session,
             input_wait,
             room_wait,
-            record,
             held,
         })
     }

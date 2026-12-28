@@ -1,0 +1,19 @@
+title = "the refusals a start on a closed session and a door handed a null answer"
+design = "docs/capi-pico-differential.md"
+section = "9.2"
+status = "not-started"
+families = ["open-close"]
+cases = ["pico-peer-coop"]
+owner = "fix-c-answers-1223"
+# To repay: defects repaired, their bytes stated and not judged. 988c718f22a over e53fb8c4182:
+# nostd 0, pdef +84, api +68, ship +184; RAM 0 in each. By answer:
+#   a start of the lease task on no session, or on a closed one: zp_start_lease_task +46 (ship +49);
+#   an open whose session its links ended, handed over closed: z_open +12, api +9 (ship +18);
+#   a close or a take of a queue handed a null: _z_fifo_mt_close and _z_ring_mt_close +7 each,
+#   take_one +10 (ship: +20 and +18);
+#   the clear of a cancellation token, let go of by its count: api +9.
+# The rest of ship's lies in the switch tables of bodies this did not touch, and was not read.
+# What can go: zp_start_lease_task reads its session and refuses a closed one as
+# declaration_prologue's first two lines do. One body for both costs each declaring door a call,
+# so it is to be measured before it is taken.
+estimate = [0, 40]

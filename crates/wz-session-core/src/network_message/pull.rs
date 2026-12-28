@@ -45,6 +45,9 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
         }
         let mut alone = false;
         if asks && is_push(mid) {
+            // A Push the host knows by its bytes is at the front, asked of before the walk is made: a
+            // walk is made for the other kinds and for the first Push of a key.
+            core::hint::cold_path();
             if !asked {
                 let known = each.take_known(payload.get(at..).unwrap_or_default());
                 if known != 0 {

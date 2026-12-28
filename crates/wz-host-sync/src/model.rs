@@ -292,6 +292,8 @@ struct Run {
     /// The thread whose turn it is.
     current: usize,
     now_ns: u64,
+    /// How often the run's threads read its clock as the host's ([`clock_reads`]).
+    clock_reads: usize,
     next_since: u64,
     points: usize,
     preemptions: usize,
@@ -348,6 +350,7 @@ impl Run {
             current: 0,
             entropy: ENTROPY_SEED,
             now_ns: START_NS,
+            clock_reads: 0,
             next_since: 0,
             points: 0,
             preemptions: 0,
@@ -1920,9 +1923,20 @@ pub fn switch_point() {
 }
 
 /// The clock of the calling thread's run, or the host's monotonic clock on a thread of none: what
-/// [`crate::monotonic_ns`] reads.
+/// [`crate::monotonic_ns`] reads, uncounted by [`clock_reads`].
 pub fn now_ns() -> u64 {
-    hooked::monotonic_ns()
+    member()
+        .and_then(hooked::run_now)
+        .unwrap_or_else(host::monotonic_ns)
+}
+
+/// How often the threads of the calling thread's run read the host's monotonic clock
+/// ([`crate::monotonic_ns`]) so far, naught on a thread of none: what a test of a body that is to
+/// take its time from elsewhere reads around it.
+pub fn clock_reads() -> usize {
+    member()
+        .and_then(|me| run_of(&mut lock(), me).map(|run| run.clock_reads))
+        .unwrap_or(0)
 }
 
 /// The host's calls a thread of no run makes and the model's a thread of a run makes: what the
@@ -1936,7 +1950,7 @@ pub(crate) mod hooked {
     };
 
     /// The clock of `me`'s run, while it is under way.
-    fn run_now(me: Member) -> Option<u64> {
+    pub(super) fn run_now(me: Member) -> Option<u64> {
         super::run_of(&mut super::lock(), me).map(|run| run.now_ns)
     }
 
@@ -1997,7 +2011,12 @@ pub(crate) mod hooked {
 
     pub(crate) fn monotonic_ns() -> u64 {
         member()
-            .and_then(run_now)
+            .and_then(|me| {
+                super::run_of(&mut super::lock(), me).map(|run| {
+                    run.clock_reads += 1;
+                    run.now_ns
+                })
+            })
             .unwrap_or_else(host::monotonic_ns)
     }
 

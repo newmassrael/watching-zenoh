@@ -530,7 +530,8 @@ fn publisher_to(
     links: LinkRestriction,
     destination: Locality,
 ) -> Result<(wz_capi_port::FilterId, Loan), wz_capi_port::DeclareRefusal> {
-    let ask = super::publisher_ask(super::levels_to(destination), false);
+    let mut ask = super::publisher_ask(super::levels_to(destination), false);
+    let ask = wz_session_core::session_tables::own_key::RowAsk::WriteFilter(&mut ask);
     engine
         .declare_row(keyexpr, super::filter_key(None), links.into(), ask)
         .map(|(row, loan)| (row.row_id(), loan))
@@ -934,7 +935,8 @@ fn plain_publisher_on_set(
     keyexpr: &str,
     links: LinkRestriction,
 ) -> wz_capi_port::FilterId {
-    let ask = super::publisher_ask(super::levels_to(Locality::Remote), true);
+    let mut ask = super::publisher_ask(super::levels_to(Locality::Remote), true);
+    let ask = wz_session_core::session_tables::own_key::RowAsk::WriteFilter(&mut ask);
     engine
         .declare_row(keyexpr, super::filter_key(None), links.into(), ask)
         .expect("declared on its set")

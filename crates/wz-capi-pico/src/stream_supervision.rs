@@ -38,12 +38,15 @@
 //!
 //! One supervisor may be called from several threads: each door runs under its lock. The time
 //! base and the loss closure run inside that lock, on the thread that polls (the task's, when one
-//! runs), so neither may call a door of its own supervisor; the payload a loss hands back is valid
-//! only during the call.
+//! runs), so neither may call a door of its own supervisor, but for
+//! `zext_stream_supervisor_start_task` and `zext_stream_supervisor_stop_task`, which wait for
+//! nothing there (`task_slot`); the payload a loss hands back is valid only during the call.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::ffi::c_void;
+#[cfg(feature = "multi-thread")]
+use core::sync::atomic::{AtomicUsize, Ordering};
 // The lock, the clock and the polling task's thread are the host's (`wz-host-sync`, which both
 // libraries that compile the doors link), with `std` or without.
 #[cfg(feature = "multi-thread")]
@@ -252,12 +255,6 @@ fn spawn_task(body: impl FnOnce() + Send + 'static) -> Option<TaskThread> {
     wz_host_sync::spawn_as(&POLLING, body).ok()
 }
 
-/// Whether the calling thread is the task's own.
-#[cfg(feature = "multi-thread")]
-fn is_current(thread: &TaskThread) -> bool {
-    thread.id() == wz_host_sync::current_thread()
-}
-
 /// Wait for the task's thread to end.
 #[cfg(feature = "multi-thread")]
 fn join_task(thread: TaskThread) {
@@ -271,8 +268,77 @@ fn wait_period(stopped: &ThreadsMutex<bool>, wake: &Condvar, period: core::time:
     *guard
 }
 
+/// The state behind its lock, which knows its holder: the program's time base and closure run while
+/// the lock is held, and a door they call has to tell that thread from any other. The lock's own
+/// word says that a thread holds it, not which one.
+struct Supervised {
+    state: ThreadsMutex<State>,
+    /// The holder's [`wz_host_sync::current_thread`], 0 while no thread holds the state. A thread
+    /// reads it only to find itself, and it is itself that writes and clears its number, so no
+    /// order with another thread's reads is asked of it.
+    #[cfg(feature = "multi-thread")]
+    holder: AtomicUsize,
+}
+
+impl Supervised {
+    fn new(state: State) -> Self {
+        Self {
+            state: ThreadsMutex::for_threads(state),
+            #[cfg(feature = "multi-thread")]
+            holder: AtomicUsize::new(0),
+        }
+    }
+
+    fn hold(&self) -> Held<'_> {
+        let state = locked(&self.state);
+        #[cfg(feature = "multi-thread")]
+        self.holder
+            .store(wz_host_sync::current_thread(), Ordering::Relaxed);
+        Held {
+            #[cfg(feature = "multi-thread")]
+            holder: &self.holder,
+            state,
+        }
+    }
+
+    /// Whether the calling thread holds the state: it is inside the time base or the closure.
+    #[cfg(feature = "multi-thread")]
+    fn held_here(&self) -> bool {
+        self.holder.load(Ordering::Relaxed) == wz_host_sync::current_thread()
+    }
+}
+
+/// A hold of the state ([`Supervised::hold`]), until it drops.
+struct Held<'a> {
+    #[cfg(feature = "multi-thread")]
+    holder: &'a AtomicUsize,
+    state: ThreadsMutexGuard<'a, State>,
+}
+
+impl core::ops::Deref for Held<'_> {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+impl core::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+}
+
+#[cfg(feature = "multi-thread")]
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        // The lock is still held: its guard drops after this body.
+        self.holder.store(0, Ordering::Relaxed);
+    }
+}
+
 struct Handle {
-    state: Arc<ThreadsMutex<State>>,
+    state: Arc<Supervised>,
     #[cfg(feature = "multi-thread")]
     task: ThreadsMutex<Option<Task>>,
 }
@@ -297,8 +363,8 @@ pub(crate) fn keeps_values() -> bool {
 }
 
 /// Poll the supervisor at its clock's time and tell the callback each loss. Returns how many.
-fn poll_state(state: &ThreadsMutex<State>) -> usize {
-    let mut state = locked(state);
+fn poll_state(state: &Supervised) -> usize {
+    let mut state = state.hold();
     let now = state.clock.now();
     let State {
         supervisor,
@@ -419,7 +485,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
             callback: None,
         };
         let handle = Handle {
-            state: Arc::new(ThreadsMutex::for_threads(state)),
+            state: Arc::new(Supervised::new(state)),
             #[cfg(feature = "multi-thread")]
             task: ThreadsMutex::for_threads(None),
         };
@@ -453,7 +519,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_add(
         let Some(handle) = handle_of(this_) else {
             return Z_ERR_NULL;
         };
-        let added = locked(&handle.state)
+        let added = handle
+            .state
+            .hold()
             .supervisor
             .add(period_ms, factor, sender, awaited);
         match added {
@@ -498,7 +566,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_received(
         } else {
             core::slice::from_raw_parts(payload, len)
         };
-        let mut state = locked(&handle.state);
+        let mut state = handle.state.hold();
         let now = state.clock.now();
         match state.supervisor.received(stream as usize, now, payload) {
             Ok(()) => Z_OK,
@@ -523,7 +591,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_set_condition(
         let Some(handle) = handle_of(this_) else {
             return Z_ERR_NULL;
         };
-        locked(&handle.state).supervisor.set_condition(holds);
+        handle.state.hold().supervisor.set_condition(holds);
         Z_OK
     })
 }
@@ -547,7 +615,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_set_sender_present(
         let Some(handle) = handle_of(this_) else {
             return Z_ERR_NULL;
         };
-        let mut state = locked(&handle.state);
+        let mut state = handle.state.hold();
         let now = state.clock.now();
         match state.supervisor.set_sender_present(sender, present, now) {
             Ok(()) => Z_OK,
@@ -575,7 +643,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_set_callback(
         let Some(handle) = handle_of(this_) else {
             return Z_ERR_NULL;
         };
-        let replaced = core::mem::replace(&mut locked(&handle.state).callback, callback);
+        let replaced = core::mem::replace(&mut handle.state.hold().callback, callback);
         drop(replaced);
         Z_OK
     })
@@ -623,7 +691,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_stream_errors(
         if out.is_null() {
             return Z_ERR_NULL;
         }
-        match locked(&handle.state)
+        match handle
+            .state
+            .hold()
             .supervisor
             .stream_errors(stream as usize)
         {
@@ -646,7 +716,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_node_errors(
     this_: *const zext_loaned_stream_supervisor_t,
 ) -> u8 {
     guard_val(|| match handle_of(this_) {
-        Some(handle) => locked(&handle.state).supervisor.node_errors(),
+        Some(handle) => handle.state.hold().supervisor.node_errors(),
         None => 0,
     })
 }
@@ -664,7 +734,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_phase(
         let Some(handle) = handle_of(this_) else {
             return ZEXT_STREAM_NO_SUPERVISOR;
         };
-        match locked(&handle.state).supervisor.phase() {
+        match handle.state.hold().supervisor.phase() {
             Phase::Unclocked => ZEXT_STREAM_UNCLOCKED,
             Phase::Delaying => ZEXT_STREAM_DELAYING,
             Phase::Inactive => ZEXT_STREAM_INACTIVE,
@@ -687,7 +757,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
         let Some(handle) = handle_of(this_) else {
             return ZEXT_STREAM_NOTIFY_NO_SUPERVISOR;
         };
-        match locked(&handle.state).supervisor.notify() {
+        match handle.state.hold().supervisor.notify() {
             Notify::StatusOnly => ZEXT_STREAM_NOTIFY_STATUS_ONLY,
             Notify::LastValue => ZEXT_STREAM_NOTIFY_LAST_VALUE,
         }
@@ -699,8 +769,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
 /// `zext_stream_supervisor_stop_task` or the drop.
 ///
 /// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period of 0
-/// or when a task already polls this supervisor; `Z_ERR_GENERIC` when the host gave no thread;
-/// `Z_OK` otherwise.
+/// or when a task already polls this supervisor; `Z_ERR_GENERIC` when the host gave no thread, or
+/// from the callback or the time base while another thread starts or stops the task, which is not
+/// waited for there; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
@@ -717,7 +788,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
         if period_ms == 0 {
             return Z_EINVAL;
         }
-        let mut task = locked(&handle.task);
+        let Some(mut task) = task_slot(handle) else {
+            return Z_ERR_GENERIC;
+        };
         if task.is_some() {
             return Z_EINVAL;
         }
@@ -741,10 +814,11 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
     })
 }
 
-/// Stop the task that polls, and wait for it: no poll of it runs after this returns. Returns
-/// `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_GENERIC` when called from the
-/// task itself (the callback), which cannot wait for its own end; `Z_OK` otherwise, also when no
-/// task runs.
+/// Stop the task that polls: `Z_OK` says the task has ended, and no poll of it runs after, to each
+/// thread that stops it, however many do at once, and also when none runs. Returns
+/// `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_GENERIC` when a task runs and the
+/// call comes from the callback or the time base, whichever thread they run on: the task may be that
+/// thread, or be waiting for it. The refusal stops nothing.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
@@ -761,24 +835,34 @@ pub unsafe extern "C" fn zext_stream_supervisor_stop_task(
     })
 }
 
-/// Stop and join the task of `handle`, when one runs.
+/// The task's slot of `handle`, which a stop holds until the task has ended. `None` inside the time
+/// base or the closure while another thread holds it: that thread may wait for a task which is this
+/// thread or waits for it, so nothing is waited for there.
+#[cfg(feature = "multi-thread")]
+fn task_slot(handle: &Handle) -> Option<ThreadsMutexGuard<'_, Option<Task>>> {
+    if handle.state.held_here() {
+        handle.task.try_lock()
+    } else {
+        Some(locked(&handle.task))
+    }
+}
+
+/// Stop and join the task of `handle`, when one runs. The task's slot is held until the task has
+/// ended, so a second thread's stop waits there for the same end, and its release is the wake.
 #[cfg(feature = "multi-thread")]
 fn stop_task(handle: &Handle) -> ZResult {
-    let mut slot = locked(&handle.task);
-    let Some(task) = slot.as_ref() else {
-        return Z_OK;
+    let Some(mut slot) = task_slot(handle) else {
+        return Z_ERR_GENERIC;
     };
-    if is_current(&task.thread) {
+    if slot.is_some() && handle.state.held_here() {
         return Z_ERR_GENERIC;
     }
-    let Some(task) = slot.take() else {
-        return Z_OK;
-    };
-    drop(slot);
-    let (stopped, wake) = &*task.stop;
-    *locked(stopped) = true;
-    wake.notify_all();
-    join_task(task.thread);
+    if let Some(task) = slot.take() {
+        let (stopped, wake) = &*task.stop;
+        *locked(stopped) = true;
+        wake.notify_all();
+        join_task(task.thread);
+    }
     Z_OK
 }
 
@@ -894,14 +978,64 @@ mod tests {
             spawn_task(move || *seen.lock() = Some(wz_host_sync::current_thread()))
                 .expect("a host gives a thread")
         };
-        assert!(!is_current(&thread), "the caller is not the task");
         let id = thread.id();
+        assert_ne!(
+            id,
+            wz_host_sync::current_thread(),
+            "the caller is not the task"
+        );
         join_task(thread);
         assert_eq!(
             *seen.lock(),
             Some(id),
             "the body ran on the task's own thread"
         );
+    }
+
+    /// While a thread holds the state, as the time base and the closure do on whichever thread calls
+    /// them, that thread is refused the stop of the task and another is not; with no task there is
+    /// nothing to refuse. Turned red by a hold that does not name its thread, one that keeps the name
+    /// past its release, or a refusal that asks for no task.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_holder_of_the_state_is_refused_the_stop_of_the_task() {
+        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 1];
+        let mut values = [0u8; 8];
+        let mut owned = zext_owned_stream_supervisor_t::null_value();
+        // SAFETY: the storage and the supervisor outlive every use of them here.
+        let handle = unsafe {
+            assert_eq!(
+                zext_stream_supervisor_new(
+                    &mut owned,
+                    slots.as_mut_ptr(),
+                    slots.len(),
+                    values.as_mut_ptr(),
+                    values.len(),
+                    0,
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            &*owned.handle.cast_const().cast::<Handle>()
+        };
+        {
+            let _held = handle.state.hold();
+            assert_eq!(stop_task(handle), Z_OK, "no task runs");
+        }
+        let loaned = unsafe { zext_stream_supervisor_loan(&owned) };
+        assert_eq!(
+            unsafe { zext_stream_supervisor_start_task(loaned, 1) },
+            Z_OK
+        );
+        {
+            let _held = handle.state.hold();
+            assert_eq!(stop_task(handle), Z_ERR_GENERIC);
+            let here = handle.state.holder.swap(usize::MAX, Ordering::Relaxed);
+            assert!(!handle.state.held_here(), "another thread's hold");
+            handle.state.holder.store(here, Ordering::Relaxed);
+        }
+        assert_eq!(stop_task(handle), Z_OK, "nothing is held");
+        unsafe { zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut owned)) };
     }
 
     /// The polling task's thread names itself by its role and a count of two hexadecimal digits

@@ -491,36 +491,27 @@ fn wider_init_acks() -> [(&'static str, Vec<u8>); 2] {
     ]
 }
 
-/// An InitAck that takes more than the InitSyn offered is judged as a message its step does not
-/// take: under `fail` the attempt ends, as zenoh-pico ends it
+/// An InitAck that takes more than the InitSyn offered ends the attempt over a stream under either
+/// value of the policy, as zenoh-pico ends it
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`);
-/// under `ignore` it is dropped, and the attempt goes on with the InitAck behind it, which takes no
-/// more than was offered: the session comes up over the same link. Turned red by an attempt that
-/// `ignore` ends.
+/// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`):
+/// the answer to the one InitSyn came, and a stream brings no other. The InitAck behind it, which
+/// takes no more than was offered, is not read. Turned red by an attempt that waits on under
+/// `ignore` for an answer that cannot come.
 #[test]
-fn an_init_ack_wider_than_the_offer_is_dropped_under_ignore() {
+fn an_init_ack_wider_than_the_offer_ends_the_attempt_over_a_stream() {
     each_seed(|seed| {
         for stray in STRAY {
             for (name, wider) in wider_init_acks() {
                 let case = format!("seed {seed:#x} {stray:?} {name}");
                 let sim = Sim::new(seed);
-                let answers = vec![
-                    [wider, init(&PEER_ZID, 1024, Some(&[0x5a]))].concat(),
-                    [&open_ack()[..], FRAME_PUSH].concat(),
-                ];
+                let answers = vec![[wider, init(&PEER_ZID, 1024, Some(&[0x5a]))].concat()];
                 let (session, heard, peer, _beside) = dialling(&sim, stray, answers);
-                if stray == HandshakeStrayMessage::Ignore {
-                    sim.turns_with_time(10, "the Put of the open session", || {
-                        heard.counts() == (1, 0)
-                    });
-                    assert_eq!(peer.state.borrow().dials, 1, "{case}: one dial");
-                    continue;
-                }
                 sim.turns_with_time(10, "the session to end the attempt", || {
                     peer.state.borrow().ended
                 });
                 assert_eq!(session.faces_up(), 0, "{case}");
+                assert_eq!(heard.counts(), (0, 0), "{case}");
                 let state = peer.state.borrow();
                 let behind = after(&state.read, 0x01).expect("the InitSyn came");
                 assert!(after(behind, 0x03).is_some(), "{case}: a Close");
@@ -535,35 +526,58 @@ fn an_init_ack_wider_than_the_offer_is_dropped_under_ignore() {
 /// out its retry, as zenoh-pico's open tries no locator again that answered so
 /// (`vendor/zenoh-pico/src/transport/manager.c` @
 /// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`). The CONTROL is an endpoint no
-/// node listens at, which the same open dials until its retry is over. Turned red by a handshake
-/// this end closed that is dialled again, or told by its Close's reason alone.
+/// node listens at, which the same open dials until its retry is over. An InitAck past the offer is
+/// refused so under `ignore` too, over a stream. Turned red by a handshake this end closed that is
+/// dialled again, or told by its Close's reason alone, or by an answer that came and is waited for.
 #[test]
 fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
     each_seed(|seed| {
-        let [(_, wider), _] = wider_init_acks();
-        for (name, answer, end) in [
+        let [(_, wider), (_, newer)] = wider_init_acks();
+        for (name, stray, answer, end) in [
             (
                 "a Put",
+                HandshakeStrayMessage::Fail,
                 Some(FRAME_PUSH.to_vec()),
                 Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             ),
             (
                 "a wider InitAck",
+                HandshakeStrayMessage::Fail,
+                Some(wider.clone()),
+                Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
+            ),
+            (
+                "a wider InitAck",
+                HandshakeStrayMessage::Ignore,
                 Some(wider),
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             ),
             (
                 "a batch no Open fits in",
+                HandshakeStrayMessage::Fail,
                 Some(init(&PEER_ZID, 0, Some(&[0x5a]))),
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             ),
             (
+                "an InitAck of a newer patch",
+                HandshakeStrayMessage::Fail,
+                Some(newer.clone()),
+                Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
+            ),
+            (
+                "an InitAck of a newer patch",
+                HandshakeStrayMessage::Ignore,
+                Some(newer),
+                Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
+            ),
+            (
                 "CONTROL: nobody",
+                HandshakeStrayMessage::Fail,
                 None,
                 Refusal::Link(LinkOpenError::Refused),
             ),
         ] {
-            let case = format!("seed {seed:#x} {name}");
+            let case = format!("seed {seed:#x} {name} {stray:?}");
             let sim = Sim::new(seed);
             // The open waits inside its own call, so its waits move the clock.
             sim.spend_idle_waits();
@@ -582,7 +596,7 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
                     ..config
                 })
                 .dial(vec![format!("tcp/{at}")]);
-            let policy = policies(&config, HandshakeStrayMessage::Fail);
+            let policy = policies(&config, stray);
             let since = sim.clock().now_us();
             let refused = sim
                 .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())

@@ -1857,24 +1857,26 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// lookup of the face: bound to or taken out of its peer's aliases
     /// (`SlotObserverOf::dispatch_key_declare`). It is no token, ends no snapshot's leg and no
     /// peer's initial declarations, and no watch is told of one, so nothing of those is read. A
-    /// face the face table no longer holds hears nothing.
+    /// face the face table no longer holds hears nothing. Whether the face's rows refused the key.
     #[cfg(feature = "declare")]
     pub(super) fn dispatch_key_declare(
         &mut self,
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
-    ) {
+    ) -> bool {
         #[cfg(all(test, feature = "std"))]
         {
             self.delivery.counts.face_lookups += 1;
         }
         let Some(set) = self.faces.set_mut(face) else {
             core::hint::cold_path();
-            return;
+            return false;
         };
-        if self.app.dispatch_key_declare(&mut set.peer, declare) {
+        let came = self.app.dispatch_key_declare(&mut set.peer, declare);
+        if came.moved() {
             self.matching.wrote();
         }
+        came.refused()
     }
 
     /// What a face's legs and the gets' rows take of `record`, a reply lent where its frame lies: a
@@ -3232,14 +3234,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// told to `finals`, for one no queryable is handed, and for a face the face table no longer
     /// holds.
     #[cfg(feature = "queryable")]
-    pub(super) fn pin_owned_query<'q>(
-        &'q mut self,
+    pub(super) fn pin_owned_query<'s, 'q: 's>(
+        &'s mut self,
         face: HeldFace,
         request: &'q wz_session_core::wire::RequestOwned,
         room: &'q mut wz_session_core::query::pinned::QueryRoom,
         asked: &'q mut Option<wz_session_core::query::pinned::AskedQuery<'q>>,
         finals: &mut impl RequestFinals,
-    ) -> Option<wz_session_core::query::pinned::PinnedQuery<'q>> {
+    ) -> Option<wz_session_core::query::pinned::PinnedQuery<'s>> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -4217,6 +4219,7 @@ mod tests {
             faces,
             PeerPoolRows {
                 aliases: 16,
+                shared_aliases: 0,
                 remote_decls: 16,
                 shared_decls: 0,
                 interests: 16,
@@ -4310,6 +4313,7 @@ mod tests {
 
     /// Declare a subscriber `sub` on `key` in `set`, a face's set, as its peer's declaration is
     /// dispatched against the application's half `app`.
+    #[cfg(feature = "declare")]
     fn declare_on(
         app: &mut App<wz_capi_port::PortCallbacks>,
         set: &mut FaceRow,
@@ -4335,6 +4339,7 @@ mod tests {
     fn the_dial_faces_set_holds_no_row_of_its_own() {
         let pools = PeerPoolRows {
             aliases: 16,
+            shared_aliases: 0,
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
@@ -4355,6 +4360,7 @@ mod tests {
     fn the_sets_part_holds_a_place_for_each_set_the_plan_counts() {
         let pools = PeerPoolRows {
             aliases: 16,
+            shared_aliases: 0,
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
@@ -4388,6 +4394,7 @@ mod tests {
     /// A face's set takes the keys of what its peer declares in the session's key arena, and gives
     /// them back with the face's record. The CONTROL is the key the subscriber holds before the
     /// faces go. Turned red by a record whose set is not released as it goes (`let_go_set`).
+    #[cfg(feature = "declare")]
     #[test]
     fn a_faces_record_gives_back_the_keys_its_set_held() {
         let mut held = held(1);
@@ -4419,6 +4426,7 @@ mod tests {
     fn faces_that_come_take_nothing_more_of_the_arena() {
         let pools = PeerPoolRows {
             aliases: 16,
+            shared_aliases: 0,
             remote_decls: 16,
             shared_decls: 0,
             interests: 16,
@@ -4458,7 +4466,7 @@ mod tests {
     /// faces declare it, so a text another face's peer declared takes no block of its own.
     /// Turned red by a set whose key arena names no pool of the session's, by a face
     /// whose rows stay in the pool after it went, or by a key text kept twice in the arena.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_counts_others)]
     #[test]
     fn every_face_keeps_what_its_peer_declares_and_gives_back_its_rows_as_it_goes() {
         use wz_session_core::key_arena::block_bytes;
@@ -4798,7 +4806,7 @@ mod tests {
     /// other faces the table holds: the dial role's where the call is another face's, and none that
     /// went. Turned red by others that count the caller's set, leave out the dial role's, or read a
     /// place no face holds.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    #[cfg(wz_counts_others)]
     #[test]
     fn the_other_faces_of_a_call_are_the_other_faces_held() {
         let mut held = held(3);

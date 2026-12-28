@@ -6,7 +6,7 @@
 //!
 //! Phase Z entry (R51). The trait surface here matches
 //! `docs/runtime-crate-tokio.md` §2.1 minimum: open / send / close /
-//! poll_event. Trust-class gating, io_uring opt-in, and pool-slot Rx
+//! poll_event. Trust-class gating and pool-slot Rx
 //! borrows are deferred to later rounds; the R51-R52 scope is the
 //! 4-method baseline + a TCP impl + the R52 echo demo (publisher /
 //! subscriber tokio tasks on loopback).
@@ -36,6 +36,8 @@ use tokio::net::TcpStream;
 use tokio::net::UdpSocket;
 #[cfg(feature = "transport-link-tcp")]
 use wz_codecs::stream_envelope::StreamEnvelope;
+#[cfg(feature = "transport-link-tcp")]
+use wz_session_core::stream_window::{decode_prefix, prefix_width};
 
 // The AP runtime keeps growable collections. Every registration it makes returns
 // its refusal on every backing, so a fixed backing would panic nowhere here;
@@ -284,7 +286,7 @@ pub mod session_rx_pool_ap_small {
 // R3255 — a UDP link's datagrams received INTO a slot of the node's receive
 // pool and handed to the session as that slot. No `///` here: rustdoc would
 // merge it with the module's `//!` block and resolve the result in this outer
-// scope (see `link_rx_window`).
+// scope, where the module's own items are not in scope.
 #[cfg(all(feature = "runtime-zero-copy", feature = "transport-link-udp"))]
 pub mod link_rx_datagram;
 
@@ -355,7 +357,8 @@ pub mod session_tx_pool_ap_small {
 
 // R3239 — the transmit tables above with their lifecycle walked by edge and
 // counted. No `///` here: rustdoc would merge it with the module's `//!` block
-// and resolve the result in this outer scope (see `link_rx_window`).
+// and resolve the result in this outer scope, where the module's own items are
+// not in scope.
 #[cfg(all(
     feature = "runtime-zero-copy",
     any(
@@ -373,49 +376,6 @@ pub mod session_tx_pool_ap_small {
     )
 ))]
 pub mod link_tx_pool;
-
-// R311y589 — `runtime-tokio-uring`: ARCHITECTURE §9.5 row 3. A pool registered
-// with the kernel as fixed buffers so `IORING_OP_READ_FIXED` writes a link's
-// bytes straight into a slot.
-//
-// R2746 — that pool is now the LINK-RX table rather than the reassembly one,
-// which is why this gate gained `transport-link-tcp`: the table it registers
-// is `link_rx_arena`'s, and a frame is what a socket read lands. The
-// implication was deliberately NOT put on the feature itself — Layer C1br's
-// `--no-default-features --features runtime-tokio-uring` build is the tree's
-// only `reassembly`-without-transport build, and giving the feature a link
-// would have taken that away.
-//
-// R2973 — and on Linux, because io_uring IS Linux and upstream's `uring` says
-// so: its whole implementation is one module under `target_os = "linux"`
-// (`commons/zenoh-uring/src/lib.rs` @ `mod linux;`), so on any other host the
-// feature is inert and every link reads through tokio. wz named the feature
-// alone, and a macOS or Windows build that enabled it did not compile at all
-// (54 errors, the `io-uring` crate itself). Every site that names the feature
-// now names the host beside it; `platform_surface_matrix.py` holds that.
-#[cfg(all(
-    feature = "runtime-tokio-uring",
-    feature = "transport-link-tcp",
-    target_os = "linux"
-))]
-pub mod uring;
-
-// R2748 — the TASK that drives [`uring`]'s fixed-buffer read, and the node
-// scope its ring lives at. Gated exactly like the adapter it drives: the
-// reactor registers [`link_rx_arena`]'s table and hands out `LinkEvent`s, so it
-// needs everything that module needs and nothing more -- including the host
-// (R2973).
-//
-// ⚠ NO `///` HERE, DELIBERATELY — see [`link_rx_window`]'s declaration for the
-// finding: rustdoc merges a declaration doc with the module's `//!` block and
-// resolves the result in the OUTER scope, where the module's own items are not
-// in scope, and the doc-link budget counts every link that then fails.
-#[cfg(all(
-    feature = "runtime-tokio-uring",
-    feature = "transport-link-tcp",
-    target_os = "linux"
-))]
-pub mod uring_reactor;
 
 // Crate-local fixtures for this crate's OWN unit tests (recording driver
 // + actions builders). Kept in-crate — NOT in the test-support sibling —
@@ -1714,36 +1674,12 @@ pub mod writer_queue;
 #[cfg(feature = "transport-link-tcp")]
 pub mod stream_link;
 
-// R2750 — the question `stream_link` bounds its reader parameter on: "can a
-// ring read my bytes, and through which descriptor". Gated exactly like that
-// one consumer, which is also the module that makes the answer load-bearing.
-//
-// ⚠ NO `///` HERE, DELIBERATELY — see [`link_rx_window`]'s declaration for the
-// finding: rustdoc merges a declaration doc with the module's `//!` block and
-// resolves the result in the OUTER scope, where the module's own items are not
-// in scope, and the doc-link budget counts every link that then fails.
-#[cfg(feature = "transport-link-tcp")]
-pub mod link_ring_fd;
-
 // R2740 — the buffer SOURCE `poll_framed` fills, upstream's `recv_batch`
 // `buff: C` parameter. Gated exactly like its one consumer: the framing state
 // machine and its `ReadState` are `transport-link-tcp`, and an arena with no
 // reachable filler is a type nobody selects.
 #[cfg(feature = "transport-link-tcp")]
 pub mod frame_arena;
-
-// R2747 — frame boundaries over bytes a reader did NOT size, which is the one
-// thing `poll_framed` cannot express and the one thing a registered-slot read
-// needs. Gated like the framing loop it is the counterpart to.
-//
-// ⚠ NO `///` HERE, DELIBERATELY. rustdoc MERGES a module's declaration doc
-// with its `//!` block and resolves the result in the OUTER scope, where the
-// module's own items are not in scope — `frame_arena` and `link_rx_arena` each
-// carry that finding, and each pays for it by spelling every link in full. A
-// declaration with no doc leaves the `//!` resolving in its own scope, so the
-// module documents itself in one place with short links.
-#[cfg(feature = "transport-link-tcp")]
-pub mod link_rx_window;
 
 #[cfg(feature = "transport-link-tcp")]
 pub mod link_pipeline;
@@ -2842,30 +2778,7 @@ impl<B> Default for ReadState<B> {
 /// (`io/zenoh-transport/src/unicast/link.rs` @ `pub async fn recv_batch<C, T>(`),
 /// whose four call sites are a
 /// fresh allocation for the handshake and a recycling pool for the production
-/// rx task. Until this parameter existed the loop ran `vec![0u8; ..]` inline,
-/// which is why `runtime-tokio-uring`'s adapter had no route into a production
-/// read: a buffer the kernel has REGISTERED cannot be one this loop invented.
-/// R2750 — THE LENGTH-PREFIX WIDTH A STREAM LINK FRAMES WITH, in one place.
-///
-/// A negotiated + Established `transport-lowlatency` link frames with a 4-byte
-/// LE u32 prefix (zenoh `io/zenoh-transport/src/unicast/lowlatency/link.rs`
-/// @ `u32::from_le_bytes(length)`); every other frame — the universal path and
-/// the handshake of a lowlatency link alike — keeps the 2-byte u16 prefix.
-///
-/// Extracted because it now has TWO callers and had been a literal in one of
-/// them: [`poll_framed`] fixes the width at frame start, and the ring body's
-/// dispatch fixes it at `attach` (`crate::uring_reactor::UringReactor::attach`
-/// takes the width once and does not re-read the flag per completion). Two
-/// bodies that disagreed about how wide a prefix is would make a link mean
-/// different things depending on which read it was given — the same reason
-/// R2747 made the prefix DECODE one function rather than two copies of an
-/// endianness rule.
-#[cfg(feature = "transport-link-tcp")]
-pub(crate) fn prefix_width(lowlatency: bool) -> usize {
-    // The rule is `wz_session_core::stream_window`'s, which a node's reader of a stream keeps too.
-    wz_session_core::stream_window::prefix_width(lowlatency)
-}
-
+/// rx task.
 #[cfg(feature = "transport-link-tcp")]
 pub(crate) async fn poll_framed<S, A>(
     read_state: &mut ReadState<A::Buf>,
@@ -2929,9 +2842,8 @@ where
                     continue;
                 }
                 prefix[..w].copy_from_slice(lead.take(w));
-                // R2747 — the decode is [`link_rx_window::decode_prefix`], as in the
-                // `Length` arm below, where the bound on it is argued.
-                let payload_len = link_rx_window::decode_prefix(&prefix, w);
+                // The bound on the length is argued in the `Length` arm below.
+                let payload_len = decode_prefix(&prefix, w);
                 if payload_len > u16::MAX as usize {
                     // REACHED-BY: lowlatency_rx_rejects_oversize_u32_prefix (PeerClosed)
                     return LinkEvent::Lost {
@@ -2969,13 +2881,7 @@ where
                     *offset += n;
                     if *offset == *width {
                         let w = *width;
-                        // R2747 — the decode is [`link_rx_window::decode_prefix`],
-                        // shared with the fixed-buffer read body rather than
-                        // written twice. Two readers that decoded this number in
-                        // two places would be two places for a width or an
-                        // endianness to drift, and a link would then mean
-                        // different things depending on which body read it.
-                        let payload_len = link_rx_window::decode_prefix(prefix, w);
+                        let payload_len = decode_prefix(prefix, w);
                         // transport-lowlatency — the 4-byte prefix is an untrusted
                         // u32; bound it before allocating, exactly as zenoh's
                         // read_with_link rejects an over-max batch ("Batch len is
