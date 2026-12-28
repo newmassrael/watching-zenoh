@@ -168,11 +168,6 @@ impl Held {
         Some((self.key_at(id, order), id))
     }
 
-    /// The number the last record of a sequenced source's `chain` is held under.
-    pub(crate) fn chain_last_sn(&self, chain: &Chain) -> Option<u32> {
-        chain.last().map(|id| self.key_at(id, Order::Sn) as u32)
-    }
-
     /// The record of `chain` held under `key`, read in `order`: a walk of the chain alone, which
     /// stops at the first key past it.
     pub(crate) fn chain_find(&self, chain: &Chain, order: Order, key: u64) -> Option<NonZeroU32> {

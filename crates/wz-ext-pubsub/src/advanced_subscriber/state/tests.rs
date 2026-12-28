@@ -1260,6 +1260,29 @@ fn a_hole_asked_for_and_gone_is_told_once() {
     assert_eq!(misses.lock().unwrap().len(), 1);
 }
 
+/// A recovery whose answer brought the start of its hole and no more asks for the rest, as an
+/// answer cut short on its way does, and what that one brings none of is told once. Turned red by
+/// one get taken to have asked for good.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn the_rest_of_a_hole_answered_in_part_is_asked_for_again() {
+    let (mut state, delivered, misses) = past_its_first();
+    let first = state
+        .ingest(sequenced(6, 6), true, NOW)
+        .expect("the gap asks for 1..=5");
+    for sn in [1, 2] {
+        let _ = state.ingest(sequenced(sn.into(), sn), false, NOW);
+    }
+    let rest = state.finish_recovery(first.tag).expect("3..=5 are asked");
+    assert_eq!((rest.from_sn, rest.to_sn), (Some(3), None));
+    assert!(misses.lock().unwrap().is_empty());
+    let _ = state.ingest(sequenced(3, 3), false, NOW);
+    let rest = state.finish_recovery(rest.tag).expect("4 and 5 are asked");
+    assert!(state.finish_recovery(rest.tag).is_none());
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 6]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 2)]);
+}
+
 /// A hole that opened while a recovery was out, past what was held as it was asked, is asked for
 /// at its end, and the one it asked for is told. Turned red by a get taken to have asked past what
 /// its asker knew the publisher put.

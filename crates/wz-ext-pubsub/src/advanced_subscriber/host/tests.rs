@@ -1136,8 +1136,15 @@ fn a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg() {
     assert_eq!(*delivered.lock().unwrap(), [10, 11]);
     assert!(misses.lock().unwrap().is_empty());
 
-    // The last leg ends: the get is over, so sn 2 is a miss and what was held delivers.
+    // The last leg ends: the get is over with a part of the hole, so the rest is asked for.
     script.end_leg(0, 1);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11]);
+    assert_eq!(script.get_count(), 2);
+    assert_eq!(script.gets.lock().unwrap()[1].stated, "_sn=2..");
+
+    // That get brings none of it, so sn 2 is a miss and what was held delivers.
+    script.end_leg(1, 0);
+    script.end_leg(1, 1);
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 13]);
     assert_eq!(*misses.lock().unwrap(), [1]);
     drop(subscriber);
