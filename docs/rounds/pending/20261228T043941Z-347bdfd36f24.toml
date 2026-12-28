@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- pico_read_task_twice_and_diff.rs judges by events: its proxy lets the OPEN ack go once it holds the demo's five puts, what a demo received is counted once its run ended, and a phase is waited for until it is said or the program that says it ends
+- wz-ap-demo on the cooperative engine: a publisher, a query, a group member and a matching poll wait for the session to reach a node until the run ends; they gave up after 5 s of the host's clock
+'''
+changes = '''
+- The unit E failed on a loaded host: six tests of the pico ABI's read task counted what had come after fixed waits of the host's clock. That the clock was the cause is read from the source; no log of a failed run says it.
+'''
+verification = '''
+- the six tests of pico_read_task_twice_and_diff passed on zenoh-pico and wz at 347bdfd36f2
+- cargo clippy -D warnings of the integration tests' it target and of wz-ap-demo at 347bdfd36f2
+- a wait that asserts nothing arrived keeps its length: it fails no library that holds, however slow the host is
+- not run: the other tests that run wz-ap-demo on the cooperative engine; none names the lines that are gone
+'''
+carry = '''
+- None.
+'''
