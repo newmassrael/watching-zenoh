@@ -846,8 +846,8 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
 /// smaller batch), and the patch is judged first: zenoh-pico judges it last and answers its open by
 /// the last it refused (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `if (iam._body._init._patch <= ism._body._init._patch) {`). An Init of either side is then
-/// refused whose stated batch this session's Open does not fit in, which zenoh-pico would find as
-/// it sends that Open, past those checks.
+/// refused whose stated batch holds no session (`SessionLinkActions::peer_batch_holds_session`),
+/// a refusal neither upstream makes.
 ///
 /// The sizes end the attempt with INVALID and the patch with GENERIC, the reasons zenoh gives a
 /// resolution (`io/zenoh-transport/src/unicast/establishment/open.rs` @
@@ -873,7 +873,7 @@ fn refused_init<R: SessionRuntime, T: TimeSource>(
         && !actions.init_ack_caps_acceptable(init.s.map(|s| (s.sn_res, s.batch_size)))
     {
         (E::FramingError, DriverLoopOutcome::InitAckCapsRejected)
-    } else if !actions.peer_takes_open(init) {
+    } else if !actions.peer_batch_holds_session(init) {
         (E::FramingError, DriverLoopOutcome::InitBatchTooSmall)
     } else {
         return None;

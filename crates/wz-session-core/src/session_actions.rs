@@ -7345,7 +7345,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Init put on the wire — 0 never reaches a peer),
     /// and the peer side reads the captured [`PeerInitCaps`], the size as
     /// the peer stated it. A stated 0 is refused at the Init
-    /// ([`Self::peer_takes_open`]), so no session is sized by it.
+    /// ([`Self::peer_batch_holds_session`]), so no session is sized by it.
     ///
     /// R311kl — feature-independent: the peer projection honors the
     /// advertisement in every build (the former R311cb
@@ -11805,23 +11805,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// Whether the peer of `init` takes this session's Open in the batch size it stated, its cookie
-    /// echoed behind an InitAck. The Open is the longest of the messages a session cannot do
-    /// without (a KeepAlive is one byte, a Close two), and is counted as it is written, with a
-    /// number of the ring's widest, which the head of the session's frames takes as well. An Init
-    /// that states no size takes the wire's default, which holds it.
+    /// Whether the batch size the peer of `init` stated holds what a session cannot do without. The
+    /// longest of that is an Open with no cookie (a KeepAlive is one byte, a Close two), counted as
+    /// it is written, with a number of the ring's widest, which the head of the session's frames
+    /// takes as well. An Init that states no size takes the wire's default, which holds it.
     ///
-    /// The exchange of the Inits is what the size is agreed by, so no Init is held to it, as
-    /// upstream's is not (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
-    /// `let mtu = link.get_mtu();`).
+    /// The size bounds what a link carries once it is open. No message of the handshake is held to
+    /// it, so the cookie an OpenSyn echoes is no part of the count: zenoh reads and writes the whole
+    /// handshake by the link's MTU (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `mtu: link.get_mtu(),`, `io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `let mtu = link.get_mtu();`), so a listener of a batch shorter than the cookie it gives
+    /// opens with every zenoh and zenoh-pico that dials it.
     // Called from the admission of a frame walk alone (`drive::refused_init`).
     #[cfg(all(feature = "codec-init-body", wz_frame_admission))]
-    pub(crate) fn peer_takes_open(&self, init: &crate::inbound::InitFacts<'_>) -> bool {
+    pub(crate) fn peer_batch_holds_session(&self, init: &crate::inbound::InitFacts<'_>) -> bool {
         #[cfg(feature = "codec-open-body")]
         if let Some(stated) = init.s {
             let caps = PeerInitCaps::from_init_body(Some((stated.sn_res, stated.batch_size)));
-            // The lease the Open announces: the one stated for the node this link answers, where
-            // one is stated for it, else the session's.
+            // The lease this session's Open announces: the one stated for the node this link
+            // answers, where one is stated for it, else the session's.
             #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
             let lease_ms = init
                 .zid
@@ -11837,8 +11839,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                 lease_ms,
                 crate::sn::to_wire(self.sn_mask_for(Some(caps))),
-                !init.is_ack,
-                init.cookie,
+                true,
+                None,
                 false,
             );
             return open.counted() <= usize::from(stated.batch_size);
