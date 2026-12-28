@@ -4,11 +4,12 @@
 //! Each test case of the suite run in memory over a made implementation: to `pass` where it does as
 //! the protocol says, and to another verdict for each thing it does otherwise.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use sce_rust_runtime::json;
 use sce_rust_runtime::test::{
-    Instant, RecordingAdapter, SystemAdapter, TestCaseResult, TestCaseRun, TestLogEvent,
+    Instant, LogKind, RecordingAdapter, SystemAdapter, TestCaseResult, TestCaseRun, TestLogEvent,
 };
 use wz_codegen_build::data_dir;
 use wz_conformance_lt::adapter::Asked;
@@ -3366,6 +3367,23 @@ fn verdicts() -> Vec<Judged> {
     judged.collect()
 }
 
+/// The reasons the lower tester of the test case of `id` gives for a fail, each once.
+fn reasons_to_fail(id: &str) -> BTreeSet<String> {
+    let name = id.to_lowercase().replace('-', "_");
+    let path = format!("ats/components/{name}_lt.scxml");
+    let source = Source::read(&path, "test-component").unwrap();
+    let body = source.body();
+    let verdicts = body.iter().flat_map(|node| node.descendants());
+    let fails = verdicts
+        .filter(|node| is(*node, "setverdict") && attribute(*node, "value") == Some("fail"));
+    fails
+        .map(|node| {
+            let reason = attribute(node, "reason").expect("why a test case fails");
+            reason.trim_matches('\'').to_owned()
+        })
+        .collect()
+}
+
 #[test]
 fn every_case_passes_what_conforms_and_not_what_does_not() {
     let listed = cases(&answers()).unwrap();
@@ -3375,13 +3393,26 @@ fn every_case_passes_what_conforms_and_not_what_does_not() {
     assert_eq!(judged, listed, "every case of the suite is judged here");
     let mut wrong = Vec::new();
     for (id, faults) in &verdicts {
+        let mut unseen = reasons_to_fail(id);
         for (fault, verdict) in faults {
             let result = run(id, *fault);
+            let said = result.log.iter();
+            for line in said.filter(|line| line.kind == LogKind::Verdict) {
+                if let Some(reason) = line.detail.strip_prefix("fail ") {
+                    unseen.remove(reason);
+                }
+            }
             if result.verdict != *verdict {
                 let (is, log) = (result.verdict, result.log);
                 wrong.push(format!("{id} {fault:?}: {is:?}, not {verdict:?}: {log:#?}"));
             }
         }
+        // A verdict no made implementation has brought is one nobody has seen the test case give.
+        wrong.extend(
+            unseen
+                .iter()
+                .map(|reason| format!("{id}: no fault has it say {reason}")),
+        );
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
