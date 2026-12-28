@@ -51,6 +51,50 @@ impl DeclaredKind {
     }
 }
 
+/// What a session under `naming` names beside the id of an entity of `kind` it retracts, in a
+/// build that links the package `P`: no key under `none`, the key as declared under `declared`,
+/// and under `package` what `P` answers for the kind. A build whose domain holds `package`
+/// links a package that answers (the generated module asserts it), so one that answers nothing
+/// names as `declared`, the policy's default.
+#[cfg(any(
+    feature = "declare-relay",
+    all(
+        any(feature = "key-wire-forms", feature = "declare-undeclare"),
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    )
+))]
+pub(crate) fn retraction_name<P: wz_package_face::Package>(
+    naming: crate::policy::RetractionNaming,
+    kind: EntityKind,
+) -> wz_package_face::RetractionName {
+    use crate::policy::RetractionNaming;
+    use wz_package_face::RetractionName;
+    match (naming, P::RETRACTION_NAME) {
+        (RetractionNaming::None, _) => RetractionName::NoKey,
+        (RetractionNaming::Package, Some(name_of)) => name_of(kind),
+        (RetractionNaming::Declared | RetractionNaming::Package, _) => RetractionName::AsDeclared,
+    }
+}
+
+/// Whether a node under `naming` names the whole key beside the id of an entity of `kind` that it
+/// retracts from a face it told of it for another node: where the build's package answers so. What
+/// it tells for others it numbers itself and declares no key expression for, as zenoh's router
+/// does, which retracts by the id alone (`zenoh/src/net/routing/hat/client/pubsub.rs` @
+/// `ext_wire_expr: WireExprType::null(),`): so the key as declared is none.
+#[cfg(feature = "declare-relay")]
+pub fn relayed_retraction_names_key(
+    naming: crate::policy::RetractionNaming,
+    kind: EntityKind,
+) -> bool {
+    let naming = crate::policy_binding::in_build(naming);
+    retraction_name::<wz_package_slot::Selected>(naming, kind)
+        == wz_package_face::RetractionName::Whole
+}
+
 /// The key an entity's `Undeclare*` names beside its id, in the wire form it is held under: a
 /// declared prefix's id and the rest of the key, or `0` and the whole literal. A subscriber's
 /// retraction and a queryable's take the same shape.
@@ -346,6 +390,32 @@ mod tests {
             let ask = form.as_ask();
             assert_eq!(ask.suffix, form.suffix.as_deref());
             assert_eq!(ask.to_form(), form);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "declare-relay"))]
+mod relayed_retraction_tests {
+    use super::{relayed_retraction_names_key, EntityKind};
+    use crate::policy::RetractionNaming;
+
+    /// A node that retracts for another names no key under wz's own values, nor in a build whose
+    /// package answers nothing. Turned red by a node that names the key it declared.
+    #[test]
+    fn a_node_names_no_key_of_anothers_entity_unless_a_package_says_so() {
+        for kind in [
+            EntityKind::Subscriber,
+            EntityKind::Queryable,
+            EntityKind::Token,
+        ] {
+            for naming in [
+                RetractionNaming::None,
+                RetractionNaming::Declared,
+                RetractionNaming::Package,
+            ] {
+                let named = relayed_retraction_names_key(naming, kind);
+                assert!(!named, "{naming:?} {kind:?}");
+            }
         }
     }
 }

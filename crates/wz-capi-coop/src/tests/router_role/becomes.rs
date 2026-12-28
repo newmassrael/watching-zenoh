@@ -19,8 +19,7 @@ fn becoming_config() -> crate::tests::Stated {
 }
 
 /// The hub on `config`, which answers its peers' Interests where the build carries the answer, as
-/// every session that becomes a node does (`SessionPolicy::kept_from_node`), and the address it is
-/// bound to.
+/// zenoh's session does, and the address it is bound to.
 fn answering_hub(sim: &Sim, config: crate::tests::Stated) -> (HandedSession, SocketAddr) {
     hub_stating(sim, config, |_| {})
 }
@@ -503,6 +502,310 @@ fn a_node_answers_an_unwritable_reply_as_its_policy_says() {
             });
             assert_eq!(as_said.load(Ordering::SeqCst), 2, "{value:?}");
             assert_eq!(c.seen(|seen| seen.responses.clone()), sent, "{value:?}");
+        });
+    }
+}
+
+/// A peer that answers once what is asked again under an id whose answer is not done
+/// (`repeated-current-interest`) becomes a node with its first client, and the node answers so:
+/// of two Interests of one id in a frame, the same one is answered once and one of another key
+/// is answered as the last, where a node under `answer-each` answers each. The client is sent
+/// what the peer beside it declared. Turned red by a peer the policy keeps from a node
+/// (`SessionPolicy::kept_from_node`: the client is told nothing of A's) and by a router that
+/// answers each as it reads it (`PutOffAnswers` of `wz_router_core::router_forward`).
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_place_waits
+))]
+#[test]
+fn a_node_answers_an_id_asked_twice_in_a_frame_as_its_policy_says() {
+    use wz_session_core::policy::RepeatedCurrentInterest;
+    const SAME: u64 = 41;
+    const OTHER: u64 = 43;
+    for value in [
+        RepeatedCurrentInterest::AnswerEach,
+        RepeatedCurrentInterest::AnswerOnce,
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+                policy
+                    .select_repeated_current_interest(value)
+                    .expect("a test build admits either value");
+            });
+            let _a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            sim.turns_to_rest();
+            c.send(Command::AskInFrame(vec![(SAME, KEY), (SAME, KEY)]));
+            c.send(Command::AskInFrame(vec![
+                (OTHER, "none/of/it"),
+                (OTHER, KEY),
+            ]));
+            sim.turns_to_rest();
+            let answered = |id: u64| {
+                c.seen(|seen| {
+                    let count = |of: &[u64]| of.iter().filter(|asked| **asked == id).count();
+                    (
+                        count(&seen.subscriber_answers),
+                        count(&seen.interest_finals),
+                    )
+                })
+            };
+            let (same, other) = match value {
+                RepeatedCurrentInterest::AnswerEach => ((2, 2), (1, 2)),
+                RepeatedCurrentInterest::AnswerOnce => ((1, 1), (1, 1)),
+            };
+            assert_eq!(answered(SAME), same, "{value:?}: the same twice");
+            assert_eq!(answered(OTHER), other, "{value:?}: another key");
+        });
+    }
+}
+
+/// The client that has the hub become a node is told as the hub's `interest-answer` says: under
+/// `off` the subscriber A holds as it comes, and A's next as A declares it, with no answer to what
+/// it asks; under `on` nothing before it asks, and then what it asked for alone. The hub's session
+/// ended its own push to the client before there was a node (`initial-push-remote`), and the node
+/// ends it no second time. What it puts reaches A under either. Turned red by a peer the
+/// policy keeps from a node (`SessionPolicy::kept_from_node`: A hears nothing of C's), or by one
+/// that answers whatever the policy says (`OnTables::answers_interests` of wz-router-core).
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_client_is_told_unasked_what_its_node_answers_no_interest_for() {
+    use wz_session_core::interest_build::InterestKinds;
+    use wz_session_core::policy::InterestAnswer;
+    const ASKED: u64 = 47;
+    for value in [InterestAnswer::Off, InterestAnswer::On] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+                policy
+                    .select_interest_answer(value)
+                    .expect("the build carries the answer");
+            });
+            let a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            sim.turns_to_rest();
+            let unasked = value == InterestAnswer::Off;
+            let held = usize::from(unasked);
+            assert_eq!(held_subscribers(&c).len(), held, "{value:?}: as it came");
+            let ends = c.seen(|seen| seen.initial_finals.len());
+            assert_eq!(ends, 1, "{value:?}: one end of the initial interest");
+
+            c.send(Command::Ask(
+                ASKED,
+                wz_session_core::session_actions::InterestAsk {
+                    kinds: InterestKinds::SUBSCRIBERS,
+                    current: true,
+                    future: true,
+                    aggregate: false,
+                },
+                KEY,
+            ));
+            sim.turns_to_rest();
+            assert_eq!(held_subscribers(&c).len(), 1, "{value:?}: as it asked");
+            let answered = c.seen(|seen| seen.interest_finals.contains(&ASKED));
+            assert_eq!(answered, !unasked, "{value:?}: answered");
+
+            a.send(Command::DeclareSubscriber(2, "demo/later"));
+            sim.turns_to_rest();
+            assert_eq!(held_subscribers(&c).len(), 1 + held, "{value:?}: later");
+            c.push(KEY, b"of a client");
+            sim.turns_to_rest();
+            assert_eq!(times(&a, b"of a client"), 1, "{value:?}: the hub routes");
+        });
+    }
+}
+
+/// What the hub puts once it routes reaches a peer that declared nothing on the key under
+/// `write-filter-scope = off`, and none under `session`; a client's put on it goes on under
+/// neither. Turned red by a peer the policy keeps from a node (`SessionPolicy::kept_from_node`: A
+/// does not hear what the client puts on [`KEY`]).
+#[test]
+fn a_nodes_own_puts_go_where_its_write_filter_scope_says() {
+    use wz_session_core::policy::WriteFilterScope;
+    const UNDECLARED: &str = "demo/undeclared";
+    for (scope, reached) in [(WriteFilterScope::Off, 1), (WriteFilterScope::Session, 0)] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, at) = hub_stating(&sim, becoming_config(), |policy| {
+                policy
+                    .select_write_filter_scope(scope)
+                    .expect("the build carries every scope");
+            });
+            let a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            c.push(KEY, b"of a client");
+            c.push(UNDECLARED, b"undeclared, of a client");
+            sim.turns_to_rest();
+            assert_eq!(times(&a, b"of a client"), 1, "{scope:?}: the hub routes");
+            assert_eq!(times(&a, b"undeclared, of a client"), 0, "{scope:?}");
+            let options = PublishOptions::put().with_locality(Locality::Remote);
+            hub.publish_on_wire_all(UNDECLARED, &WireKey::literal(), b"of the hub", &options)
+                .expect("a put of the hub");
+            sim.turns_to_rest();
+            let heard = [&a, &c].map(|node| times(node, b"of the hub"));
+            assert_eq!(heard, [reached, reached], "{scope:?}");
+        });
+    }
+}
+
+/// A client's put is passed on by the node its hub becomes where the key is of the hub's closed key
+/// set, by none that holds no set, and by every open one. The client hears A's subscriber from each,
+/// which only a node passes on (the CONTROL). Turned red by a hub `closed` keeps from a node
+/// (`SessionPolicy::kept_from_node`), or whose router is not handed the set the session holds
+/// (`Session::router_of`).
+#[cfg(all(feature = "key-set-closed", feature = "interest-answer"))]
+#[test]
+fn a_node_passes_on_what_its_key_set_takes() {
+    use crate::open_source::OpenSource;
+    use wz_session_core::key_catalogue::KeyCatalogue;
+    use wz_session_core::policy::{InterestAnswer, KeySet};
+    // One key and no entity on it: a key's cells are one more than the kinds an entity is of.
+    const SET: KeyCatalogue<'static> =
+        match KeyCatalogue::try_new(KEY, &[KEY.len() as u16], &[0; 6], &[], &[]) {
+            Ok(set) => set,
+            Err(_) => panic!("the set is a table"),
+        };
+    for (key_set, set, passed) in [
+        (KeySet::Closed, Some(SET), 1),
+        (KeySet::Closed, None, 0),
+        (KeySet::Open, None, 1),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let config = becoming_config();
+            let mut policy = crate::engine::resolve_policy(&config);
+            // Told unasked, the client hears A's subscriber with no Interest of its own.
+            policy
+                .select_interest_answer(InterestAnswer::Off)
+                .expect("every build has a session that answers none");
+            policy
+                .select_key_set(key_set)
+                .expect("the build carries both values");
+            let storage = crate::arena::OpenStorage {
+                memory: crate::arena::AnyMemory::of(&crate::arena::AllocatorMemory),
+                plan: crate::arena::PlanFrom::config(),
+            };
+            let prepared = config.open_with(|input| {
+                crate::Session::prepare_at(
+                    crate::MadeLinks(sim.ip_links(hub_host())),
+                    sim.clock(),
+                    sim.entropy_on(hub_host()),
+                    input.written_at(&mut core::mem::MaybeUninit::uninit()),
+                    &policy,
+                    crate::OpenKeyIds::none(),
+                    storage,
+                )
+            });
+            let mut prepared = prepared.expect("the hub is prepared");
+            if let Some(set) = set {
+                prepared.hold_key_set(set);
+            }
+            let engine = prepared.build().engine;
+            let engine: crate::EngineHold<IpEngine> =
+                crate::Session::open_assembled_until(engine, crate::OpenUntil::LinkUp)
+                    .expect("the hub opens");
+            crate::tests::sim::opened_on(&engine, hub_host());
+            let (hub, at) = handed_hub(&sim, engine);
+            let at = at.trim_start_matches("tcp/").parse().expect("an address");
+            let a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            c.push(KEY, b"of a client");
+            sim.turns_to_rest();
+            assert_eq!(held_subscribers(&c).len(), 1, "CONTROL: {key_set:?}");
+            assert_eq!(times(&a, b"of a client"), passed, "{key_set:?}");
+        });
+    }
+}
+
+/// The replies a node's own queryable makes to a client's query leave in the frame of the query's
+/// Final under `query-replies-with-final` on, and each in a frame of its own under it off, in the
+/// order they were made; a query asked after is answered so too, the hold of the first having
+/// ended with it. Turned red by a peer the policy keeps from a node
+/// (`SessionPolicy::kept_from_node`: A does not hear the client's put) and by a hold ended
+/// before the query's last hold is let go of (`AnswersRouted::end_with_replies`).
+#[cfg(all(feature = "queryable", feature = "query-replies-with-final"))]
+#[test]
+fn a_nodes_replies_leave_with_their_final_as_its_policy_says() {
+    use wz_session_core::policy::QueryRepliesWithFinal;
+    use wz_session_core::query_sink::AnswerParts;
+    for value in [QueryRepliesWithFinal::Off, QueryRepliesWithFinal::On] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            // A session's queue reads the policy as its links are made (`TxQueueConf::of_snapshot`).
+            let config = becoming_config().with(|config| CoopConfig {
+                tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                    replies_with_final: value == QueryRepliesWithFinal::On,
+                    ..config.tx_queue
+                },
+                ..config
+            });
+            let (hub, at) = hub_stating(&sim, config, |policy| {
+                policy
+                    .select_query_replies_with_final(value)
+                    .expect("a build carrying the capability admits either value");
+            });
+            hub.declare_entity_on_wire(
+                "demo/two/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(hub.holder(), |query, out| {
+                        for payload in [b"one", b"two"] {
+                            out.send(AnswerParts::keyed(query.keyexpr, payload))
+                                .expect("a reply on the query's own key");
+                        }
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+            let a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 2 && c.established()
+            });
+            c.push(KEY, b"of a client");
+            sim.turns_to_rest();
+            assert_eq!(times(&a, b"of a client"), 1, "{value:?}: the hub routes");
+            for rid in [51, 52] {
+                c.send(Command::Query(rid, "demo/two/a"));
+                sim.turns_to_rest();
+                let (kinds, frames) = c.seen(|seen| {
+                    let of = || {
+                        seen.answer_ids
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, id)| **id == rid)
+                    };
+                    let kinds: Vec<_> = of().map(|(at, _)| seen.answers[at]).collect();
+                    let mut frames: Vec<_> = of().map(|(at, _)| seen.answer_sns[at]).collect();
+                    frames.dedup();
+                    (kinds, frames.len())
+                });
+                assert_eq!(kinds, ["reply", "reply", "final"], "{value:?}");
+                let held = value == QueryRepliesWithFinal::On;
+                assert_eq!(frames, if held { 1 } else { 3 }, "{value:?}");
+            }
         });
     }
 }

@@ -826,7 +826,8 @@ choice WZ_POLICY_KEY_SET
 	  which the build generates into a read-only table: a message on any other key is dropped
 	  before a subscriber is looked up, and counted by reason. A closed build that is given
 	  no table takes no key at all. The selectors a peer asks with, a query or an interest,
-	  are patterns and not data keys, and are answered as in an open build. `closed` needs the
+	  are patterns and not data keys, and are answered as in an open build. A session that routes
+	  for other nodes passes on no sample or reply on a key outside the set either. `closed` needs the
 	  cargo feature `key-set-closed` of wz-session-core, which compiles the mode in; a build that
 	  states it without the feature does not compile, and an open build has neither the code
 	  nor its bytes.
@@ -2059,7 +2060,9 @@ choice WZ_POLICY_WRITE_FILTER_SCOPE
 	  The filter's answer for the whole session, which a matching status reports,
 	  is the same under every value. `off` asks no peer what it declared and holds
 	  no write back: every write goes to every link its entity may use, for a
-	  deployment whose peers declare nothing. `peer-told` is zenoh's: the filter
+	  deployment whose peers declare nothing. A session that routes for other nodes sends its own
+	  writes so too, and what another node sends it goes on where a declaration asks for it.
+	  `peer-told` is zenoh's: the filter
 	  holds writes back as under `session`, and every put and delete, a publisher's
 	  or not, passes over a unicast link whose peer said it wants none of it. Two
 	  peers tell each other all they hold and then that this was all, so once that
@@ -2753,9 +2756,11 @@ config WZ_POLICY_INTEREST_ANSWER
 	  its DeclareFinal, and for a future Interest the ones declared later, kept
 	  current through interest-future, which a session that turns this on turns on
 	  too, as zenoh's and zenoh-c's sessions answer. A build without the
-	  interest-answer capability has only off. A peer with it off does not become a
-	  node with its first client, so it hands none of its clients what another puts:
-	  off is the choice of a session that does not route.
+	  interest-answer capability has only off. A peer that routes for other nodes does
+	  the same for each of them: off, a client is told everything the peer holds as it
+	  connects and each later declaration as it comes, whatever it asked for, and of its
+	  Interests only a liveliness get is answered, which nothing told unasked ends. A
+	  router answers its faces' Interests in every build, whatever this says.
 	  Upstream: zenoh-pico's unicast session answers no Interest a peer sends
 	  (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`)
 	  and tells a new peer its declarations once, ended by the DeclareFinal of
@@ -4291,7 +4296,10 @@ choice WZ_POLICY_RETRACTION_NAMING
 	  entity's kind (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the
 	  key as `declared` names it, or the whole key as one text, which a peer reads
 	  without the declaration. Every peer finds the entity by its id under each value,
-	  and a key that cannot be composed within the bound of a key goes by the id alone. The retraction of a key expression and the end of an
+	  and a key that cannot be composed within the bound of a key goes by the id alone.
+	  A session that routes for other nodes numbers what it tells one of another itself,
+	  as zenoh's router does, and retracts it by that id: with the whole key beside it
+	  where the package answers the whole key, and alone otherwise. The retraction of a key expression and the end of an
 	  Interest carry no key under any value. A session opens at the value its
 	  document or profile states, else at the build's; a build that keeps one value
 	  has no other.
