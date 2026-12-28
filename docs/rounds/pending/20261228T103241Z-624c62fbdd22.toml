@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One test of the engine compared what a subscriber heard with an empty array, which names no type of its own. Where another crate of the build adds a comparison of its own, the compiler can no longer tell which is meant and the test build of the whole workspace fails. The test now asks whether the list is empty, which is the same question with nothing to infer. No product code changes.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/open_answer.rs: what the subscriber heard is asked whether it is empty
+'''
+verification = '''
+- cargo check of wz-capi-coop, all targets, with connectivity, listen, push, query, queryable and std, with and without threads: rc 0, at a later commit that holds this one
+- the static gates and the preflight of the tip: rc 0
+- not run: the whole workspace test build whose inference failed
+'''
+carry = '''
+- None.
+'''
