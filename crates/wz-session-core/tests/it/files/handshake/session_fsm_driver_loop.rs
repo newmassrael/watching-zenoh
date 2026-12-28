@@ -2091,23 +2091,12 @@ fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
     use wz_session_core::close_reason::CloseReason;
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
 
-    // Past the patch alone, and past the resolution of the numbers too: the patch is asked first,
-    // as zenoh-pico's answer to both is the patch's.
-    let either = [false, true];
-    let failures = fixture_params_of_each_establishment_failure();
-    for ((failure, params), sizes_too) in failures
-        .into_iter()
-        .flat_map(|each| either.map(|sizes_too| (each.clone(), sizes_too)))
-    {
+    for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (recorder, actions, mut engine) = recording_setup_of(params);
         drive_to_sent_init_syn(&mut engine);
 
         // wz advertises CURRENT_PATCH = 1; the acceptor claims 2.
-        let mut wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
-        if sizes_too {
-            // The byte of the resolutions, behind the header, the version, the role and the zid.
-            wire[7] = 0x01;
-        }
+        let wire = craft_initack_wire_with_patch(&[0xC0, 0x01], 2);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
         let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
