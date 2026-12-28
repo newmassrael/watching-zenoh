@@ -2677,6 +2677,10 @@ mod stream_state {
             } else {
                 heard
             };
+            // Of a peer that said no lease no silence tells anything.
+            if quiet_us == 0 {
+                return u64::MAX;
+            }
             // Neither wraps: a time heard at is one at least, and each half is half a word.
             heard.wrapping_sub(1).wrapping_add(quiet_us)
         }
@@ -14329,6 +14333,38 @@ mod tests {
                 link.lost(),
                 Some(wz_session_core::link::LostCause::ClosedHere)
             );
+        }
+
+        /// The silence of a peer that said no lease lets go of nothing: its close holds what the stack
+        /// has for it, and a peer that has it all, to the linger, as nothing tells how long a live one
+        /// is silent. The CONTROL is the turn a microsecond before the linger's end, which waits.
+        /// Turned red by a lease never said read as one of no length (`StreamState::quiet_from_us`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_of_a_peer_that_said_no_lease_holds_to_its_linger() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            for acknowledged in [false, true] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                wz_session_core::link::BoxedLinkDriver::set_lease(&*link, 0);
+                pipe(&link)
+                    .counts
+                    .set(Some(PeerCounts { acked: 1, came: 1 }));
+                pipe(&link).acknowledged.set(acknowledged);
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                let due_us = 5 + close_linger_us(&actions);
+                assert_eq!(link.close_turn(5), CloseTurn::Reads { due_us });
+                for now_us in [5, 1_000, due_us - 1] {
+                    assert_eq!(
+                        link.read_out_turn(now_us),
+                        CloseTurn::Reads { due_us },
+                        "acknowledged {acknowledged}, at {now_us}"
+                    );
+                }
+                assert_eq!(link.read_out_turn(due_us), CloseTurn::Ended);
+            }
         }
 
         /// A peer whose stack has every byte and which still speaks is a live one that has not read
