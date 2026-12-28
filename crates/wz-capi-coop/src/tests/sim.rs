@@ -732,10 +732,11 @@ pub(super) struct StreamTap {
 }
 
 impl NetState {
-    /// Whether a wait on `wait` finds it ready: room where the end has it ([`Self::has_room`]),
-    /// and, where the wait asks for input, a datagram waiting at the end the handle names.
+    /// Whether a wait on `wait` finds it ready: room where the end has it ([`Self::has_room`]) or
+    /// the write after the wait fails ([`Self::fails_writes`]), and, where the wait asks for input,
+    /// a datagram waiting at the end the handle names.
     fn finds_ready(&self, wait: &LinkWait) -> bool {
-        if wait.room && self.has_room(wait.on) {
+        if wait.room && (self.has_room(wait.on) || self.fails_writes(wait.on)) {
             return true;
         }
         if !wait.input && matches!(wait.on, WaitOn::Socket(_)) {
@@ -1280,11 +1281,6 @@ impl NetState {
         self.moves += 1;
     }
 
-    /// Whether the end `id` was shut by its own side ([`Self::shut_stream`]).
-    fn shut(&self, id: usize) -> bool {
-        self.streams.get(&id).is_some_and(|end| end.shut)
-    }
-
     /// Whether a write on the end `id` fails: its own side shut it, or its stream ended.
     fn takes_no_more(&self, id: usize) -> bool {
         self.streams
@@ -1309,9 +1305,11 @@ impl NetState {
         }
     }
 
-    /// Whether `on` names a stream end its own side shut ([`Self::shut`]).
-    fn shut_end(&self, on: WaitOn) -> bool {
-        matches!(on, WaitOn::Socket(id) if self.shut(id))
+    /// Whether `on` names a stream end a write on which fails: shut by its own side, ended or reset.
+    /// A host's stack ends a wait for its room then, as its poll tells an error or a hang-up whatever
+    /// it was asked for.
+    fn fails_writes(&self, on: WaitOn) -> bool {
+        matches!(on, WaitOn::Socket(id) if self.takes_no_more(id) || self.reset.contains(&id))
     }
 
     /// Let go of the stream end `id`: its stream is ended, and the address it held is free.
@@ -2385,9 +2383,9 @@ impl LinkWaits for SimWaits {
 
     // Room the end has not is a wait that spends its whole bound and finds none; a wait with a
     // bound runs what was set beside a wait for room withheld first (`Sim::beside_withheld_room`).
-    // A wait on an end its own side shut ends at once, as a host's stack wakes a wait for a
-    // socket's room at its shutdown, whether the shutdown came before the wait or inside it: the
-    // write after it fails.
+    // A wait on an end whose writes fail ends at once, as a host's stack wakes a wait for a
+    // socket's room at its shutdown and at its peer's reset, whether that came before the wait or
+    // inside it: the write after it fails.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         {
             let mut state = self.net.state();
@@ -2405,14 +2403,14 @@ impl LinkWaits for SimWaits {
         }
         let room = {
             let state = self.net.state();
-            state.has_room(on) || state.shut_end(on)
+            state.has_room(on) || state.fails_writes(on)
         };
         if !room {
             if timeout_us > 0 {
                 run_beside_withheld_room();
                 give_way_in_a_wait();
                 let state = self.net.state();
-                if state.has_room(on) || state.shut_end(on) {
+                if state.has_room(on) || state.fails_writes(on) {
                     return true;
                 }
             }
