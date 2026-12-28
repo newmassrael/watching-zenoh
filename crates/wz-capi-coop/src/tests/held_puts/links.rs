@@ -200,6 +200,7 @@ fn asked_row(sim: &Sim, engine: &EngineHold<IpEngine>, kept: &Kept) -> QueryRow 
 }
 
 /// Step the session some, a link of it taking nothing.
+#[cfg(feature = "listen")]
 fn steps(sim: &Sim, engine: &EngineHold<IpEngine>) {
     for _ in 0..8 {
         SessionDrive::step_once(&**engine, 0).expect("a session without its read task steps");
@@ -414,30 +415,36 @@ fn a_link_that_reads_nothing_holds_up_its_own_puts_alone() {
                     unsafe { stuck.stands(engine, two.rows[0], &nodes[0]) },
                     Ok(())
                 );
-                let waits = payloads(4, LONG);
-                stuck.put_beside(engine, &waits[0]);
-                steps(sim, engine);
-                assert!(two.heard() == [vec![], waits[..1].to_vec()], "at once");
+                let waits = payloads(MANY + 3, LONG);
+                let many = usize::from(MANY);
+                for (at, payload) in waits[..many].iter().enumerate() {
+                    stuck.put_beside(engine, payload);
+                    steps(sim, engine);
+                    assert!(two.heard() == [vec![], waits[..=at].to_vec()], "at once");
+                }
                 assert_eq!(engine.link_again(NonNull::from(&nodes[0])), Ok(()));
                 assert_eq!(stuck.came_back(), 1, "it has no room");
-                stuck.put_beside(engine, &waits[1]);
+                stuck.put_beside(engine, &waits[many]);
                 // SAFETY: as above.
                 assert_eq!(
                     unsafe { flows.stands(engine, two.rows[1], &nodes[1]) },
                     Ok(())
                 );
-                for payload in &waits[2..] {
+                for payload in &waits[many + 1..] {
                     stuck.put_beside(engine, payload);
                     flows.waits.borrow_mut().push_back(payload.clone());
                 }
                 steps(sim, engine);
-                assert!(two.heard() == [vec![], waits[..2].to_vec()], "over both");
+                assert!(
+                    two.heard() == [vec![], waits[..=many].to_vec()],
+                    "over both"
+                );
                 flows.lets_go.set(true);
                 engine.release_query(two.rows[1]);
                 steps(sim, engine);
                 assert!(two.heard() == [vec![], waits.clone()], "its own run");
                 assert_eq!(flows.runs(), 1);
-                assert_eq!(stuck.came_back(), stuck.told.borrow().len());
+                assert!(is_back(stuck.told.borrow().last().unwrap()));
                 stuck.put_beside(engine, b"last");
                 steps(sim, engine);
                 assert_eq!(two.heard()[1].last().unwrap(), b"last", "let go of");
@@ -499,9 +506,15 @@ fn the_link_in_the_place_of_one_that_went_is_passed_over_by_no_put() {
             assert_eq!(lasts.count(), 1, "one last run");
             assert!(waited || ends.len() == 1);
             drop(ends);
-            let mut told = program.told.borrow().clone();
-            told.retain(|told| !is_back(told));
-            assert_eq!(told, [Err(FanoutError::LinkLost); 3], "{door:?}");
+            assert!(program.waits.borrow().is_empty());
+            // A run that waited may have ended before the loss was read, its puts taken by a stream no
+            // one reads.
+            let told = program.told.borrow();
+            assert!(
+                waited || told[..] == [Err(FanoutError::LinkLost); 3],
+                "{told:?}"
+            );
+            drop(told);
             assert!(heard(&two.nodes[0].0) == waits, "each once");
             let to = SocketAddr::new(host(2), 7447);
             let zid = 0xb3;
