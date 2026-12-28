@@ -10671,6 +10671,7 @@ enum LinksSoFar {
 // SAFETY: the type is one byte, zero is its `NoneUp`, the state of a session just made, and it
 // holds nothing to give back.
 unsafe impl wz_session_core::bounded::ZeroEmpty for LinksSoFar {}
+const _: () = assert!(LinksSoFar::NoneUp as u8 == 0);
 
 /// Whether the session `state` is the take of holds a transport (`Session::has_transport`): a
 /// peer's stands past its last link or group once one came up, a client's is its link's, and a
