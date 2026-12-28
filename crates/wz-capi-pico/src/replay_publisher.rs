@@ -39,11 +39,11 @@
 //!
 //! # What is put while a link is answered
 //!
-//! Each answer has a place of the state that stands for the link its query came by ([`Lane`],
+//! Each answer has a place of the state that stands for the link its query came by (`Lane`,
 //! `ZEXT_AFTER_ANSWER_LINK`), from before its frames are read. A put is recorded, goes at once on the
 //! program's publisher to every other link, and is owed to that one: the cache says which frames
 //! ([`ReplayPublisher::next_owed`]), and the runs of the place put them there alone, at the pace of
-//! the link and waiting for none of its room ([`Shared::run_lane`]). So whoever puts waits for no
+//! the link and waiting for none of its room (`Shared::run_lane`). So whoever puts waits for no
 //! link that is answered, and no link waits for another's. Under `replay-serve-holds-sends = on` they
 //! go behind the final, so what a peer reads there is live; under `off` as soon as the link has room.
 //! The place is let go of under the cache's lock once nothing is owed and no put is under way, so
@@ -52,7 +52,7 @@
 //! A query whose link cannot be told apart (one that came by a session's router, one of a build whose
 //! answers end in their callbacks, or one past the places the storage paid for) is answered all the
 //! same. What is put meanwhile is then held for every link under `on`, and goes out behind the last
-//! such final ([`Shared::release_held`]), in a run that comes again for a link that had no room
+//! such final (`Shared::release_held`), in a run that comes again for a link that had no room
 //! (`ZEXT_AFTER_ANSWER_PUTS`).
 //!
 //! A frame that no link can take, or whose link is gone, is counted as given up.
@@ -60,11 +60,11 @@
 //! # An answer its link has no room for
 //!
 //! A reply made inside a callback is refused once the session holds all it may for the link. The
-//! cache then keeps the query ([`Kept`]) and goes on with its answer each time the session has room
+//! cache then keeps the query (`Kept`) and goes on with its answer each time the session has room
 //! again, outside the callback, on the thread that found it. The answers under way are sent by one
 //! thread at a time ([`AnswerLine`]), which leaves one whose link has no room and goes on with the next: a
 //! requester that stops reading holds up its own answers and no other link's. An
-//! answer that cannot be finished is given up ([`Told::short`]): its session tells the requester an
+//! answer that cannot be finished is given up (`Told::short`): its session tells the requester an
 //! error and then the final, both kept for the link as any reply is, for as long as the link lives.
 //! So is one that lags so far behind the program's records that the storage keeps its frames no
 //! longer.

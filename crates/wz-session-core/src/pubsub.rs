@@ -592,7 +592,7 @@ enum Unasked {
 }
 
 /// Whether a link's peer that is told of the subscribers as it asks is told one itself, beside what
-/// answers its AGGREGATE Interests ([`SubscriberPeer::itself`]).
+/// answers its AGGREGATE Interests (`SubscriberPeer::itself`).
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
@@ -610,7 +610,7 @@ pub enum Itself {
 }
 
 /// A subscriber or a queryable of the session's that came or went
-/// ([`SubscriberPeer::settle_aggregates`]).
+/// (`SubscriberPeer::settle_aggregates`).
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
@@ -647,7 +647,7 @@ impl Moved<'_> {
 
 /// What tells a peer a declaration that answers an AGGREGATE Interest of its, by its kind, its id
 /// and its key: that it stands and whether it is complete, or its end at `None`; whether it was told
-/// ([`SubscriberPeer::settle_aggregates`]).
+/// (`SubscriberPeer::settle_aggregates`).
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",

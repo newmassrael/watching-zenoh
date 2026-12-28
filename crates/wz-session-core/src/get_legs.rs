@@ -178,13 +178,13 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
         rows_of(&self.owed)
     }
 
-    /// Whether the column names more than one place ([`several`]).
+    /// Whether the column names more than one place (`several`).
     #[inline(always)]
     pub fn names_several(&self) -> bool {
         several(rows_of(&self.owed))
     }
 
-    /// Narrow the links' legs of the column to those `asks` keeps ([`narrowed`]).
+    /// Narrow the links' legs of the column to those `asks` keeps (`narrowed`).
     pub fn narrow(&mut self, first: bool, asks: impl FnMut(usize) -> bool) -> bool {
         narrowed(rows_of_mut(&mut self.owed), first, asks)
     }

@@ -428,7 +428,7 @@ pub struct SocketFault {
     pub lost: Option<LostCause>,
     /// A datagram socket's send that lost that datagram alone, and why
     /// (`DatagramSocket::lost_datagram`); `None` for a send after which the socket sends no
-    /// more, whose failure ends the link and names a cause in `lost` ([`datagram_send_fault`]),
+    /// more, whose failure ends the link and names a cause in `lost` (`datagram_send_fault`),
     /// and for every stream's failure.
     pub lost_datagram: Option<DatagramLoss>,
 }

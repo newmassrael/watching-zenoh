@@ -129,7 +129,7 @@ pub enum HoldRefused {
     TooLarge,
 }
 
-/// A place of a hold taken for a reply that is not read yet ([`HeldView::take_place`]): a row in no
+/// A place of a hold taken for a reply that is not read yet (`HeldView::take_place`): a row in no
 /// chain, with room of the arena where the reply may not fit the row. Kept until a reply is kept in it
 /// or it is let go of, both with the hold taken.
 #[derive(Debug)]
@@ -310,7 +310,7 @@ const _: () = assert!(
 );
 
 /// One held reply, read as a reply: the row after it in its chain, what it is, and its bytes (the
-/// [`RUNS`] of it, one after another) in the row. It is delivered from the row where it
+/// `RUNS` of it, one after another) in the row. It is delivered from the row where it
 /// lies, its get's chain lent out whole ([`HeldView::lend_chain`]), so it is handed on with no lock
 /// on the hold and no copy of it.
 pub struct HeldReply<P: Storage> {
@@ -672,7 +672,7 @@ const _: () = assert!(
 /// The replies one get holds back: the first and the last of its rows in the session's hold,
 /// linked through the rows. A column of the gets' table, kept in the get's row, so the get's row
 /// names its replies and a get let go of hands its rows back whole ([`HeldView::let_go`]). All
-/// zero bytes are a get that holds none. Its links lie in the order [`HeldChain::word`] packs them,
+/// zero bytes are a get that holds none. Its links lie in the order `HeldChain::word` packs them,
 /// so its cell lends it in place ([`HeldChainCell::get_mut`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]

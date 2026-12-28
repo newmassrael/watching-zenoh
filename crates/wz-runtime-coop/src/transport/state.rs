@@ -941,7 +941,7 @@ impl<T: TransportFaces> TransportState<T> {
         Some(stated)
     }
 
-    /// The statement [`Self::link_settings_of`] reads for the endpoint to dial in `row`: one that
+    /// The statement `Self::link_settings_of` reads for the endpoint to dial in `row`: one that
     /// states nothing where it reads none.
     #[cfg(feature = "link-settings")]
     pub fn dial_settings(&self, row: usize) -> LinkSettings {

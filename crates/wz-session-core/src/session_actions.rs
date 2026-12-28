@@ -7032,7 +7032,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// envelope the link and the compression wrap put around the frame, and a frame that
     /// filled the whole batch would reach the peer as a batch past what it negotiated.
     ///
-    /// Settled when this link was established ([`crate::transport_tx::TxLimits`]) and published
+    /// Settled when this link was established (`crate::transport_tx::TxLimits`) and published
     /// by the data-send gate's opening: `None` while the gate is shut, before the establishment,
     /// from a reopen until the next one, and while the link is lost, when every data send is
     /// refused too.
@@ -7106,7 +7106,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Enter the established state on this bundle's link: what the session machine's
     /// `Established` entry does to the bundle, and the one door a test takes to stand a bundle
     /// where a session that completed its handshake stands. Stamps the establishment, settles
-    /// the link's send limits ([`crate::transport_tx::TxLimits`]) from what the handshake
+    /// the link's send limits (`crate::transport_tx::TxLimits`) from what the handshake
     /// negotiated, lets go of the held handshake answer, opens the data-send gate and shapes the
     /// link's outbound queue. Entered again, after a reconnect, it does all of it again.
     pub fn enter_established(&self) {
@@ -7244,7 +7244,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Write the peer's capabilities ([`HandshakeFacts::inbound_peer_init_caps`]). The send
     /// limits are settled from them when the link is established
-    /// ([`crate::transport_tx::TxLimits`]), so a write after establishment reaches the sends at
+    /// (`crate::transport_tx::TxLimits`), so a write after establishment reaches the sends at
     /// the next establishment; the inbound gates take the ring they give at the admitted Open's
     /// seed.
     pub fn set_peer_init_caps(&self, caps: Option<PeerInitCaps>) {
@@ -7345,7 +7345,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Init put on the wire — 0 never reaches a peer),
     /// and the peer side reads the captured [`PeerInitCaps`], the size as
     /// the peer stated it. A stated 0 is refused at the Init
-    /// ([`Self::peer_batch_holds_session`]), so no session is sized by it.
+    /// (`Self::peer_batch_holds_session`), so no session is sized by it.
     ///
     /// R311kl — feature-independent: the peer projection honors the
     /// advertisement in every build (the former R311cb
@@ -8919,7 +8919,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (the session is up while ≥1 link is live — a dead link fails over); for a
     /// SINGLE-link session (empty set) it is this binding's own `self.link` F2
     /// gate, byte-identical to the pre-multilink behavior. Read on the data send
-    /// hot path ([`Self::dispatch_network_message_at`]).
+    /// hot path (`Self::dispatch_network_message_at`).
     #[cfg(feature = "transport-multilink")]
     pub fn session_send_available(&self) -> bool {
         if self.link_count() > 0 {
@@ -18468,7 +18468,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What the lease the peer may hold this link for, the smaller of its own and the one it holds
-    /// its peer for ([`Self::paced_lease_of`]), leaves past the intervals
+    /// its peer for (`Self::paced_lease_of`), leaves past the intervals
     /// ([`Self::keepalive_interval_ms`]) its `keep-alive-pace` may be silent for: the longest a
     /// message that may not be dropped keeps the link's KeepAlive behind its wait
     /// ([`crate::lease::lease_left_us`]). Read on every such send, from one reading of the terms.

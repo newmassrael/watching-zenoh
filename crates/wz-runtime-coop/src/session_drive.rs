@@ -3272,7 +3272,7 @@ pub(crate) fn listener_of<L>(
     kept.ok_or(LinkOpenError::Exhausted)
 }
 
-/// A holder's place for a dial, in which one begins ([`begin_in_place`]).
+/// A holder's place for a dial, in which one begins (`begin_in_place`).
 // One type for every caller that begins a dial, so a build holds each stack's begin once.
 #[cfg(not(feature = "session-slot"))]
 pub struct DialRoom<'a, D> {
@@ -5474,7 +5474,7 @@ impl<
     /// none of the bookkeeping of [`Self::service_due`] ([`UnicastTransport::input_at`]): read where
     /// the link holds it and its records dispatched one at a time, each outcome reported as it
     /// happens. `rest` holds it past the take, until the walk's next one or its end
-    /// ([`Self::over`]) lets go of it, so the link is told of a unit and asked for the next at once
+    /// (`Self::over`) lets go of it, so the link is told of a unit and asked for the next at once
     /// ([`SessionDatagramLink::unit_after`]); one found behind another is taken only where the sink
     /// reads on to it ([`EventSink::reads_on`]). A record the sink is left to hand
     /// ([`EventSink::ask_place`]) ends the take in its unit ([`TakeEnd::Record`]), and the next take reads

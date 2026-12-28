@@ -55,7 +55,7 @@
 //!
 //! # A table of many rows
 //!
-//! A build that lets a peer hold more rows than a walk is cheap over ([`INDEXES`]) hangs a keyed
+//! A build that lets a peer hold more rows than a walk is cheap over (`INDEXES`) hangs a keyed
 //! table's rows in a tree once more than that many lie past the run, and leaves them so until one row
 //! is left. An id is then found by a digital search tree (Knuth, volume 3, section 6.3, algorithm D)
 //! in place of the walk: each row holds its own id and hangs under another by the next bit of it, the
