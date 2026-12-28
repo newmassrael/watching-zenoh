@@ -211,7 +211,8 @@ pub const fn open_takes(got: Message) -> bool {
 /// `let e = zerror!("Rejecting OpenSyn on: {}. Unknown cookie.", self.link);`). So is an InitAck
 /// that enlarges what the InitSyn offered, which zenoh-pico ends the attempt on
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`).
+/// `// Any of the size parameters in the InitAck must be less or equal than the one in the InitSyn,`),
+/// and an Init of either side whose stated batch the session's Open does not fit in.
 pub const fn judge_refused(policy: HandshakeStrayMessage, is_the_last: bool) -> Verdict {
     match in_build(policy) {
         HandshakeStrayMessage::Fail => Verdict::Reject,

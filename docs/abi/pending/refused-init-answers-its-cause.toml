@@ -1,0 +1,9 @@
+summary = '''
+z_open to a peer whose InitAck states a batch size that no Open fits in answers
+_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION (-101) at once; a stated 0 was read as no size stated, and the
+open went on to wait for an answer that peer could not give. An InitAck past the offer both in its
+patch and in a size answers _Z_ERR_GENERIC (-128), as zenoh-pico's open does; it answered -101.
+'''
+change = "meaning"
+reason = '''the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the header promises that an open whose handshake did not complete answers as zenoh-pico's does, and that no answer within its bound is told as that.'''
+approved_by = "the owner, 2026-12-26"
