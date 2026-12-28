@@ -177,7 +177,7 @@ fn joins(link: Option<UdpLink>) -> bool {
 
 /// The endpoints of an open, each read and judged once: what the open's TLS material, its choice of
 /// its one transport and its dials are taken from, so none of them reads a text again. It refuses
-/// nothing: [`judged_endpoints`] says what the open does with a locator its reading refuses.
+/// nothing itself: [`judged_endpoints`] refuses the open for what it holds.
 pub(crate) struct ReadEndpoints<'cfg> {
     /// The unicast addresses to listen on the reading takes, in the config's order: the rows the
     /// engine binds. A group the open joins is none of them.
@@ -185,8 +185,6 @@ pub(crate) struct ReadEndpoints<'cfg> {
     /// The row in the listen list of each of `listens`, which names its entry's share.
     #[cfg(feature = "listen-set")]
     listen_rows: ListenRows,
-    /// The code of the first address to listen on the reading refuses.
-    listen_refused: Option<ZResult>,
     /// The connect locators the reading takes, as many as a session holds a row for
     /// (`OPEN_DIALS`), in the order they are dialled.
     pub(crate) dials: DialViews<'cfg>,
@@ -196,9 +194,9 @@ pub(crate) struct ReadEndpoints<'cfg> {
     /// How long a read of the program's waits, by the connect locators the reading takes.
     #[cfg(not(feature = "multi-thread"))]
     read_wait: crate::endpoint::ReadWait,
-    /// The codes of the first and of the last connect locator the reading refuses, in the order
-    /// pico's open walks them.
-    refused: Option<(ZResult, ZResult)>,
+    /// The code of the first endpoint the reading refuses, the addresses to listen on before the
+    /// connect locators.
+    refused: Option<ZResult>,
     /// Whether the config names an endpoint and every one it names is a `tcp/` one the reading takes,
     /// which the program's transport carries: no locator is then read again to be judged for it.
     #[cfg(feature = "app-transport")]
@@ -208,16 +206,14 @@ pub(crate) struct ReadEndpoints<'cfg> {
 impl<'cfg> ReadEndpoints<'cfg> {
     /// The endpoints of `open`, a listened port of 0 taken under `listen-port-zero` on
     /// (`port_zero`). A connect locator is judged as a dial, and beside a listener or a group the
-    /// session listens on as a peer of its transport ([`Side::Peer`]): one the reading refuses is
-    /// passed over, as pico's open marks a locator it could not open for a reason no retry changes
-    /// failed and goes on to the next (`vendor/zenoh-pico/src/net/session.c` @
-    /// `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
+    /// session listens on as a peer of its transport ([`Side::Peer`]). `group`, the one the session
+    /// joins ([`group_opened`]), is read where it is joined and is no endpoint dialled.
     // The open reads them where it holds them ([`Self::fill`]): a second reading is the door's that
     // describes the open.
     #[cfg(feature = "device-requires")]
-    pub(crate) fn of(open: &OpenConfig<'cfg>, port_zero: bool) -> Self {
+    pub(crate) fn of(open: &OpenConfig<'cfg>, group: Option<&str>, port_zero: bool) -> Self {
         let mut read = Self::unread();
-        read.fill(open, port_zero);
+        read.fill(open, group, port_zero);
         read
     }
 
@@ -227,7 +223,6 @@ impl<'cfg> ReadEndpoints<'cfg> {
             listens: ListenViews::new_static(),
             #[cfg(feature = "listen-set")]
             listen_rows: ListenRows::new_static(),
-            listen_refused: None,
             dials: DialViews::new_static(),
             dialled: Default::default(),
             #[cfg(not(feature = "multi-thread"))]
@@ -242,14 +237,14 @@ impl<'cfg> ReadEndpoints<'cfg> {
     /// read into yet: no frame of this reading holds the rows a second time.
     // Out of line: the open's reading and the door that describes the open ask it.
     #[inline(never)]
-    pub(crate) fn fill(&mut self, open: &OpenConfig<'cfg>, port_zero: bool) {
+    pub(crate) fn fill(&mut self, open: &OpenConfig<'cfg>, group: Option<&str>, port_zero: bool) {
         #[cfg(feature = "listen-set")]
         let listens = open.listen_each();
         #[cfg(not(feature = "listen-set"))]
         let listens = open.listen.into_iter();
         // An address not read here, a group's or a client build's, is none known to be `tcp/`.
         #[cfg(feature = "app-transport")]
-        let mut all_tcp = open.listen.is_none() || (cfg!(feature = "peer") && !open.joins_group());
+        let mut all_tcp = group.is_none() && (open.listen.is_none() || cfg!(feature = "peer"));
         for (at, endpoint) in listens.enumerate() {
             // A client build links no reading of a listener.
             if !cfg!(feature = "peer") {
@@ -270,15 +265,19 @@ impl<'cfg> ReadEndpoints<'cfg> {
                     #[cfg(feature = "listen-set")]
                     let _ = self.listen_rows.push(at);
                 }
-                Err(code) => self.listen_refused = self.listen_refused.or(Some(code)),
+                Err(code) => self.refuse(endpoint, code),
             }
         }
-        let side = if open.joins_group() || !self.listens.is_empty() {
+        let side = if open.listen.is_some() {
             Side::Peer
         } else {
             Side::Dial
         };
-        for endpoint in open.connect.iter() {
+        for endpoint in open
+            .connect
+            .iter()
+            .filter(|endpoint| group != Some(*endpoint))
+        {
             match crate::endpoint::checked(endpoint, side) {
                 Ok(taken) => {
                     #[cfg(feature = "app-transport")]
@@ -291,19 +290,24 @@ impl<'cfg> ReadEndpoints<'cfg> {
                     #[cfg(not(feature = "multi-thread"))]
                     self.read_wait.and(taken.timeout_ms);
                 }
-                Err(code) => {
-                    let first = self.refused.map_or(code, |(first, _)| first);
-                    self.refused = Some((first, code));
-                }
+                Err(code) => self.refuse(endpoint, code),
             }
         }
         #[cfg(feature = "app-transport")]
         {
             self.all_tcp = all_tcp
-                && self.listen_refused.is_none()
                 && self.refused.is_none()
                 && (self.dialled.count != 0 || !self.listens.is_empty());
         }
+    }
+
+    /// Keep `code`, which the reading refuses `endpoint` with, where it is the first, and name the
+    /// endpoint in the log.
+    #[cold]
+    fn refuse(&mut self, endpoint: &str, code: ZResult) {
+        let shown = wz_session_core::endpoint::ShownEndpoint(endpoint);
+        wz_session_core::diag_warn!("open: the endpoint {shown} is refused: {code}");
+        self.refused = self.refused.or(Some(code));
     }
 
     /// Leave nothing to listen on or to dial: beside the group a session joins, its one transport,
@@ -365,13 +369,11 @@ mod group_endpoint_tests {
 /// so a group's locator to connect to is dialled as a unicast UDP endpoint, which no member answers.
 ///
 /// Under `policy`'s `connect-joins-group`, which only a build with the capability of that name
-/// allows, the connect locators are read past the listen locator, as pico's open reads them
-/// (`vendor/zenoh-pico/src/net/session.c` @ `// First, try to open the optional listen locator.`):
-/// the first that names a group ([`is_group_endpoint`]) is joined, whichever role connects to it.
-/// A connect locator beside a listen locator is a peer pico adds to the transport the listen
-/// locator opened, never a group of its own. The open passes over a unicast locator pico's reading
-/// refuses (`crate::endpoint::checked`), so a group after one is the session's transport, as pico's walk goes on to
-/// it (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
+/// allows, the first connect locator of a session that listens on nothing is its transport, and one
+/// that names a group ([`is_group_endpoint`]) is joined, whichever role connects to it. A connect
+/// locator beside a listen locator is a peer pico adds to the transport the listen locator opened
+/// (`vendor/zenoh-pico/src/net/session.c` @ `// First, try to open the optional listen locator.`),
+/// never a group of its own.
 // Out of line, as the questions it asks are: the open reads it at each step that tells a group from
 // the endpoints dialled, and each reading inlined carried the walk of its own.
 #[inline(never)]
@@ -386,21 +388,8 @@ pub(crate) fn group_opened<'a>(
     }
     // A build without the capability links no reading of a group off the connect locators.
     #[cfg(feature = "connect-joins-group")]
-    if policy.connect_joins_group() {
-        // A unicast listen locator pico's open takes is its transport, and so is the first
-        // connect locator it takes.
-        let opens = |endpoint: &str| crate::endpoint::checked(endpoint, Side::Dial).is_ok();
-        if listen.is_some_and(opens) {
-            return None;
-        }
-        for endpoint in connect.iter() {
-            if is_group_endpoint(endpoint) {
-                return Some(endpoint);
-            }
-            if opens(endpoint) {
-                break;
-            }
-        }
+    if policy.connect_joins_group() && listen.is_none() {
+        return connect.first().filter(|first| is_group_endpoint(first));
     }
     #[cfg(not(feature = "connect-joins-group"))]
     let _ = (connect, policy);
@@ -1022,9 +1011,6 @@ pub(crate) struct PicoSessionHandle {
     pub(crate) drive_thread: Option<crate::drive_mode::DriveThread>,
     /// The session's role, clock, connectivity listeners and admin space.
     pub(crate) ext: crate::session_ext::PicoSessionExt,
-    /// The code the open's walk keeps of a connect locator its reading refused, which a refusal of
-    /// the session's links is answered over where a retry could change it ([`walk_answer`]).
-    passed_over: Option<ZResult>,
     /// Whether the start of a prepared session starts the library's read task, as its open would
     /// have (`zext_session_start`): written by the open before the session is handed out.
     #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
@@ -1032,17 +1018,6 @@ pub(crate) struct PicoSessionHandle {
 }
 
 impl PicoSessionHandle {
-    /// The code `z_open` answers with where the engine refused the session's links for `refused`.
-    #[cfg(any(
-        feature = "session-state",
-        feature = "open-declared",
-        feature = "session-step",
-        not(feature = "multi-thread")
-    ))]
-    pub(crate) fn open_refusal(&self, refused: &wz_capi_coop::OpenError) -> ZResult {
-        walk_answer(self.passed_over, coop_open_refusal(refused))
-    }
-
     /// The code a call that steps the session answers with where it finds the session closed: what
     /// `z_open` would have answered, where the open returned before the links
     /// (`link-activation` `at-first-run`) and they did not come up; `closed` for any other close.
@@ -1051,7 +1026,7 @@ impl PicoSessionHandle {
     pub(crate) fn closed_code(&self, closed: ZResult) -> ZResult {
         self.drive
             .opening_failed()
-            .map_or(closed, |refused| self.open_refusal(&refused))
+            .map_or(closed, |refused| coop_open_refusal(&refused))
     }
 
     /// Make the handle of the session `drive` runs where it lies, at `at`, the handle written
@@ -1071,7 +1046,6 @@ impl PicoSessionHandle {
             crate::drive_mode::DriveThread,
         >,
         #[cfg(all(feature = "open-declared", feature = "multi-thread"))] start_task_at_start: bool,
-        passed_over: Option<ZResult>,
     ) {
         // Every field named, so a field added to the handle and not written here does not compile.
         let _every_field = |handle: &Self| {
@@ -1082,7 +1056,6 @@ impl PicoSessionHandle {
                     drive_thread: _,
                 #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
                     start_task_at_start: _,
-                passed_over: _,
             } = handle;
         };
         let at = at.as_ptr();
@@ -1099,7 +1072,6 @@ impl PicoSessionHandle {
             #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
             core::ptr::addr_of_mut!((*at).start_task_at_start)
                 .write(core::sync::atomic::AtomicBool::new(start_task_at_start));
-            core::ptr::addr_of_mut!((*at).passed_over).write(passed_over);
         }
     }
 }
@@ -1646,7 +1618,7 @@ pub(crate) struct OpenReading<'r, 'cfg> {
     /// The locators and the role, as the open reads them ([`open_config`]).
     pub(crate) open: &'r OpenConfig<'cfg>,
     /// What the open listens on and dials, the locators as their rows hold them
-    /// ([`judged_endpoints`]): none for one passed over, and none beside a group.
+    /// ([`judged_endpoints`]): none beside a group.
     pub(crate) endpoints: &'r mut ReadEndpoints<'cfg>,
     /// The locator of the group the session joins as its one transport ([`group_opened`]).
     pub(crate) group: Option<&'cfg str>,
@@ -1658,8 +1630,6 @@ pub(crate) struct OpenReading<'r, 'cfg> {
     /// for every step of the open that asks it: the open scouts for a node, which a build without
     /// scouting refused.
     scouts: bool,
-    /// The code of the last connect locator the open passes over ([`judged_endpoints`]).
-    passed_over: Option<ZResult>,
     /// The TLS material the config's keys and its `tls/` locators name, resolved to PEM bytes
     /// (`crate::tls_config::resolve_session_tls`).
     #[cfg(any(
@@ -1820,9 +1790,8 @@ pub(crate) enum OpenRefused {
     /// refuses the locator.
     #[cfg(not(feature = "multicast-transport"))]
     Group,
-    /// A unicast endpoint pico's reading of its scheme refuses (`crate::endpoint::checked`)
-    /// where pico's open fails on it ([`judged_endpoints`]), or a listener passed over with no
-    /// endpoint left to connect to.
+    /// An endpoint the reading refuses (`crate::endpoint::checked`), or more to dial than the
+    /// region holds rows for ([`judged_endpoints`]).
     Endpoint(ZResult),
     /// More listen locators than the open takes ([`OpenConfig::listens`]): a second, or in a build
     /// with `listen-set` more than the build's `MAX_LISTENS`.
@@ -1947,14 +1916,15 @@ impl<'r, 'cfg> OpenReading<'r, 'cfg> {
         zid: Option<SessionZid>,
         policy: OpenPolicy,
     ) -> Self {
+        // The locator pico opens its one transport on is that transport when it names a group.
+        let group = group_opened(open.listen, open.joins_group(), open.connect, policy.get());
         Self {
             open,
             endpoints,
-            group: None,
+            group,
             persistence: OpenPersistence::UNREAD,
             zid,
             scouts: false,
-            passed_over: None,
             #[cfg(any(
                 feature = "tls-mbedtls",
                 feature = "transport-link-tls",
@@ -2167,15 +2137,9 @@ fn read_asked<'cfg>(
         cold_path();
         return Err(OpenRefused::UnpinnedGroup);
     }
-    // The locator pico opens its one transport on is that transport when it names a group, which
-    // a build without the multicast transport has no link for; otherwise each unicast endpoint the
-    // cooperative engine is handed is judged where the config holds it, the listener first, as
-    // pico's link of the scheme reads it. What is dialled beside a group is no unicast endpoint:
-    // the group is the session's one transport.
-    let group = group_opened(open.listen, open.joins_group(), open.connect, policy);
-    reading.group = group;
+    // A build without the multicast transport has no link for a group.
     #[cfg(not(feature = "multicast-transport"))]
-    if group.is_some() {
+    if reading.group.is_some() {
         cold_path();
         return Err(OpenRefused::Group);
     }
@@ -2195,7 +2159,7 @@ fn read_asked<'cfg>(
         .filter(|_| crate::session_groups::states_a_row(cfg))
     {
         tables.groups = or_refuse!(
-            crate::session_groups::admit_at_open(cfg, group, limits, |endpoint| {
+            crate::session_groups::admit_at_open(cfg, reading.group, limits, |endpoint| {
                 crate::session_groups::rides_program(cfg, endpoint)
             }),
             OpenRefused::Groups
@@ -2204,7 +2168,7 @@ fn read_asked<'cfg>(
     // A group row a set names by id is read as the slot the session gives that row's group, so the
     // rows are composed before the sets are judged: a row the session has not refuses the set.
     #[cfg(feature = "named-link-sets")]
-    if crate::link_table::names_a_row_not_joined(cfg, group) {
+    if crate::link_table::names_a_row_not_joined(cfg, reading.group) {
         cold_path();
         return Err(OpenRefused::LinkSets);
     }
@@ -2259,13 +2223,8 @@ fn judge_open<'cfg>(
         open_persistence(cfg, reading.open.dial_whatami, reading.policy.get()),
         OpenRefused::Persistence
     );
-    reading.passed_over = or_refuse!(
-        judged_endpoints(
-            reading.open,
-            &reading.persistence,
-            reading.group,
-            reading.endpoints
-        ),
+    or_refuse!(
+        judged_endpoints(reading.group, reading.endpoints),
         OpenRefused::Endpoint
     );
     Ok(())
@@ -2310,7 +2269,8 @@ fn read_open_in<'a, 'r, 'cfg>(
     // listener follow the listener the policy takes, and a material the reading refuses is
     // answered before a resolution the build refuses, either way.
     let port_zero = resolved.is_ok() && reading.policy.get().listen_port_zero();
-    reading.endpoints.fill(open, port_zero);
+    let group = reading.group;
+    reading.endpoints.fill(open, group, port_zero);
     or_refuse!(
         judge_open(cfg, &mut reading, resolved, stated.limits),
         |refused| refused
@@ -2814,103 +2774,31 @@ fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
     }
 }
 
-/// What pico's open does with the unicast endpoints of `open` it cannot read, under
-/// `persistence`, before anything is opened: the code it fails with, where it fails.
+/// Refuse the open for an endpoint its reading refuses ([`ReadEndpoints::refused`]), whatever else
+/// the config lists and whether the open goes on past an endpoint it could not open: no try makes
+/// that text an endpoint this build opens. zenoh-pico passes over it while another is left
+/// (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`), so its
+/// program never learns that its config names a link the session does not have: the cell
+/// `z_open 0 scene-an-endpoint-that-is-no-address-among-others`. A config that names that endpoint
+/// alone is answered with zenoh-pico's code. An endpoint read and not reached is the engine's to go
+/// on past ([`OpenPersistence`]).
 ///
-/// A listen locator it cannot read fails the open where it is told to fail on a listener it
-/// cannot open (`listen_exit_on_failure`, the default) and is passed over otherwise
-/// (`vendor/zenoh-pico/src/net/session.c` @ `if (listen_exit_on_failure) {`). A connect locator it
-/// cannot read is passed over ([`opens`]); the open fails when every one is so and no listener
-/// opened, with the code of the last (`vendor/zenoh-pico/src/net/session.c` @
-/// `return last_non_retryable_ret;`), and with no listener and no connect locator at all it opened
-/// no transport (`vendor/zenoh-pico/src/net/session.c` @
-/// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`). A peer told
-/// to fail when it cannot reach a connect locator (`connect_exit_on_failure`) fails on such a
-/// one: on the first where no listener opened, as its walk returns at the first it cannot read
-/// past the ones that did not answer, and on the last where one did, as its pass adding the
-/// connect locators as peers returns the last (`vendor/zenoh-pico/src/transport/manager.c` @
-/// `last_non_retryable_ret = peer_ret;`). A client's flag is not read for its walk
-/// (`vendor/zenoh-pico/src/net/session.c` @
-/// `z_result_t ret = _z_open_connect_locator(zn, &pending_peers, zid, config, timeout_ms, false, &connect_result);`).
-/// Where a connect locator before the first it cannot read would answer, pico's peer told to fail
-/// adds the rest as peers and fails on the last such one; this reading, which opens nothing,
-/// answers the first. A group the open joins (`group`, [`group_opened`]) is its one transport,
-/// and only a listen locator passed over before it is judged.
-///
-/// Where the open goes on, what it answers is the code pico's walk keeps of the last connect locator
-/// it passed over, for an open whose transport is dialled ([`walk_answer`]): none where the session
-/// opens on a group or a listener, whose open is answered by that transport. `endpoints`
-/// are the readings of `open`'s locators ([`ReadEndpoints::fill`]), which are left with nothing to
-/// listen on or to dial beside a group. A config that states more to dial than the region holds
-/// rows for is refused here, as a value of the config the build does not take, before the open
-/// drops one.
-fn judged_endpoints(
-    open: &OpenConfig<'_>,
-    persistence: &OpenPersistence,
-    group: Option<&str>,
-    endpoints: &mut ReadEndpoints<'_>,
-) -> Result<Option<ZResult>, ZResult> {
-    if group.is_some() && group == open.listen {
-        endpoints.open_nothing();
-        return Ok(None);
-    }
-    // Each address of a listen list is judged on its own under the session's one flag, as zenoh
-    // reads its retry config for each endpoint it listens on
-    // (`zenoh/src/net/runtime/orchestrator.rs` @
-    // `zenoh_config::get_retry_config(guard, Some(endpoint), true)`): the first refused under it
-    // refuses the open, and the session listens when any is admitted.
-    if let Some(code) = endpoints
-        .listen_refused
-        .filter(|_| persistence.listen_exit_on_failure)
-    {
+/// A config that states more to dial than the region holds rows for is refused here, as a value of
+/// the config the build does not take, before the open drops one. Beside a `group` the session
+/// joins ([`group_opened`]), its one transport, `endpoints` are left with nothing to open.
+fn judged_endpoints(group: Option<&str>, endpoints: &mut ReadEndpoints<'_>) -> Result<(), ZResult> {
+    if let Some(code) = endpoints.refused {
         cold_path();
         return Err(code);
     }
-    let listening = !endpoints.listens.is_empty();
-    // A group the first connect locator opened is the session's one transport.
     if group.is_some() {
         endpoints.open_nothing();
-        return Ok(None);
-    }
-    if let Some((first, last)) = endpoints.refused {
-        if persistence.connect_exit_on_failure && open.dial_whatami == WhatAmI::Peer {
-            cold_path();
-            return Err(if listening { last } else { first });
-        }
-        if !listening && endpoints.dialled.count == 0 {
-            cold_path();
-            return Err(last);
-        }
     }
     if endpoints.dialled.count > OPEN_DIALS {
         cold_path();
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
-    if open.listen.is_some() && !listening && open.dials() == 0 {
-        cold_path();
-        return Err(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
-    }
-    let last = endpoints.refused.map(|(_, last)| last);
-    Ok(last.filter(|_| !listening))
-}
-
-/// The code an open answers when the dials of its connect locators failed with `code`: pico's
-/// walk marks a locator it refused for a reason no retry changes failed, and keeps a dial that
-/// failed for one a retry could change pending, so where every dial failed so the walk answers
-/// the last refused (`passed_over`, [`judged_endpoints`]) over them
-/// (`vendor/zenoh-pico/src/net/session.c` @ `return last_non_retryable_ret;`; the codes a retry
-/// could change, `vendor/zenoh-pico/src/transport/manager.c` @
-/// `bool _z_transport_open_error_is_retryable(z_result_t ret) {`). A dial that failed for a
-/// reason no retry changes is answered with its own code, as the walk's last, where pico's would
-/// be the last in its order of the two.
-pub(crate) fn walk_answer(passed_over: Option<ZResult>, code: ZResult) -> ZResult {
-    match code {
-        crate::result::Z_ERR_TRANSPORT_OPEN_FAILED
-        | crate::result::Z_ERR_TRANSPORT_TX_FAILED
-        | crate::result::Z_ERR_TRANSPORT_RX_FAILED
-        | crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED => passed_over.unwrap_or(code),
-        _ => code,
-    }
+    Ok(())
 }
 
 /// Read [`OpenConfig`] off `cfg`, refusing a mode pico refuses.
@@ -2999,12 +2887,10 @@ mod open_persistence_tests {
     };
     #[cfg(feature = "link-tcp")]
     use crate::endpoint::checked_endpoint;
-    #[cfg(feature = "link-tcp")]
-    use crate::result::Z_ERR_TRANSPORT_OPEN_FAILED;
 
     #[cfg(feature = "link-tcp")]
     const GOOD: &str = "tcp/127.0.0.1:7447";
-    #[cfg(feature = "link-tcp")]
+    #[cfg(all(feature = "link-tcp", feature = "peer"))]
     const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
     /// A scheme no build has a link for.
     #[cfg(feature = "link-tcp")]
@@ -3023,7 +2909,7 @@ mod open_persistence_tests {
         connect_exit_on_failure: false,
     };
     /// An open told to fail on each.
-    #[cfg(any(feature = "link-tcp", feature = "device-requires"))]
+    #[cfg(feature = "device-requires")]
     const EXITING: OpenPersistence = OpenPersistence {
         listen_exit_on_failure: true,
         connect_exit_on_failure: true,
@@ -3076,11 +2962,12 @@ mod open_persistence_tests {
         cfg
     }
 
-    /// The endpoints of `open`, read as the open reads them.
+    /// The endpoints of `open`, read as the open reads them where it joins no group it connects to.
     #[cfg(feature = "link-tcp")]
     pub(super) fn endpoints_of<'a>(open: &OpenConfig<'a>, port_zero: bool) -> ReadEndpoints<'a> {
+        let group = opened_group(open.listen, open.connect, &opening_policy());
         let mut read = ReadEndpoints::unread();
-        read.fill(open, port_zero);
+        read.fill(open, group, port_zero);
         read
     }
 
@@ -3100,28 +2987,10 @@ mod open_persistence_tests {
         checked_endpoint(endpoint).expect_err("the reading refuses it")
     }
 
+    /// What the open answers of the endpoints `entries` list, before it opens one.
     #[cfg(feature = "link-tcp")]
-    fn judged(entries: &[(u8, &str)], persistence: OpenPersistence) -> Result<(), ZResult> {
-        passed_over(entries, persistence).map(|_| ())
-    }
-
-    /// What the judgement of `entries` keeps of the connect locators it passes over.
-    #[cfg(feature = "link-tcp")]
-    fn passed_over(
-        entries: &[(u8, &str)],
-        persistence: OpenPersistence,
-    ) -> Result<Option<ZResult>, ZResult> {
-        let cfg = config(entries);
-        let open = open_config(&cfg).expect("a mode pico takes");
-        let policy = cfg.policies.policy();
-        let policy = policy.get();
-        let mut read = endpoints_of(&open, policy.listen_port_zero());
-        judged_endpoints(
-            &open,
-            &persistence,
-            opened_group(open.listen, open.connect, policy),
-            &mut read,
-        )
+    fn judged(entries: &[(u8, &str)]) -> Result<(), ZResult> {
+        left_to_dial(&config(entries)).map(|_| ())
     }
 
     /// The connect locators of `cfg` the judgement leaves to dial, as the open hands them to the
@@ -3133,8 +3002,6 @@ mod open_persistence_tests {
         let open = open_config(cfg).expect("a mode pico takes");
         let mut read = endpoints_of(&open, false);
         judged_endpoints(
-            &open,
-            &PASSING,
             opened_group(open.listen, open.connect, &opening_policy()),
             &mut read,
         )?;
@@ -3154,27 +3021,20 @@ mod open_persistence_tests {
         texts(&endpoints_of(&open, false))
     }
 
-    /// The open writes a view of each connect locator it takes in the order it dials them, one it
-    /// refuses neither viewed nor counted; as many as the region holds rows for are taken, and one
-    /// more refuses the open; a group it joins leaves none to dial. Turned red by a refused locator
-    /// viewed or counted, an order other than the config's, or a locator past the rows dropped.
+    /// The open writes a view of each connect locator in the order it dials them; as many as the
+    /// region holds rows for are taken, and one more refuses the open; a group it joins leaves none
+    /// to dial. Turned red by an order other than the config's, or a locator past the rows dropped.
     #[test]
     #[cfg(feature = "link-tcp")]
     fn the_open_views_the_locators_it_dials_and_refuses_one_past_the_rows() {
         let texts: Vec<String> = (0..=OPEN_DIALS)
             .map(|at| format!("tcp/10.0.0.{at}:7447"))
             .collect();
-        // A refused locator stands between each two the open takes.
         let entries: Vec<(u8, &str)> = texts
             .iter()
-            .flat_map(|text| {
-                [
-                    (Z_CONFIG_CONNECT_KEY, text.as_str()),
-                    (Z_CONFIG_CONNECT_KEY, UNKNOWN),
-                ]
-            })
+            .map(|text| (Z_CONFIG_CONNECT_KEY, text.as_str()))
             .collect();
-        let cfg = config(&entries[..2 * OPEN_DIALS]);
+        let cfg = config(&entries[..OPEN_DIALS]);
         let (views, dials) = left_to_dial(&cfg).expect("a row for each");
         let dialled: Vec<&str> = texts[..OPEN_DIALS]
             .iter()
@@ -3461,195 +3321,88 @@ mod open_persistence_tests {
         );
     }
 
-    /// The connect locators an open dials are those the reading takes, in the order pico tries
-    /// them. Turned red by a filter that keeps a refused one or reorders them.
-    #[test]
-    #[cfg(feature = "link-tcp")]
-    fn the_dialled_locators_pass_over_those_the_reading_refuses() {
-        let cfg = config(&[
-            (Z_CONFIG_CONNECT_KEY, GOOD),
-            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
-            (Z_CONFIG_CONNECT_KEY, ALSO_GOOD),
-            (Z_CONFIG_CONNECT_KEY, UNREAD),
-        ]);
-        assert_eq!(dialled(&cfg), &[ALSO_GOOD, GOOD][..OPEN_DIALS.min(2)]);
-    }
-
-    /// Beside a listener a connect locator is dialled only where pico's socket path takes it, a
-    /// `tcp/` or a `tls/` one, and a peer told to fail on one fails on the other schemes with the
-    /// code of one it has no link for; with no listener the open's link path dials a `udp/` one.
-    /// Turned red by a peer beside a listener dialling a link pico's socket path has no arm for.
+    /// Beside a listener or a group a connect locator is taken only where pico's socket path takes
+    /// it, a `tcp/` or a `tls/` one, and another refuses the open with pico's code for a scheme it
+    /// has no link for; with no listener the open's link path dials a `udp/` one. The group the
+    /// session joins, listed to connect to as well, is no endpoint of its own. Turned red by a peer
+    /// beside a listener taking a link pico's socket path has no arm for.
     #[test]
     #[cfg(all(feature = "link-tcp", feature = "link-udp", feature = "peer"))]
-    fn a_connect_locator_beside_a_listener_is_dialled_by_picos_socket_path() {
-        const UDP: &str = "udp/127.0.0.1:7449";
-        let read = |listens: &[(u8, &str)]| {
-            let dials = [(Z_CONFIG_CONNECT_KEY, GOOD), (Z_CONFIG_CONNECT_KEY, UDP)];
-            let cfg = config(&[&dials[..], listens].concat());
-            let open = open_config(&cfg).expect("a mode pico takes");
-            let read = endpoints_of(&open, false);
-            read.dialled.count
-        };
-        assert_eq!(read(&[(Z_CONFIG_LISTEN_KEY, ALSO_GOOD)]), 1);
+    fn a_connect_locator_beside_a_listener_is_taken_by_picos_socket_path() {
+        const UDP: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "udp/127.0.0.1:7449");
+        const DIAL: (u8, &str) = (Z_CONFIG_CONNECT_KEY, GOOD);
+        let refused = Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
+        let listen = (Z_CONFIG_LISTEN_KEY, ALSO_GOOD);
+        assert_eq!(judged(&[listen, DIAL]), Ok(()), "CONTROL: a `tcp/` one");
+        assert_eq!(judged(&[listen, DIAL, UDP]), refused);
+        assert_eq!(judged(&[DIAL]), Ok(()));
+        assert_eq!(
+            judged(&[UDP]),
+            Ok(()),
+            "CONTROL: the link path dials it alone"
+        );
         #[cfg(feature = "multicast-transport")]
-        assert_eq!(read(&[(Z_CONFIG_LISTEN_KEY, GROUP)]), 1, "beside a group");
-        assert_eq!(
-            read(&[(Z_CONFIG_LISTEN_KEY, UNKNOWN)]),
-            2,
-            "beside a listener passed over"
-        );
-        assert_eq!(read(&[]), 2, "CONTROL: the link path dials both");
-        let beside = [
-            (Z_CONFIG_LISTEN_KEY, ALSO_GOOD),
-            (Z_CONFIG_CONNECT_KEY, UDP),
-        ];
-        assert_eq!(
-            judged(&beside, EXITING),
-            Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
-        );
-        assert_eq!(judged(&beside, PASSING), Ok(()));
+        {
+            let group = (Z_CONFIG_LISTEN_KEY, GROUP);
+            assert_eq!(judged(&[group, DIAL]), Ok(()), "beside a group");
+            assert_eq!(judged(&[group, UDP]), refused, "beside a group");
+            assert_eq!(judged(&[group, (Z_CONFIG_CONNECT_KEY, GROUP)]), Ok(()));
+        }
     }
 
-    /// A dialled open whose dials all failed for a reason a retry could change answers the code of
-    /// the last connect locator its reading refused, in the order it walks them, as pico's walk
-    /// answers its last refusal no retry changes; beside a listener or a group the transport's
-    /// code stands. Turned red by a refusal answered with the dial's code, by the first refused
-    /// answered for the last, or by a code no retry changes answered over.
+    /// An endpoint the reading refuses refuses the open with its code wherever the config lists it
+    /// and whichever role opens, and of several the first read is answered, the listen locator
+    /// before the connect locators and the last inserted first among those. Turned red by an open
+    /// that goes on to the others, or answers another's code.
     #[test]
     #[cfg(feature = "link-tcp")]
-    fn a_failed_dial_is_answered_with_the_last_locator_the_reading_refused() {
-        use super::walk_answer;
-        let dials = [
-            (Z_CONFIG_CONNECT_KEY, UNREAD),
-            (Z_CONFIG_CONNECT_KEY, GOOD),
-            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
-        ];
+    fn an_endpoint_the_reading_refuses_refuses_the_open_among_others() {
+        let dial = |endpoint| (Z_CONFIG_CONNECT_KEY, endpoint);
         assert_ne!(
             code(UNREAD),
             code(UNKNOWN),
             "CONTROL: two codes to tell apart"
         );
-        assert_eq!(passed_over(&dials, PASSING), Ok(Some(code(UNREAD))));
-        // A client build refuses a config with a listener before it judges a locator.
+        assert_eq!(judged(&[dial(GOOD)]), Ok(()), "CONTROL");
+        for refused in [UNKNOWN, UNREAD] {
+            for entries in [[GOOD, refused], [refused, GOOD]] {
+                let mut entries = entries.map(dial).to_vec();
+                assert_eq!(judged(&entries), Err(code(refused)), "a client {entries:?}");
+                entries.push((Z_CONFIG_MODE_KEY, "peer"));
+                #[cfg(feature = "peer")]
+                assert_eq!(judged(&entries), Err(code(refused)), "a peer {entries:?}");
+            }
+        }
+        assert_eq!(judged(&[dial(UNKNOWN), dial(UNREAD)]), Err(code(UNREAD)));
+        assert_eq!(judged(&[dial(UNREAD), dial(UNKNOWN)]), Err(code(UNKNOWN)));
         #[cfg(feature = "peer")]
         {
-            let beside = |listen| [&dials[..], &[(Z_CONFIG_LISTEN_KEY, listen)]].concat();
-            assert_eq!(passed_over(&beside(ALSO_GOOD), PASSING), Ok(None));
-            assert_eq!(passed_over(&beside(GROUP), PASSING), Ok(None));
-        }
-        assert_eq!(
-            passed_over(&[(Z_CONFIG_CONNECT_KEY, GOOD)], PASSING),
-            Ok(None)
-        );
-        let refused = Some(code(UNKNOWN));
-        for retryable in [
-            Z_ERR_TRANSPORT_OPEN_FAILED,
-            crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-            crate::result::Z_ERR_TRANSPORT_RX_FAILED,
-            crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
-        ] {
+            let listen = |endpoint| (Z_CONFIG_LISTEN_KEY, endpoint);
+            assert_eq!(judged(&[listen(ALSO_GOOD), dial(GOOD)]), Ok(()), "CONTROL");
             assert_eq!(
-                walk_answer(refused, retryable),
-                code(UNKNOWN),
-                "{retryable}"
+                judged(&[listen(ALSO_GOOD), dial(GOOD), dial(UNKNOWN)]),
+                Err(code(UNKNOWN)),
+                "beside a listener"
             );
-            assert_eq!(walk_answer(None, retryable), retryable, "{retryable}");
+            assert_eq!(judged(&[listen(UNKNOWN), dial(GOOD)]), Err(code(UNKNOWN)));
+            assert_eq!(judged(&[listen(UNREAD), dial(UNKNOWN)]), Err(code(UNREAD)));
         }
-        assert_eq!(
-            walk_answer(refused, crate::result::Z_ERR_MESSAGE_UNEXPECTED),
-            crate::result::Z_ERR_MESSAGE_UNEXPECTED
-        );
-    }
-
-    /// A connect locator the reading refuses is passed over while another is left to dial, by a
-    /// client whatever its flag and by a peer not told to fail; with none left the open fails
-    /// with the code of the last. Turned red by an open that refuses the first it cannot read, or
-    /// answers another's code.
-    #[test]
-    #[cfg(feature = "link-tcp")]
-    fn a_refused_connect_locator_is_passed_over_and_the_last_is_answered_when_none_is_left() {
-        let mixed = [
-            (Z_CONFIG_CONNECT_KEY, GOOD),
-            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
-        ];
-        assert_eq!(judged(&mixed, EXITING), Ok(()), "a client");
-        let peer = [(Z_CONFIG_MODE_KEY, "peer"), mixed[0], mixed[1]];
-        assert_eq!(judged(&peer, PASSING), Ok(()), "a peer");
-        let none_left = [
-            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
-            (Z_CONFIG_CONNECT_KEY, UNREAD),
-        ];
-        assert_ne!(
-            code(UNKNOWN),
-            code(UNREAD),
-            "CONTROL: two codes to tell apart"
-        );
-        assert_eq!(judged(&none_left, PASSING), Err(code(UNKNOWN)));
-    }
-
-    /// A peer told to fail on a connect locator it cannot reach fails on one the reading refuses:
-    /// on the first it tries where it listens on nothing, and on the last where it listens.
-    /// Turned red by a peer that goes on past it, or answers the other end's code.
-    #[test]
-    #[cfg(all(feature = "link-tcp", feature = "peer"))]
-    fn a_peer_told_to_fail_fails_on_a_refused_connect_locator() {
-        let connects = [
-            (Z_CONFIG_CONNECT_KEY, GOOD),
-            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
-            (Z_CONFIG_CONNECT_KEY, UNREAD),
-        ];
-        let dialling = [
-            (Z_CONFIG_MODE_KEY, "peer"),
-            connects[0],
-            connects[1],
-            connects[2],
-        ];
-        assert_eq!(judged(&dialling, EXITING), Err(code(UNREAD)));
-        let listening = [
-            (Z_CONFIG_LISTEN_KEY, ALSO_GOOD),
-            connects[0],
-            connects[1],
-            connects[2],
-        ];
-        assert_eq!(judged(&listening, EXITING), Err(code(UNKNOWN)));
-        assert_eq!(
-            judged(&listening, PASSING),
-            Ok(()),
-            "CONTROL: not told to fail"
-        );
-    }
-
-    /// A listen locator the reading refuses fails an open told to fail on it, and is passed over
-    /// otherwise, the open then going on to its connect locators, and failing as one that opened
-    /// no transport where it has none. Turned red by a listener refused or passed over the other
-    /// way round.
-    #[test]
-    #[cfg(all(feature = "link-tcp", feature = "peer"))]
-    fn a_refused_listen_locator_fails_the_open_only_where_it_is_told_to() {
-        let alone = [(Z_CONFIG_LISTEN_KEY, UNKNOWN)];
-        assert_eq!(judged(&alone, EXITING), Err(code(UNKNOWN)));
-        assert_eq!(judged(&alone, PASSING), Err(Z_ERR_TRANSPORT_OPEN_FAILED));
-        let dialling = [(Z_CONFIG_LISTEN_KEY, UNKNOWN), (Z_CONFIG_CONNECT_KEY, GOOD)];
-        assert_eq!(judged(&dialling, PASSING), Ok(()));
     }
 
     /// A listen locator on port 0 names no link at zenoh-pico's own `listen-port-zero`, as pico's
-    /// listen has none for it: it fails an open told to fail on it, and is passed over otherwise.
-    /// Turned red by a listener on port 0 taken at the policy's default.
+    /// listen has none for it, and refuses the open. Turned red by a listener on port 0 taken at the policy's default.
     #[test]
     #[cfg(all(feature = "link-tcp", feature = "peer"))]
     fn a_listener_on_port_0_names_no_link_at_picos_value() {
         if super::SessionPolicy::defaults().listen_port_zero() {
             return;
         }
-        let alone = [(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")];
         assert_eq!(
-            judged(&alone, EXITING),
+            judged(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")]),
             Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
         );
-        assert_eq!(judged(&alone, PASSING), Err(Z_ERR_TRANSPORT_OPEN_FAILED));
         assert_eq!(
-            judged(&[(Z_CONFIG_LISTEN_KEY, ALSO_GOOD)], EXITING),
+            judged(&[(Z_CONFIG_LISTEN_KEY, ALSO_GOOD)]),
             Ok(()),
             "CONTROL: a port pico's listen takes"
         );
@@ -3675,10 +3428,10 @@ mod open_persistence_tests {
             let policy = cfg.policies.policy();
             let policy = policy.get();
             let mut read = endpoints_of(&open, policy.listen_port_zero());
-            let passed = judged_endpoints(&open, &EXITING, None, &mut read)?;
-            Ok::<_, ZResult>((!read.listens.is_empty(), passed))
+            judged_endpoints(None, &mut read)?;
+            Ok::<_, ZResult>(!read.listens.is_empty())
         };
-        assert_eq!(judged_on("tcp/127.0.0.1:0"), Ok((true, None)));
+        assert_eq!(judged_on("tcp/127.0.0.1:0"), Ok(true));
         assert_eq!(
             judged_on("tcp/127.0.0.1:+0"),
             Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
@@ -3712,23 +3465,37 @@ mod open_persistence_tests {
         );
     }
 
-    /// Under `connect-joins-group` on, the group a session joins is read of the first locator pico
-    /// opens a transport on: one past a connect locator the reading refuses, or past a listen
-    /// locator it refuses, and none beside a unicast listener. Turned red by a group read of a
-    /// refused locator's place.
+    /// Under `connect-joins-group` on, the group a session joins is its first connect locator where
+    /// it names one, and none past a unicast locator or beside a unicast listener; the reading
+    /// judges that group as no endpoint to dial. Turned red by a group read of a later locator, or
+    /// by a `reth/` group judged as a dial, which no link of the build opens.
     #[test]
     #[cfg(all(feature = "link-tcp", feature = "connect-joins-group"))]
-    fn the_group_is_read_past_the_locators_the_reading_refuses() {
-        let cfg = config(&[
-            (Z_CONFIG_CONNECT_KEY, GROUP),
-            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
-        ]);
-        let connect = cfg.values(Z_CONFIG_CONNECT_KEY);
+    fn the_group_to_connect_to_is_the_first_connect_locator() {
         let on = crate::session::joining_policy();
-        assert_eq!(opened_group(None, connect, &on), Some(GROUP));
-        assert_eq!(opened_group(Some(UNKNOWN), connect, &on), Some(GROUP));
-        assert_eq!(opened_group(Some(GOOD), connect, &on), None);
-        assert_eq!(opened_group(Some(GROUP), connect, &on), Some(GROUP));
+        // The last inserted is tried first.
+        let first = config(&[(Z_CONFIG_CONNECT_KEY, GOOD), (Z_CONFIG_CONNECT_KEY, GROUP)]);
+        let first = first.values(Z_CONFIG_CONNECT_KEY);
+        assert_eq!(opened_group(None, first, &on), Some(GROUP));
+        assert_eq!(opened_group(Some(GOOD), first, &on), None);
+        let joined = "udp/224.0.0.225:7447#iface=lo";
+        assert_eq!(opened_group(Some(joined), first, &on), Some(joined));
+        let later = config(&[(Z_CONFIG_CONNECT_KEY, GROUP), (Z_CONFIG_CONNECT_KEY, GOOD)]);
+        let later = later.values(Z_CONFIG_CONNECT_KEY);
+        assert_eq!(opened_group(None, later, &on), None);
+        #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
+        {
+            const RETH: &str = "reth/30:03:8c:c8:00:a2#iface=lo";
+            let cfg = config(&[(Z_CONFIG_CONNECT_KEY, RETH)]);
+            let open = open_config(&cfg).expect("a mode pico takes");
+            let refused = |group| {
+                let mut read = ReadEndpoints::unread();
+                read.fill(&open, group, false);
+                read.refused
+            };
+            assert_eq!(refused(None), Some(code(RETH)), "CONTROL: dialled");
+            assert_eq!(refused(opened_group(None, open.connect, &on)), None);
+        }
     }
 
     /// What the device must give for the open to succeed follows the flags: a dial where nothing
@@ -3743,9 +3510,9 @@ mod open_persistence_tests {
         assert_eq!(EXITING.must_succeed(true, true), (true, true));
     }
 
-    /// The open listens on the locator its reading takes and on none it passes over, and the reading
-    /// is the one place that is judged: what it answers is what the session binds. Turned red by a
-    /// reading that answers a stated locator as listened on, or none where it takes one.
+    /// The open listens on the locator its reading takes, and is refused for one it refuses whatever
+    /// the config says of a listener that does not open: that flag is for one that was tried. Turned
+    /// red by a reading that answers none where it takes one, or reads the flag for a text.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -3766,7 +3533,7 @@ mod open_persistence_tests {
             listened(&[(Z_CONFIG_LISTEN_KEY, ALSO_GOOD)]),
             Ok((false, true))
         );
-        // The flag an open passes a listen locator over by is a key of the unstable API.
+        // The flag of a listener that does not open is a key of the unstable API.
         #[cfg(feature = "unstable-api")]
         assert_eq!(
             listened(&[
@@ -3774,8 +3541,8 @@ mod open_persistence_tests {
                 (crate::config::Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, "false"),
                 (Z_CONFIG_CONNECT_KEY, GOOD),
             ]),
-            Ok((false, false)),
-            "passed over"
+            Err(super::OpenRefused::Endpoint(code(UNKNOWN))),
+            "told to go on"
         );
         assert_eq!(
             listened(&[(Z_CONFIG_CONNECT_KEY, GOOD)]),
@@ -3812,10 +3579,10 @@ mod open_persistence_tests {
 mod listen_set_open_tests {
     use super::open_persistence_tests::endpoints_of;
     use super::{
-        judged_endpoints, open_config, read_open, ConfigState, OpenPersistence, OpenRefused,
-        ReadEndpoints, Side, ZResult, Z_CONFIG_LISTEN_KEY,
+        judged_endpoints, open_config, read_open, ConfigState, OpenRefused, ReadEndpoints, Side,
+        Z_CONFIG_LISTEN_KEY,
     };
-    use crate::result::{Z_ERR_TRANSPORT_OPEN_FAILED, Z_OK};
+    use crate::result::Z_OK;
     use wz_session_core::caps;
 
     const FIRST: &str = "tcp/127.0.0.1:7447";
@@ -3824,19 +3591,6 @@ mod listen_set_open_tests {
     const UNREAD: &str = "tcp/127.0.0.1:7449#tout";
     /// A key pico's open does not read, in the listen key's bucket.
     const MATE: u8 = 0x62;
-
-    /// An open told to go on past an address it cannot open.
-    const PASSING: OpenPersistence = OpenPersistence {
-        listen_timeout_ms: 0,
-        listen_exit_on_failure: false,
-        connect_timeout_ms: 0,
-        connect_exit_on_failure: false,
-    };
-    /// An open told to fail on one.
-    const EXITING: OpenPersistence = OpenPersistence {
-        listen_exit_on_failure: true,
-        ..PASSING
-    };
 
     /// A config whose listen list is `listens`, in its order.
     fn listening(listens: &[&str]) -> ConfigState {
@@ -3903,18 +3657,17 @@ mod listen_set_open_tests {
         assert_eq!(refused(&cfg), None);
     }
 
-    /// Each address is judged on its own under the session's one flag: an address pico's reading
-    /// refuses is passed over and the open listens on the others where it is told to go on, and
-    /// refuses the open with that address's code where it is told to fail; with every address
-    /// passed over and nothing to dial no transport opens. The rows the engine is handed are those
-    /// kept, each with its row in the list. Turned red by the first address judged alone, or a
-    /// passed over address handed to the engine.
+    /// Each address is judged on its own, and one the reading refuses refuses the open with that
+    /// address's code wherever the list holds it; the rows the engine is handed are the list's, each
+    /// with its place in it. Turned red by the first address judged alone, or an open that listens
+    /// on the others.
     #[test]
-    fn each_address_is_judged_on_its_own_under_the_one_flag() {
-        let judged = |open: &super::OpenConfig<'_>, persistence| {
-            let mut read = endpoints_of(open, false);
-            let passed = judged_endpoints(open, persistence, None, &mut read)?;
-            Ok::<_, ZResult>((!read.listens.is_empty(), read.dialled.count, passed))
+    fn an_address_the_reading_refuses_refuses_the_open_wherever_it_is_listed() {
+        let judged = |listens: &[&str]| {
+            let cfg = listening(listens);
+            let open = open_config(&cfg).expect("a peer");
+            let mut read = endpoints_of(&open, false);
+            judged_endpoints(None, &mut read)
         };
         let side = Side::Listen {
             port_zero: false,
@@ -3922,23 +3675,22 @@ mod listen_set_open_tests {
         };
         let code =
             crate::endpoint::checked(UNREAD, side).expect_err("the reading refuses the pair");
-        let cfg = listening(&[UNREAD, SECOND]);
-        let open = open_config(&cfg).expect("a peer");
-        assert_eq!(judged(&open, &PASSING), Ok((true, 0, None)));
-        assert_eq!(judged(&open, &EXITING), Err(code));
-        let read = endpoints_of(&open, false);
-        assert_eq!(*read.listens, [super::RowText::of(SECOND)]);
-        assert_eq!(*read.listen_rows, [1], "its row in the list");
-        let cfg = listening(&[SECOND, UNREAD]);
-        let open = open_config(&cfg).expect("a peer");
+        assert_eq!(judged(&[FIRST, SECOND]), Ok(()), "CONTROL");
+        assert_eq!(judged(&[UNREAD, SECOND]), Err(code));
         assert_eq!(
-            judged(&open, &EXITING),
+            judged(&[SECOND, UNREAD]),
             Err(code),
             "an address past the first"
         );
-        let cfg = listening(&[UNREAD]);
+        assert_eq!(judged(&[UNREAD]), Err(code));
+        let cfg = listening(&[FIRST, SECOND]);
         let open = open_config(&cfg).expect("a peer");
-        assert_eq!(judged(&open, &PASSING), Err(Z_ERR_TRANSPORT_OPEN_FAILED));
+        let read = endpoints_of(&open, false);
+        assert_eq!(
+            *read.listens,
+            [super::RowText::of(FIRST), super::RowText::of(SECOND)][..caps::MAX_LISTENS.min(2)]
+        );
+        assert_eq!(*read.listen_rows, [0, 1][..caps::MAX_LISTENS.min(2)]);
     }
 }
 
@@ -4192,7 +3944,7 @@ mod read_open_tests {
             }
             let open = open_config(&cfg).expect("a mode pico takes");
             let mut endpoints = ReadEndpoints::unread();
-            endpoints.fill(&open, false);
+            endpoints.fill(&open, None, false);
             endpoints.all_tcp
         };
         let dial = |locator| (Z_CONFIG_CONNECT_KEY, locator);
@@ -4226,7 +3978,8 @@ mod read_open_tests {
         let zid = super::session_zid(&open).expect("an id pico takes, or none");
         let read = || {
             let mut endpoints = ReadEndpoints::unread();
-            endpoints.fill(&open, policy.listen_port_zero());
+            let group = super::group_opened(open.listen, open.joins_group(), open.connect, policy);
+            endpoints.fill(&open, group, policy.listen_port_zero());
             endpoints
         };
         let (mut asked_of, mut plain_of) = (read(), read());
@@ -4409,7 +4162,7 @@ mod read_open_tests {
         open.listens = super::LISTENS_TAKEN + 1;
         open.listen = Some("tcp/127.0.0.1:7448");
         let mut endpoints = ReadEndpoints::unread();
-        endpoints.fill(&open, false);
+        endpoints.fill(&open, None, false);
         let policy = &super::OPENING_POLICY;
         assert!(super::asks_at_open(&cfg, &open, &endpoints, policy));
         let mut stated = Stated::OPENING;
@@ -8355,7 +8108,6 @@ unsafe fn assemble_stated<'a>(
                 {
                     opening.start_later && opening.start_read_task
                 },
-                reading.passed_over,
             );
             #[cfg(feature = "open-declared")]
             {
@@ -8439,7 +8191,7 @@ unsafe fn open_session_links(zs: *mut z_owned_session_t, opening: &Opening) -> Z
     // Read where the answer holds it: a refusal is never moved out of it to be read.
     match &handle.drive.open_links(opening.until) {
         Ok(()) => Z_OK,
-        Err(refused) => walk_answer(handle.passed_over, opening.purpose.refused(refused)),
+        Err(refused) => opening.purpose.refused(refused),
     }
 }
 
@@ -9924,7 +9676,7 @@ pub(crate) unsafe fn start_prepared(zs: *const z_loaned_session_t) -> ZResult {
         Ok(()) => {}
         Err(wz_capi_coop::StartRefused::NotPrepared) => return crate::result::Z_EINVAL,
         Err(wz_capi_coop::StartRefused::Closed) => return Z_ERR_SESSION_CLOSED,
-        Err(wz_capi_coop::StartRefused::Links(ref refused)) => return handle.open_refusal(refused),
+        Err(wz_capi_coop::StartRefused::Links(ref refused)) => return coop_open_refusal(refused),
     }
     #[cfg(feature = "multi-thread")]
     if handle
@@ -11739,8 +11491,7 @@ pub(crate) fn listening_on_loopback_with(
     session
 }
 
-/// What `z_open` answers for the endpoints it refuses as it reads them, and that one of them keeps
-/// no other from opening.
+/// What `z_open` answers for the endpoints it refuses as it reads them, alone and among others.
 #[cfg(all(test, feature = "link-tcp"))]
 mod endpoint_refusal_order_tests {
     use super::*;
@@ -11798,9 +11549,10 @@ mod endpoint_refusal_order_tests {
 
     /// An endpoint is refused by its form, then its scheme, then its length: one with no scheme as
     /// one pico's reading refuses, whatever its length, one of no link of the build by its scheme,
-    /// and one of a link past a row as pico's reading that has no memory to hold it. Each is passed
-    /// over, the last answered. Turned red by a text of no scheme left to the engine, by a length
-    /// judged before a scheme, or by an endpoint that ends the open for the ones after it.
+    /// and one of a link past a row as pico's reading that has no memory to hold it. Of several the
+    /// first is answered, and one the reading takes is dialled neither before it nor after it. Turned
+    /// red by a text of no scheme left to the engine, by a length judged before a scheme, by a later
+    /// endpoint's code, or by an open that goes on to the endpoint it takes.
     #[test]
     #[cfg_attr(
         miri,
@@ -11815,16 +11567,18 @@ mod endpoint_refusal_order_tests {
             (&[unknown.as_str()], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
             (&[unnamed.as_str()], Z_ERR_CONFIG_LOCATOR_INVALID),
             (&["unnamed"], Z_ERR_CONFIG_LOCATOR_INVALID),
-            (&[UNKNOWN, stream.as_str()], Z_ERR_SYSTEM_OUT_OF_MEMORY),
+            (&[stream.as_str(), UNKNOWN], Z_ERR_SYSTEM_OUT_OF_MEMORY),
             (
-                &[stream.as_str(), UNKNOWN],
+                &[UNKNOWN, stream.as_str()],
                 Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             ),
             (
-                &[unnamed.as_str(), UNKNOWN],
+                &[UNKNOWN, unnamed.as_str()],
                 Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             ),
-            (&[UNKNOWN, unnamed.as_str()], Z_ERR_CONFIG_LOCATOR_INVALID),
+            (&[unnamed.as_str(), UNKNOWN], Z_ERR_CONFIG_LOCATOR_INVALID),
+            (&[TAKEN, UNKNOWN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (&[UNKNOWN, TAKEN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
         ] {
             let heads: Vec<&str> = dials.iter().map(|dial| &dial[..7]).collect();
             assert_eq!(dialling(dials), code, "{heads:?}");
@@ -11832,17 +11586,17 @@ mod endpoint_refusal_order_tests {
     }
 
     /// A client told more endpoints than the build dials is refused, as a value of the config, and
-    /// not opened on those it has rows for; an endpoint it refuses is none of them. Turned red by
-    /// an endpoint past the rows dropped.
+    /// not opened on those it has rows for. Turned red by an endpoint past the rows dropped.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
     )]
     fn more_endpoints_than_the_build_dials_are_refused() {
-        let mut dials = vec![UNKNOWN];
-        dials.extend([TAKEN; OPEN_DIALS + 1]);
-        assert_eq!(dialling(&dials), crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+        assert_eq!(
+            dialling(&[TAKEN; OPEN_DIALS + 1]),
+            crate::result::Z_ERR_CONFIG_INVALID_VALUE
+        );
     }
 
     /// The listen locator is judged before the connect locators, by the same order. Turned red by
@@ -11868,45 +11622,6 @@ mod endpoint_refusal_order_tests {
                 &listen[..7]
             );
         }
-    }
-
-    /// A client opens on the endpoint that answers, whatever endpoints it refuses stand before it,
-    /// as pico's walk goes on past each. Turned red by an endpoint past a row that ends the open.
-    #[cfg(all(feature = "peer", feature = "multi-thread"))]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens sessions on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_refused_endpoint_keeps_no_other_from_opening() {
-        let stream = past_a_row("tcp/127.0.0.1:");
-        let unnamed = past_a_row("unnamed");
-        let mut port = String::new();
-        let mut listener = z_owned_session_t::null_value();
-        let code = on_a_free_port(|endpoint| {
-            port = String::from(endpoint);
-            let listen = std::ffi::CString::new(endpoint).expect("a locator holds no NUL");
-            // SAFETY: every pointer is to a live owned value of this frame, and the open consumes
-            // the config.
-            unsafe {
-                let mut config: z_owned_config_t = core::mem::zeroed();
-                assert_eq!(z_config_default(&mut config), Z_OK);
-                assert_eq!(
-                    zp_config_insert(
-                        z_config_loan_mut(&mut config),
-                        Z_CONFIG_LISTEN_KEY,
-                        listen.as_ptr()
-                    ),
-                    Z_OK
-                );
-                z_open(&mut listener, z_config_move(&mut config), core::ptr::null())
-            }
-        });
-        assert_eq!(code, Z_OK);
-        assert_eq!(dialling(&[&unnamed, &stream, UNKNOWN, &port]), Z_OK);
-        // SAFETY: the listener is the live session opened above, dropped once.
-        unsafe { z_session_drop(z_session_move(&mut listener)) };
     }
 }
 

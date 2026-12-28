@@ -3485,7 +3485,7 @@
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
 
 # A datagram the host refuses, and one that meets the end of its link's socket, counted lost to the
-# link (`link-facts`) at both ends of a `udp/` link.
+# link (`link-facts`) at both ends of a `udp/` link, and the ended link dialled again at once.
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4" = "wz-capi-coop|hook|tests::listen::a_datagram_the_|"
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 link-facts" = ""
 "wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 listen" = ""

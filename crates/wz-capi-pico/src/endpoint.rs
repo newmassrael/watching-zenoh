@@ -123,8 +123,8 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<Checked<'_>, crate::
     } else {
         read.unwrap_or(RowText::unread(endpoint))
     };
-    // Judged for every scheme here, where a refused endpoint is passed over for the next as pico's
-    // walk passes over it: the assembly refuses the whole open for a text past its row.
+    // Judged for every scheme here, so a text past its row is refused as the endpoint's and not by
+    // the assembly, which has no code of pico's for it.
     if !row.fits() {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }

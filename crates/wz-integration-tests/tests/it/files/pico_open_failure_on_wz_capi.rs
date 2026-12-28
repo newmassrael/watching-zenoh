@@ -28,15 +28,15 @@ use wz_integration_tests::common::{
 use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 /// The probe: `mode`, then `listen`, `connect` or `scout` (the scouting locator an open looks
-/// up its peers by) and the endpoints the key is given, each inserted in turn, then the code
-/// `z_open` returned; or `z_scout`, `locator` and the locator it scouts on, then the code
+/// up its peers by) and the endpoints the key is given, each inserted in turn, or `listen+connect`,
+/// the endpoint to listen on and those to connect to, then the code `z_open` returned; or `z_scout`, `locator` and the locator it scouts on, then the code
 /// `z_scout` returned.
 const PROBE: &str = r#"#include <stdio.h>
 #include <string.h>
 #include "zenoh-pico.h"
 
-static uint8_t key_of(const char *key) {
-    if (strcmp(key, "listen") == 0) {
+static uint8_t key_of(const char *key, int at) {
+    if (strcmp(key, "listen") == 0 || (at == 0 && strcmp(key, "listen+connect") == 0)) {
         return Z_CONFIG_LISTEN_KEY;
     }
     if (strcmp(key, "scout") == 0) {
@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
     }
     zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, argv[1]);
     for (int i = 3; i < argc; i++) {
-        zp_config_insert(z_loan_mut(config), key_of(argv[2]), argv[i]);
+        zp_config_insert(z_loan_mut(config), key_of(argv[2], i - 3), argv[i]);
     }
     z_owned_session_t session;
     z_result_t rc = z_open(&session, z_move(config), NULL);
@@ -235,6 +235,61 @@ fn an_unresolved_host_is_a_failed_open_a_later_try_may_change() {
             Answer {
                 said: code(&wz),
                 own: (mode, key, "rc=-102".to_owned()),
+            },
+        );
+    }
+}
+
+/// A peer told to listen and to connect to an endpoint no build opens, one of a scheme no link has
+/// and one that is no endpoint at all: zenoh-pico opens on its listener and says nothing of the
+/// other, wz refuses the open with the code each library answers for that endpoint alone, the cell
+/// `z_open 0 scene-an-endpoint-that-is-no-address-among-others`. The host is a network of the
+/// test's own, so the listener's port is free. Turned red by a wz that opens on the listener.
+///
+/// # Control
+///
+/// The listener alone opens on each library.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    let listen = "tcp/127.0.0.1:7447";
+    let listening = [listen.to_owned()];
+    for exe in [&real, &wz] {
+        let code = open_code(exe, "peer", "listen", &listening);
+        assert_eq!(code, "rc=0", "{}", exe.display());
+    }
+    for endpoint in ["nope/127.0.0.1:7448", "nowhere"] {
+        let alone = [endpoint.to_owned()];
+        let refused = open_code(&real, "client", "connect", &alone);
+        assert_ne!(refused, "rc=0", "CONTROL: {endpoint} alone");
+        assert_eq!(open_code(&wz, "client", "connect", &alone), refused);
+        let among = [listen.to_owned(), endpoint.to_owned()];
+        let code = |exe| (endpoint, open_code(exe, "peer", "listen+connect", &among));
+        each_its_own(
+            &[JudgedCell::named(
+                "z_open 0 scene-an-endpoint-that-is-no-address-among-others",
+            )],
+            Answer {
+                said: code(&real),
+                own: (endpoint, "rc=0".to_owned()),
+            },
+            Answer {
+                said: code(&wz),
+                own: (endpoint, refused),
             },
         );
     }

@@ -2073,7 +2073,7 @@ mod tests {
 
         // A scheme no kind of the program's carries and no build of this library links: refused
         // while the link rides the transport, not as one the transport must carry once the link is
-        // stated onto the sockets, and passed over by the open whatever the build's links.
+        // stated onto the sockets, but as an endpoint its reading refuses.
         let unknown = "vsock/2:7447";
         let mut cfg = ConfigState::default();
         assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, unknown), Z_OK);
@@ -2121,7 +2121,10 @@ mod tests {
         let named = alloc::ffi::CString::new(unknown).unwrap();
         assert_eq!(state(&mut cfg, &named, &system), Z_OK);
         assert!(!rides_program(&cfg, unknown));
-        assert!(!matches!(read(&cfg), Err(OpenRefused::NotCarried(_))));
+        assert_eq!(
+            read(&cfg),
+            Err(OpenRefused::Endpoint(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN))
+        );
         let open = open_config(&cfg).unwrap();
         assert_eq!(
             stacks(&cfg, &open, &crate::session::opening_policy()),
@@ -2162,17 +2165,21 @@ mod tests {
             SessionStacks::System
         );
 
-        // A group past a locator the open passes over is the one transport, so the stack stated for
-        // the locator it passes over is none of the session's.
+        // A group a session joins off its connect locators is its one transport, so the stack of the
+        // locator after it is none of the session's.
         let mut cfg = ConfigState::default();
         let group = c"udp/224.0.0.224:7447#iface=lo";
-        for locator in [group.to_str().unwrap(), unknown] {
+        for locator in [DIAL.to_str().unwrap(), group.to_str().unwrap()] {
             assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, locator), Z_OK);
         }
         handed(&mut cfg);
         assert_eq!(state(&mut cfg, group, &system), Z_OK);
         let open = open_config(&cfg).unwrap();
-        assert_eq!(open.connect.first(), Some(unknown), "CONTROL: tried first");
+        assert_eq!(
+            open.connect.first(),
+            group.to_str().ok(),
+            "CONTROL: tried first"
+        );
         #[cfg(feature = "connect-joins-group")]
         assert_eq!(
             stacks(&cfg, &open, &crate::session::joining_policy()),
