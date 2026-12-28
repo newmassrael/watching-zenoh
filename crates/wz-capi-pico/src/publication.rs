@@ -3962,12 +3962,9 @@ mod sessions {
     /// `publisher` is a declared publisher of a session of `world`.
     unsafe fn until_held_back(world: &World, publisher: &z_owned_publisher_t) {
         // SAFETY: the caller's: the block's handle stands while the publisher does.
-        let handle = unsafe {
-            crate::write_filter::filtered_at(
-                core::ptr::from_ref(z_publisher_loan(publisher)).cast(),
-            )
-        }
-        .expect("a declared publisher");
+        let handle =
+            unsafe { crate::write_filter::filtered_at(z_publisher_loan(publisher).cast()) }
+                .expect("a declared publisher");
         let engine = handle.engine().expect("its session stands");
         world.turns_until("the peers to end their answers", || {
             engine.write_filter_holds_back(handle.entity().id())
