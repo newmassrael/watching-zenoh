@@ -1897,6 +1897,8 @@ fn a_reach_changed_under_a_filter_moves_its_count_and_a_put_goes_by_its_own() {
                 .expect("a plain put")
         };
         let remote = params(Locality::Remote);
+        // The router ended its answer to the filter's Interest.
+        sim.rest(&engine);
         assert!(
             engine.write_filter_active(filter),
             "for the peers alone, none declares"

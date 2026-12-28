@@ -1604,27 +1604,33 @@ impl Default for HeldPublishDrop {
 /// entity may use. `session` is zenoh-pico's: one answer for the whole session, so once a
 /// peer of any link or group declared a match the write goes to every link and every group,
 /// and a multicast group whose members declare nothing to the session sends every write to
-/// every link. `link` adds an answer per link: a unicast link is sent the write only when
-/// its peer declared a matching subscriber (for a querier, a matching queryable), and a
-/// group whose members are told the session's declarations only when a member of that group
-/// did; a group whose members declare nothing is always sent the write, and it alone. The
-/// filter's answer for the whole session, which a matching status reports, is the same
-/// under every value. `off` asks no peer what it declared and holds no write back: every
-/// write goes to every link its entity may use, for a deployment whose peers declare
-/// nothing. `peer-told` is zenoh's: the filter holds writes back as under `session`, and
-/// every put and delete, a publisher's or not, passes over a unicast link whose peer said
-/// it wants none of it. Two peers tell each other all they hold and then that this was all,
-/// so once that end came a subscriber not declared is not there; a peer that never sends
-/// the end, a router, a client and every group are sent the write. A get is sent as under
-/// `session`. It is a value here and not a policy of its own, because one rule says where a
-/// write goes: what a publisher's filter read of its peers and what a link's peer told are
-/// the same declarations. The tokio engine routes a put so under every value, and reads
-/// `peer-told` as `session`.
+/// every link. A peer that has not said it told all it holds of what the filter asks may
+/// have a match on its way, so until its answer ended the write is sent, and it is held
+/// back for want of a match from then on; a matching status counts what was declared alone.
+/// `link` adds an answer per link: a unicast link is sent the write only when its peer
+/// declared a matching subscriber (for a querier, a matching queryable) or has not ended
+/// its answer, and a group whose members are told the session's declarations only when a
+/// member of that group did; a group whose members declare nothing is always sent the
+/// write, and it alone. The filter's answer for the whole session, which a matching status
+/// reports, is the same under every value. `off` asks no peer what it declared and holds no
+/// write back: every write goes to every link its entity may use, for a deployment whose
+/// peers declare nothing. `peer-told` is zenoh's: the filter holds writes back as under
+/// `session`, and every put and delete, a publisher's or not, passes over a unicast link
+/// whose peer said it wants none of it. Two peers tell each other all they hold and then
+/// that this was all, so once that end came a subscriber not declared is not there; a peer
+/// that never sends the end, a router, a client and every group are sent the write. A get
+/// is sent as under `session`. It is a value here and not a policy of its own, because one
+/// rule says where a write goes: what a publisher's filter read of its peers and what a
+/// link's peer told are the same declarations. The tokio engine routes a put so under every
+/// value, and reads `peer-told` as `session`.
 /// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
 /// whole session, open when a peer behind any of its transports declared a match, and then
 /// sends the put or the query to every peer the session holds
 /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`):
-/// `session`. zenoh's peer routes each put, a publisher's or not, to the peers that
+/// `session`. Its filter holds the writes back from the entity's declaration on, before any
+/// peer answered, and answers each as sent (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `ctx->state = WRITE_FILTER_ACTIVE;`), which loses them with nobody told: no value here
+/// does that. zenoh's peer routes each put, a publisher's or not, to the peers that
 /// declared a matching subscriber or have not ended their initial declarations
 /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn compute_data_route(`): `peer-told`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3546,10 +3552,14 @@ pub struct SessionPolicy {
     /// write filter once for the whole session, open when a peer behind any of its
     /// transports declared a match, and then sends the put or the query to every peer the
     /// session holds (`vendor/zenoh-pico/src/api/api.c` @
-    /// `!_z_write_filter_active(&pub->_filter)`): `session`. zenoh's peer routes each put,
-    /// a publisher's or not, to the peers that declared a matching subscriber or have not
-    /// ended their initial declarations (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
-    /// `fn compute_data_route(`): `peer-told`.
+    /// `!_z_write_filter_active(&pub->_filter)`): `session`. Its filter holds the writes
+    /// back from the entity's declaration on, before any peer answered, and answers each as
+    /// sent (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `ctx->state = WRITE_FILTER_ACTIVE;`), which loses them with nobody told: no value
+    /// here does that. zenoh's peer routes each put, a publisher's or not, to the peers
+    /// that declared a matching subscriber or have not ended their initial declarations
+    /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn compute_data_route(`):
+    /// `peer-told`.
     write_filter_scope: WriteFilterScopeBound,
     /// `querier-matching-includes`. Upstream: zenoh-pico counts a peer's queryable toward a
     /// querier's matching status when the peer declared it in answer to the querier's

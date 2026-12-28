@@ -357,8 +357,9 @@ impl WriteFilter {
         engine.declare_filter_matching_listener(self.id(), sink)
     }
 
-    /// pico `_z_write_filter_active`: `true` when nothing has said it matches,
-    /// which is when the entity must send nothing.
+    /// pico `_z_write_filter_active`: `true` when nothing has said it matches, which is what a
+    /// matching status reports. Whether a write is held back is [`Self::holds_back`]'s, which a peer
+    /// that has not told all it holds keeps open.
     pub(crate) fn active(&self, engine: &EngineHold) -> bool {
         engine.write_filter_active(self.id())
     }
