@@ -21391,12 +21391,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the link at `place` takes sends still: no write of it found its writer gone.
     #[cfg(all(feature = "push", wz_owes_answers, feature = "replay-cache"))]
     pub(super) fn link_sends(&self, place: u32) -> bool {
-        #[cfg(wz_one_lock)]
-        let _session = self.live();
-        self.direct
-            .get(place as usize)
-            .and_then(|face| face.lend_actions(|actions| actions.sends_open()))
-            .unwrap_or(false)
+        let Some(face) = self.direct.get(place as usize) else {
+            return false;
+        };
+        let turn = self.place_turn();
+        let mut send = face.site.hold_send_under(turn.key());
+        matches!(
+            send.as_mut().and_then(|send| send.tx()),
+            Some(RowSend { part: RowTx::Link(session) }) if session.actions.sends_open()
+        )
     }
 
     /// The faces of the table whose link is up, read and kept at `generation` for the takes after
