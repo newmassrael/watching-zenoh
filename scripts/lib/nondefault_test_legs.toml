@@ -5855,6 +5855,28 @@
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30" = "wz-capi-pico|hook|bytes::slice_from_tests::|"
 "wz-capi-pico:bytes::slice_from_tests:::a4953c30 segment-sender" = ""
 
+# The gets of a build of one thread cancelled inside the library's own calls
+# (`cancel_inside_world::`), where a cancel that waits waits for the thread it is made on and
+# nothing ends it; the snapshot that reads the session's own tokens is one of them. The arm of
+# threads runs the same tests on the crate's wide legs.
+"wz-capi-pico:cancel_inside_world:::027b33c9" = "wz-capi-pico|lane|cancel_inside_world::|"
+"wz-capi-pico:cancel_inside_world:::027b33c9 -default" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 app-transport" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 config-drive" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 connectivity" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 link-tcp" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 link-udp" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 liveliness" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 liveliness-get" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 os-host" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 peer" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 query" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 queryable" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 session-step" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 single-thread" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 time-base" = ""
+"wz-capi-pico:cancel_inside_world:::027b33c9 unstable-api" = ""
+
 # Whether the library was built with a capability, asked by its stable id
 # (`zext_capability_present`): the unit tests of the module, which hold its table to the ids
 # `zext/version.h` declares and each id to its own feature. Off by default, as the MCU presets

@@ -498,4 +498,92 @@ mod inside_its_own_reply {
             });
         });
     }
+    /// A reply's call that cancels the token its get was made with.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    #[derive(Default)]
+    struct Cancels {
+        token: wz_host_sync::Mutex<Option<crate::cancellation::z_owned_cancellation_token_t>>,
+        returned: std::sync::atomic::AtomicUsize,
+        ended: std::sync::atomic::AtomicUsize,
+    }
+
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    unsafe extern "C" fn cancel_in_reply(
+        _reply: *mut crate::abi::z_loaned_reply_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        use crate::cancellation::{z_cancellation_token_cancel, z_cancellation_token_loan_mut};
+        // SAFETY: the context is a leaked `Cancels` of the test's.
+        let own = unsafe { &*context.cast::<Cancels>() };
+        let mut token = own.token.lock().take().expect("the get is answered once");
+        // SAFETY: a live token of this frame.
+        let code =
+            unsafe { z_cancellation_token_cancel(z_cancellation_token_loan_mut(&mut token)) };
+        assert_eq!(code, Z_OK);
+        assert_eq!(own.ended.load(SeqCst), 0, "let go of after the call");
+        *own.token.lock() = Some(token);
+        own.returned.fetch_add(1, SeqCst);
+    }
+
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    unsafe extern "C" fn end_cancelled(context: *mut std::ffi::c_void) {
+        // SAFETY: as `cancel_in_reply`.
+        unsafe { &*context.cast::<Cancels>() }
+            .ended
+            .fetch_add(1, SeqCst);
+    }
+
+    /// A get cancelled by its token from inside its own reply ends without the cancel waiting for the
+    /// call it is made from: it answers `Z_OK` there, and the get's closure is let go of once, after
+    /// the call. Turned red by a cancel that waits in every case
+    /// (`CancellationToken::cancel_unless_inside` asked nothing), told as a wait nothing can end.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    #[test]
+    fn a_get_cancelled_inside_its_own_reply_does_not_wait_on_itself() {
+        use crate::cancellation::{
+            z_cancellation_token_clone, z_cancellation_token_drop, z_cancellation_token_loan,
+            z_cancellation_token_new, z_moved_cancellation_token_t, z_owned_cancellation_token_t,
+        };
+        static LEN: usize = 6;
+        wz_host_sync::model::simulate(|| {
+            across(|world, asking, answering| {
+                let own: &'static Cancels = Box::leak(Box::default());
+                let queryable = on_key(ON, |ke| {
+                    // SAFETY: the session and the key stand for the call; the length is 'static.
+                    unsafe { answer_on(answering, ke, &LEN) }
+                });
+                world.turns_to_rest();
+                // SAFETY: the tokens and the closure are locals, each handed on or let go of once;
+                // the closure's context is 'static.
+                unsafe {
+                    let mut token: z_owned_cancellation_token_t = std::mem::zeroed();
+                    assert_eq!(z_cancellation_token_new(&mut token), Z_OK);
+                    let mut given: z_owned_cancellation_token_t = std::mem::zeroed();
+                    z_cancellation_token_clone(&mut given, z_cancellation_token_loan(&token));
+                    *own.token.lock() = Some(token);
+                    let mut closure: crate::abi::z_owned_closure_reply_t = std::mem::zeroed();
+                    crate::get::z_closure_reply(
+                        &mut closure,
+                        Some(cancel_in_reply),
+                        Some(end_cancelled),
+                        (own as *const Cancels).cast_mut().cast(),
+                    );
+                    let asked = get(asking, closure, |options| {
+                        options.cancellation_token = (&mut given
+                            as *mut z_owned_cancellation_token_t)
+                            .cast::<z_moved_cancellation_token_t>();
+                    });
+                    assert_eq!(asked, Z_OK);
+                    world.turns_until("the get ends", || own.ended.load(SeqCst) == 1);
+                    assert_eq!(own.returned.load(SeqCst), 1);
+                    let mut token = own.token.lock().take().expect("put back by the reply");
+                    z_cancellation_token_drop(
+                        (&mut token as *mut z_owned_cancellation_token_t)
+                            .cast::<z_moved_cancellation_token_t>(),
+                    );
+                }
+                undeclare_queryable(queryable);
+            });
+        });
+    }
 }

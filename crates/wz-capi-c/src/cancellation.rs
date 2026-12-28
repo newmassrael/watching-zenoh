@@ -141,7 +141,9 @@ pub unsafe extern "C" fn z_cancellation_token_new(
 }
 
 /// zenoh-c `z_cancellation_token_cancel` — stop every get registered on the
-/// token, then wait until their callbacks have finished.
+/// token, then wait until their callbacks have finished. Called from inside a callback of the
+/// library, whichever get's or session's, it does not wait: the gets are ended and hand out nothing
+/// more, and a get whose callback runs lets go of its closure once, after that callback returns.
 ///
 /// # Safety
 /// `this_` must be a valid loaned token.
@@ -157,11 +159,24 @@ pub unsafe extern "C" fn z_cancellation_token_cancel(
     // SAFETY: the handle came from `z_cancellation_token_new`.
     match unsafe { state(handle) } {
         Some(st) => {
-            st.cancel();
+            st.cancel_unless_inside(cancels_inside_a_call);
             Z_OK
         }
         None => Z_ENULL,
     }
+}
+
+/// Whether the thread that cancels is inside a call the library makes into the program.
+#[cfg(feature = "query")]
+fn cancels_inside_a_call() -> bool {
+    // SAFETY: every session of this library is an `Engine`.
+    unsafe { crate::session::Engine::is_in_any_call() }
+}
+
+/// A build with no get registers no link on a token, so no cancel has a call to wait for.
+#[cfg(not(feature = "query"))]
+fn cancels_inside_a_call() -> bool {
+    false
 }
 
 /// Consume a MOVED token out of an options field, yielding the state it named.

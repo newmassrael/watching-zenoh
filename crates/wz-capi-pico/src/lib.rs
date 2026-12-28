@@ -1094,6 +1094,21 @@ mod send_failure_world;
     feature = "query"
 ))]
 mod program_call_world;
+// Gets cancelled from inside their session's own calls, every call on the thread that steps the
+// world.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness-get"
+))]
+mod cancel_inside_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
 // session's judge gave a received sample, the core's.
 #[cfg(any(
