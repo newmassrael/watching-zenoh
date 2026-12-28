@@ -153,18 +153,25 @@ const LOSS_CLOSES: (usize, bool) = match wz_session_core::close_reason::LEASE_EX
 /// length: how many batches opened with a Close, and whether the stream's last batch is one. A
 /// Close is written in a batch of its own, as a transport message that is no network message's.
 fn closes_in(stream: &[u8]) -> (usize, bool) {
-    let (mut closes, mut last) = (0, false);
+    let closes = opened_by(stream, wz_codecs::wire_const::T_MID_CLOSE);
+    (
+        closes.iter().filter(|close| **close).count(),
+        closes.last().is_some_and(|close| *close),
+    )
+}
+
+/// Whether each batch of `stream`, behind its little-endian length, opens with a transport message
+/// of `kind`.
+fn opened_by(stream: &[u8], kind: u8) -> Vec<bool> {
+    let mut opened = Vec::new();
     let mut at = 0;
     while let Some(head) = stream.get(at..at + 2) {
         let len = usize::from(u16::from_le_bytes([head[0], head[1]]));
         let batch = stream.get(at + 2..).unwrap_or_default();
-        last = batch
-            .first()
-            .is_some_and(|&id| id & 0x1f == wz_codecs::wire_const::T_MID_CLOSE);
-        closes += usize::from(last);
+        opened.push(batch.first().is_some_and(|&id| id & 0x1f == kind));
         at += 2 + len;
     }
-    (closes, last)
+    opened
 }
 
 /// A listener whose port breaks for good once it took a client keeps the client's face: the
@@ -353,6 +360,89 @@ fn a_jump_behind_an_old_frame_ends_the_link_of_a_peer_that_declares_still() {
                 frames[0]
             );
         }
+    });
+}
+
+/// A peer that ends its link at every loss keeps it past a long put its sender cut for want of
+/// room, and hears each long put after it whole: a put longer than the link's lane is first
+/// offered without a wait and put down, then sent waiting for room, and the number left out to tell
+/// the peer of the cut is left out once. CONTROL: the first put began its chain and ended before
+/// its last fragment. Turned red by a number taken as a chain is offered, which the chain that
+/// leaves then leaves out beside its own (`PlaceState::chain`).
+#[test]
+fn a_peer_that_ends_its_link_at_a_loss_hears_the_long_puts_behind_one_cut_for_room() {
+    use wz_codecs::wire_const::T_MID_FRAGMENT;
+    use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy};
+    use wz_session_core::qos::{CongestionControl, Priority};
+    use wz_session_core::session_init_params::TxQueueConf;
+    const LONG: usize = 6_000;
+    let long_put = |session: &IpEngine, of: u8, full: CongestionControl| {
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(full);
+        session
+            .publish_on_wire_all(KEY, &WireKey::literal(), &[of; LONG], &options)
+            .map(|_| ())
+    };
+    let ends_at_a_loss = |config: &crate::tests::Stated| -> SessionPolicy {
+        let mut policy = crate::engine::resolve_policy(config);
+        policy
+            .select_reliable_gap_reconnect(ReliableGapReconnect::Always)
+            .expect("a test build carries every value");
+        policy
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.record_writes_from(DIALLER_HOST);
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{LISTENER_AT}")]);
+        let policy = ends_at_a_loss(&config);
+        let listener = sim.open_handed_under(SESSION_HOST, config, policy);
+        let heard = hearing(&listener);
+        let config = client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                redial_ms: core::num::NonZeroU64::new(50),
+                tx_queue: TxQueueConf {
+                    sizes: [2; Priority::NUM],
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .dial(vec![format!("tcp/{LISTENER_AT}")]);
+        let client = sim.open_handed(DIALLER_HOST, config);
+        sim.turns_until("the client's link to come up", || {
+            both_up(&listener, &client)
+        });
+        sim.turns_to_rest();
+
+        sim.withhold_room(LISTENER_AT);
+        let _ = long_put(&client, b'c', CongestionControl::Drop);
+        sim.give_room(LISTENER_AT);
+        sim.turns_to_rest();
+        let begun = opened_by(&sim.recorded_writes()[0], T_MID_FRAGMENT);
+        assert!(begun.contains(&true), "CONTROL: a chain begun");
+        assert!(heard_of(&heard).is_empty(), "CONTROL: and cut");
+
+        for of in *b"123" {
+            assert_eq!(long_put(&client, of, CongestionControl::Block), Ok(()));
+            sim.turns_to_rest();
+        }
+        let whole: Vec<Vec<u8>> = b"123".iter().map(|of| vec![*of; LONG]).collect();
+        assert!(
+            heard_of(&heard) == whole,
+            "seed {seed:#x}: each heard whole"
+        );
+        assert_eq!(
+            sim.dialled(DIALLER_HOST, LISTENER_AT).made,
+            1,
+            "seed {seed:#x}: over the one link"
+        );
     });
 }
 
