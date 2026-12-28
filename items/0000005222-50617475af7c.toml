@@ -1,9 +1,14 @@
 seq = 5222
 id = "50617475af7c"
-order = 5220
 
 [submit]
 commit = "2e194eb306e474308bddbcd068da432eb4bf3731"
 base = "a212615abe088d09da218d9bfbf991fe93f98206"
 machine = "mf977c53d872e"
 at = 1798444272
+
+[land]
+candidate = "50e2669a7d80e0764a56267c9817054596becaf2"
+base = "c6d1a4071677c8f127ceb49d5d93275724549649"
+with = [5222, 5220]
+at = 1798444861
