@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The installer of the pinned mnemosyne-cli writes the place of its revision only where no build of that revision stands
+'''
+changes = '''
+- scripts/install-mnemosyne-cli.sh: a build of the pin that already answers at the place of its revision is left as it is. It was written over at every run given a cache directory, and on a build machine that place is a link the tool store reads: a plain file there reads as the tool missing, so a landing was held with the tool on every machine
+- A link there that does not run is said and left alone, and the binary PATH resolves is the one checked
+- The temporary name comes from mktemp: two runs in process namespaces of their own had the same process number, and one moved the file the other had just written
+'''
+verification = '''
+- Three places tried by hand with the script itself: a link that runs stays a link, a link to nothing stays and the script ends 0 with the copy on PATH checked, an empty place is filled. Each ended 0 with the schema ceiling read back
+- Two runs at once were not tried
+'''
+carry = '''
+- A machine where the installer ran before this change keeps the files the tool store set aside; removing them is the store's
+'''
