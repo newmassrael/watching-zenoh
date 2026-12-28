@@ -9,7 +9,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionApi, SessionDrive, SubscriberSink, WireKey};
+#[cfg(not(feature = "threads"))]
+use wz_capi_port::SessionDrive;
+use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
