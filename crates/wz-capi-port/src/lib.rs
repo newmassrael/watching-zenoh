@@ -1229,6 +1229,12 @@ pub enum FanoutError {
     /// is joined again, so a caller told it sent is told what is not so. Where another face or
     /// group took the publish it is answered as sent, as a held conduit's drop is.
     LinkLost,
+    /// The publish may not be dropped, a link took it, and another that still stands did not: no
+    /// room for it within its wait, or its send refused there. Every link it was made for is owed
+    /// such a publish, so its caller is told, though what took it keeps it: one that is made again
+    /// is sent to those a second time. The session is kept, and its own subscribers are handed the
+    /// publish as they are one every link took.
+    TookInPart,
     /// The publish was made by a run that puts what waited for an answer
     /// (`AfterAnswer::putting`, of `replay-cache` builds), and a link had no room for it, or for the
     /// one the run made before it: the run comes again once that link has, and makes the publish

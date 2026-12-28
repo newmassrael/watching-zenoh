@@ -10072,6 +10072,21 @@ register = []
 why = "one name and one value in 2 files"
 
 [[value_table]]
+key = "const:ZEXT_SEND_PARTIAL=5"
+count = 2
+bytes = 43
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+sites = [
+  "crates/wz-capi-pico-ext/src/core_view.rs:681",
+  "crates/wz-capi-pico/src/publication.rs:166",
+]
+source = "crates/wz-capi-pico/src/publication.rs"
+register = []
+why = "one name and one value in 2 files"
+allow = "the additional library states the core's value as a C program reads it from the header, linking no Rust of the core; the core's test of the view holds the two equal"
+
+[[value_table]]
 key = "const:ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC=2"
 count = 2
 bytes = 90

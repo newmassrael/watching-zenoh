@@ -292,10 +292,16 @@ typedef uint8_t zext_send_outcome_t;
  * none, link_report tells a lack of room (an entry reads ZEXT_SEND_DROPPED)
  * from no link (no entry). */
 #define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
-/* Of a write to the nodes of a list that are reached (ZEXT_TARGETS_REACHED):
- * some of the links it was made for took it, or the session's own subscribers
- * did, and some link did not; the code is the first failure's, or Z_OK where
- * links only had no room. link_report names each link's. Since revision
+/* Some of the links the write was made for took it, and some link did not. Of a
+ * write that may not be dropped (Z_CONGESTION_CONTROL_BLOCK), where a link that
+ * stands had not taken it as its wait ended: the code is then
+ * ZEXT_ERR_TRANSPORT_TX_FAILED, from the upstream twin and with no report given
+ * too, and the link counts it in messages_lost_this_life. Not to send it again
+ * to the peers that took it is the caller's part. Of a write to the nodes of a
+ * list that are reached (ZEXT_TARGETS_REACHED), also where it may be dropped or
+ * where the session's own subscribers alone took it: the code is the first
+ * failure's, or Z_OK where links only had no room for one that may be dropped.
+ * link_report names each link's. Since revision
  * @abi-revision(publication-reached-targets). */
 #define ZEXT_SEND_PARTIAL ((zext_send_outcome_t)5)
 
