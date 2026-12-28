@@ -1089,6 +1089,12 @@ impl FragmentPlan {
         self.chunk = self.rest;
     }
 
+    /// Whether the plan is one of a message of `len` bytes: the length it was told, or any where
+    /// it waits to be told it ([`Self::awaits_measure`]), as nothing of the message left then.
+    pub fn cuts(&self, len: usize) -> bool {
+        self.len == len || self.awaits_measure()
+    }
+
     /// Whether the plan waits for [`Self::measure`]: one measured by its first fragment
     /// ([`Self::measured_by_first`]) that has not been told the message's length, so the write
     /// of its next span is the one that measures it.
@@ -2275,6 +2281,21 @@ mod fragment_tests {
             let again: Vec<FragmentSpan> = core::iter::from_fn(|| plan.next_span()).collect();
             assert_eq!(again, spans[at..], "the walk on from span {at}");
         }
+    }
+
+    /// A plan is of the message whose length it was told, and of any while it waits to be told it.
+    /// Turned red by a plan that knows no length asked for one, which cuts a chain nothing of left.
+    #[test]
+    fn a_plan_is_of_the_length_it_was_told() {
+        use super::FragmentPlan;
+
+        let mask = crate::sn::mask_from_res(0x02);
+        let mut plan = FragmentPlan::measured_by_first(40, 9, mask, None);
+        assert!(plan.cuts(100) && plan.cuts(7), "not measured yet");
+        let _ = plan.next_span();
+        plan.measure(100);
+        assert!(plan.cuts(100));
+        assert!(!plan.cuts(99) && !plan.cuts(101));
     }
 
     /// The stop fragment's writer writes the bytes the heap composes for one, on both channels,

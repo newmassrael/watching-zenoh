@@ -156,8 +156,12 @@ faults! {
     EndsFrameAtFinal,
     /// It ends a get with the first of its Requests that ends.
     EndsGetAtFirst,
+    /// It ends the session it holds with a second link of the same peer that it refuses.
+    EndsHeldSession,
     /// It ends the link before the lease its peer stated has passed.
     EndsLeaseEarly,
+    /// Its Close at the end of a lease is of another reason than expired.
+    EndsLeaseOtherwise,
     /// It ends the link with a message it gives up, as one that took a batch in part must end.
     EndsLinkAtCut,
     /// It ends the link over a Push on what is no key expression.
@@ -388,6 +392,10 @@ faults! {
     RefusesOptional,
     /// It refuses an InitAck, or a Frame, that has a reserved bit set.
     RefusesReservedBits,
+    /// It refuses a second link of a peer with a Close of the reason invalid.
+    RefusesSecondAsInvalid,
+    /// It refuses a second link of a peer and says nothing.
+    RefusesSecondUnsaid,
     /// It takes no member whose Join states no sizes.
     RefusesUnsized,
     /// It holds what a client declared past the end of its session.
@@ -458,6 +466,8 @@ faults! {
     StampsOwnTime,
     /// Its InitAck states 64 bits for each resolution an InitSyn leaves unsaid.
     StatesMostUnsized,
+    /// Its Join states no patch.
+    StatesNoPatch,
     /// Its puts carry no quality of service.
     StatesNoQos,
     /// Its Join states no sizes, which is as good as the default ones.
@@ -472,6 +482,8 @@ faults! {
     StatesOwnSizes,
     /// Its Join states the next sequence numbers of its priorities, too.
     StatesPriorities,
+    /// It takes the two next sequence numbers of a Join for one another.
+    SwapsChannels,
     /// It takes a Join of any frame sequence number resolution for one of its own.
     TakesAnyFrameResolution,
     /// It takes the sender of any Join as a member.
@@ -514,6 +526,8 @@ faults! {
     TakesRepeated,
     /// It answers an InitSyn of the reserved role.
     TakesReservedRole,
+    /// It takes a second link of a peer it has a session with.
+    TakesSecondLink,
     /// It takes a lease its peer states in seconds for one in milliseconds.
     TakesSecondsForLess,
     /// It takes a Frame that says no priority for one of the priority 0.
@@ -1949,8 +1963,9 @@ impl Implementation {
                 return;
             }
             Fault::EndsUnsaid => {}
+            Fault::EndsLeaseOtherwise => self.puts(now, &[0x23, 0x00]),
             // A Close of the reason expired, as zenoh-pico answers one.
-            _ => self.puts(now, &[0x23, 0x07]),
+            _ => self.puts(now, &[0x23, 0x05]),
         }
         if self.fault == Fault::SpeaksClosed {
             self.puts(now, &[0x04]);
@@ -2528,6 +2543,63 @@ impl Implementation {
         }
     }
 
+    /// Takes the Frame or the Fragment `message`, where its sequence number comes after the last one of
+    /// its channel and priority.
+    fn takes_numbered(&mut self, message: &[u8], now: Instant) {
+        const FRAME: u8 = 0x05;
+        const FRAGMENT: u8 = 0x06;
+        const RELIABLE: u8 = 0x20;
+        let of = message[0] & 0x1f;
+        let channel = match message[0] & RELIABLE {
+            _ if self.fault == Fault::SharesNumbers => 0,
+            0 if self.fault == Fault::DropsBestEffort => return,
+            0 => 0,
+            _ => 1,
+        };
+        let (number, mut carried) = read_number(&message[1..]);
+        let mut header = message[0];
+        let mut priority = match self.fault {
+            Fault::TakesUnsaidApart => 0,
+            _ => DATA,
+        };
+        if header & EXTENDED != 0 && carried[0] & !EXTENDED == SAID {
+            let (said, after) = read_number(&carried[1..]);
+            if said > 0x07 && self.fault == Fault::RefusesReservedBits {
+                return self.refuses(now);
+            }
+            if self.fault != Fault::SharesPriorities {
+                priority = usize::try_from(said & 0x07).unwrap();
+            }
+            header = header & !EXTENDED | carried[0] & EXTENDED;
+            carried = after;
+        }
+        if priority == 0 && self.fault == Fault::DropsControl {
+            return;
+        }
+        if of == FRAME && header & EXTENDED != 0 {
+            if self.fault == Fault::RefusesOptional {
+                return self.refuses(now);
+            }
+            carried = past_extensions(carried);
+        }
+        let last = std::mem::replace(&mut self.taken[channel][priority], number);
+        if !self.comes_after(number, last) {
+            self.taken[channel][priority] = last;
+            if self.fault == Fault::DropsUnderWay {
+                self.fragments[channel][priority].clear();
+            }
+        } else if of == FRAGMENT {
+            let follows = number == (last + 1) & self.largest;
+            self.takes_fragment(header, carried, (channel, priority), follows, now);
+        } else {
+            self.broken = false;
+            match self.first_write {
+                Some(_) => self.takes_two(carried, now),
+                None => self.takes(carried, now),
+            }
+        }
+    }
+
     /// The lease that the Open `message` states, and what follows it.
     fn lease_stated<'a>(&self, message: &'a [u8]) -> (Instant, &'a [u8]) {
         const IN_SECONDS: u8 = 0x40;
@@ -2551,7 +2623,6 @@ impl Implementation {
         const KEEP_ALIVE: u8 = 0x04;
         const FRAME: u8 = 0x05;
         const FRAGMENT: u8 = 0x06;
-        const RELIABLE: u8 = 0x20;
         match message[0] & 0x1f {
             _ if self.closed => return,
             OAM if self.fault == Fault::EndsOverOam => return self.refuses(now),
@@ -2593,60 +2664,7 @@ impl Implementation {
                 self.confirms_made(now, 1, 1);
                 return self.keeps(now);
             }
-            of @ (FRAME | FRAGMENT) => {
-                let channel = match message[0] & RELIABLE {
-                    _ if self.fault == Fault::SharesNumbers => 0,
-                    0 if self.fault == Fault::DropsBestEffort => return,
-                    0 => 0,
-                    _ => 1,
-                };
-                let (number, mut carried) = read_number(&message[1..]);
-                let mut header = message[0];
-                let mut priority = match self.fault {
-                    Fault::TakesUnsaidApart => 0,
-                    _ => DATA,
-                };
-                if header & EXTENDED != 0 && carried[0] & !EXTENDED == SAID {
-                    let (said, after) = read_number(&carried[1..]);
-                    if said > 0x07 && self.fault == Fault::RefusesReservedBits {
-                        return self.refuses(now);
-                    }
-                    if self.fault != Fault::SharesPriorities {
-                        priority = usize::try_from(said & 0x07).unwrap();
-                    }
-                    header = header & !EXTENDED | carried[0] & EXTENDED;
-                    carried = after;
-                }
-                if priority == 0 && self.fault == Fault::DropsControl {
-                    return;
-                }
-                if of == FRAME && header & EXTENDED != 0 {
-                    if self.fault == Fault::RefusesOptional {
-                        return self.refuses(now);
-                    }
-                    carried = past_extensions(carried);
-                }
-                let last = std::mem::replace(&mut self.taken[channel][priority], number);
-                if !self.comes_after(number, last) {
-                    self.taken[channel][priority] = last;
-                    if self.fault == Fault::DropsUnderWay {
-                        self.fragments[channel][priority].clear();
-                    }
-                } else if of == FRAGMENT {
-                    let parted = std::mem::take(&mut self.parted[channel][priority]);
-                    let whole = !parted || self.fault == Fault::JoinsOverFrame;
-                    let follows = whole && number == (last + 1) & self.largest;
-                    self.takes_fragment(header, carried, (channel, priority), follows, now);
-                } else {
-                    self.broken = false;
-                    self.parted[channel][priority] = true;
-                    match self.first_write {
-                        Some(_) => self.takes_two(carried, now),
-                        None => self.takes(carried, now),
-                    }
-                }
-                return;
-            }
+            FRAME | FRAGMENT => return self.takes_numbered(message, now),
             _ => {}
         }
         assert_eq!(message[0] & 0x3f, INIT_ACK);

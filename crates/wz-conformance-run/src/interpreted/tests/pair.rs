@@ -25,6 +25,8 @@ pub(super) struct Pair {
     places: [Channels; 2],
     /// The place of the session on each link.
     held: [Option<usize>; 2],
+    /// The zenoh id the InitSyn on each link stated.
+    stated: [Vec<u8>; 2],
 }
 
 impl Pair {
@@ -36,6 +38,7 @@ impl Pair {
             node,
             places: Default::default(),
             held: [None; 2],
+            stated: Default::default(),
         }
     }
 
@@ -76,7 +79,30 @@ impl Pair {
         }
     }
 
+    /// Whether the OpenSyn on the link `from` is of a second link of a peer it has a session with,
+    /// and is refused.
+    fn refuses(&mut self, from: usize, now: Instant) -> bool {
+        const LINK_MAXIMUM: u8 = 0x04;
+        const INVALID: u8 = 0x02;
+        let other = 1 - from;
+        let second = self.held[other].is_some() && self.stated[other] == self.stated[from];
+        if !second || self.node.fault == Fault::TakesSecondLink {
+            return false;
+        }
+        let reason = match self.node.fault {
+            Fault::RefusesSecondUnsaid => return true,
+            Fault::RefusesSecondAsInvalid => INVALID,
+            _ => LINK_MAXIMUM,
+        };
+        self.node.puts(now, &[0x03, reason]);
+        if self.node.fault == Fault::EndsHeldSession {
+            self.ends(other);
+        }
+        true
+    }
+
     fn receives(&mut self, from: usize, message: &[u8], now: Instant) {
+        const INIT_SYN: u8 = 0x01;
         const OPEN_SYN: u8 = 0x02;
         const CLOSE: u8 = 0x03;
         const FRAGMENT: u8 = 0x06;
@@ -91,11 +117,19 @@ impl Pair {
             FRAGMENT => self.takes_fragment(from, message, now),
             of => {
                 if of == OPEN_SYN {
+                    if self.refuses(from, now) {
+                        return;
+                    }
                     self.begins(from);
                 }
-                // An InitSyn comes before its session has a place.
                 let Some(place) = self.held[from] else {
-                    return self.node.accepts(message, now);
+                    // An InitSyn comes before its session has a place, and nothing else is read of
+                    // a link that has none.
+                    if of == INIT_SYN {
+                        self.stated[from] = message[3..11].to_vec();
+                        self.node.accepts(message, now);
+                    }
+                    return;
                 };
                 let declared = &mut self.places[place].declared;
                 std::mem::swap(&mut self.node.declared, declared);
