@@ -3490,3 +3490,15 @@ change = "I804abaff94e76d4153d64d29a45ba9b5e44a209f"
 [[landed]]
 step = "OD-27"
 change = "I1612068538b899b61d5c0dfc83fe24d3114a2d76"
+
+[[landed]]
+step = "LEG-face-1"
+change = "I186821e1d8306827c53f3d4a437e29c167b14781"
+
+[[landed]]
+step = "DRX-78"
+change = "Ica8aeb2e664af62214fb6189a541707f93ac23a2"
+
+[[landed]]
+step = "DRX-79"
+change = "Ieb27957581f2df07bf49b832cbcfa79eabd9720c"

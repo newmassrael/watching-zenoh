@@ -5,7 +5,7 @@
 //! that has not said so may hold a match it is still to tell of, so a put is sent and a get asked,
 //! where zenoh-pico's filter holds the first ones back and answers them as sent (the cell
 //! `z_publisher_put 0 scene-untold-peer` and the cell `z_querier_get 0 scene-untold-peer`). A peer says so
-//! by the Final of the filter's own Interest, or, asked none, by that of its initial declarations;
+//! by the Final of the filter's own Interest or by that of its initial declarations;
 //! from then on the filter holds back what nobody declared a match for. What a matching status
 //! says is of the declarations heard alone.
 //!
@@ -141,6 +141,29 @@ fn only_the_end_of_a_filters_own_answer_has_it_hold_back() {
         sim.rest(&engine);
         assert_eq!(held(), [true, true], "{plane:?}: its own");
     }
+}
+
+/// A put through a filter that asked an Interest is held back once the peer ended its initial
+/// declarations, though it never ends an answer: zenoh-pico's unicast peer answers no Interest and
+/// ends those alone. A subscriber it declares later lets the put through. Turned red by a filter that
+/// waits for the end of its own answer alone (`registry::face_told_all`), which sends such a peer
+/// every put for good.
+#[test]
+fn a_put_is_held_back_from_a_peer_that_ends_its_first_declarations_alone() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    quiet(&sim, &router, &engine);
+    let filter = filter_on(&engine, FilterPlane::Subscribers, KEY, true);
+    let sent = (FilteredPut::Sent(Ok(0)), 1);
+    let put = || put(&sim, &router, &engine, filter);
+    assert_eq!(put(), sent, "it told nothing yet");
+    router.send(Command::FinishInitial);
+    sim.rest(&engine);
+    assert_eq!(put(), (FilteredPut::Suppressed, 0), "it told of nobody");
+    router.send(Command::DeclareSubscriber(1, KEY));
+    sim.rest(&engine);
+    assert_eq!(put(), sent, "it subscribed");
 }
 
 /// A filter that asks the peers no Interest, as a peer's of peers alone, is told all by the end of

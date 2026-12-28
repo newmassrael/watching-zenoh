@@ -91,7 +91,10 @@ replies it holds (`tests::get::a_get_ends_with_its_link`,
 `tests/best_matching.rs` @
 `fn a_get_hands_out_the_reply_it_holds_when_the_other_peer_it_asked_leaves`), and a reply or a
 Final is taken only of a face that owes one. A Final reads one word of the column, tests its bit
-and clears it, where a count was read and lowered.
+and clears it, where a count was read and lowered. A group's count is its place's while the bit is
+set, so a leg taken back writes no count, and a Final of a get asked of no group reads the first
+count alone, however many groups the session may join. The bytes the faces cost over a count are a
+debt (register rows `LEG-face` and `LEG-face-1`).
 
 **The end without lending.** `take_gets` takes the ended rows out of the table under one hold, and
 the held replies' chain with them: the chain's rows are the taker's alone once their get is out of

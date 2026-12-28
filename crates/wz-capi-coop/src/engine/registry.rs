@@ -2075,6 +2075,8 @@ fn lend_token<Abi: EngineCallbacks>(
     // being the face's while its column holds the face's place.
     #[cfg(feature = "liveliness-get")]
     if let Some((interest_id, get)) = named.and_then(|id| {
+        // A token the peer declares names no interest; one an Interest or a get asked for does.
+        core::hint::cold_path();
         let own = own_interest(
             record.sender(),
             id,
@@ -2083,7 +2085,6 @@ fn lend_token<Abi: EngineCallbacks>(
         );
         Some((own, snapshot_asked_of(&app.tables, own, at)?))
     }) {
-        core::hint::cold_path();
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
         let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
@@ -2357,12 +2358,15 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
 }
 
 /// Whether the peer of the face at place `at`, whose row is `face`, told all it holds, as `told_all`
-/// tells it: what makes a match it did not declare one it does not have.
+/// tells it: what makes a match it did not declare one it does not have. A peer that ended its
+/// initial declarations told all it held and tells each later one as it makes it, so a filter that
+/// asked it an Interest waits for no answer of it: zenoh-pico's unicast peer sends none.
 pub(super) fn face_told_all(face: &FaceRow, at: usize, told_all: ToldAll) -> bool {
-    match told_all {
+    let answered = match told_all {
         ToldAll::Answered(faces) => faces.has(at),
-        ToldAll::Initial => face.peer.remote_subscribers().initial_declarations_final(),
-    }
+        ToldAll::Initial => false,
+    };
+    answered || face.peer.remote_subscribers().initial_declarations_final()
 }
 
 /// Whether the peer of the face whose row is `face` declared a queryable whose key includes
