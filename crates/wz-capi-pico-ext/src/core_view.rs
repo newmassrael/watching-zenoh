@@ -281,6 +281,10 @@ pub mod ext_interface {
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_ENDED: u32 = wz_session_core::after_answer::ENDED;
 
+    /// `awaits` of a `zext_after_answer_link_t` whose call is a put left to those that stand for links.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_LEFT: u32 = wz_session_core::after_answer::LEFT;
+
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
     #[repr(C)]

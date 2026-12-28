@@ -52,7 +52,7 @@ const NUMBERED: u32 = 8;
 #[repr(C)]
 pub struct AfterLink {
     after: AfterAnswer,
-    /// The publisher whose puts pass the link over, the program's: its door alone reads it.
+    /// The publisher whose puts left to the node pass the link over, the program's: its door alone reads it.
     publisher: *const c_void,
     /// The generation of the link's session, which the program compares by. Zero for none.
     link: Cell<u64>,
@@ -70,7 +70,7 @@ pub struct AfterLink {
     peer: Cell<*const AfterLink>,
 }
 
-/// The query a node stands for the link of, and whose puts pass it over.
+/// The query a node stands for the link of, and whose puts left to the node pass it over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkOf {
     pub generation: u64,

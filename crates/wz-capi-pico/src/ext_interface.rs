@@ -444,6 +444,11 @@ pub const ZEXT_AFTER_ANSWER_LINK: u32 = wz_capi_port::LINK;
 #[cfg(feature = "replay-cache")]
 pub const ZEXT_AFTER_ANSWER_ENDED: u32 = wz_capi_port::ENDED;
 
+/// `awaits` of a `zext_after_answer_link_t` that waits for nothing: the call is a put of its
+/// `publisher` left to the structs that stand for links (`ZEXT_AFTER_ANSWER_LINK`).
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_LEFT: u32 = wz_capi_port::LEFT;
+
 /// What runs once an answer is over, and what of it the library keeps while it waits
 /// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest. Added
 /// in minor version 10.
@@ -471,7 +476,7 @@ pub struct zext_after_answer_t {
 #[repr(C)]
 pub struct zext_after_answer_link_t {
     pub after: zext_after_answer_t,
-    /// The publisher whose puts pass the link over, declared on the query's session.
+    /// The publisher whose puts left to the struct pass the link over, declared on the query's session.
     pub publisher: *const crate::pubsub::z_loaned_publisher_t,
     /// Written by the library as it takes the struct: the link, by a number of its own, which another
     /// link never has in that session, one at the same address after it among them.
@@ -532,9 +537,10 @@ const _: () = {
 /// Since minor version 15 an end with `ZEXT_AFTER_ANSWER_PUTS` may have `ZEXT_AFTER_ANSWER_LINK` added,
 /// where `after` is the first field of a `zext_after_answer_link_t`: it stands for the link `query` came
 /// by from the moment it is taken, whose number is in `link` then, until it is let go of. While it
-/// stands, a put of its `publisher` made outside its run passes that link over: it is not counted nor
-/// waited for, and goes everywhere else as ever, `Z_OK` where nothing else is left. Every other put
-/// goes to that link as ever. A put of the `publisher` made by its run goes to that link alone, where
+/// stands, a put of its `publisher` made outside its run and left to it (`ZEXT_AFTER_ANSWER_LEFT`)
+/// passes that link over: it is not counted nor waited for, and goes everywhere else as ever, `Z_OK`
+/// where nothing else is left. Every other put goes to that link as ever, one of that `publisher` by
+/// `z_publisher_put` among them. A put of the `publisher` made by its run goes to that link alone, where
 /// a put made outside a run would go there: to no other link, no group and no subscriber of the
 /// session. It waits for no room and is not dropped for want of it, and answers `ZEXT_ERR_BUSY` where
 /// there is none, as does every one of the run after it; the run then returns, and runs again once the
@@ -556,6 +562,13 @@ const _: () = {
 /// program's, and what the run puts after is put as outside a run. Made elsewhere it reads
 /// `publisher` as well, and answers `ZEXT_ERR_BUSY` while another thread runs the struct, which it
 /// leaves as it is, or `Z_ERR_ENTITY_UNKNOWN` where it stands no more.
+///
+/// With `ZEXT_AFTER_ANSWER_LEFT` alone in `awaits` and a null `query`, the call is one put of
+/// `publisher`: `context` is its moved payload (`z_moved_bytes_t *`), consumed on every path, and `run`
+/// is not read. It is `z_publisher_put` with no options, and answers as that does, but for the links
+/// that structs of `publisher` stand for, which it passes over: the caller kept what it puts for
+/// them. The library keeps nothing of the struct past the call. With a `query` it is `Z_EINVAL`, and
+/// nothing is put.
 ///
 /// Returns `Z_OK` once it is to run for `query`. Every refusal runs nothing for it, and leaves what
 /// `after` waits for besides: `ZEXT_ERR_UNSUPPORTED` where `ZEXT_AFTER_ANSWER_LINK` asks for the link
@@ -588,6 +601,10 @@ pub unsafe extern "C" fn zext_interface_after_answer(
             let awaits = AtomicU32::from_ptr(addr_of_mut!((*node.as_ptr()).awaits));
             ((*node.as_ptr()).run, awaits.load(Ordering::Relaxed))
         };
+        if awaits == ZEXT_AFTER_ANSWER_LEFT {
+            // SAFETY: the caller's: a struct that awaits this is the longer one, with a moved payload.
+            return unsafe { put_left(query.is_some(), &*node.as_ptr().cast()) };
+        }
         if run.is_none() {
             return Z_ERR_NULL;
         }
@@ -616,6 +633,23 @@ pub unsafe extern "C" fn zext_interface_after_answer(
             kept => kept_code(kept),
         }
     })
+}
+
+/// [`zext_interface_after_answer`] of a struct with `ZEXT_AFTER_ANSWER_LEFT`: the put it is, refused
+/// where the call names a query (`asked`).
+///
+/// # Safety
+/// `put.after.context` is null or a moved payload, `put.publisher` null or a live loan.
+#[cfg(feature = "replay-cache")]
+unsafe fn put_left(asked: bool, put: &zext_after_answer_link_t) -> ZResult {
+    let payload = put.after.context.cast::<crate::abi::z_moved_bytes_t>();
+    if asked {
+        // SAFETY: the caller's.
+        unsafe { crate::bytes::z_bytes_drop(payload) };
+        return Z_EINVAL;
+    }
+    // SAFETY: the caller's.
+    unsafe { crate::pubsub::publisher_put_left(put.publisher, payload) }
 }
 
 /// [`zext_interface_after_answer`] of the first field of a `zext_after_answer_link_t`, whose `run` is set.
@@ -921,6 +955,45 @@ mod tests {
             }
         });
         assert!(!run);
+    }
+
+    /// A put left to the structs that stand for links goes through a publisher and for no query, and its
+    /// payload is spent where it is refused. Turned red by one refused with its payload kept, which its
+    /// caller has moved, or by one taken for a wait.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_put_left_to_the_structs_is_refused_with_its_payload_spent() {
+        let refused = |query: *const crate::query::z_loaned_query_t| {
+            // SAFETY: an owned payload of this frame, moved into the call, and no publisher.
+            unsafe {
+                let mut payload: crate::abi::z_owned_bytes_t = core::mem::zeroed();
+                let bytes = [7_u8; 300];
+                let copied =
+                    crate::bytes::z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+                assert_eq!(copied, Z_OK);
+                assert!(crate::bytes::z_internal_bytes_check(&payload), "CONTROL");
+                let mut put = zext_after_answer_link_t {
+                    after: zext_after_answer_t {
+                        run: None,
+                        context: crate::bytes::z_bytes_move(&mut payload).cast(),
+                        reserved_next: core::ptr::null_mut(),
+                        reserved_waits: 0,
+                        awaits: ZEXT_AFTER_ANSWER_LEFT,
+                    },
+                    publisher: core::ptr::null(),
+                    link: 0,
+                    reserved_words: [0; 4],
+                    reserved: [core::ptr::null_mut(); 2],
+                };
+                let code = zext_interface_after_answer(query, addr_of_mut!(put).cast());
+                assert!(!crate::bytes::z_internal_bytes_check(&payload), "spent");
+                code
+            }
+        };
+        assert_eq!(refused(core::ptr::null()), Z_ERR_NULL);
+        crate::query::tests::with_a_query_no_session_answers(|query| {
+            assert_eq!(refused(query), Z_EINVAL);
+        });
     }
 
     /// Each answer of the engine has its own code. Turned red by a refusal read as `Z_OK`, whose

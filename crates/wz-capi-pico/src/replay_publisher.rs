@@ -101,13 +101,13 @@ use crate::e2e::{
 use crate::ext_interface::{
     zext_after_answer_link_t, zext_after_answer_t, zext_interface_after_answer,
     zext_interface_declare_history_queryable, ZEXT_AFTER_ANSWER_CUT, ZEXT_AFTER_ANSWER_ENDED,
-    ZEXT_AFTER_ANSWER_LINK, ZEXT_AFTER_ANSWER_OVER, ZEXT_AFTER_ANSWER_OVER_SHORT,
-    ZEXT_AFTER_ANSWER_PUTS, ZEXT_AFTER_ANSWER_ROOM,
+    ZEXT_AFTER_ANSWER_LEFT, ZEXT_AFTER_ANSWER_LINK, ZEXT_AFTER_ANSWER_OVER,
+    ZEXT_AFTER_ANSWER_OVER_SHORT, ZEXT_AFTER_ANSWER_PUTS, ZEXT_AFTER_ANSWER_ROOM,
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
-use crate::pubsub::{z_loaned_publisher_t, z_publisher_put};
+use crate::pubsub::z_loaned_publisher_t;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
     z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
@@ -690,6 +690,31 @@ fn phase_code(phase: Phase) -> zext_replay_phase_t {
     }
 }
 
+/// Put `payload` on `publisher`, passing over each link a lane stands for, which its runs send what
+/// the cache keeps of it. What the program puts on the publisher by itself goes to every link.
+///
+/// # Safety
+/// `publisher` is a live loan, and `payload` a moved payload, consumed on every path.
+unsafe fn put_left(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+) -> ZResult {
+    let mut put = zext_after_answer_link_t {
+        after: zext_after_answer_t {
+            run: None,
+            context: payload.cast(),
+            reserved_next: core::ptr::null_mut(),
+            reserved_waits: 0,
+            awaits: ZEXT_AFTER_ANSWER_LEFT,
+        },
+        publisher,
+        link: 0,
+        reserved_words: [0; 4],
+        reserved: [core::ptr::null_mut(); 2],
+    };
+    zext_interface_after_answer(core::ptr::null(), addr_of_mut!(put).cast())
+}
+
 /// Copy `bytes` into an owned payload, moved into `put`.
 ///
 /// # Safety
@@ -738,11 +763,7 @@ impl Shared {
         let put_one = |bytes: &[u8]| -> Result<(), ZResult> {
             // SAFETY: the program keeps its publisher declared while the cache lives (the module
             // doc), and the put consumes the payload on every path.
-            let put = unsafe {
-                with_payload(bytes, |payload| {
-                    z_publisher_put(&self.publisher, payload, core::ptr::null())
-                })
-            };
+            let put = unsafe { with_payload(bytes, |payload| put_left(&self.publisher, payload)) };
             match put {
                 Z_OK if owed && self.is_gone() => Err(Z_EINVAL),
                 Z_OK => Ok(()),

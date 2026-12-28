@@ -154,7 +154,7 @@ pub use scout_ask::ScoutAsk;
 #[cfg(feature = "replay-cache")]
 pub use wz_session_core::after_answer::{
     AfterAnswer, AfterLink, AfterRefused, AfterRun, Awaited, LinkAsk, LinkOf, CUT, ENDED, HELD,
-    LINK, PUTS,
+    LEFT, LINK, PUTS,
 };
 pub use wz_session_core::callbacks::EngineDeliveries;
 // Why a declaration was refused is the core's, whose tables refuse it.
