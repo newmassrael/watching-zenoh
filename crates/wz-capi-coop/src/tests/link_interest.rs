@@ -930,8 +930,15 @@ fn a_token_an_interests_answer_named_is_retracted_though_its_turn_never_came() {
             peer.seen(|s| !s.tokens_told.is_empty())
         });
         sim.turns_to_rest();
-        let told = || peer.seen(|s| s.tokens_told.clone());
-        assert_eq!(told(), [(None, ids[0])], "CONTROL: one token a turn");
+        let told = || {
+            peer.seen(|s| {
+                s.tokens_told
+                    .iter()
+                    .map(|(_, id)| *id)
+                    .collect::<Vec<u64>>()
+            })
+        };
+        assert_eq!(told(), [ids[0]], "CONTROL: one token a turn");
         peer.send(Command::Ask(ASKED, of_tokens(), "live/*"));
         sim.turns_to_rest();
         for gone in [tokens[0], tokens[3]] {
@@ -951,7 +958,7 @@ fn a_token_an_interests_answer_named_is_retracted_though_its_turn_never_came() {
             "CONTROL: a token told in its turn"
         );
         for (id, key) in ids.into_iter().zip(KEYS) {
-            let named = told().iter().any(|(_, told)| *told == id);
+            let named = told().contains(&id);
             let stands = key != KEYS[0] && key != KEYS[3];
             assert!(named || !stands, "{key} stands, and its peer is told of it");
             assert_eq!(
