@@ -617,6 +617,19 @@ pub(in crate::engine) struct LinkLeg<'a> {
     pub(in crate::engine) report: Option<&'a link_report::ReportedLegs<'a>>,
 }
 
+/// What the take of a put hands the send of it to every face (`Session::fan_out_unheld`), read under
+/// the session's lock with the put decided.
+#[cfg(not(any(wz_face_places, wz_send_lock, wz_dial_alone)))]
+pub(in crate::engine) struct TakenLeg<'l, 'p> {
+    /// The leg the take made, which the first pass sends; `None` for an empty key.
+    leg: Option<LinkLeg<'p>>,
+    /// The bare put that plans its way as the leg is sent.
+    plan: Option<&'l PutOn<'l>>,
+    /// The faces the put goes to, where those are not all it reaches (`Session::put_goes_to`).
+    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+    to: Option<&'l DroppedOn>,
+}
+
 /// A leg holds the put by reference, its key and its report by reference, and nothing of the put
 /// by value.
 const _: () = assert!(
@@ -2918,12 +2931,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.fan_out_unheld(
                 core,
                 publication,
-                leg,
-                plan,
+                TakenLeg {
+                    leg,
+                    plan,
+                    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+                    to: to.as_ref(),
+                },
                 tx,
                 wait,
-                #[cfg(all(feature = "replay-cache", wz_owes_answers))]
-                to.as_ref(),
             )
         }
         // Where the dial role's face is the only face, the put is sent under the session's lock
@@ -5753,8 +5768,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// has none passed by, and lets go of the session before the wait for that room, which a wait
     /// under the lock would hold the read of every face up for. The pass after the wait offers the
     /// put to the faces that had no room and to no other, and once the wait is spent each is sent
-    /// it by a send that has spent it (`FaceSend::Spent`). The first pass sends `first`, the leg
-    /// the take made where it made one (a planned put's), and the groups; each pass after it names
+    /// it by a send that has spent it (`FaceSend::Spent`). The first pass sends the
+    /// leg the take made where it made one (`TakenLeg`), and the groups; each pass after it names
     /// the put's key afresh (`Self::leg_of`), as the session was let go of between them. What was
     /// handed to the session meanwhile is sent around each pass, and a bare put's first at a send
     /// epoch (`plan`) plans its way on the first. What the last leg that failed came to, else
@@ -5768,19 +5783,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'s self,
         core: LiveCore<'s, L, C, Abi>,
         put: &Publication<'p>,
-        first: Option<LinkLeg<'p>>,
-        plan: Option<&PutOn<'_>>,
+        taken: TakenLeg<'_, 'p>,
         tx: LinkTxOf<'_, C, L>,
         wait: &SendWait,
-        #[cfg(all(feature = "replay-cache", wz_owes_answers))] to: Option<&DroppedOn>,
     ) -> Result<usize, FanoutError> {
+        let TakenLeg {
+            leg: mut first,
+            plan,
+            #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+            to,
+        } = taken;
         #[cfg(all(feature = "replay-cache", wz_owes_answers))]
         let plan = plan.filter(|_| to.is_none());
         let droppable = wait.droppable();
         #[cfg(all(wz_link_pipeline, wz_send_waits))]
         wait.goes_first(put.body.block_first());
         let mut held = Some(core);
-        let mut first = first;
         let mut outcome = Ok(0);
         let sender = self.chain_sender();
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
@@ -5862,18 +5880,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'s self,
         core: LiveCore<'s, L, C, Abi>,
         put: &Publication<'p>,
-        first: Option<LinkLeg<'p>>,
-        plan: Option<&PutOn<'_>>,
+        taken: TakenLeg<'_, 'p>,
         tx: LinkTxOf<'_, C, L>,
         wait: &SendWait,
     ) -> Result<usize, FanoutError> {
         let mut core = core;
         let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
         // An empty key names nothing a link carries.
-        let Some(leg) = first.or_else(|| Self::leg_of(&core.0, put)) else {
+        let Some(leg) = taken.leg.or_else(|| Self::leg_of(&core.0, put)) else {
             return Err(FanoutError::ExceedsCapacity);
         };
-        if let Some(filtered) = plan {
+        if let Some(filtered) = taken.plan {
             self.keep_plan(&core.0, filtered, leg.named, tx);
         }
         let fan = Fan {
