@@ -4367,11 +4367,12 @@ mod models {
                 let came = |heard: &Heard| heard.live.lock().clone();
                 let none = peers.iter().all(|(.., heard)| came(heard).is_empty());
                 assert!(none, "CONTROL: a frame came");
+                let stopped = peers.each_ref().map(|(asks, ..)| *asks);
                 model::scope(|scope| {
                     let reads = scope.spawn(|| {
                         wz_host_sync::sleep_ms(LATE_MS);
-                        for (asks, ..) in &peers {
-                            streams.stop_reading(answers, *asks, false);
+                        for asks in stopped {
+                            streams.stop_reading(answers, asks, false);
                         }
                     });
                     zext_replay_publisher_drop(zext_replay_publisher_move(&mut cache));
@@ -4423,7 +4424,7 @@ mod models {
                 if stated {
                     // The drop's looks end at one deadline with the sessions' timers, so no walk of
                     // the schedules ends: they are drawn.
-                    model::check_with(SAMPLED, || scene(holds));
+                    model::check_with(SAMPLED, move || scene(holds));
                 }
             }
         }
