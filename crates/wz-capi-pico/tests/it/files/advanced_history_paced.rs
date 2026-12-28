@@ -179,7 +179,7 @@ unsafe fn publisher(
 
 /// A subscriber on `key` that recovers what it missed and asks for the last [`ASKED`] values, of the
 /// publishers it `detects` later too. Where `tail`, it hears the publisher's beacon, which tells the
-/// last values of an answer the link had no room for when nothing is put after them.
+/// last values the link had no room for beside what else it carried, as nothing is put after them.
 unsafe fn subscriber(
     node: &z_owned_session_t,
     key: &z_view_keyexpr_t,
@@ -239,7 +239,7 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
         }
         (held, publisher)
     };
-    let tail = case.puts == 0 && case.extra != 0;
+    let tail = case.puts != 0 || case.extra != 0;
     let joins = |hears: &z_owned_session_t| {
         let held = others(hears, "h", case.extra);
         (held, subscriber(hears, &key, case.detects, tail, &told))
