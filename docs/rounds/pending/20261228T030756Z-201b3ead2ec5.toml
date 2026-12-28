@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The writer queue of the tokio engine kept a test-only method that counts its spare buffers. Two items each removed one half of its callers, and with both on main nothing calls it, so the lint of the crate in its default form refuses it as dead code. The method is removed.
+'''
+changes = '''
+- crates/wz-runtime-tokio/src/writer_queue.rs: spare_count, test-only, is gone
+'''
+verification = '''
+- the static gates of the lane and land_preflight --tip: rc 0
+- clippy of wz-runtime-tokio in its default form: see the report of the lane
+- no size verdict: the method was compiled for tests alone
+'''
+carry = '''
+- None.
+'''
