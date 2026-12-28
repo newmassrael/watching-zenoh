@@ -14856,6 +14856,26 @@
       "carry_forward_bullets": [
         "The documentation build and the form of the C ABI over a kernel are read again by their own lanes."
       ]
+    },
+    "Round 8480": {
+      "decision_summary": "Two tests state what a session's link and its read now hold\n\nTwo tests were red on main in six test legs, and both held a promise that two fixes of the day had changed on purpose.\n\nA stream link's state gained a word when a close began to listen to a silent peer before it lets go: the peer's quiet period and when it was last heard, packed in one word. The test that adds up the state's parts still counted two words. The word is needed, so the test counts three.\n\nA read that sends the session's KeepAlives now asks between two callbacks whether one is due, and only the clock tells how long a callback ran. The test allowed three readings a read whatever the number of records. It now allows one more between two records in a session whose read sends the KeepAlives, and keeps the old bound in a session whose KeepAlives a thread sends beside the read.",
+      "changes_bullets": [
+        "wz-runtime-coop: a_streams_state_holds_one_framing counts three words beside the framing.",
+        "wz-capi-coop: a_message_reads_no_clock runs a session of each kind where the build has both, and holds each to its own bound.",
+        "No product code changed."
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop: a_streams_state_holds_one_framing passes in each of the five feature forms of the legs that were red, 1 test run in each.",
+        "wz-capi-coop: a_message_reads_no_clock passes in the feature form of the leg that was red, and in that form with paced-window, where the session beside a lease thread keeps the old bound, 1 test run in each.",
+        "Clippy with warnings denied passes in the default build of both crates, in wz-capi-coop with every feature and with listen, query, queryable and paced-window, and in wz-runtime-coop with fragment-pacing and session-slot alone.",
+        "Each test was run by its name: the whole legs were not run again."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "What a clock reading for each message of a batch costs a session whose read sends its KeepAlives was not measured."
+      ]
     }
   },
   "inventory_entries": {
