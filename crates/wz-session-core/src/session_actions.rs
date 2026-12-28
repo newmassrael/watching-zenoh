@@ -11636,7 +11636,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !(fin && end_read) {
             self.send_close_with_reason(CloseReason::MaxLinks);
         }
-        fin || !end_read
+        let ends = fin || !end_read;
+        if ends {
+            // A dial its own node refused is a link that went, not one its peer left unanswered.
+            self.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedHere,
+                0,
+            ));
+        }
+        ends
     }
 
     /// The close [`Self::close_for_capacity`] and [`Self::close_for_replacement`] make: the

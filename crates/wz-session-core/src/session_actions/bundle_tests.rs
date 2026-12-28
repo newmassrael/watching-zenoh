@@ -13959,9 +13959,12 @@ mod unicast_transport {
 
     /// A link this node's admission refuses in its handshake is told so by a Close written under
     /// the hold of the driver's sends, as a peer's Close is answered: the read writes it as one
-    /// writer of the link, never beside another thread's send. CONTROL: the Close is written, one
-    /// write. Turned red by the refusal written in the judgement of the handshake message, with no
-    /// hold (`decide_admitted` calling `refuse_link` itself), or by no Close written.
+    /// writer of the link, never beside another thread's send. The Close is one write, and none is
+    /// made under `fin` on a stream, whose end says it. This side ends the link at once under
+    /// `fin`, and under either value where the peer reads no end of it, as a link that went and not
+    /// as one unanswered; a stream told by a Close is left to its peer to end. Turned red by the
+    /// refusal written in the judgement of the handshake message, with no hold (`decide_admitted`
+    /// calling `refuse_link` itself), by no Close written, or by a refused link left standing.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-close",
@@ -14019,57 +14022,80 @@ mod unicast_transport {
             fn takes_units(&mut self, _begun: bool) {}
         }
 
-        let mut params = super::params();
-        if params
-            .policy
-            .select_link_refusal(LinkRefusal::CloseWithReason)
-            .is_err()
-        {
-            // A build whose domain leaves the Close out refuses with a FIN, which writes nothing.
-            return;
+        // A build whose domain leaves a value out runs the other alone.
+        let cases = [LinkRefusal::CloseWithReason, LinkRefusal::Fin]
+            .into_iter()
+            .flat_map(|value| [(value, false), (value, true)]);
+        for (value, streamed) in cases {
+            let mut params = super::params();
+            if params.policy.select_link_refusal(value).is_err() {
+                continue;
+            }
+            let link = Arc::new(super::CountingLink {
+                streamed,
+                ..super::CountingLink::default()
+            });
+            let sink: Arc<dyn super::BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink, params, StillClock,
+            )
+            .expect("the heap has room");
+            let mut engine = engine(&actions, DIALLED);
+            actions.install_link_admission(Arc::new(RefusesEvery), true);
+            // An InitAck that names a 2-byte zid and carries a 3-byte cookie.
+            let init_ack = [
+                T_MID_INIT | FLAG_T_INIT_A,
+                PROTOCOL_VERSION,
+                0x12,
+                0xAA,
+                0xBB,
+                0x03,
+                0x01,
+                0x02,
+                0x03,
+            ];
+            let before = link.written.load(Ordering::SeqCst);
+            let mut holds = Holds {
+                link: &link,
+                held: alloc::vec::Vec::new(),
+                refused: false,
+            };
+            let mut reader = crate::drive::DatagramReader::new();
+            let _ = crate::drive::dispatch_datagram(
+                &init_ack,
+                crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
+                &mut engine,
+                &mut reader,
+                0,
+                &mut holds,
+            );
+            let fin = value == LinkRefusal::Fin;
+            let of = alloc::format!("{value:?}, streamed {streamed}");
+            assert!(holds.refused, "{of}: the node refused the link");
+            let written = link.written.load(Ordering::SeqCst) - before;
+            assert_eq!(
+                written,
+                usize::from(!(fin && streamed)),
+                "{of}: the refusal's Close"
+            );
+            assert_eq!(
+                holds.held.iter().sum::<usize>(),
+                written,
+                "{of}: every write of the refusal made under the hold"
+            );
+            let ends = fin || !streamed;
+            assert_eq!(
+                engine.get_current_state()
+                    == crate::session_fsm_unicast::SessionFsmUnicastState::Closed,
+                ends,
+                "{of}: whether this side ends the link"
+            );
+            assert_eq!(
+                actions.handshake_loss(),
+                ends.then_some(crate::transport_refusal::HandshakeLoss::LinkLost),
+                "{of}: how the handshake ended"
+            );
         }
-        let link = Arc::new(super::CountingLink::default());
-        let sink: Arc<dyn super::BoxedLinkDriver + Send + Sync> = link.clone();
-        let actions =
-            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
-                .expect("the heap has room");
-        let mut engine = engine(&actions, DIALLED);
-        actions.install_link_admission(Arc::new(RefusesEvery), true);
-        // An InitAck that names a 2-byte zid and carries a 3-byte cookie.
-        let init_ack = [
-            T_MID_INIT | FLAG_T_INIT_A,
-            PROTOCOL_VERSION,
-            0x12,
-            0xAA,
-            0xBB,
-            0x03,
-            0x01,
-            0x02,
-            0x03,
-        ];
-        let before = link.written.load(Ordering::SeqCst);
-        let mut holds = Holds {
-            link: &link,
-            held: alloc::vec::Vec::new(),
-            refused: false,
-        };
-        let mut reader = crate::drive::DatagramReader::new();
-        let _ = crate::drive::dispatch_datagram(
-            &init_ack,
-            crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
-            &mut engine,
-            &mut reader,
-            0,
-            &mut holds,
-        );
-        assert!(holds.refused, "the node refused the link");
-        let written = link.written.load(Ordering::SeqCst) - before;
-        assert_eq!(written, 1, "CONTROL: the refusal's Close, one write");
-        assert_eq!(
-            holds.held.iter().sum::<usize>(),
-            written,
-            "every write of the refusal made under the hold"
-        );
     }
 
     /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
