@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Five reds left on main were tests that asked a build for what it does not have. A test of a session of many faces stated faces to a build that takes none beside its dial, whose plan refuses them by design; it now asks for the faces the build admits. The counts of held replies and held queries were raised for a host and stay at eight for a microcontroller and for every build of fixed tables, as the deploy file states; the comparison is made in those builds, where the file is the image. Two test modules copied a run of bytes with a method that exists only with an allocator. Four tests of frames held behind an answer returned in silence in a build whose sessions hold no sends; they now show that such a build refuses the policy before they end. No product code changes.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/arena.rs: the faces of a session of many are those the build admits
+- crates/wz-session-core/tests/system/files/session_slot_pool_deploy.rs: `pending_replies` and `pending_finals` compared where tables are fixed
+- crates/wz-session-core/src/session_tables/tests.rs, reply_hold.rs: a payload read as its one slice
+- crates/wz-capi-pico/tests/it/files/replay_cache_doors/long_answer.rs: the refused policy asserted
+- crates/wz-capi-pico/tests/it/files/advanced_subscriber_many_publishers.rs: `is_multiple_of`
+'''
+verification = '''
+- clippy of the two red forms of wz-session-core and wz-capi-pico, and of the wz-capi-coop form of one red leg: rc 0
+- the many-faces test in the forms of both red legs: 1 of 1 passed in each
+- the deploy comparison with growable and with fixed tables, the second armed: 1 of 1 passed in each
+- the reply hold and cut get tests: 21 passed; the four held-frame tests: 4 passed
+- the static gates and the preflight of the tip: rc 0
+- not run: the silent skip gate, and the four held-frame tests in a build that holds no sends
+'''
+carry = '''
+- None.
+'''
