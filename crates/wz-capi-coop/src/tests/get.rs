@@ -2616,40 +2616,6 @@ fn a_get_on_a_closed_session_is_refused_as_closed() {
     });
 }
 
-/// A get for the session alone whose program closes the session before its own queryables are asked
-/// is refused as closed, its callback let go of with no reply: the close tells the callback
-/// nothing, so a call answered `Ok` would say that nobody answers the key. In a client and in a
-/// peer, which passes over a link that ended. The CONTROL is the same get with no close, which
-/// asked nobody. Turned red by an issue that reads only what its session does of an ended link
-/// (`issued_so_far`).
-#[cfg(feature = "local-queryable")]
-#[test]
-fn a_get_whose_program_closes_the_session_before_its_own_leg_is_refused_as_closed() {
-    each_seed(|seed| {
-        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
-            for (closes, answer) in [(false, Ok(0)), (true, Err(Refusal::Closed))] {
-                let sim = Sim::new(seed);
-                let config = sim.config().with(|config| CoopConfig { whatami, ..config });
-                let (_router, engine) = opened(&sim, config, Command::Silence);
-                if closes {
-                    let at = core::ptr::from_ref::<SimEngine>(&*engine) as usize;
-                    engine.takes.mid_issue.set(Box::new(move || {
-                        // SAFETY: the session outlives the get, which runs this on its own thread.
-                        SessionDrive::close(unsafe { &*(at as *const SimEngine) });
-                    }));
-                }
-                let mut alone = remote_get();
-                alone.allowed_destination = Locality::SessionLocal;
-                let (issued, leg) = ask(&engine, "demo/g/a", &alone, None);
-                let case = format!("seed {seed:#x}, {whatami:?}, closes {closes}");
-                assert_eq!(issued, answer, "{case}");
-                assert!(ended(&leg), "{case}: its callback was dropped in the call");
-                assert!(leg.lock().unwrap().replies.is_empty(), "{case}");
-            }
-        }
-    });
-}
-
 /// A get that issued no leg is refused when its legs' requests went out on no link, with why the
 /// last did not, and not ended as one that reached nobody: a request past what the session sends
 /// is the request's refusal, any other the link's. The CONTROL is a get that issued a leg, which is

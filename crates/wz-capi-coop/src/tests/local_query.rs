@@ -785,6 +785,58 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
     });
 }
 
+/// A get for the session alone whose program closes the session before its own queryables are asked
+/// is refused as closed, its callback dropped once inside the call, and asks none of them: the close
+/// tells the callback nothing, so a call answered `Ok` would say that nobody answers the key. In a
+/// client and in a peer, which passes over a link that ended. The CONTROL is the same get with no
+/// close, which the queryable answers. Turned red by an answer that reads what the session does of
+/// an ended link and not whether its rows stand still (`Session::unreleased`).
+#[test]
+fn a_get_whose_program_closes_the_session_before_its_own_leg_is_refused_as_closed() {
+    use wz_session_core::WhatAmI;
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            for (closes, answer) in [(false, Ok(1)), (true, Err(Refusal::Closed))] {
+                let case = format!("seed {seed:#x}, {whatami:?}, closes {closes}");
+                let sim = Sim::new(seed);
+                let router = sim.stand_in(CatchAll::None);
+                let config = sim.config().with(|config| CoopConfig { whatami, ..config });
+                let engine = sim.open_delivering_on(SESSION_HOST, config);
+                settle(&sim, &router, &engine, Command::Silence);
+                let asked = Arc::new(AtomicUsize::new(0));
+                let count = asked.clone();
+                declare(
+                    &engine,
+                    "demo/lq/**",
+                    Locality::Any,
+                    move |engine, query, row| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        reply_own(engine, query, row, b"own")
+                            .expect("a reply on the query's own key");
+                    },
+                );
+                sim.rest(&engine);
+                if closes {
+                    let session = EngineHold::downgrade(&engine);
+                    engine.takes.mid_issue.set(Box::new(move || {
+                        let engine = session.upgrade().expect("the test holds the session");
+                        wz_capi_port::SessionDrive::close(&*engine);
+                    }));
+                }
+                let own = get_for(Locality::SessionLocal);
+                let (issued, told) = super::get::ask_told(&engine, "demo/lq/a", &own, None);
+                assert_eq!(issued, answer, "{case}");
+                assert!(told.dropped(), "{case}: dropped once inside the call");
+                assert_eq!(
+                    asked.load(Ordering::SeqCst),
+                    usize::from(!closes),
+                    "{case}: its queryable"
+                );
+            }
+        }
+    });
+}
+
 /// A close ends a get that a query kept by the session's own queryable holds open: its callback is
 /// let go of by the time the close returns, a reply to the kept query after it reaches nobody, and
 /// the program's letting go of the query ends nothing more. The CONTROL is the get, open as the
