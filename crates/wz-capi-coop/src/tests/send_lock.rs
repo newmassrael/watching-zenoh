@@ -303,7 +303,7 @@ mod listener {
     /// declarations and the puts, and hears the peer's: the look that places the link the read took
     /// (`begin_handshake`) and the replay a later look carries out each take the
     /// send lock, beside the program's sends that take it before the session's lock. The CONTROL
-    /// is each side hearing the other. Turned red, by name within the stall, by a path that takes
+    /// is each side hearing the other. Turned red, or stopped at its wait, by a path that takes
     /// the send lock again on the thread that holds it (`look` keeping it across the replay's turn it carries out),
     /// or by a hold of it never let go.
     #[test]
@@ -1104,7 +1104,7 @@ mod group {
     /// JOIN and is heard by it, and hears it: the group's read (`Session::group_turn`), its answer to a
     /// member (`answer_member`) and every send on the group's row (`Session::group_row_place`)
     /// take the send lock beside the program's sends. The CONTROL is each member hearing the
-    /// other. Turned red, by name within the stall, by a path that takes the send lock again on
+    /// other. Turned red, or stopped at its wait, by a path that takes the send lock again on
     /// the thread that holds it, or by a hold of it never let go.
     #[test]
     fn a_member_answers_a_joining_member_while_its_program_puts() {
@@ -1231,7 +1231,7 @@ mod prepared {
 
     /// The bare puts of two publishers, each publisher's on a thread of its own, all reach the
     /// peer, and some of them as their take prepared them: a prepared put and a take beside it
-    /// hold the send lock in turn. Turned red, by name within the stall, by a prepared put that
+    /// hold the send lock in turn. Turned red, or stopped at its wait, by a prepared put that
     /// sends with no hold of the send lock while another send holds it (a push lost or a link's
     /// frame broken), by one that keeps the lock, or by none sent as prepared.
     #[test]
@@ -1401,7 +1401,7 @@ mod prepared {
     /// another key, all reach the peer: each of those holds moves the session's subscribers a
     /// plan stands on and forgets what was prepared, under the send lock, so a put is sent as
     /// prepared before such a hold or by a take after it. The CONTROL is the other thread having
-    /// declared while the puts were made. Turned red, by name within the stall, by a prepared put
+    /// declared while the puts were made. Turned red, or stopped at its wait, by a prepared put
     /// read while such a hold writes its slot and sent from words of two takes (a push lost or
     /// malformed).
     #[test]
@@ -1445,7 +1445,7 @@ mod prepared {
 
     /// A close made while a publisher's bare puts are sent as prepared ends, and so does the
     /// thread that puts: a put after it is sent nowhere, answered as on a closed session. Turned
-    /// red, by name within the stall, by a prepared put that holds the send lock across the close
+    /// red, or stopped at its wait, by a prepared put that holds the send lock across the close
     /// or sends on a link the close ended, or by a put of a closed session that reports a send.
     #[test]
     fn a_close_beside_bare_puts_sent_as_prepared_ends_them() {
