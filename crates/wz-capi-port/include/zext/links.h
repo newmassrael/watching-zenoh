@@ -428,7 +428,15 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * waits for room on the link or the group, in place of the session's wait for
  * room, and on a link at most the lease it advertises; 0 for the session's. A
  * message that may be dropped waits no longer than that, and never longer than
- * it would without it. A message sent on several links waits on each for that link's: one whose wait
+ * it would without it. A reply made in its queryable's callback does not wait,
+ * but in a library whose every send waits for room in its call: the library
+ * keeps some for a link with no room and refuses the next at once, so a program
+ * with more to answer keeps the query with z_query_clone and answers from a
+ * thread of its own. Since revision @abi-revision(refused-reply-told), whoever
+ * asked a query one of whose replies was refused for want of room, in the
+ * callback or once its wait was spent, is told an error before the final,
+ * though the program made that reply again. A message sent on several links
+ * waits on each for that link's: one whose wait
  * is spent is settled as the session settles an expired wait, and the message
  * goes on waiting on the rest. A put to a set of nodes, all of them or none,
  * ends at the first. retry_ms is how long the session waits after a first try

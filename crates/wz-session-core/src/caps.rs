@@ -384,9 +384,10 @@ pub const HELD_ENCODINGS: usize = generated::HELD_ENCODINGS;
 /// short; one a peer sends is read where it lies.
 pub const MAX_ENCODING_SCHEMA_BYTES: usize = generated::MAX_ENCODING_SCHEMA_BYTES;
 
-/// The bytes of a session's ring of cached samples, which the caches of its advanced publishers
-/// keep their records in together, each as long as its sample. A put whose record is longer than
-/// the ring is refused; one that finds no room lets the oldest records go.
+/// The bytes of the arena a session's advanced publishers keep their caches' samples in together,
+/// each in a block as long as it is. A sample that finds no block free lets the oldest of its own
+/// cache go, and one no block holds is sent and not kept
+/// ([`crate::cache_arena::CacheTable::count_lost`]).
 pub const ADVANCED_CACHE_BYTES: usize = generated::ADVANCED_CACHE_BYTES;
 
 /// The advanced publishers a session holds at once, each in a place of the session's own. A
@@ -532,7 +533,7 @@ pub const INLINE_REMOTE_DECLS: usize =
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
 /// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):
 /// the rows of the session's one table of held replies
-/// (`crate::reply_hold::HeldReplies`). A reply of a key past them is handed to the
+/// (`crate::reply_hold::HeldReplies`) and, past those, of its key arena. A reply of a key past them is handed to the
 /// get's callback at once, unconsolidated, and counted. A queryable writes each reply
 /// as it makes it (`crate::reply_pass::ReplyPass`), so this count bounds none of its
 /// replies.
@@ -679,6 +680,16 @@ pub const MAX_RAWETH_ENDPOINT_LEN: usize = generated::MAX_RAWETH_ENDPOINT_LEN;
 /// reads a member's transport from, with nothing allocated, and the group session's member table.
 /// A JOIN from one more is not admitted while every row is held.
 pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
+
+/// The members of a group whose table is memory from the session's open on (a static block, a heap's):
+/// [`MAX_GROUP_MEMBERS`], but 32 where a host's build bounds a group by more than 256, as
+/// [`INLINE_KEY_ALIASES`] is held.
+pub const INLINE_GROUP_MEMBERS: usize =
+    if MAX_GROUP_MEMBERS > 256 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        32
+    } else {
+        MAX_GROUP_MEMBERS
+    };
 
 /// The multicast groups a session joins at once, the one its listen key names among them; an
 /// open of more is refused. A session joins at most one a group slot of a set of links names.

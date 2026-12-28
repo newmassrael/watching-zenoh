@@ -2406,6 +2406,10 @@ pub struct PlaceRows {
     /// Where it laid out the ABI's places the open does not write, past every row it does
     /// ([`PlacesPer::with_the_open`]).
     kept_places_at: At,
+    /// Where it laid out the memory of the session's advanced caches, its bytes, and those at its
+    /// start the first cache writes: none for a session that keeps none ([`ArenaPlan::waits`]).
+    #[cfg(wz_rows_late)]
+    cache: (At, Count, Count),
     /// Where it laid the link admission's place out.
     #[cfg(feature = "link-admission")]
     admission_at: At,
@@ -2539,6 +2543,8 @@ impl PlaceRows {
         waits: Count::NONE,
         waits_at: At::START,
         kept_places_at: At::BODY,
+        #[cfg(wz_rows_late)]
+        cache: (At::BODY, Count::NONE, Count::NONE),
         #[cfg(feature = "link-admission")]
         admission_at: At::START,
         #[cfg(feature = "link-admission")]
@@ -2780,7 +2786,8 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// What an open of this plan leaves waiting of the block it takes, where the memory commits its
     /// pages in parts: the rows after the arena, which their owner walks, where `rows` says some
-    /// wait, and the slots the peers share beside those kept for each. `None` where nothing does.
+    /// wait, the slots the peers share beside those kept for each, and the memory of the session's
+    /// advanced caches past what the first of them writes. `None` where nothing does.
     #[cfg(wz_rows_late)]
     pub(crate) fn waits(&self, rows: bool) -> Option<crate::image::TailWaits> {
         #[cfg(wz_face_spans)]
@@ -2799,7 +2806,22 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         };
         #[cfg(not(wz_face_spans))]
         let pools = None;
-        (rows || pools.is_some()).then_some(crate::image::TailWaits { pools })
+        let (at, bytes, kept) = self.places.cache;
+        let (bytes, kept) = (bytes.get(), kept.get());
+        // A page past those is one that can wait.
+        let cache = (kept.saturating_add(wz_heap::late_commit::PAGE) < bytes).then(|| {
+            debug_assert!(
+                at.is_body(),
+                "the caches' memory lies past the rows the open writes"
+            );
+            crate::image::CacheSpan {
+                at: (self.head as usize).saturating_add(at.offset()),
+                bytes,
+                kept,
+            }
+        });
+        (rows || pools.is_some() || cache.is_some())
+            .then_some(crate::image::TailWaits { pools, cache })
     }
 
     /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
@@ -3654,7 +3676,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 if row.per.in_a_table() {
                     self.put_table(part, count, bytes);
                 } else {
+                    #[cfg(not(wz_rows_late))]
                     self.put(part, count, bytes);
+                    #[cfg(wz_rows_late)]
+                    {
+                        let at = self.put(part, count, bytes);
+                        if matches!(row.per, PlacesPer::SessionCache) {
+                            let first = wz_session_core::cache_arena::first_bytes(bytes);
+                            let kept = self.held(row.layout.size().saturating_add(first));
+                            self.laid.places.cache = (at, self.held(bytes), kept);
+                        }
+                    }
                 }
             }
         }
@@ -4716,11 +4748,11 @@ const ALIAS_LIMITS: PoolLimit = PoolLimit {
 /// The aliases the face of a group holds where each member's keyexprs are its own
 /// (`multicast-declarations`, on a group whose session keeps them:
 /// `GroupDeclarations::keeps_members_keyexprs`): `MAX_MEMBER_KEYEXPRS` for each of the
-/// `MAX_GROUP_MEMBERS` members, so the session's pool reserves at its open what every member may
+/// [`GROUP_MEMBERS`] members, so the session's pool reserves at its open what every member may
 /// declare and none runs out after. The face of any other group holds one peer's.
 #[cfg(feature = "multicast-declarations")]
 pub(crate) const GROUP_FACE_ALIASES: usize =
-    caps::MAX_GROUP_MEMBERS.saturating_mul(caps::MAX_MEMBER_KEYEXPRS);
+    GROUP_MEMBERS.saturating_mul(caps::MAX_MEMBER_KEYEXPRS);
 
 /// The aliases `faces` faces hold together at most, `face` each, `groups` of them a group's
 /// `GROUP_FACE_ALIASES` where that is more.
@@ -5025,6 +5057,27 @@ pub(crate) type HandedTable = wz_session_core::handed::HandedLegs<FACE_SLOT_WORD
 /// One publish a session keeps for its other faces, in a row its arena lends.
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS, LinkCellFlag>;
+
+/// The members each group of a session holds, a row of its member table each: all of
+/// `MAX_GROUP_MEMBERS` where the rows lie in the host's pages, of which an untouched row is an address,
+/// and what a table that is memory from the open on holds elsewhere
+/// (`caps::INLINE_GROUP_MEMBERS`).
+#[cfg(any(feature = "group", feature = "link-settings"))]
+pub(crate) const GROUP_MEMBERS: usize = MADE_MEMBERS
+    .saturating_add(<crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::SPARE);
+
+/// The rows of a group's member table made with it: none where each is made as a member takes it.
+#[cfg(any(feature = "group", feature = "link-settings"))]
+pub(crate) const MADE_MEMBERS: usize =
+    if <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::SPARE != 0 {
+        0
+    } else {
+        caps::INLINE_GROUP_MEMBERS
+    };
+
+// A group of no row would turn every node away.
+#[cfg(any(feature = "group", feature = "link-settings"))]
+const _: () = assert!(GROUP_MEMBERS > 0, "MAX_GROUP_MEMBERS is at least 1");
 
 /// The groups a session's plan counts at most: none in a build that joins no group; one, the
 /// session's transport, in a build whose session holds one group or its links, as zenoh-pico's

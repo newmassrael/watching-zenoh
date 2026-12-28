@@ -671,7 +671,10 @@ impl CacheRows {
     ) -> Result<CacheRoom, PublishError> {
         match self.queue.admit(table, body, self.overflow) {
             Ok(reserved) => Ok(CacheRoom(Some(reserved))),
-            Err(_) if self.overflow == Overflow::EvictOldest => Ok(CacheRoom::unreserved()),
+            Err(_) if self.overflow == Overflow::EvictOldest => {
+                records::tell_lost(table);
+                Ok(CacheRoom::unreserved())
+            }
             Err(refused) => Err(refused),
         }
     }

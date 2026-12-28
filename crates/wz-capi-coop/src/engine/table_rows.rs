@@ -217,12 +217,10 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     /// link's queue, which the open writes.
     /// The queries' held lie before them all, handed to their own maker
     /// ([`Self::held_finals`]).
-    #[cfg(wz_rows_apart)]
+    #[cfg(all(wz_rows_handed, wz_rows_apart))]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
         #[cfg(feature = "queryable")]
         let at = at.past(HELD_SPAN);
-        // A build whose one table is the queries' held lays no other out.
-        #[allow(unused_mut, unused_variables)]
         let mut next = at;
         Self {
             #[cfg(wz_owes_answers)]
@@ -283,7 +281,7 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     }
 }
 
-#[cfg(all(test, feature = "std", wz_rows_apart))]
+#[cfg(all(test, feature = "std", wz_rows_handed, wz_rows_apart))]
 mod tests {
     use wz_session_core::bounded::Arena;
 

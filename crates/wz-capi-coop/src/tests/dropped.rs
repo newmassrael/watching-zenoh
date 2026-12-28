@@ -198,6 +198,43 @@ fn a_query_past_those_kept_is_told_with_its_request_and_the_limit() {
     });
 }
 
+/// A reply a session has no room to hold back for the latest of its key is handed on, told as a
+/// warning that names the limit; the one it holds is told of nowhere. Turned red by a hold that
+/// counts it with no word (`HeldView::refuse`).
+#[test]
+fn a_reply_past_those_held_is_told_with_the_limit() {
+    use wz_session_core::limit_binding::Quota;
+    use wz_session_core::query_mode::ConsolidationMode;
+    // A build whose domain is one value states no lower quota.
+    if wz_session_core::limits::SessionLimits::defaults()
+        .select_max_pending_replies(Quota::at_most(1))
+        .is_err()
+    {
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_with(&sim, |config| {
+            config.limits =
+                super::entity_tables::lowered(|l| l.select_max_pending_replies(Quota::at_most(1)));
+        });
+        let keys = &["demo/many/a", "demo/many/b"];
+        let answer = Command::AnswerOnKeys("demo/many/**", keys, b"r");
+        settle(&sim, &router, &engine, answer);
+        let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
+        let (issued, leg) = ask(&engine, "demo/many/**", &opts, None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
+        assert_eq!(leg.lock().unwrap().replies.len(), 2, "none is lost");
+        let warned = warnings::take();
+        assert!(
+            warned.len() == 1 && warned[0].contains("(MAX_PENDING_REPLIES); 1 so far"),
+            "{warned:?}"
+        );
+        answers_on(&sim, &engine);
+    });
+}
+
 /// A key declared by an id past the rows of the pool the session's peers share is told as a warning
 /// that names the limits, and those the pool holds are told of nowhere: the peer is refused no
 /// sooner than past the rows kept for it. A repeat is told at each doubling, and the link reads on.
