@@ -778,9 +778,11 @@ impl<'a> ReplayPublisher<'a> {
         }
     }
 
-    /// Whom any frame is owed to.
+    /// Whom any frame is owed to, every link among them while the one handed out for all is on its way,
+    /// given up or not.
     fn owed_to_any(&self) -> u64 {
-        (0..self.places()).fold(0, |owed, place| owed | self.owed_at(place)) & OWED
+        let on_its_way = self.handed & ALL;
+        (0..self.places()).fold(on_its_way, |owed, place| owed | self.owed_at(place)) & OWED
     }
 
     /// Where the oldest frame lies that is owed as the bit `to` says.
@@ -823,10 +825,11 @@ impl<'a> ReplayPublisher<'a> {
         handed
     }
 
-    /// The frame at `place` is not sent to those `to` says, which are owed it.
+    /// The frame at `place` is not sent to those `to` says, which are owed it. One that is handed out may
+    /// be on its way for all that, so it stays ahead of the later ones until it is told the end of
+    /// ([`Self::owed_went`]) or the next is asked for ([`Self::next_owed`]).
     fn give_up(&mut self, place: usize, to: u64) {
         let owed = self.owed_at(place);
-        self.handed &= !(self.handed_at(place) & to);
         self.set_owed(place, owed & !(to & OWED));
         let count = self.given_up(owed & PERIODIC != 0);
         *count = count.saturating_add((owed & to & OWED).count_ones().into());
@@ -1186,11 +1189,6 @@ impl<'a> ReplayPublisher<'a> {
         self.holding && self.owed_to_any() & ALL != 0 && self.is_sent_to(Owed::All)
     }
 
-    /// The frame handed out last for `to` is not gone on with: the next is handed out as a new one.
-    pub fn hands_out_anew(&mut self, to: Owed) {
-        self.handed &= !to.bit();
-    }
-
     /// The answers of `answer`'s link that stand, itself among them.
     fn beside(&self, answer: Answer) -> u32 {
         let link = self.links.get(answer.index()).map_or(0, |of| of.link);
@@ -1212,11 +1210,20 @@ impl<'a> ReplayPublisher<'a> {
         if !self.is_sent_to(to) {
             return None;
         }
-        let place = self.next_place(to.bit())?;
+        let next = self.next_place(to.bit());
+        let again = self.handed & to.bit() != 0;
+        if again && next.is_none_or(|place| self.handed_at(place) & to.bit() == 0) {
+            // Asked for by who was handed the last one: given up meanwhile, it goes no more, and what is
+            // sent next is what would be with none handed out.
+            self.handed &= !to.bit();
+            self.release_ends();
+            return self.next_owed(to, room);
+        }
+        let place = next?;
         let frame = self.frame(place);
         let len = frame.len();
         room.get_mut(..len)?.copy_from_slice(frame);
-        let (again, seq) = (self.handed & to.bit() != 0, self.place_seq(place));
+        let seq = self.place_seq(place);
         self.handed |= to.bit();
         match self.links.get_mut(to.bit().trailing_zeros() as usize) {
             Some(of) => of.handed = seq,
@@ -1239,16 +1246,20 @@ impl<'a> ReplayPublisher<'a> {
     /// `frame` was `sent` to those of `to`, or never will be, which is counted. One that went though it
     /// was given up as it was being sent is counted no more.
     pub fn owed_went(&mut self, to: Owed, frame: &OwedFrame, sent: bool) {
+        let of = self.links.get(to.bit().trailing_zeros() as usize);
+        if of.map_or(self.handed_to_all, |of| of.handed) == frame.seq {
+            self.handed &= !to.bit();
+        }
         let place = self.oldest_owed(to.bit());
         let Some(place) = place.filter(|&place| self.place_seq(place) == frame.seq) else {
             if sent {
                 let count = self.given_up(frame.periodic);
                 *count = count.saturating_sub(1);
             }
+            self.release_ends();
             return;
         };
         if sent {
-            self.handed &= !to.bit();
             self.set_owed(place, self.owed_at(place) & !to.bit());
         } else {
             self.give_up(place, to.bit());
@@ -1309,6 +1320,7 @@ impl<'a> ReplayPublisher<'a> {
         ] {
             *set &= !answer.bit();
         }
+        self.handed &= !u64::from(answer.bit());
         if let Some(of) = self.links.get_mut(answer.index()) {
             *of = OfLink::default();
         }
@@ -2402,6 +2414,145 @@ mod tests {
         put(&mut cache, b"e3", SendKind::Event);
         cache.owed_went(to, &next, false);
         assert_eq!(cache.counts().deferred_overwritten, 1, "it did not");
+    }
+
+    /// A frame handed out for a link and given up while it is on its way stays ahead of what a later
+    /// answer of the link is owed, until it is told the end of or its sender asks for the next: with
+    /// the frame given up letting go of that place, "e3" would leave first and the link hear "e1"
+    /// behind it.
+    #[test]
+    fn a_frame_given_up_on_its_way_is_not_overtaken_on_its_link() {
+        for comes_back in [true, false] {
+            let s = shape(1, 1, 4);
+            let mut bytes = storage_keeping(s, 1);
+            let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
+            let mut out = [0u8; 4];
+            let one = begin(&mut cache, 7);
+            let other = Owed::Link(begin(&mut cache, 8));
+            put(&mut cache, b"e1", SendKind::Event);
+            let part = cache.next_owed(Owed::Link(one), &mut out).unwrap();
+            assert_eq!(&out[..part.len], b"e1");
+            let went = cache.next_owed(other, &mut out).unwrap();
+            cache.owed_went(other, &went, true);
+            put(&mut cache, b"e2", SendKind::Event);
+            // The other link stops in "e2", so both places hold a frame that is handed out.
+            cache.next_owed(other, &mut out).unwrap();
+            let later = begin(&mut cache, 7);
+            cache.leave_answer(one, true);
+            cache.answer_over(one, false);
+            assert!(cache.next_owed(Owed::Link(later), &mut out).is_none());
+            put(&mut cache, b"e3", SendKind::Event);
+            assert_eq!(cache.owed_to(one), 0, "given up for \"e3\"");
+            assert!(
+                cache.next_owed(Owed::Link(later), &mut out).is_none(),
+                "\"e1\" may be on its way"
+            );
+            if comes_back {
+                cache.owed_went(Owed::Link(one), &part, true);
+            } else {
+                // Refused there, it is not sent again.
+                assert!(cache.next_owed(Owed::Link(one), &mut out).is_none());
+            }
+            assert!(cache.may_let_go(one));
+            cache.let_go(one);
+            assert_eq!(drain(&mut cache, Owed::Link(later)), [b"e2", b"e3"]);
+        }
+    }
+
+    /// A frame handed out for a link behind one that was given up, whose sender puts nothing more in its
+    /// run, is that link's next whatever answer of it begins meanwhile: handed out again it goes first,
+    /// and what the later answer is owed behind it.
+    #[test]
+    fn a_frame_its_sender_leaves_for_the_next_run_is_not_overtaken() {
+        let s = shape(2, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
+        let mut out = [0u8; 4];
+        let one = begin(&mut cache, 7);
+        for frame in [b"e1", b"e2"] {
+            put(&mut cache, frame, SendKind::Event);
+        }
+        cache.next_owed(Owed::Link(one), &mut out).unwrap();
+        put(&mut cache, b"e3", SendKind::Event);
+        assert_eq!(cache.counts().deferred_overwritten, 1, "\"e1\" given up");
+        let left = cache.next_owed(Owed::Link(one), &mut out).unwrap();
+        assert_eq!((&out[..left.len], left.again), (&b"e2"[..], false));
+        let later = begin(&mut cache, 7);
+        cache.leave_answer(one, true);
+        cache.answer_over(one, false);
+        assert_eq!((cache.owed_to(one), cache.owed_to(later)), (1, 1));
+        assert!(cache.next_owed(Owed::Link(later), &mut out).is_none());
+        cache.run_begins(one);
+        assert_eq!(cache.due() & one.bit(), one.bit());
+        let left = cache.next_owed(Owed::Link(one), &mut out).unwrap();
+        assert_eq!((&out[..left.len], left.again), (&b"e2"[..], true));
+        cache.owed_went(Owed::Link(one), &left, true);
+        assert!(cache.may_let_go(one));
+        cache.let_go(one);
+        assert_eq!(drain(&mut cache, Owed::Link(later)), [b"e3"]);
+    }
+
+    /// The same of a frame every link is sent: one whose answer began since hears it by itself, and what
+    /// it is owed goes behind.
+    #[test]
+    fn a_frame_given_up_on_its_way_to_every_link_is_not_overtaken() {
+        let s = shape(1, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+        let mut out = [0u8; 4];
+        let unnamed = begin(&mut cache, 0);
+        put(&mut cache, b"e1", SendKind::Event);
+        cache.leave_answer(unnamed, true);
+        cache.end_answer(false);
+        let part = cache.next_owed(Owed::All, &mut out).unwrap();
+        let link = begin(&mut cache, 7);
+        cache.leave_answer(link, true);
+        cache.answer_over(link, false);
+        let sent = cache.send(0, 1, b"e2", SendKind::Event).unwrap();
+        assert!(!sent.goes, "behind \"e1\"");
+        assert_eq!(cache.counts().deferred_overwritten, 1, "\"e1\" given up");
+        assert!(cache.next_owed(Owed::Link(link), &mut out).is_none());
+        assert_eq!(cache.due(), 0);
+        cache.owed_went(Owed::All, &part, true);
+        assert_eq!(cache.counts().deferred_overwritten, 0, "it went");
+        assert_eq!(drain(&mut cache, Owed::Link(link)), [b"e2"]);
+        assert_eq!(drain(&mut cache, Owed::All), [b"e2"]);
+        assert!(cache.may_let_go(link));
+    }
+
+    /// The same with nothing owed to every link behind it, the frame having made room for one that is
+    /// recorded alone: the sends are held for it until its sender says it went, or asks for the next,
+    /// and go out by themselves from there on.
+    #[test]
+    fn a_frame_given_up_on_its_way_with_none_behind_it_holds_the_sends_till_it_went() {
+        for comes_back in [true, false] {
+            let s = shape(1, 1, 4);
+            let mut bytes = storage(s);
+            let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, true).unwrap();
+            let mut out = [0u8; 4];
+            let unnamed = begin(&mut cache, 0);
+            put(&mut cache, b"e1", SendKind::Event);
+            cache.leave_answer(unnamed, true);
+            cache.end_answer(false);
+            let part = cache.next_owed(Owed::All, &mut out).unwrap();
+            let link = begin(&mut cache, 7);
+            cache.leave_answer(link, true);
+            cache.answer_over(link, false);
+            cache.record(0, 1, b"e2").unwrap();
+            assert_eq!((cache.held(), cache.phase()), (0, Phase::Releasing));
+            assert!(cache.is_due_to_all(), "who sends it is asked for it");
+            assert!(!cache.may_let_go(link), "\"e1\" passes the link over");
+            if comes_back {
+                cache.owed_went(Owed::All, &part, true);
+            } else {
+                assert!(cache.next_owed(Owed::All, &mut out).is_none());
+            }
+            assert!(!cache.is_due_to_all());
+            assert!(cache.may_let_go(link));
+            cache.let_go(link);
+            assert_eq!(cache.phase(), Phase::Idle);
+            assert!(cache.send(0, 1, b"e3", SendKind::Event).unwrap().goes);
+        }
     }
 
     /// A link whose frame stopped is asked for by no one while its own look is waited for, and by who had
