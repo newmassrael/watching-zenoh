@@ -729,11 +729,17 @@ enum Command {
     MuteInterests,
     /// End the answer to Interest `.0`, and answer Interest `.1` whole with a token on the key `.2`, all
     /// in one frame.
-    #[cfg(all(feature = "liveliness-get", feature = "listen", feature = "threads"))]
+    #[cfg(all(
+        feature = "liveliness-get",
+        feature = "queryable",
+        feature = "listen",
+        feature = "threads"
+    ))]
     EndAndAnswer(u64, u64, &'static str),
     /// Answer Interest `.0` with a token on the key `.1` and no DeclFinal.
     #[cfg(all(
         feature = "liveliness-get",
+        feature = "queryable",
         feature = "listen",
         feature = "push",
         feature = "threads"
@@ -743,6 +749,7 @@ enum Command {
     /// put on the key `.3`, all in one frame.
     #[cfg(all(
         feature = "liveliness-get",
+        feature = "queryable",
         feature = "listen",
         feature = "push",
         feature = "threads"
@@ -2459,6 +2466,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(
                 feature = "liveliness-get",
+                feature = "queryable",
                 feature = "listen",
                 feature = "push",
                 feature = "threads"
@@ -2469,6 +2477,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(all(
                 feature = "liveliness-get",
+                feature = "queryable",
                 feature = "listen",
                 feature = "push",
                 feature = "threads"
@@ -2482,7 +2491,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.send_push_literal(put, b"v", true);
                 let _ = self.actions.batch_stop();
             }
-            #[cfg(all(feature = "liveliness-get", feature = "listen", feature = "threads"))]
+            #[cfg(all(
+                feature = "liveliness-get",
+                feature = "queryable",
+                feature = "listen",
+                feature = "threads"
+            ))]
             Command::EndAndAnswer(ended, answered, key) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 let _ = self.actions.batch_start();

@@ -1013,7 +1013,11 @@ struct KeptChain {
 
 /// The sender of a chain its own gave up ([`SendPlace::give_chain`]): no send is named so
 /// (`SessionLinkActions::set_chain_sender`).
-#[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+#[cfg(all(
+    feature = "tx-kept-chain",
+    feature = "transport-fragmentation",
+    wz_data_send
+))]
 const NO_SENDER: u64 = 0;
 
 /// The digest of the bytes `body` writes (FNV-1a, 64 bits), zero for a body that refuses its

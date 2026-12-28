@@ -886,7 +886,7 @@ mod tests {
         for (node, place) in nodes.iter().zip(3_u32..) {
             let of = LinkOf {
                 generation: 1,
-                rid: place.into(),
+                rid: place,
                 place,
                 filter: 9,
             };

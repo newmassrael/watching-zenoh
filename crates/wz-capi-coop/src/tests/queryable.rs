@@ -3154,8 +3154,10 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
 /// past those held for a link that takes nothing is refused at once, as in a callback. The CONTROL
 /// is the same reply made by the thread that ends the answer, outside the run, which waits. Turned
 /// red by a run that is no delivery of its session's (`Session::run_answered`), where one link that
-/// takes nothing holds up what the run does for the others.
-#[cfg(all(wz_owes_answers, wz_send_waits, feature = "replay-cache"))]
+/// takes nothing holds up what the run does for the others. In a form that writes no plan no reply
+/// waits
+/// ([`a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_plan_is_written`]).
+#[cfg(all(wz_owes_answers, wz_plans, feature = "replay-cache"))]
 #[test]
 fn what_an_answers_end_runs_waits_for_no_room() {
     use wz_capi_port::AfterAnswer;
