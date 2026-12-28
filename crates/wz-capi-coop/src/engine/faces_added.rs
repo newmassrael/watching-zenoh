@@ -8,7 +8,6 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::dial::Begun;
-#[cfg(feature = "link-settings")]
 use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
 use wz_runtime_coop::session_drive::InPlace;
 #[cfg(any(feature = "scout-autoconnect", all(wz_face_joins, feature = "gossip")))]
