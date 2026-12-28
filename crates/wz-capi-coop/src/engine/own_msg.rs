@@ -329,6 +329,10 @@ where
     /// The QoS of the Final the decision found due, until it is sent.
     #[cfg(not(wz_owes_answers))]
     pub(super) owes: Cell<Option<wz_session_core::sample::QosLevel>>,
+    /// Whether the query was refused, so its requester is told why before the Final
+    /// (`ReplyParts::refusal`).
+    #[cfg(not(wz_owes_answers))]
+    pub(super) refusal: bool,
     /// Whether a reply of the query waits in the hold, read before its row goes with its Final.
     #[cfg(wz_holds_in_call)]
     pub(super) held: Cell<bool>,
@@ -391,6 +395,13 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
+    /// The Err the Final of `qos` leaves behind, for a query refused.
+    fn refusal(&self, qos: wz_session_core::sample::QosLevel) -> Option<ReplyParts<'static>> {
+        self.refusal
+            .then(|| ReplyParts::refusal(self.rid, qos))
+            .flatten()
+    }
+
     /// End the turn over `actions`, the link its query came by.
     fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
         if let Some(qos) = self.owes.take() {
@@ -398,6 +409,11 @@ where
             let whole = !(self.held.get() && actions.replies_lost());
             #[cfg(not(wz_holds_in_call))]
             let whole = true;
+            // One the link did not take leaves no Final to be read as an answer of nothing.
+            let whole = whole
+                && self
+                    .refusal(qos)
+                    .is_none_or(|err| actions.send_reply_or_err(&err) != Err(ReplyError::NoRoom));
             if whole {
                 actions.send_response_final(self.rid, qos);
             }
@@ -417,6 +433,9 @@ where
     #[cfg(feature = "group")]
     fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
         if let Some(qos) = self.owes.take() {
+            if let Some(err) = self.refusal(qos) {
+                let _ = push.refusal_taken(&err);
+            }
             let _ = push.final_taken(self.rid, qos);
         }
     }

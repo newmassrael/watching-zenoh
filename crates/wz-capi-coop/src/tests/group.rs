@@ -6564,6 +6564,108 @@ mod cut {
         SessionDrive::close(&*first);
     }
 
+    /// A member's query past those another member keeps unanswered is answered with an Err and
+    /// its Final: the get hears why nothing answers it and ends, and does not wait out its time.
+    /// The CONTROL is the query kept, whose get hears nothing while it is. Turned red by a Final
+    /// sent alone (`GroupTx::refusal_taken`), which the get reads as an answer of nothing, or by an
+    /// Err the asker drops for the key it does not name.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_query_past_those_a_member_keeps_is_answered_with_an_err() {
+        use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback};
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::QueryRef;
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        /// What a get heard, its callback gone once the get is over.
+        type Heard = Arc<Mutex<Vec<(bool, Vec<u8>)>>>;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let mut config = member_config(2, GROUP);
+        config.limits = super::super::entity_tables::lowered(|l| {
+            l.select_max_pending_finals(Quota::at_most(1))
+        });
+        let second = open_member(&network, 2, config).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        let reach = crate::EngineHold::downgrade(&second);
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(
+                        move |_query: &QueryRef<'_>,
+                              row: QueryRow,
+                              _queryable: wz_capi_port::QblId| {
+                            let engine = reach.upgrade().expect("the session answering its query");
+                            let held = engine.keep_query(row).expect("room to keep the query");
+                            slot.lock().unwrap().extend(held);
+                        },
+                    ),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        until_members_know_each_other(&first, &second);
+        let ask = |keyexpr: &str| {
+            let heard = Heard::default();
+            let into = Arc::clone(&heard);
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            // Past every wait below, so only the Final ends the get.
+            opts.timeout_ms = 60_000;
+            let issued = first.issue_get(
+                &wz_capi_port::GetOrder::plain(
+                    keyexpr,
+                    &WireKey::literal(),
+                    wz_capi_port::GetOf::Query(opts.ask()),
+                ),
+                None,
+                ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((view.kind == ReplyKind::Err, view.payload.to_vec()));
+                }),
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            heard
+        };
+        let held = ask("demo/group/a");
+        eventually("the second to keep the query", || {
+            kept.lock().unwrap().len() == 1
+        });
+        let refused = ask("demo/group/b");
+        eventually("the refused get to end", || {
+            Arc::strong_count(&refused) == 1
+        });
+        assert_eq!(second.queries_refused(), 1);
+        assert_eq!(
+            *refused.lock().unwrap(),
+            [(true, b"too many queries kept".to_vec())],
+            "why nothing answers it"
+        );
+        assert!(
+            Arc::strong_count(&held) == 2 && held.lock().unwrap().is_empty(),
+            "CONTROL: the kept query's get waits"
+        );
+        for row in core::mem::take(&mut *kept.lock().unwrap()) {
+            second.release_query(row);
+        }
+        eventually("the kept query's get to end", || {
+            Arc::strong_count(&held) == 1
+        });
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// A group's Requests are never kept for room, so where its socket has no room for the Final of
     /// a Request refused for want of a row, the Final waits in the group's row, and a Request
     /// refused while the row's places are taken has its Final dropped and counted as a reply the

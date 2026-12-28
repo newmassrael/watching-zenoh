@@ -24,6 +24,9 @@ edition = "2021"
 license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 # The AEAD and HKDF-Expand primitives. Pinned by the workspace lock at 0.17.14,
 # already present because `transport-link-tls` pulls it through tokio-rustls --

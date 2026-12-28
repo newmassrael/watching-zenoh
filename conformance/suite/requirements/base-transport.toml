@@ -667,6 +667,27 @@ The rule is the pinned implementation's.
 '''
 
 [[requirement]]
+id = "B-CLOSE-7"
+strength = "MUST"
+kind = "dynamic"
+aspect = "procedure"
+binds = "receiver"
+text = '''
+A node that has as many links of one peer as it takes ends the next one with a Close of reason
+maximum links (0x04), and its session with the peer stands.
+'''
+sources = [
+    '`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`',
+    '`commons/zenoh-protocol/src/transport/close.rs` @ `pub const MAX_LINKS: u8 = 0x04;`',
+]
+issue = '''
+The definition names the reason and not when it is sent, which is the pinned implementation's. How
+many links a node takes is its own choice: that one takes one unless its configuration says more
+(`commons/zenoh-config/src/defaults.rs` @ `max_links: 1,`). zenoh-pico does not compare the zenoh id
+of a new peer with those it has, and each link is a session of its own.
+'''
+
+[[requirement]]
 id = "B-KA-1"
 strength = "MUST"
 kind = "dynamic"
