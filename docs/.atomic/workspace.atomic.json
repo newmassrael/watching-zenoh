@@ -13288,6 +13288,61 @@
         "One declaration sent alone to a peer over a datagram link, past the replay, whose datagram is lost is answered as taken and not told again, as zenoh-pico does.",
         "A build that keeps nothing of what its peers were told (the small images) is unchanged."
       ]
+    },
+    "Round 8410": {
+      "decision_summary": "The replay cache's cut answer is told, a slow link has the whole of it",
+      "changes_bullets": [
+        "An answer whose link has no room past its wait ends with an error and then its Final. Both are owed while the link lives, and go with it. The cache counts the answer in answers_short.",
+        "A wait for room counts from when the link last took bytes, a piece of a message included, and not from the first reply held. A peer that reads slowly has the whole answer.",
+        "A replay subscriber's round one of whose queries was answered with an error is abandoned as its last query ends, counted once, and not said to be live. Its publisher is asked again only as it appears again.",
+        "sources/session/replay_round.scxml and its generated out/wz-session-core/replay_round*: the event queries.short.",
+        "wz-runtime-coop: the send half's word keeps whether the stream took bytes of what is owed (took_owed), in a free bit.",
+        "wz-capi-coop: Session::owed_until, the LATE debt of a Final, the error of a cut answer; the held queries' span without unused types in a build with no other late table.",
+        "wz-session-core, wz-capi-pico, wz-capi-port, wz-capi-pico-ext: after_answer, FinalTurn, ReplaySubscriber::reply_failed, counts.answers_short, ZEXT_AFTER_ANSWER_CUT, interface minor 14, zext/replay.h."
+      ],
+      "verification_bullets": [
+        "On e97057d0cfbd, merged onto main 090a005e2d03: land_preflight --tip rc 0; wz-capi-pico files::replay_cache_doors multi-thread 21 passed.",
+        "On 08a953f81242, before that merge: wz-capi-pico files::replay_cache_doors single-thread 20 passed; wz-capi-coop queryable, owed and held_puts 86 passed; wz-session-core 89 passed.",
+        "On a0ed5eb5ee49, before that merge: wz-runtime-coop 2 passed; clippy of the default form of wz-capi-pico, wz-capi-coop, wz-session-core, wz-runtime-coop, wz-capi-port and wz-capi-pico-ext clean.",
+        "Not run: clippy of the other forms, the size verdict, the forms whose sends end in their call, and a run of the real program at a slow reading rate."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A build whose sends end in their call keeps no debt: an error that finds no room in its call leaves no Final there."
+      ]
+    },
+    "Round 8411": {
+      "decision_summary": "A link whose socket has ended is read ended at its session's next step, not at its next deadline, so its session dials again by its policy at once and no link stands that writes nothing. The send that met the end has the link's due read anew, and a wait that reads the due before that step leaves it due.",
+      "changes_bullets": [
+        "A send whose link's writer ended re-arms the link's due. A waiter's read of the deadlines leaves the due of a standing session whose sends are closed to be read anew, where it held the lease's wake over the end. A datagram link that has ended tells that it holds input, its end."
+      ],
+      "verification_bullets": [
+        "cargo test wz-capi-coop, leg form 6246b3d4, tests::listen::a_datagram_the_: 3 passed, the ended link dialled again with the clock standing until its end was read. cargo test wz-session-core --all-features, the dues, leases, gates and losses: 508 passed. cargo test wz-runtime-coop --all-features, the datagram and stream links: 251 passed. cargo clippy -D warnings in the default form of wz-session-core, wz-runtime-coop and wz-capi-coop: clean. The land preflight of the tip: 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 8412": {
+      "decision_summary": "The dial types of the added faces are named in every build that listens\n\nA landing deleted the import of `EndpointRole` from `crates/wz-capi-coop/src/engine/faces_added.rs` and left the attribute that stood over it. The attribute then held the import under it to builds with `link-settings`, and a build that listens without that feature did not find `Dial`, `DialNamed` and `NodeZid`. The attribute is deleted.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/faces_added.rs: the attribute left over the import of the dial types is deleted"
+      ],
+      "verification_bullets": [
+        "read from the diff: the attribute stood over the deleted import alone",
+        "the compile of the form that broke is checked by the landing and by the lane that found it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

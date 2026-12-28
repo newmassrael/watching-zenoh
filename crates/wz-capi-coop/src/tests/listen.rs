@@ -2162,6 +2162,92 @@ fn a_datagram_the_ended_socket_takes_no_more_is_counted_lost_to_its_link() {
     });
 }
 
+/// A `udp/` link whose socket has ended ends at its session's next read, well within the lease its
+/// peer's silence would be judged by, and a peer whose policy dials a lost link again holds one
+/// to the same node after: no link stands that writes nothing. The put that met the end is
+/// answered as sent, as `send-without-link = accept` has it, and it and one made before the link is
+/// read ended are counted lost to the link; a put on the link dialled again is heard. The CONTROLs
+/// are the put before, and that the end met a datagram. Turned red by a refused send whose failure
+/// the link does not keep (`StreamFlow::send_datagram`), whose session waits out its peer's lease,
+/// by a wait that reads the link's due over its end (`TransportTimers::read_due`), or by a message
+/// to a closed send gate that its link does not count
+/// (`SessionLinkActions::dispatch_network_message_at`). Run under each seed of `SEEDS`.
+#[cfg(all(feature = "push", feature = "udp-listen", feature = "link-facts"))]
+#[test]
+fn a_datagram_the_ended_socket_refused_ends_its_link_and_its_peer_dials_again() {
+    /// EBADF, ENODEV, EPIPE and ENOTSOCK, as Linux numbers them.
+    const ENDS: [i32; 4] = [9, 19, 32, 88];
+
+    each_seed(|seed| {
+        for errno in ENDS {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+                config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+            });
+            let mut config = client_config().with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc1),
+                ..config
+            });
+            config.redial_ms = core::num::NonZeroU64::new(100);
+            let config = config.dial(vec![endpoint]);
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(wz_session_core::policy::SendWithoutLink::Accept)
+                .expect("the test build's domain holds every value");
+            let peer = sim.open_handed_under(host(3), config, policy);
+            sim.turns_until("the listener to hold the face", || listener.faces_up() == 1);
+            let heard = hearing(&listener, "demo/up/**");
+            sim.turns_to_rest();
+            put(&peer, "demo/up/x", b"before");
+
+            sim.refuse_next_datagram_of(host(3), 0, errno);
+            // The put that meets the end, and one the link takes no more, before it is read ended.
+            for payload in [&b"ended"[..], b"past the end"] {
+                let told = peer.publish_on_wire_all(
+                    "demo/up/x",
+                    &WireKey::literal(),
+                    payload,
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                assert!(
+                    told.is_ok(),
+                    "a put to a link gone is answered sent: {told:?}"
+                );
+            }
+            assert!(
+                !sim.owes_a_refusal(host(3)),
+                "CONTROL: the put met the end of its socket"
+            );
+            let since = sim.clock().now_us();
+            let counts = || wz_capi_port::SessionApi::session_link_counts(&*peer);
+            sim.turns_until("the link to end", || counts().links_lost == 1);
+            assert_eq!(
+                sim.clock().now_us(),
+                since,
+                "errno {errno}: the link ends at the next read, with no wait"
+            );
+            sim.turns_with_time(10, "the peer to dial again", || peer.faces_up() == 1);
+            sim.turns_to_rest();
+            put(&peer, "demo/up/x", b"after");
+            sim.turns_until("the put to be heard", || heard.lock().unwrap().len() >= 2);
+            assert_eq!(
+                *heard.lock().unwrap(),
+                [b"before".to_vec(), b"after".to_vec()],
+                "errno {errno}"
+            );
+            assert_eq!(
+                peer.face_link_facts_at(0).map(|(_, _, facts)| (
+                    facts.messages_lost_this_life,
+                    facts.messages_lost_every_life
+                )),
+                Some((Some(0), Some(2))),
+                "errno {errno}: both puts are the ended link's loss, and none the next one's"
+            );
+        }
+    });
+}
+
 /// The puts a client writes in one batch window reach a listener's subscriber over the stream
 /// link where they lie in the link's receive buffer: each put is handed once where it lies, none
 /// copied, and the listener hands them all out in a few reads however many the batch holds (one
