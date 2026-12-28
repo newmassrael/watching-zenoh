@@ -4309,9 +4309,9 @@ mod models {
             }
         }
 
-        /// The scene of one run: a peer that reads nothing asks a cache, three frames are put for it, and
-        /// the cache is dropped [`LATE_MS`] before the peer reads again.
-        fn scene(holds: &'static CStr) {
+        /// The scene of one run: each of `PEERS` peers that read nothing asks a cache, three frames are put
+        /// for them, and the cache is dropped [`LATE_MS`] before they read again.
+        fn scene<const PEERS: usize>(holds: &'static CStr) {
             let streams = Streams::new();
             // SAFETY: every object is the test's own, alive while it is used; the context is leaked.
             unsafe {
@@ -4319,8 +4319,11 @@ mod models {
                 let serving = open_with(&streams, Z_CONFIG_LISTEN_KEY, |config| {
                     assert!(state_holds(config, holds));
                 });
-                let asks = streams.next_session();
-                let asking = open(&streams, Z_CONFIG_CONNECT_KEY);
+                let peers = [(); PEERS].map(|()| {
+                    let asks = streams.next_session();
+                    let heard: &'static Heard = Box::leak(Box::default());
+                    (asks, open(&streams, Z_CONFIG_CONNECT_KEY), heard)
+                });
                 let view = key(KEPT);
                 let mut publisher: z_owned_publisher_t = std::mem::zeroed();
                 let declared = z_declare_publisher(
@@ -4335,14 +4338,19 @@ mod models {
                 let loan = zext_replay_publisher_loan(&cache);
                 let recorded = zext_replay_publisher_record(loan, 0, 1, [1; FRAME].as_ptr(), FRAME);
                 assert_eq!(recorded, Z_OK);
-                let heard: &'static Heard = Box::leak(Box::default());
-                let context = core::ptr::from_ref(heard).cast_mut().cast();
-                let mut subscriber = subscriber_on(&asking, KEPT, on_live, context);
+                let mut subscribers = peers.each_ref().map(|(_, asking, heard)| {
+                    let context = core::ptr::from_ref::<Heard>(heard).cast_mut().cast();
+                    subscriber_on(asking, KEPT, on_live, context)
+                });
                 wz_host_sync::sleep_ms(REST_MS);
-                streams.stop_reading(answers, asks, true);
-                ask(&asking, heard);
-                wz_host_sync::sleep_ms(REST_MS);
-                assert!(streams.refused_for_room() > 0, "CONTROL: the link had room");
+                for (asks, asking, heard) in &peers {
+                    let refused = streams.refused_for_room();
+                    streams.stop_reading(answers, *asks, true);
+                    ask(asking, heard);
+                    wz_host_sync::sleep_ms(REST_MS);
+                    let refused = streams.refused_for_room() - refused;
+                    assert!(refused > 0, "CONTROL: the link had room");
+                }
                 for at in 2..=4 {
                     let put = zext_replay_publisher_put(
                         loan,
@@ -4356,21 +4364,31 @@ mod models {
                     assert_eq!(put, Z_OK);
                 }
                 wz_host_sync::sleep_ms(REST_MS);
-                assert!(heard.live.lock().is_empty(), "CONTROL: a frame came");
+                let came = |heard: &Heard| heard.live.lock().clone();
+                let none = peers.iter().all(|(.., heard)| came(heard).is_empty());
+                assert!(none, "CONTROL: a frame came");
                 model::scope(|scope| {
                     let reads = scope.spawn(|| {
                         wz_host_sync::sleep_ms(LATE_MS);
-                        streams.stop_reading(answers, asks, false);
+                        for (asks, ..) in &peers {
+                            streams.stop_reading(answers, *asks, false);
+                        }
                     });
                     zext_replay_publisher_drop(zext_replay_publisher_move(&mut cache));
                     reads.join();
                 });
                 wz_host_sync::sleep_ms(REST_MS);
-                assert_eq!(*heard.live.lock(), [2, 3, 4], "holds {holds:?}");
-                assert!(heard.done.load(Ordering::SeqCst), "the get ends");
-                z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
+                for (.., heard) in &peers {
+                    assert_eq!(came(heard), [2, 3, 4], "holds {holds:?}");
+                    assert!(heard.done.load(Ordering::SeqCst), "the get ends");
+                }
+                for subscriber in &mut subscribers {
+                    z_undeclare_subscriber(z_subscriber_move(subscriber));
+                }
                 z_undeclare_publisher(z_publisher_move(&mut publisher));
-                close(asking);
+                for (_, asking, _) in peers {
+                    close(asking);
+                }
                 close(serving);
             }
         }
@@ -4380,6 +4398,19 @@ mod models {
         /// a drop that tries a link once and lets go of it.
         #[test]
         fn a_dropped_cache_waits_for_the_room_a_link_is_about_to_have() {
+            search(scene::<1>);
+        }
+
+        /// The same with two links that have room again at once, each with an answer to go on with and
+        /// frames owed behind it: a run of one asks for the other's. Turned red by a run that asks so while
+        /// it has the room a frame is sent from, which a run of the other takes on the same thread.
+        #[test]
+        fn a_dropped_cache_goes_on_with_two_links_at_once() {
+            search(scene::<2>);
+        }
+
+        /// Search `scene` under each value of the policy the build has.
+        fn search(scene: impl Fn(&'static CStr) + Copy + Send + Sync + 'static) {
             for holds in [c"on", c"off"] {
                 // SAFETY: a config of the test's, let go of here.
                 let stated = unsafe {
