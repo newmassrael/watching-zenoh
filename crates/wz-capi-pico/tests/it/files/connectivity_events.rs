@@ -544,8 +544,8 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
 }
 
 /// A dialled session lists its peer from before the OpenAck that the peer's open returns by, asked
-/// here inside the send of it, and is told of the arrival as the link comes up, once. A handshake
-/// that ends there, its OpenAck refused, leaves the peer in no list and was told to nobody. zenoh
+/// here inside the send of it, and is told of the arrival as the link comes up, once. A link cut in
+/// that send leaves the peer in no list, its arrival and its departure told once each. zenoh
 /// holds its table of transports from before that send until the transport is in it
 /// (`io/zenoh-transport/src/unicast/manager.rs` @ `guard.insert(config.zid, t.clone());`). Turned
 /// red by a step that writes the OpenAck without `EventSink::opens`, a history that names a peer
@@ -626,8 +626,18 @@ fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
                 assert_eq!(list_links(&session, std::ptr::null_mut(), after), Z_OK);
             }
             assert!(seen(after).is_empty(), "still listed: {:?}", seen(after));
-            assert!(seen(live).is_empty(), "never came: {:?}", seen(live));
-            assert!(seen(history).is_empty(), "{:?}", seen(history));
+            // The listener learns of the cut from its link and not from the send, so the link it
+            // had shaken hands on came and went: each is told, and told once.
+            let told = seen(live);
+            let kinds = ["transport PUT", "link PUT", "link DEL", "transport DEL"];
+            assert_eq!(told.len(), kinds.len(), "{told:?}");
+            assert!(
+                told.iter()
+                    .zip(kinds)
+                    .all(|(line, kind)| line.starts_with(kind)),
+                "{told:?}"
+            );
+            assert_eq!(seen(history).len(), 2, "{:?}", seen(history));
         } else {
             world.until("the arrival's events", || seen(live).len() >= 2);
             world.turn();
