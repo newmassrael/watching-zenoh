@@ -74,6 +74,14 @@ fn frames_in(bytes: &[u8]) -> (Vec<u64>, usize) {
     (counts.collect(), left.len())
 }
 
+/// The bytes a sample has before those of its frame.
+fn header() -> usize {
+    match SessionPolicy::from_build().replay_reply_shape() {
+        ReplayReplyShape::FramePerSample => 0,
+        ReplayReplyShape::Segmented => PIECE_HEADER,
+    }
+}
+
 /// What a get was handed.
 #[derive(Default)]
 struct Asked {
@@ -101,11 +109,7 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void
     assert_eq!(copied, Z_OK);
     let loan = z_slice_loan(&slice);
     let bytes = std::slice::from_raw_parts(z_slice_data(loan), z_slice_len(loan));
-    let header = match SessionPolicy::from_build().replay_reply_shape() {
-        ReplayReplyShape::FramePerSample => 0,
-        ReplayReplyShape::Segmented => PIECE_HEADER,
-    };
-    asked.bytes.extend_from_slice(&bytes[header..]);
+    asked.bytes.extend_from_slice(&bytes[header()..]);
     z_slice_drop(z_slice_move(&mut slice));
 }
 
@@ -549,8 +553,8 @@ mod held {
     use crate::files::replay_cache_doors::{config_under, KEY};
     use wz_capi_pico::{
         z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
-        z_owned_subscriber_t, z_publisher_move, z_subscriber_move, z_undeclare_publisher,
-        z_undeclare_subscriber,
+        z_owned_subscriber_t, z_publisher_loan, z_publisher_move, z_publisher_put,
+        z_subscriber_move, z_undeclare_publisher, z_undeclare_subscriber,
     };
     use wz_session_core::policy::ReplayServeHoldsSends;
     use wz_session_core::policy_binding::PolicyValue;
@@ -575,14 +579,10 @@ mod held {
         assert_eq!(z_bytes_to_slice(z_sample_payload(sample), &mut slice), Z_OK);
         let loan = z_slice_loan(&slice);
         let bytes = std::slice::from_raw_parts(z_slice_data(loan), z_slice_len(loan));
-        let header = match SessionPolicy::from_build().replay_reply_shape() {
-            ReplayReplyShape::FramePerSample => 0,
-            ReplayReplyShape::Segmented => PIECE_HEADER,
-        };
         let mut live = (*context.cast_const().cast::<Mutex<Live>>())
             .lock()
             .unwrap();
-        live.bytes.extend_from_slice(&bytes[header..]);
+        live.bytes.extend_from_slice(&bytes[header()..]);
         let ended = |asked: &Arc<Mutex<Asked>>| asked.lock().unwrap().done;
         live.early += usize::from(!live.asked.as_ref().is_none_or(ended));
         z_slice_drop(z_slice_move(&mut slice));
@@ -790,6 +790,116 @@ mod held {
                 assert_eq!(stopped.given_up(), 0);
                 stopped.finish();
             });
+        }
+    }
+
+    /// A program that records its frames and puts them itself reaches a peer while that is answered as it
+    /// does any other: each frame live, once and in order. The CONTROL is that some came before the
+    /// answer's end. Turned red by a put of the program's own that passes an answered link over, or by a
+    /// record the cache sends beside it.
+    #[test]
+    fn a_frame_recorded_and_put_by_its_program_is_live_during_an_answer() {
+        const OWN: usize = 10;
+        let _program = crate::programs::admit();
+        // SAFETY: fresh sessions and handles, let go of before the test ends.
+        unsafe {
+            each(|stopped| {
+                let pair = &stopped.pair;
+                pair.stops_reading(false);
+                for at in FRAMES..FRAMES + OWN {
+                    pair.record(at);
+                    let mut bytes = vec![0u8; header()];
+                    bytes.extend(long_frame(at));
+                    let mut payload = std::mem::zeroed();
+                    let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+                    assert_eq!(copied, Z_OK);
+                    let put = z_publisher_put(
+                        z_publisher_loan(&pair.peer.publisher),
+                        z_bytes_move(&mut payload),
+                        std::ptr::null(),
+                    );
+                    assert_eq!(put, Z_OK);
+                }
+                stopped.goes_on();
+                let all: Vec<_> = (0..OWN).collect();
+                assert_eq!(
+                    [0, 1].map(|whose| stopped.live_frames(whose)),
+                    [all.clone(), all]
+                );
+                assert!(stopped.live[0].lock().unwrap().early > 0, "CONTROL");
+                assert!(stopped.asked.lock().unwrap().bytes == joined(0..FRAMES));
+                assert_eq!(stopped.given_up(), 0);
+                stopped.finish();
+            });
+        }
+    }
+
+    /// A subscriber that asks nothing, on the link a get comes by while a put waits for that link's
+    /// room, has the put once, and each behind it. The CONTROL is that the get's answer has the put too:
+    /// it was recorded before the get came. Turned red by a put that is left to the link's node and not
+    /// owed to it, or one that goes both ways.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_put_a_get_overlaps_reaches_a_subscriber_once() {
+        const THREE: usize = 3;
+        let _program = crate::programs::admit();
+        // SAFETY: as the test above; the cache outlives the thread that puts on it, which is joined.
+        unsafe {
+            for holds in [true, false] {
+                let Some(mut cfg) = holding(holds) else {
+                    continue;
+                };
+                let pair = Pair::serving(&mut cfg);
+                let [first, second] = [&pair.asker, &pair.other].map(|session| subscribe(session));
+                pair.world.for_ms(100);
+                pair.stops_reading(true);
+                let refused = pair.streams.refused_for_room();
+                let cache = std::ptr::from_ref(&pair.peer.cache) as usize;
+                let puts = std::thread::spawn(move || {
+                    for at in FRAMES..FRAMES + THREE {
+                        let bytes = long_frame(at);
+                        let put = zext_replay_publisher_put(
+                            zext_replay_publisher_loan(cache as *const _),
+                            at % INSTANCES as usize,
+                            at as u64 * 10,
+                            bytes.as_ptr(),
+                            bytes.len(),
+                            ZEXT_REPLAY_SEND_EVENT,
+                            std::ptr::null_mut(),
+                        );
+                        assert_eq!(put, Z_OK);
+                    }
+                });
+                while pair.streams.refused_for_room() == refused {
+                    assert!(!puts.is_finished(), "the link had room for every put");
+                    std::thread::yield_now();
+                }
+                let asked = ask(&pair.asker);
+                pair.world.until("the get to come", || {
+                    pair.phase() == ZEXT_REPLAY_SERVING_ANSWERING
+                });
+                pair.stops_reading(false);
+                while !puts.is_finished() {
+                    pair.world.turn();
+                    std::thread::yield_now();
+                }
+                puts.join().expect("it puts");
+                let stopped = Stopped {
+                    pair,
+                    subscribers: [first.0, second.0],
+                    live: [first.1, second.1],
+                    asked,
+                    holds,
+                };
+                stopped.goes_on();
+                assert_eq!(
+                    [0, 1].map(|whose| stopped.live_frames(whose)),
+                    [[0, 1, 2]; 2]
+                );
+                let answered = frames_in(&stopped.asked.lock().unwrap().bytes).0;
+                assert!(answered.contains(&(FRAMES as u64)), "CONTROL: {answered:?}");
+                stopped.finish();
+            }
         }
     }
 
