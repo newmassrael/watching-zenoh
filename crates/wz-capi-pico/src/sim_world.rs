@@ -1508,9 +1508,9 @@ impl World {
         };
         assert_eq!(
             refused, None,
-            "a step of a session of the world was refused"
+            "{what}: a step of a session of the world was refused"
         );
-        assert!(!restless, "an open's turn never came to rest");
+        assert!(!restless, "{what}: an open's turn never came to rest");
         assert!(reached, "STALL: {what} after {TURNS} turns");
     }
 
