@@ -14462,6 +14462,24 @@
         "A real zenoh-pico client over a link against this listener was not run in this landing.",
         "crates/wz-capi-coop/src/image.rs walks the pools laid beside each other as if each were alone, so where rows are committed late their bytes waiting may be counted off more than once; found by reading, not measured."
       ]
+    },
+    "Round 8462": {
+      "decision_summary": "The test of an Interest no row holds states the bound it is refused past\n\nThe test of a peer whose Interest finds no row filled the side with as many\nInterests as the build's MAX_INBOUND_SUB_INTERESTS and took the next one to be\nrefused. A table that grows refuses nothing while no quota is stated, so in a\nbuild whose tables grow every Interest was kept, the one past the bound too, and\nthe test failed. A build with fixed tables passed it, and that is the form the\nchange that brought it was run in. A session states its quota at its open, so\nonly the test was wrong.\n\nThe test now states the quota, the rows a table of the fixed policy holds, and\nasks one Interest past it. No code of the library changed.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables/tests.rs: a_peer_with_an_interest_no_row_holds_is_told_every_subscriber states the quota of its side (INLINE_SUB_INTERESTS) before it asks."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --lib with the features of the leg wz-session-core:tests:::6836c700 and the filter interest: 75 passed, 0 failed; the same with the filter peer_tables: 42 passed.",
+        "cargo test -p wz-session-core --lib --all-features interest: 116 passed, 0 failed.",
+        "cargo clippy -p wz-session-core --all-targets -- -D warnings: exit 0.",
+        "The 1,000 x 100 walk count of the round before (wide-sub-past-the-bound) was that of a test that had not run when it was submitted; it first ran at this commit, in the form of 6836c700, and the count held as written."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The form wz-session-core.5b4328153251, which was red, was not run by its name here; the leg 6836c700, red with it, was."
+      ]
     }
   },
   "inventory_entries": {
