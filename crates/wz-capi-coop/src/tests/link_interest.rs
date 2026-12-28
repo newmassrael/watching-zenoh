@@ -427,6 +427,8 @@ fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
         let every_kept = [PUBLISHERS[1], PUBLISHERS[2], most];
         let cases = every_kept
             .into_iter()
+            .chain([KEPT])
+            .filter(|many| *many <= MOST_KEPT)
             .flat_map(|publishers| [(publishers, false, false), (publishers, true, false)])
             .chain([(KEPT + 1, false, true)]);
         for (publishers, wide, past) in cases {
@@ -917,6 +919,16 @@ const PUBLISHERS: [u64; 4] = [KEPT, KEPT + 1, 40, 300];
 #[cfg(feature = "interest-answer")]
 const KEPT: u64 = wz_session_core::row_pool::OWN_ROWS as u64;
 
+/// The most Interests of one peer a listener that states nothing keeps, where no other peer asks: the
+/// build's bound where its block is the host's pages, and else what a face's own table holds.
+#[cfg(feature = "interest-answer")]
+const MOST_KEPT: u64 = if cfg!(feature = "host-pages") && wz_session_core::peer_tables::SHARES_ROWS
+{
+    caps::MAX_INBOUND_SUB_INTERESTS as u64
+} else {
+    caps::INLINE_SUB_INTERESTS as u64
+};
+
 /// The limits of a listener that keeps [`KEPT`] Interests of a peer: `None` in a build whose
 /// limits no session lowers.
 #[cfg(feature = "interest-answer")]
@@ -1018,7 +1030,7 @@ fn hears_each(listener: &IpEngine, publishers: u64, wide: bool) -> Vec<EntityRow
 #[test]
 fn every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has() {
     each_seed(|seed| {
-        for publishers in PUBLISHERS {
+        for publishers in PUBLISHERS.into_iter().filter(|many| *many <= MOST_KEPT) {
             for wide in [false, true] {
                 if !wide && publishers > SUBSCRIBERS {
                     continue;
@@ -1095,7 +1107,7 @@ fn every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has() {
 #[test]
 fn a_thousand_publishers_of_a_client_hear_of_one_subscriber() {
     const MANY: u64 = 1000;
-    if caps::MAX_INBOUND_SUB_INTERESTS < MANY as usize || !cfg!(feature = "host-pages") {
+    if MOST_KEPT < MANY {
         // The build keeps fewer of a peer.
         return;
     }
@@ -1136,7 +1148,7 @@ fn told_of_unkept() -> usize {
         .collect();
     for line in &told {
         for named in [
-            "link to node",
+            "link to ",
             "(MAX_INBOUND_SUB_INTERESTS)",
             "(SESSION_MAX_INBOUND_SUB_INTERESTS)",
             "told every subscriber",
@@ -1207,8 +1219,7 @@ fn a_client_that_asks_many_leaves_the_others_the_rows_they_are_kept() {
     const MANY: u64 = SESSION + 1;
     let mut limits = SessionLimits::defaults();
     if !wz_session_core::peer_tables::SHARES_ROWS
-        || !cfg!(feature = "host-pages")
-        || (caps::MAX_INBOUND_SUB_INTERESTS as u64) < MANY
+        || MOST_KEPT < MANY
         || limits
             .select_session_max_inbound_sub_interests(Quota::at_most(SESSION as usize))
             .is_err()

@@ -143,7 +143,17 @@ fn config_under(sim: &Sim, limits: SessionLimits) -> super::Stated {
 
 /// A session of `sim` opened under `limits` in a block of [`GUARDED`]'s.
 fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenError> {
-    let config = || config_under(sim, limits);
+    let policy = wz_session_core::policy::SessionPolicy::defaults();
+    open_as(sim, limits, policy, || config_under(sim, limits))
+}
+
+/// [`open`] of a session `config` states, under `policy`.
+fn open_as(
+    sim: &Sim,
+    limits: SessionLimits,
+    policy: wz_session_core::policy::SessionPolicy,
+    config: impl Fn() -> super::Stated,
+) -> Result<EngineHold<IpEngine>, OpenError> {
     let regions = IpEngine::open_regions(limits, [Ok(config().shape())], HeldPlaces::NONE);
     assert_eq!(
         regions.refused(),
@@ -155,7 +165,7 @@ fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenEr
         sim.clock(),
         sim.entropy(),
         config(),
-        wz_session_core::policy::SessionPolicy::defaults(),
+        policy,
         crate::OpenKeyIds::none(),
         OpenStorage {
             memory: AnyMemory::of(&GUARDED),
@@ -334,7 +344,10 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
         }
         sim.rest(&engine);
     };
-    let held = || engine.peer_aliases_held().expect("the peers' pools");
+    let held = || {
+        let pools = engine.peer_pools_held().expect("the peers' pools");
+        pools.aliases.used
+    };
     declare(1..KEYS + 1);
     assert_eq!(held(), KEYS);
     let grown = committed();
@@ -355,6 +368,79 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
 
     answer(None);
     declare(2 * KEYS + 1..2 * KEYS + 2);
+    assert_eq!(held(), kept + 1);
+}
+
+/// The Interests a client asks past the rows kept for each peer take rows whose pages are committed
+/// as it first reaches them, in chunks, each counted off the bytes that wait, and where the memory
+/// has no page for the next, that one is kept by none, and one asked once the memory answers is.
+/// Turned red by a shared row used before its pages are committed (the test ends), by a pool of
+/// Interests committed whole at the open, or by pages asked for a row at a time.
+#[cfg(all(feature = "push", feature = "interest-answer"))]
+#[test]
+fn the_interests_a_client_asks_are_committed_as_it_first_reaches_them() {
+    use super::Command;
+    use wz_session_core::interest_build::InterestKinds;
+    use wz_session_core::session_actions::InterestAsk;
+    const ASKED: usize = 2000;
+    let limits = lowered(|l| l.select_max_faces(Quota::at_most(2)));
+    let sim = Sim::new(0x5eed_c0e8);
+    if shared(&sim, limits) == 0 || caps::MAX_INBOUND_SUB_INTERESTS < 2 * ASKED {
+        // A build whose peers share no such rows.
+        return;
+    }
+    let client = sim.stand_in_announcing(
+        super::sim::STAND_IN_AT,
+        super::ROUTER_ZID,
+        wz_session_core::WhatAmI::Client,
+        CatchAll::None,
+    );
+    let (_, policy) = super::peer_interests::answering(&sim);
+    let engine = open_as(&sim, limits, policy, || {
+        config_under(&sim, limits).with(|config| CoopConfig {
+            whatami: wz_session_core::WhatAmI::Peer,
+            ..config
+        })
+    })
+    .expect("the session opens");
+    let _ = committed();
+    let waiting = engine.waiting_bytes();
+    let ask = |ids: core::ops::Range<usize>| {
+        for id in ids {
+            let every = InterestAsk {
+                kinds: InterestKinds::SUBSCRIBERS,
+                current: true,
+                future: true,
+                aggregate: true,
+            };
+            client.send(Command::Ask(id as u64, every, "demo/one"));
+        }
+        sim.rest(&engine);
+    };
+    let held = || {
+        let pools = engine.peer_pools_held().expect("the peers' pools");
+        pools.interests.used
+    };
+    ask(1..ASKED + 1);
+    assert_eq!(held(), ASKED);
+    let grown = committed();
+    assert!(
+        !grown.is_empty() && grown.len() * 100 < ASKED,
+        "the rows come in chunks: {grown:?}"
+    );
+    assert_eq!(
+        engine.waiting_bytes(),
+        waiting - grown.iter().sum::<usize>()
+    );
+
+    answer(Some(0));
+    ask(ASKED + 1..2 * ASKED);
+    let kept = held();
+    assert!((ASKED..2 * ASKED - 1).contains(&kept), "{kept} rows");
+    assert_eq!(committed(), [] as [usize; 0]);
+
+    answer(None);
+    ask(2 * ASKED..2 * ASKED + 1);
     assert_eq!(held(), kept + 1);
 }
 
