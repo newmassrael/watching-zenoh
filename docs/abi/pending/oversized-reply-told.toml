@@ -1,0 +1,13 @@
+summary = '''
+Whoever asked a query one of whose replies z_query_reply, z_query_reply_del or z_query_reply_err
+answered with -100 because its payload or its attachment is longer than the session's
+MAX_REPLY_PAYLOAD_BYTES is told an error reply, "the answer was cut short", before the final. Before,
+it heard the replies that went and the final, as after a whole answer. It is so on a link and on a
+group alike. What the program that answers is told is as before, and so is a reply to the session's own
+get, to a query a router hands the session, and one whose own bytes cannot be written.
+'''
+change = "meaning"
+reason = '''
+The owner's standing rules: an existing public contract is put right (2026-12-26 12:02, «배포 안내 없이 항상 올바르게 개선해»), and no defect of the reference is copied (2026-12-24). The delegate's judgement: a reply refused for its size leaves the same silence as one refused for want of room, and a part of an answer ended by its final alone is taken for the whole.
+'''
+approved_by = "the owner's delegate, 2026-12-28"

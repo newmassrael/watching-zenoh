@@ -24604,21 +24604,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.plane.note_stale();
         }
         let told = reply.told();
-        if told == Err(ReplyError::NoRoom) {
-            self.reply_refused(answer);
+        if let Err(refused @ (ReplyError::NoRoom | ReplyError::PayloadTooLarge)) = told {
+            self.reply_refused(answer, refused == ReplyError::NoRoom);
         }
         told
     }
 
-    /// Mark the query of `answer` as short of the reply its maker was refused for want of room, in its
-    /// callback or out of it, so its Final leaves behind an Err
-    /// (`wz_session_core::query_rows::FinalHolds::refuse_reply`).
+    /// Mark the query of `answer` as short of the reply its maker was refused, for want of room where
+    /// `for_room` and for its size elsewhere, in its callback or out of it, so its Final leaves behind
+    /// an Err (`wz_session_core::query_rows::FinalHolds::refuse_reply`).
     #[cfg(feature = "queryable")]
     #[cold]
     #[inline(never)]
-    fn reply_refused(&self, answer: &query::Answer) {
+    fn reply_refused(&self, answer: &query::Answer, for_room: bool) {
         self.plane
-            .with_holds(|holds| holds.refuse_reply(answer.generation, answer.rid));
+            .with_holds(|holds| holds.refuse_reply(answer.generation, answer.rid, for_room));
     }
 
     /// Whether the payload and the attachment of the reply `parts` describe are within the session's
