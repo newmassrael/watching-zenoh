@@ -2826,10 +2826,10 @@ mod tests {
     }
 
     /// A token its caller took is left to the planes beside the liveliness subscribers alone: it is
-    /// not bound in the peer's table, and its record moves something where it is the first the peer
-    /// answers an Interest by. A requester side that holds no pending get asks for no pair of
+    /// not bound in the peer's table, and its record moves nothing, whatever Interest it answers. A
+    /// requester side that holds no pending get asks for no pair of
     /// spaces. Turned red by an entry that binds the token (`SlotObserverOf::dispatch_taken_token`),
-    /// one that answers a move for every token, or a fan that reads the pair no one asked for
+    /// one that answers a move for a token, or a fan that reads the pair no one asked for
     /// (`RequesterTables::dispatch_record`).
     #[cfg(feature = "liveliness-token")]
     #[test]
@@ -2838,7 +2838,7 @@ mod tests {
         let mut observer = crate::slot_observer::tests::observer_of_build::<LoggedTableSinks>();
         let mut peers = PeerTables::new();
         let mut requesters = NoRequesters;
-        for (interest, moved) in [(None, false), (Some(5), true), (Some(5), false)] {
+        for interest in [None, Some(5)] {
             let declare = DeclareView {
                 body: DeclareViewVariant::CodecZenohDeclToken(
                     wz_codecs::decl_token::DeclTokenView {
@@ -2857,10 +2857,8 @@ mod tests {
             );
             let lent = record.lent_declare().expect("a Declare");
             assert_eq!(
-                observer
-                    .dispatch_taken_token(&mut peers, &mut requesters, lent)
-                    .moved(),
-                moved,
+                observer.dispatch_taken_token(&mut peers, &mut requesters, lent),
+                crate::declare::remote::DeclareCame::NOTHING,
                 "of the interest {interest:?}"
             );
             assert_eq!(peers.tokens().count(), 0, "its caller's to bind");
