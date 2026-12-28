@@ -9026,13 +9026,12 @@ mod member_keyexprs {
                 let declare = fx::declare(fx::decl_kexpr(id.into(), &format!("demo/many/{id}")));
                 let frame = encode_frame_with_declare(sn, fx::stamped(declare), true);
                 hand_in(&network, 1, member, &frame);
+                turns.for_ms(20);
             }
             for (sn, id) in (u64::from(KEYS)..).zip(1..=KEYS) {
                 let put = build_push_aliased(id, None, &id.to_be_bytes()).expect("a put by the id");
                 hand_in(&network, 1, member, &encode_frame_with_push(sn, put, true));
-            }
-            for _ in 0..3 {
-                turns.turn();
+                turns.for_ms(20);
             }
             let every: Vec<Vec<u8>> = (1..=KEYS).map(|id| id.to_be_bytes().to_vec()).collect();
             let heard = heard.lock().unwrap().clone();
