@@ -267,7 +267,8 @@ impl FaceMarks {
 /// ([`SessionTables::told_all`]): until then what the peer did not declare is not known to be absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToldAll {
-    /// The end of the peer's answer to the Interest the filter is told by, heard over the faces named.
+    /// The end of the peer's answer to the Interest the filter is told by, heard over the faces named,
+    /// or of its initial declarations.
     Answered(FaceMarks),
     /// The end of the peer's initial declarations: the filter asks it nothing.
     Initial,
