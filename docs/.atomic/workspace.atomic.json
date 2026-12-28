@@ -12112,6 +12112,39 @@
         "In the build of wz-capi-coop without interest-answer the tests a_declaration_that_moved_nothing_lets_the_session_go_as_a_read and a_write_filter_suppresses_until_a_subscriber_is_declared expect what the filter's rule did before; both are paid in the next item.",
         "A peer that is a client ends neither an answer nor its first declarations, so a put nobody subscribes still goes to it."
       ]
+    },
+    "Round 8356": {
+      "decision_summary": "An endpoint's statements are bound to its row at the open, and a listen list is one value\n\nA config states a link by the endpoint's text, and the open looked the statement up again by the\ntext of the row it had made. The row drops what it does not know, a setting after the number sign\namong it, so an endpoint written with one was opened with nothing of what the program had stated\nfor it, and nothing said so. A statement that is taken and then not read is a defect of the reading.\n\nThe open now binds the statements once, to where the config lists each endpoint: its row among the\ndials, the listeners or the groups. Every later reader asks by the row, and the bodies that looked\nup a text are gone. A path's statement is read into its endpoints' own at the same place, so the two\nlayers are resolved once. A statement of the config and a bound one are one generic form over what\nnames an endpoint.\n\nA document's listen list is one value too. Its groups lay in the layer every document replaces,\nwhile its other endpoints and their shares lay with the config's key, so a second document that\nsaid nothing of listening took the groups away and left the rest. The groups now lie with the key:\nthe whole list stands until a document names it or a program writes the key, and then the whole\nlist changes. The test that held the old answer is written to this one, because the header says of\nthe list what it now does.\n\nA document also took any text as a locator and answered that it was read, and the open refused it\nlater. The reading is now judged by the open's own: one parser for a link's endpoint, one for a\ngroup's address. What the open reads is taken, a form pico drops the tail of included.\n\nWhere the list keys of a document lie: connect/endpoints is the rows of the connect key, replaced\nwhole by a document that names it. listen/endpoints is the listen key's rows, the shares of the\nlisteners and the groups, all with the key. zext/listen-entries is the binds in the key's rows and\nthe budgets in the shares, and needs the listen list in its own document. The zext groups, the link\nsets, the dictionary and the links of the key ids lie in the layer each document replaces whole,\neach in one place.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/link_settings.rs: StatementsOf and PathOf, one form of what is stated over the name of an endpoint; LinkStatements::bind makes the RowStatements an open holds, each endpoint's read inside its path's; link_settings_for and carrier_of by text are gone",
+        "crates/wz-session-core/src/shared_key_ids.rs: a session's key-wire forms are held by the endpoint's row, SessionKeyIds::form_of; key_form_of by text is gone",
+        "crates/wz-runtime-coop/src/faces.rs, crates/wz-runtime-coop/src/transport/state.rs: a face carries EndpointAt, where the config lists its endpoint, and no text of it; endpoint_text and take_link_settings are gone",
+        "crates/wz-capi-coop/src/open_source.rs, crates/wz-capi-coop/src/engine.rs, crates/wz-capi-coop/src/engine/open.rs, crates/wz-capi-coop/src/engine/group.rs, crates/wz-capi-coop/src/engine/direct.rs, crates/wz-capi-coop/src/engine/faces_added.rs: the open binds what the config states and hands each endpoint its row's; a dial named apart from the config reads its node's statement and the session's",
+        "crates/wz-capi-coop/src/engine/path_tasks.rs, crates/wz-capi-coop/src/engine/path_tasks/dispatch.rs, crates/wz-capi-coop/src/engine/path_tasks/reads.rs: a path's tasks are placed by its endpoints' rows; the engine's table of them is PathTaskTable, a name of its own beside the statement PathTasks",
+        "crates/wz-capi-pico/src/link_settings.rs, crates/wz-capi-pico/src/session.rs: the open hands the config's statements over as they are, with no copy of them",
+        "crates/wz-capi-pico/src/config_beside.rs, crates/wz-capi-pico/src/config.rs, crates/wz-capi-pico/src/config_policy.rs, crates/wz-capi-pico/src/config_policy/kept.rs, crates/wz-capi-pico/src/session_groups.rs: the groups of the listen list lie with the listen key, replaced with it; DocumentTables' own list of them is gone",
+        "crates/wz-capi-pico/src/config_members.rs: judge_locator and judge_group_address read a document's locators and addresses by the open's parsers and refuse what those refuse",
+        "crates/wz-capi-coop/src/tests/sim.rs, crates/wz-capi-coop/src/tests/listen.rs, crates/wz-capi-coop/src/tests/path_lease.rs, crates/wz-capi-coop/src/tests/app_listen.rs: the endpoints these tests state are written with a setting the row drops",
+        "scripts/lib/feature_surface_rows.toml: the two rows of wz-runtime-coop's key-wire-forms go, which gates no public item any more"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico, features link-settings link-times link-dispatch key-wire-forms shared-key-ids session-groups listen-set config-document config-policy config-drive app-transport object-pool: 161 passed, 0 failed, of config_policy, config_members, session_groups, link_settings, config_beside, key_ids, config::tests, listen_entries and kept_documents",
+        "wz-capi-coop, all features, the library: 68 passed, 0 failed, of the tests whose endpoints now carry a setting the row drops and the ones of path tasks, shared ids and dispatch",
+        "wz-session-core, features link-settings link-times key-wire-forms shared-key-ids: 105 passed, 0 failed, of link_settings and shared_key_ids",
+        "wz-runtime-coop, features session-unicast alloc listen group reassembly link-settings link-times key-wire-forms: 176 passed, 0 failed, of faces and transport",
+        "The sizes of the images and clippy run after the tip is handed in",
+        "No mutation was run on this tip: that each new test turns red without its change is not shown here"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "z_open itself still passes over a connect locator that is no address and dials the rest, as pico's open does; the next tip has it refuse one by the document's own judgement",
+        "A key-wire form stated for a locator the config lists nowhere is taken by the open without a word, where a link's settings for one are refused",
+        "Session TLS keys that name a file nobody can read still refuse an open whose endpoints state their own",
+        "A document's JSON5 is still refused where the standard allows an escape, a space or a name the reader does not know",
+        "kept_documents, plain_documents and one test of key_ids read again until no other test holds the process's one place: the next tip gives each a process of its own"
+      ]
     }
   },
   "inventory_entries": {
