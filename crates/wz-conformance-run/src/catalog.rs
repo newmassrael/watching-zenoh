@@ -603,7 +603,7 @@ pub(crate) mod tests {
                 "CF-UC-IUT-DIALS-NARROW" => (one, End::AcceptsNarrow),
                 "CF-UC-LT-DIALS" | "CF-ROUTER-ONE" => (one, End::Dials),
                 "CF-MC-GROUP" => (one, End::Group),
-                "CF-ROUTER-TWO" => (&["lt1", "lt2"][..], End::Dials),
+                "CF-ROUTER-TWO" | "CF-ROUTER-PEER" => (&["lt1", "lt2"][..], End::Dials),
                 "CF-ROUTER-THREE" => (&["lt1", "lt2", "lt3"][..], End::Dials),
                 "CF-UC-TWO-DIAL" => (&["lt1", "lt2"][..], End::Dials),
                 "CF-UC-FOUR-DIAL" => (&["lt1", "lt2", "lt3", "lt4"][..], End::Dials),
@@ -616,7 +616,9 @@ pub(crate) mod tests {
                 Selected::No(unmet) => unmet.iter().map(|unmet| unmet.item.as_str()).collect(),
             };
             let expected: &[&str] = match purpose.configuration.as_str() {
-                "CF-ROUTER-ONE" | "CF-ROUTER-TWO" | "CF-ROUTER-THREE" => &["T-ROLE-ROUTER"],
+                "CF-ROUTER-ONE" | "CF-ROUTER-TWO" | "CF-ROUTER-THREE" | "CF-ROUTER-PEER" => {
+                    &["T-ROLE-ROUTER"]
+                }
                 _ => match purpose.selection.as_deref() {
                     Some("N-INTEREST" | "N-INTEREST and N-TOKEN") => &["N-INTEREST"],
                     Some("T-QOS") => &["T-QOS"],
