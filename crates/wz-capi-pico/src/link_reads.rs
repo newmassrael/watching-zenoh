@@ -1048,11 +1048,14 @@ mod tests {
             gone: usize,
         }
 
-        /// The steps of a key declared on `links` by a client whose session names its keys in
-        /// `form`, a subscriber of the key at the one peer hearing every put.
+        /// The steps of a key declared on `links`, or on every link where none is stated, by a
+        /// client whose session names its keys in `form`, a subscriber of the key at the one
+        /// peer hearing every put.
         #[cfg(feature = "keyexpr-declare-on-use")]
-        fn steps_of(form: &'static core::ffi::CStr, links: zext_link_set_t) -> Steps {
-            use crate::keyexpr::{z_keyexpr_loan, z_keyexpr_move, z_undeclare_keyexpr};
+        fn steps_of(form: &'static core::ffi::CStr, links: Option<zext_link_set_t>) -> Steps {
+            use crate::keyexpr::{
+                z_declare_keyexpr, z_keyexpr_loan, z_keyexpr_move, z_undeclare_keyexpr,
+            };
             use crate::link_sets::tests::sessions::state;
             use crate::link_sets::{zext_declare_keyexpr, zext_keyexpr_options_t};
             use crate::{
@@ -1100,8 +1103,13 @@ mod tests {
                 );
                 let mut declared: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
                 let told = bytes_of(&world, || {
-                    let on = zext_keyexpr_options_t::on(links);
-                    let answered = zext_declare_keyexpr(zs, &mut declared, &text, &on);
+                    let answered = match links {
+                        Some(links) => {
+                            let on = zext_keyexpr_options_t::on(links);
+                            zext_declare_keyexpr(zs, &mut declared, &text, &on)
+                        }
+                        None => z_declare_keyexpr(zs, &mut declared, &text),
+                    };
                     assert_eq!(answered, Z_OK, "{form:?}");
                 });
                 let put = bytes_of(&world, || {
@@ -1110,7 +1118,7 @@ mod tests {
                     assert_eq!(sent, Z_OK);
                 });
                 let mut publisher =
-                    publisher_on(&dialler, &*z_keyexpr_loan(&declared), Some(&links));
+                    publisher_on(&dialler, &*z_keyexpr_loan(&declared), links.as_ref());
                 let published = [(); 2].map(|()| {
                     bytes_of(&world, || {
                         let sent = z_publisher_put(
@@ -1121,10 +1129,10 @@ mod tests {
                         assert_eq!(sent, Z_OK);
                     })
                 });
-                let of_set = if links.slots & 1 == 1 { 2 } else { 0 };
+                let to_peer = links.is_none_or(|links| links.slots & 1 == 1);
                 assert_eq!(
                     heard.load(core::sync::atomic::Ordering::SeqCst),
-                    1 + of_set,
+                    if to_peer { 3 } else { 1 },
                     "{form:?}: each put that goes to the peer is heard once"
                 );
                 z_publisher_drop(z_publisher_move(&mut publisher));
@@ -1143,20 +1151,26 @@ mod tests {
             }
         }
 
-        /// A key declared on a set is told to the set's peer when the session's key-wire form says
-        /// so: as it is declared under `declared`, before the first put that names it under
-        /// `on-use`, never under `literal`; and it is retracted from a peer that was told it alone.
-        /// A put that may go to any link names the key whole under every form. The CONTROL is
-        /// `declared`, upstream's. A set whose link is down sends the put on any link and nothing
-        /// else. Turned red by a declaration on a set told by another rule than one on every link,
-        /// or by one told outside its set.
+        /// A key declared on a set is told to the set's peer, and retracted from it, when one on
+        /// every link is under the session's key-wire form: as it is declared, or under `on-use`
+        /// before the first put that names it. A put that may go to any link names the key whole
+        /// under every form, and so does each put under `literal`. The CONTROL is `declared`,
+        /// upstream's. A set whose link is down sends the put on any link and nothing else. Turned
+        /// red by a declaration on a set told by another rule than one on every link, or by one
+        /// told outside its set.
         #[cfg(feature = "keyexpr-declare-on-use")]
         #[test]
         fn a_key_on_a_set_is_told_when_its_key_wire_form_says() {
-            let dialled = zext_link_set_t { slots: 1 };
-            let at_once = steps_of(c"declared", dialled);
-            let on_use = steps_of(c"on-use", dialled);
-            let whole = steps_of(c"literal", dialled);
+            let [at_once, on_use, whole] = [c"declared", c"on-use", c"literal"].map(|form| {
+                let on_set = steps_of(form, Some(zext_link_set_t { slots: 1 }));
+                let on_all = steps_of(form, None);
+                assert_eq!(
+                    (on_set.told, on_set.published, on_set.gone),
+                    (on_all.told, on_all.published, on_all.gone),
+                    "{form:?}: a set is told as every link is"
+                );
+                on_set
+            });
             assert!(at_once.told > 0 && at_once.gone > 0, "CONTROL: {at_once:?}");
             let [first, second] = at_once.published;
             assert_eq!(first, second, "each put names the key told before it");
@@ -1167,13 +1181,7 @@ mod tests {
                 ..at_once
             };
             assert_eq!(on_use, expected, "on-use");
-            let expected = Steps {
-                told: 0,
-                put: at_once.put,
-                published: [at_once.put; 2],
-                gone: 0,
-            };
-            assert_eq!(whole, expected, "literal");
+            assert_eq!(whole.published, [at_once.put; 2], "literal names it whole");
             let port = wz_session_core::link_restriction::LISTENER_SLOTS.start;
             let elsewhere = zext_link_set_t { slots: 1 << port };
             for form in [c"declared", c"on-use", c"literal"] {
@@ -1183,7 +1191,7 @@ mod tests {
                     published: [0; 2],
                     gone: 0,
                 };
-                assert_eq!(steps_of(form, elsewhere), expected, "{form:?}");
+                assert_eq!(steps_of(form, Some(elsewhere)), expected, "{form:?}");
             }
         }
 
