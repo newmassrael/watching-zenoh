@@ -14084,6 +14084,82 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 8446": {
+      "decision_summary": "A read of the program's own thread that asks for one unit of input passes over the other links and hands them their time alone, and the lease judged in that time read their silence from what the session had taken in, not from what waited at the node. A callback longer than a link's lease, on another link's value, so ended a link whose values lay unread in this node's memory or its kernel, and those values were lost though their senders had been told they were sent. A lease is the peer's silence. A step that hands a link its time with none of its input now asks the link, where its lease ends by then and only there, whether input of it waits unread, a unit or, where its links read into a pool that has no buffer left, what its stack may hold, and counts the peer heard if so. A link whose read stops for room is left to its lease on purpose: its peer takes nothing, and two sessions that stop each other's read have no other end. The other ends of a link were read and kept: a peer's stream end, its CLOSE and its reset are told behind every value that reached the node, in the order they came, and tests now hold each of the three. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/drive.rs: hear_unread counts the peer heard at a lease that ends by the time given where the caller finds input unread; judge_lease is unchanged",
+        "crates/wz-runtime-coop/src/session_drive.rs: LinkSession::hear_unread and LinkRecord::hear_unread ask the link for a unit, which stays the link's, or whether it waits for a buffer of its pool",
+        "crates/wz-capi-coop/src/engine/direct.rs: Session::step_front asks before it serves a link its time alone, but for a link whose read stops for room",
+        "crates/wz-capi-coop/src/tests/heard_to_end.rs is new: the end of a stream, a CLOSE and a reset each behind values a slow callback has not taken, and a read of one unit that passes over a second link for longer than its lease",
+        "crates/wz-capi-coop/src/tests/sim.rs: a stand-in that resets its connection behind what it sent",
+        "docs/zenoh-logic-as-sce-kinds/files.md: the row of the new test file"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop heard_to_end with the engine features of the shipped single-threaded form and std: exit 0, 2 passed. With those of the shipped multi-threaded form and std: exit 0, 1 passed; the read of one unit is a build's without threads",
+        "cargo test -p wz-runtime-coop a_lease_ends_no_link_whose_input_waits_unread, in a form with session-unicast-accept: exit 0, 1 passed. Its control, the same unread unit with nothing heard, ends with its lease",
+        "cargo check -p wz-capi-pico in the shipped single-threaded and multi-threaded forms: exit 0",
+        "cargo clippy --all-targets -D warnings in the default form of wz-session-core, wz-runtime-coop and wz-capi-coop: exit 0",
+        "14 static gates of scripts/lib, the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner, and land_preflight --tip: exit 0",
+        "Not judged: clippy with every feature, the size of the images, and whether the engine's two tests turn red without the change, which was not tried"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A session that reads a batch of samples sends its keep-alives only once the batch is handed, so callbacks that together outlast the peer's lease end the link at the peer; the next step of this item sends the keep-alives due between two samples",
+        "What a sender's kernel still holds when its own side ends the link is lost with the socket; the receiver has no part in it, and the keep-alives beside a callback and the closing side's wait for its peer close that scene",
+        "A link ended by this node to put another in its place, under the settings that replace a peer's link or join a tie, is ended with what its kernel holds unread; these settings are not the default and nothing is changed there",
+        "Whether a new link of the same peer can hand its values ahead of what an old link still holds is not shown by a test"
+      ]
+    },
+    "Round 8447": {
+      "decision_summary": "An advanced subscriber ordered sixteen publishers and held back 1,632 bytes of samples, and a recovery its session had no room for was given up at once. A seventeenth publisher took the row of the one met longest ago, which then took the next one's, so with one publisher past the rows none kept its order: no recovery, no miss and no duplicate was told for any of them. The three belong together, since a publisher that loses a number holds the ones after it back until its get ends, and a session has 24 gets out at once. A host's subscriber now orders 1,024 publishers and holds back 1,048,576 bytes. Sixteen rows stay in the subscriber's own part, and the rest are taken in doubling blocks of the memory it holds samples back in, whose addresses the declaration reserves, so nothing is allocated as publishers are met. A row is never given to another publisher: one met with none left is delivered as it comes, and the log is told at the first such sample and at each doubling. A recovery the table of gets refuses is asked again as a get leaves the table, within the time the get itself would have had; past it, its hole is told as a miss and what waited for it goes on. A build for no operating system keeps sixteen rows and 1,632 bytes.",
+      "changes_bullets": [
+        "MAX_ADVANCED_SOURCES is 1,024 by default and ADVANCED_SUBSCRIBER_PENDING_BYTES 1,048,576, with 16 and 1,632 for a build for no operating system.",
+        "The table of sources lies in the subscriber's part for its first sixteen rows and in blocks of the subscriber's hold-back past them, and lets no source go for a new one.",
+        "A recovery get refused for want of a row is owed by its source, asked again at the engine's word of room, and given up with its miss told once its time is over.",
+        "A sample held back in order is linked at its publisher's end without a walk of the ones held.",
+        "The subscriber's own hold-back of a heap build is made in place in zeroed memory, so it passes over no stack.",
+        "The count that tells the log at each doubling is one type of the diagnostics module, which the caches' arena and the sources' table both use.",
+        "MAX_PENDING_QUERIES stays at 24."
+      ],
+      "verification_bullets": [
+        "On the code before, the new test of the pico library failed with 17 publishers that skip the same number, none of them asked for; on this commit it passes for 17, 40 and 300 publishers whose caches answer round by round, each sample delivered once and in order and each one a cache no longer had told once as a miss.",
+        "The tests named advanced_ of wz-ext-pubsub ran 274, those named advanced of the library of wz-capi-pico ran 48, those named advanced_ of its two-session tests ran 9 and those of its session memory door ran 4, all passing.",
+        "The 4 tests of wz-session-core on the caches' arena and on the count told to the log passed, and the 19 of wz-capi-coop on the session's plan.",
+        "Right after the open and the join a listener holds 28,672 bytes of its block resident, 7 pages, and a dialler 20,480, 5 pages, the same as before; the reserved addresses grow from 13,611,008 to 21,987,328 and from 13,438,976 to 21,815,296.",
+        "Clippy passed with the default features of wz-ext-pubsub, wz-session-core and wz-capi-pico, with five narrower forms of wz-ext-pubsub and with the advanced history of wz-runtime-tokio; some of these runs and of the tests were on a commit that differs from this one in help texts and comments alone.",
+        "The 18 static gates and the tip preflight answered 0.",
+        "Not run: the tests of wz-runtime-tokio, the new test without threads, clippy with every feature, a Windows host, the sizes of the images, and the pages a declaration of an advanced subscriber writes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "At most 24 recoveries of a session are out at once; the others wait for one to end, within the get's own time.",
+        "A publisher keeps its row until the subscriber goes unless the build and the subscriber sweep the ones that went away, so a build of sixteen rows orders the first sixteen publishers met over the subscriber's life.",
+        "A lookup of a publisher walks the rows in order, so a sample of the thousandth costs a walk of a thousand rows.",
+        "On Windows, which charges memory as it is committed, a declaration commits the subscriber's 1,048,576 bytes; this was not measured on a Windows host.",
+        "Where a program lends a subscriber its hold-back, the rows past the sixteenth take room of the lent bytes.",
+        "The images' sizes were not measured before this was handed over."
+      ]
+    },
+    "Round 8448": {
+      "decision_summary": "The documentation example of a reach of the places an ABI keeps in a session still answered the bare value, though the reach answers an option since a call made inside the program refuses it. The example no longer compiled, so the documentation tests of the crate failed. It now names the option.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: the example of `Session::with_places` answers `Option<usize>`"
+      ],
+      "verification_bullets": [
+        "cargo test --doc of wz-capi-coop, filtered to `with_places`: 3 ran, 3 passed",
+        "the static gates and the preflight of the tip: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

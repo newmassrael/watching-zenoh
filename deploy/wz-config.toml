@@ -1214,7 +1214,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes or a new source takes the row met longest ago, as zenoh-pico's subscriber keeps its sources."
+help = "The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes, as zenoh-pico's subscriber keeps its sources."
 
 # Each new link of an advanced subscriber gated on its history: a link that comes up after the
 # declaration has the history of the node at its far end asked of that node alone, and the live
@@ -6867,22 +6867,29 @@ id = "MAX_ADVANCED_SOURCES"
 kconfig = "WZ_LIMIT_MAX_ADVANCED_SOURCES"
 kind = "bound"
 driven = "remote"
-default = 16
+default = 1024
 storage = "capacity"
 scope = "entity"
-# Bound in the build: the rows lie in each advanced subscriber's own part, on every runtime that
-# hosts one, so meeting a new publisher takes no memory.
+# Bound in the build: sixteen rows lie in each advanced subscriber's own part, and the rest in the
+# memory it holds samples back in (ADVANCED_SUBSCRIBER_PENDING_BYTES), taken as they are met.
 binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
 The publishers one advanced subscriber orders at once, of each of its two
 kinds (those that number their samples and those that only timestamp them):
-the rows of the tables kept with the subscriber. A publisher met while every
-row is taken takes the row of the one met longest ago that holds no sample
-back and waits on no get; while every row does, its samples are delivered as
-they come, unordered.
+the rows of the table kept with the subscriber. Past sixteen they lie in the
+memory the subscriber holds samples back in, taken as publishers are met. A
+publisher met while every row is taken has none, and those that have one keep
+theirs: its samples are delivered as they come, with no recovery, no miss and
+no duplicate told, and the log is told of them, at the first and at each
+doubling of their count. A row is let go of by the sweep of the publishers that
+went away, where the subscriber runs one.
 '''
+
+[limit.no_os]
+value = 16
+reason = "A microcontroller's image keeps every row in the subscriber's own part, which it reserves whether they are met or not, and hears few publishers on one key."
 
 [limit.pico]
 bound = "none"
@@ -6890,14 +6897,14 @@ reason = "zenoh-pico keeps the sources of an advanced subscriber on its heap, bo
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the sources an advanced subscriber orders: zenoh keeps the sequenced ones in a map that grows with each publisher and the timestamped ones in a cache that lets its least recently used entry go, and zenoh-pico keeps both in hash maps of chained buckets, sixteen of them to begin with (`vendor/zenoh-pico/include/zenoh-pico/collections/hashmap.h` @ `#define _Z_DEFAULT_HASHMAP_CAPACITY 16`). wz keeps a fixed table of each kind and lets the least recently met idle source go, as the timestamped cache does; the default is those sixteen."
+reason = "No key of upstream's configuration bounds the sources an advanced subscriber orders: zenoh keeps the sequenced ones in a map that grows with each publisher and the timestamped ones in a cache that lets its least recently used entry go, and zenoh-pico keeps both in hash maps of chained buckets, sixteen of them to begin with (`vendor/zenoh-pico/include/zenoh-pico/collections/hashmap.h` @ `#define _Z_DEFAULT_HASHMAP_CAPACITY 16`). wz keeps one table of both kinds in the memory of the subscriber, the first sixteen rows in its part and the rest in blocks taken as publishers are met, and lets no publisher it orders go for a new one, which would then lose its place in its order. The default is more publishers of one key than a program is known to hear, and a subscriber that hears few takes the memory of few."
 
 [[limit]]
 id = "ADVANCED_SUBSCRIBER_PENDING_BYTES"
 kconfig = "WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES"
 kind = "bound"
 driven = "remote"
-default = 1632
+default = 1048576
 storage = "capacity"
 scope = "entity"
 # Bound in the build: each advanced subscriber's share is a block of its session's arena.
@@ -6909,12 +6916,20 @@ The bytes one advanced subscriber holds samples back in while what comes
 before them is on its way (a recovery or history get): one block of the memory
 its session keeps its caches in, taken at its declaration, an arena in which
 each held sample is a block as long as its header, key, encoding schema,
-payload and attachment. A sample that finds no room is not held: what its
-publisher holds goes on first, in order, with a miss reported for each hole
-given up, and then it. A subscriber the program lends bytes of its own
+payload and attachment. The rows of the publishers past the sixteenth
+(MAX_ADVANCED_SOURCES) lie there too. A sample that finds no room is not held:
+what its publisher holds goes on first, in order, with a miss reported for each
+hole given up, and then it. The declaration reserves the block's addresses and
+writes none of it but its ends: a page is taken as samples first reach it. On
+Windows, which charges memory as it is committed, the declaration commits it
+whole. A subscriber the program lends bytes of its own
 (zext_declare_advanced_subscriber) holds its samples there instead, sized for
 it.
 '''
+
+[limit.no_os]
+value = 1632
+reason = "The arena is part of a microcontroller's image whether samples reach it or not; these bytes hold ten records of the samples zenoh-pico's tests publish into a cache of ten (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`), which is the most a subscriber recovering from that cache holds back at once."
 
 [limit.pico]
 bound = "none"
@@ -6922,7 +6937,7 @@ reason = "zenoh-pico keeps the samples an advanced subscriber holds back on its 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds what an advanced subscriber holds back: zenoh and zenoh-pico keep each held sample on the heap, at most the history's max_samples of each publisher. wz keeps them as records of an arena of the subscriber's own bytes, so holding a sample allocates nothing, and gives up the wait rather than a sample when they are full. 1632 is the default of the memory a session keeps its publishers' caches in (ADVANCED_CACHE_BYTES), and holds ten records of the samples zenoh-pico's tests publish into a cache of ten (`vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `pub_opts.cache.max_samples = 10;`), which is the most a subscriber recovering from that cache holds back at once."
+reason = "No key of upstream's configuration bounds what an advanced subscriber holds back: zenoh and zenoh-pico keep each held sample on the heap, at most the history's max_samples of each publisher. wz keeps them as records of an arena of the subscriber's own bytes, so holding a sample allocates nothing, and gives up the wait rather than a sample when they are full. The bytes a hole holds back are known only as they come, so the arena is a budget, as zenoh-pico's heap is: the default holds a sample of 1 KB of each of about 800 publishers that lost one at once, their rows among them, and a declaration writes none of it."
 
 [[limit]]
 id = "MAX_LOCATOR_LEN"
@@ -11318,9 +11333,8 @@ since = 2
 help = '''
 Whether an advanced subscriber sweeps the sources that went away, as upstream
 zenoh's does. Off, as zenoh-pico's subscriber, a source keeps its row until the
-subscriber goes or a new source takes the row met longest ago. On, every
-retention period a source not heard from and whose liveliness token is gone
-lets go of its row. A build without the advanced-source-retention capability
+subscriber goes. On, every retention period a source not heard from and whose
+liveliness token is gone lets go of its row. A build without the advanced-source-retention capability
 has only off.
 '''
 

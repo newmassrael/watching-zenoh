@@ -96,6 +96,9 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// that was stopped.
     #[cfg(feature = "storage-profile")]
     pub held: crate::reply_hold::HeldLentChain<P>,
+    /// A build that holds no reply back keeps nothing by its storage.
+    #[cfg(not(feature = "storage-profile"))]
+    pub(super) held: core::marker::PhantomData<fn() -> P>,
     /// Whether the table holds another get the take picks after this one, read under the same hold,
     /// so an end that finds none left takes no hold of its own to learn it.
     pub more: bool,
@@ -191,6 +194,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             expose,
             #[cfg(feature = "storage-profile")]
             held,
+            #[cfg(not(feature = "storage-profile"))]
+            held: core::marker::PhantomData,
             more,
         })
     }
