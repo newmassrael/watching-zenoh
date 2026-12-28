@@ -308,8 +308,10 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *   - everything else such a link carries waits behind the reply, the values of
  *     its node, its answers to other gets and its close among them. The other
  *     links are read on while the closure runs, where a second thread of the
- *     session reads and a receive buffer is free: in a build for no operating
- *     system, whose links share two buffers by default, they may wait too;
+ *     session reads (concurrent-reads) and a receive buffer is free: in a build
+ *     for no operating system, whose links share two buffers by default, they
+ *     may wait too. Where one thread reads every link and runs the closure, a
+ *     link waits for one call of the closure for each node that answers;
  *   - a closure that itself waits for something such a link is yet to bring
  *     waits till the get's deadline ends the get, which has the link read on;
  *   - a node whose answers are taken too slowly may be refused its next one by

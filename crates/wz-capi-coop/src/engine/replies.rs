@@ -110,8 +110,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }
-        #[cfg(wz_leaves_answers)]
-        self.let_go_unused(taken);
     }
 
     /// Hand the alive token at `keyexpr`, claimed under `held` for the pending liveliness get
@@ -155,8 +153,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }
-        #[cfg(wz_leaves_answers)]
-        self.let_go_unused(taken);
     }
 }
 

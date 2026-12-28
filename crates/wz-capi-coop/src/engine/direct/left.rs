@@ -23,14 +23,37 @@ use wz_session_core::network_message::{answered_by, Answered};
 use wz_session_core::session_tables::{AnswerPlace, GetKind, Reserved};
 
 use super::super::get::GetCall;
-use super::super::owed::Debts;
 use super::super::CallEnd;
 use super::*;
 
-/// How long the calls of the answers one step of a link hands may take before the answers left in it
-/// are read by the link's next step: past it the other links the thread reads have a step of theirs, so
-/// each waits for one call and not for those of a batch.
+/// How long a step of a link may have taken once a call of a get it made returns, for the step to go
+/// on: past it the step ends there, so the other links the thread reads each wait for one such call and
+/// not for those of a batch, however the replies lie in their frames.
+#[cfg(any(feature = "listen", feature = "group"))]
 const CALLS_US: u64 = 10_000;
+
+/// What a step of a link does of the answers it reads, beside the link's records: kept from one unit
+/// of its input to the next, and let go of as it ends (`Session::answers_ended`).
+pub(super) struct StepAnswers<Abi: EngineCallbacks> {
+    /// What the answer read next is handed or kept by (`DirectSink::leaves_behind`).
+    pub(super) taken: Option<registry::Reserved<Abi>>,
+    /// Whether that is the call of its get.
+    calls: bool,
+    /// Whether the step reads no more, of any kind: a call it made is over for which something waits,
+    /// which is handed before what the link brings next, or which took long (`CALLS_US`).
+    pub(super) ends_step: bool,
+    /// Whether the step left an answer, the link marked.
+    left: bool,
+}
+
+impl<Abi: EngineCallbacks> StepAnswers<Abi> {
+    pub(super) const NONE: Self = Self {
+        taken: None,
+        calls: false,
+        ends_step: false,
+        left: false,
+    };
+}
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     DirectSink<'_, L, C, Abi>
@@ -53,22 +76,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Take, under the session's lock, what the answer that begins with `head` is handed or kept by
     /// (`SessionTables::place_answer`): held with the read's records till the answer is handed, or none,
-    /// and the link marked. One is left as well where what waited is about to be handed, and where the
-    /// calls this step made took long ([`CALLS_US`]): its link is let go of at once, and read on once the
-    /// thread made what is owed.
+    /// and the link marked. One is left as well where what waited is about to be handed: its link is
+    /// let go of at once, and read on once that is made.
     #[inline(never)]
     fn take_for_answer(&mut self, head: &[u8], wire: usize) -> bool {
         let Some((answered, named)) = answered_by(head) else {
             return false;
         };
         let engine = self.engine;
-        if self.records.taken.is_some() {
-            cold_path();
-            self.let_go();
-            engine.let_go_unused(self.records.taken);
-            #[cfg(wz_one_lock)]
-            self.take_again();
-        }
         let row = self.turned_row();
         let at = self.records.face.at();
         let mut own;
@@ -107,27 +122,49 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(get) = get else {
             return false;
         };
-        if self.called && state.engine.now_us().saturating_sub(self.read_us) >= CALLS_US {
-            engine.waits_owed.store(true, Ordering::Release);
-        }
         let full = engine.waits_owed.load(Ordering::Acquire)
             || match tables.place_answer(get, answers, at, wire.saturating_add(key)) {
                 AnswerPlace::Unneeded => false,
                 AnswerPlace::Taken(taken) => {
-                    self.called |= matches!(taken, Reserved::Call(_));
-                    *self.records.taken = Some(taken);
+                    let answers = &mut *self.records.answers;
+                    answers.calls = matches!(taken, Reserved::Call(_));
+                    answers.taken = Some(taken);
                     false
                 }
                 AnswerPlace::Full => true,
             };
         if full {
             cold_path();
+            self.records.answers.left = true;
             row.words.owes.leave_answer();
             engine.links_left.store(true, Ordering::Release);
             #[cfg(test)]
             engine.takes.answers_left.fetch_add(1, Ordering::Relaxed);
         }
         full
+    }
+
+    /// The answer read last was handed, or refused by its get with what was taken for it unused, which
+    /// is let go of here. After a call, the step is judged ([`StepAnswers::ends_step`]).
+    #[inline(always)]
+    pub(super) fn answer_handed(&mut self) {
+        self.engine.let_go_unused(&mut self.records.answers.taken);
+        if self.records.answers.calls {
+            self.answer_called();
+        }
+    }
+
+    #[inline(never)]
+    fn answer_called(&mut self) {
+        let engine = self.engine;
+        let answers = &mut *self.records.answers;
+        answers.calls = false;
+        answers.ends_step |= engine.waits_owed.load(Ordering::Acquire);
+        // The dial role's one link has no other beside it to wait for its step.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        {
+            answers.ends_step |= engine.due.now_us().saturating_sub(self.read_us) >= CALLS_US;
+        }
     }
 }
 
@@ -172,7 +209,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Have one link whose read left an answer read on from it, the next after the one the last room
     /// went to: a reply that waited was handed and left its room. So peers that answer faster than the
-    /// callback takes are read in turn, and none waits for another's last answer.
+    /// callback takes are read in turn, and none waits for another's last answer. One whose link is
+    /// over reads none, and the room goes to the one after it.
     #[inline(always)]
     pub(in crate::engine) fn read_next_left(&self) {
         if self.links_left.load(Ordering::Acquire) {
@@ -190,7 +228,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if face.words.owes.take_behind() {
                 self.left_last.store(face.at(), Ordering::Relaxed);
                 self.wake_face(face);
-                return;
+                if !face.words.owes.word().link_over() {
+                    return;
+                }
             }
         }
         self.read_each_left();
@@ -278,23 +318,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Have `face` read at once where the answer its step left behind, as the word `debts` said, was
-    /// told to read on while the step said when the row is due next. Where no thread reads beside this
-    /// one, what the step owes of its calls is made here (`Self::link_call_ended`).
+    /// The step that read `read`'s link is over: what it took for an answer it did not hand is let go
+    /// of. Whether it left one.
     #[inline(always)]
-    pub(super) fn left_meanwhile(&self, face: &DirectFace<L, C, Abi>, debts: Debts) {
-        if debts.behind() {
-            cold_path();
-            #[cfg(wz_leaders)]
-            let alone = self.sole_reader;
-            #[cfg(not(wz_leaders))]
-            let alone = true;
-            if alone && self.waits_owed.swap(false, Ordering::AcqRel) {
-                self.read_left_links();
-            }
-            if !face.words.owes.still_behind() {
-                self.wake_face(face);
-            }
+    pub(super) fn answers_ended(&self, read: &mut RowRead<L, C, Abi>) -> bool {
+        let RowRecords::Link(records) = read.beside_mut() else {
+            return false;
+        };
+        let answers = &mut records.answers;
+        self.let_go_unused(&mut answers.taken);
+        answers.ends_step = false;
+        core::mem::take(&mut answers.left)
+    }
+
+    /// Have `face` read at once where its step left an answer that was told to be read on while the
+    /// step said when the row is due next: one told before that has its due written over.
+    #[cold]
+    pub(super) fn left_meanwhile(&self, face: &DirectFace<L, C, Abi>) {
+        if !face.words.owes.still_behind() {
+            self.wake_face(face);
         }
     }
 }

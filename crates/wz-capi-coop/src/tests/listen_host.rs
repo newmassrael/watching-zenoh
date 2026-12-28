@@ -2178,6 +2178,19 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
 /// it go.
 #[cfg(all(wz_leaders, feature = "read-team"))]
 fn answers_beside(peer: &Stepped, count: u32, len: usize) {
+    answers_in_turn(peer, count, len, |_, _| ());
+}
+
+/// [`answers_beside`], each reply made once `turn` returned for its number, which is called with
+/// `count` as well once the last was made.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+fn answers_in_turn(
+    peer: &Stepped,
+    count: u32,
+    len: usize,
+    turn: impl Fn(&Engine, u32) + Send + Sync + 'static,
+) {
+    let turn = Arc::new(turn);
     let session = EngineHold::downgrade(&peer.0);
     peer.declare_entity_on_wire(
         FLOODED,
@@ -2196,6 +2209,7 @@ fn answers_beside(peer: &Stepped, count: u32, len: usize) {
                         .expect("room to keep the query")
                         .expect("the query is asked by a peer");
                     let answering = session.clone();
+                    let turn = turn.clone();
                     std::thread::spawn(move || {
                         let mut payload = vec![0; len];
                         for n in 0..count {
@@ -2205,6 +2219,7 @@ fn answers_beside(peer: &Stepped, count: u32, len: usize) {
                             let Some(engine) = answering.upgrade() else {
                                 return;
                             };
+                            turn(&engine, n);
                             // Refused once the peer that asked has closed.
                             let _ = engine.reply_query(
                                 kept,
@@ -2214,6 +2229,7 @@ fn answers_beside(peer: &Stepped, count: u32, len: usize) {
                             );
                         }
                         if let Some(engine) = answering.upgrade() {
+                            turn(&engine, count);
                             engine.release_query(kept);
                         }
                     });
@@ -2751,6 +2767,97 @@ fn a_third_nodes_value_comes_within_one_call_of_a_flooded_get() {
         "a value beside each call named"
     );
     drop((peers, third));
+}
+
+/// What waited for a call of a get is handed before the thread that made the call reads what its link
+/// brings next: here a value for a subscriber that returns only once the get was handed a reply that
+/// waited, which lies right behind the answer whose call the reply waited for. Turned red by a step
+/// that reads on past such a call.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn what_waited_for_a_call_is_handed_before_a_value_behind_it() {
+    const BEHIND: &str = "demo/behind";
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+        // One reply waits, and the next leaves its link behind.
+        config.limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(1))
+        });
+    });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
+    let handed: Arc<std::sync::OnceLock<Arc<std::sync::Mutex<Handed>>>> = Arc::default();
+    let heard = Arc::new(AtomicUsize::new(0));
+    let (into, waited) = (heard.clone(), handed.clone());
+    listener
+        .declare_entity_on_wire(
+            BEHIND,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    until("a reply that waited to be handed", || {
+                        waited
+                            .get()
+                            .is_some_and(|handed| !handed.lock().unwrap().numbers[1].is_empty())
+                    });
+                    into.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    // The first peer's second reply and the value behind it leave while the first's call runs, so
+    // one read takes both; the second peer answers inside the second's call.
+    let (sent, calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let tell = sent.clone();
+    answers_in_turn(&peers[0], 2, 100, move |engine, n| {
+        if n == 2 {
+            engine
+                .publish_on_wire_all(BEHIND, &WireKey::literal(), b"v", &remote())
+                .expect("the peer's link carries its put");
+            tell.store(1, Ordering::SeqCst);
+        }
+    });
+    let begun = calls.clone();
+    answers_in_turn(&peers[1], 3, 101, move |_, n| {
+        if n == 0 {
+            until("the second call", || begun.load(Ordering::SeqCst) == 2);
+        }
+    });
+    until("both peers' queryables heard", || {
+        listener.peers_answering(FLOODED) == 2
+    });
+    let asked = ask_flooding(
+        &listener,
+        100,
+        wz_session_core::query_mode::ConsolidationMode::None,
+        600_000,
+        None,
+        move |engine, call| {
+            if call > 1 {
+                return;
+            }
+            calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                until("the value to leave", || sent.load(Ordering::SeqCst) == 1);
+            } else {
+                until_one_is_left(engine);
+            }
+        },
+    );
+    handed.set(asked.clone()).ok().expect("set once");
+    until("the get to end", || asked.lock().unwrap().ended);
+    until("the value to be heard", || {
+        heard.load(Ordering::SeqCst) == 1
+    });
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+    assert_eq!(asked.numbers, [vec![0, 1], vec![0, 1, 2]]);
+    assert!(!asked.overlapped, "one call at a time");
+    drop(peers);
 }
 
 /// Where one thread reads every link and makes the calls as well (`concurrent-reads` off), a third
