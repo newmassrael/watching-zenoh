@@ -9,7 +9,6 @@ use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::dial::Begun;
 #[cfg(feature = "link-settings")]
-use wz_runtime_coop::faces::EndpointRole;
 use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
 use wz_runtime_coop::session_drive::InPlace;
 #[cfg(any(feature = "scout-autoconnect", all(wz_face_joins, feature = "gossip")))]
@@ -604,20 +603,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(Untaken::Handshaking);
         }
         let at = held.at();
-        let times = self.link_times();
-        // A link taken on a port whose endpoint states its own handshake bound is held to it.
-        #[cfg(feature = "link-settings")]
-        let times = {
-            let transport = &self.engine.transport;
-            LinkTimes {
-                accept_timeout_ms: transport
-                    .life_times(transport.endpoints.on(EndpointRole::Listen, port), None)
-                    .handshake_ms
-                    .unwrap_or(times.accept_timeout_ms),
-                ..times
-            }
-        };
-        let life = (times, LinkRole::Taken, 0);
+        let life = (self.link_times(), LinkRole::Taken, 0);
         if self.push_face(held, life, super::link_sets::taken(port)) {
             // The face keeps the row of its port, by which its entry's handshakes are counted.
             #[cfg(feature = "listen-set")]

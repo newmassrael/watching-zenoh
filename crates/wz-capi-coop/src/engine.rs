@@ -9893,14 +9893,14 @@ fn groups_up<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallba
 }
 
 /// The times the life of each link of a session opened with `config` is counted in: a dial and
-/// its handshake by the open's timeout, an accepted link's handshake by the acceptor's.
+/// its handshake by the open's timeout. An accepted link's handshake is bounded by its session's
+/// machine (`SessionTimeouts::accepting_inactivity_ms`).
 fn link_times(config: &CoopConfig) -> LinkTimes {
     LinkTimes {
         open_timeout_ms: config.open_timeout_ms,
         open_counts: wz_session_core::link_life::OpenCounts::of(config.wire_dialect),
         redial_ms: config.redial_ms,
         dial_look_ms: DIAL_LOOK_MS,
-        accept_timeout_ms: config.timeouts.accepting_inactivity_ms,
         open_retry: config.persistence.connect,
         pace: config.persistence.connect_pace,
         reconnect: config.reconnect,

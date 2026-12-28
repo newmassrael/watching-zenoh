@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session that listens judges the peer of a link it took by that peer's silence alone, and not by the time its own read lost
+'''
+changes = '''
+- A listening session gave the link it took one second from the taking, and judged it at the first turn after, before anything was read. A session whose read stood still that long closed the link with the peer's first word unread on it, and the peer's open failed as a lost link. The same body served every form, with a read task and with the program's own reads.
+- The life of a taken link counts no time of its own now. The session's machine alone bounds an accept, from the first turn it takes on the link, and judges it after what waits on the link is read.
+- The peer has the bound for each word it owes: its first, and the second from the answer to the first. An answer given late leaves the peer its whole time.
+- An accept that goes nowhere holds its place for twice the bound at most. The words of its peer that move nothing arm nothing.
+- A bound an endpoint states for its links holds the links taken on it as before, read by the machine alone.
+- zenoh and zenoh-pico count one time over both words, so a slow peer they would let go at the bound may be held here for up to twice it.
+'''
+verification = '''
+- In the simulated world a listener whose reads stop for three bounds, at every place of the exchange, takes the peer that spoke meanwhile, read by a task and by the program. An accept that goes nowhere is let go by twice the bound, its first word said again every turn or not.
+- The listener's, the one-face, the entries' and the threaded listener's tests of the engine pass in the form with a driven reader, link tasks, listening and queries (112 passed, 1 ignored). The core's tests of the life, the deadlines, the timers and the row pass with every feature (113), and the runtime's of the faces and the drive (9).
+- The compiler's lints pass on the engine in its default form and in that form, and on the core, the runtime and the open plan in their default forms.
+- The landing preflight of the tip answers 0. No size was measured.
+- Scene for the release rules: a listening peer, a bare dialler that connects and sends its InitSyn at once, the listener stopped (SIGSTOP) for 900, 1,100, 1,500 and 3,000 ms right after it took the link; the dialler is to read an InitAck, to send its OpenSyn and to read an OpenAck, 10 of 10 at each stop, in both thread forms.
+'''
+carry = '''
+- None.
+'''
