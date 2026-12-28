@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A channel whose program holds all the memory there is never hands it an empty element
+
+zenoh-pico's channel macro takes the element a callback is lent into an owned one and pushes that into its channel without reading what the take answered. The library refuses a take when the pools of what a program holds are full, so the element pushed was empty: recv answered Z_OK for a sample, a reply or a query that was not there. A refused take is now kept for the push that follows it, and the push treats a channel with no memory for a new element as one with no place for it. A fifo's push waits, as at a full fifo, until the program drops something it holds or the channel closes. A ring lets go of its oldest elements until the new one has the memory. A single-threaded fifo has nobody to wait for and drops the new element. An element no memory comes for is freed, the push answers the refusal, and the log is told of the count.
+
+The wait ends. While the channel holds an element the program will take it out and drop it, which gives its memory back and wakes the push, so this is the wait of a full fifo. Where the channel holds none, the program holds the memory elsewhere: the push waits for the length of zenoh-pico's own lease with nothing given back and then gives the element up. Where the program holds nothing, no drop would make room and the element is given up at once.
+'''
+changes = '''
+- wz-capi-pico abi: a refused take of a lent element is kept for the push that follows it
+- wz-capi-pico handlers: a push of an element whose take was refused makes the take again as its channel's rule for no place says
+- wz-capi-pico process_pool: a give-back wakes the pushes that wait for memory, one word read where none does
+- deploy/fact_owners.json: the channels of wz-capi-pico are places of the ABI, as wz-capi-c's are
+'''
+verification = '''
+- The two tests that state the defect were red on main's code, multi-threaded: the ring freed 0 elements where 2 were to go, and the push of an element whose take was refused answered 0.
+- On the tip, the tests of the channels, the process pools, the C ABI, the gets, the queries and the publishers of wz-capi-pico pass: 251 multi-threaded and 248 single-threaded on one thread, five of them new (three single-threaded).
+- Clippy of wz-capi-pico in its default form with warnings refused: clean.
+- A fifo's push that waits for memory waits in the same call and on the same thread as the push that waits at a full fifo, and holds no lock of the pools or the channel while it waits. So it holds up what a full fifo holds up today and nothing more: the read of the session whose callback it is, with every link that read serves, and that session's keep-alives, which zenoh-pico's contract puts on the thread of the read (session.rs, lease_beside_read: None). The drop that ends the wait takes the pools' lock alone and is made on the program's thread.
+- The wait's one limit is a channel that holds nothing, with nothing given back for 10 s.
+- The pages at the open are unchanged by construction: no pool changed its size, and the table of refused takes is static, 16 rows multi-threaded and one single-threaded.
+- Not run: channels driven to the pools' limit through real sessions. The pools' sizes are the old ones, so a single-threaded fifo asked to hold more than they do still loses the newest, now as a refusal the log tells of and no longer as an empty element.
+'''
+carry = '''
+- None.
+'''
