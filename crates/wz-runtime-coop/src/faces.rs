@@ -4966,6 +4966,8 @@ impl<
         }
         if self.ports.held() != held {
             self.ports.edit().hold(held);
+            #[cfg(feature = "udp-listen")]
+            self.tell_holds();
             self.moved();
         }
     }
@@ -4989,7 +4991,20 @@ impl<
                 listening.held_apart = held(row);
             }
         }
+        #[cfg(feature = "udp-listen")]
+        self.tell_holds();
         self.moved();
+    }
+
+    /// Tell each port whether it is held now ([`LinkListener::hold`]).
+    #[cfg(all(feature = "listen", feature = "udp-listen"))]
+    fn tell_holds(&self) {
+        let held = self.ports.held();
+        for listening in self.held_ports() {
+            if let Some(listener) = listening.listener.as_ref() {
+                listener.hold(listening.held_by(held));
+            }
+        }
     }
 
     /// Take a connection off the port in row `at`, `found` whether the read's wait found it ready

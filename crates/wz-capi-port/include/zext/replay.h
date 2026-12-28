@@ -235,7 +235,8 @@ zext_replay_publisher_record(const zext_loaned_replay_publisher_t *this_,
  * replay-serve-holds-sends; dispatch (may be NULL) says which. Under
  * segmented the frame goes out as the pieces of the serve function's profile,
  * so such a cache puts nothing before it serves. Z_OK when put or held; the
- * put's code when it failed (the frame is recorded); Z_EINVAL for no such
+ * put's code when it failed (the frame is recorded), or when one peer took a
+ * piece and another missed it, every piece having been put; Z_EINVAL for no such
  * instance, a frame past frame_max, an unknown kind, or a segmented cache that
  * does not serve yet (nothing recorded); ZEXT_ERR_NULL. */
 ZEXT_API z_result_t ZEXT_CALL

@@ -738,6 +738,12 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         if !admitted {
             if !read_for.actions.link_has_row() {
                 *to_engine = Some(crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError);
+                // The Close says INVALID, which a frame the peer built wrong is closed with too.
+                crate::diag_warn!(
+                    target: crate::diag::LINK_TARGET,
+                    "a link is refused in its handshake: the session holds as many links as it \
+                     has room for"
+                );
                 return DriverLoopOutcome::LinkNoRoom;
             }
             // The machine stays where it awaits the OpenSyn, under the deadline it has there: the
@@ -3626,6 +3632,33 @@ pub fn hear_unread<R: SessionRuntime, T: TimeSource>(
 ) {
     if lease_wake_deadline(actions).is_some_and(|due_ms| now_ms >= due_ms) && unread() {
         actions.stamp_rx_activity_at(now_ms);
+    }
+}
+
+/// How long after a look at a lease that found nothing to judge it by the next one is made
+/// ([`put_off_lease`]), in milliseconds: long enough that a link looked at so for long costs its
+/// reader little, and short beside any lease.
+const LEASE_LOOK_MS: u64 = 10;
+
+/// Put the judgement of a lease of `actions`' link that has ended by `now_ms` off to a next look
+/// ([`LEASE_LOOK_MS`]), the peer not counted heard: for a driver that cannot tell now whether the
+/// peer was silent (`untold`), as its link could not read what may wait. A link looked at again once
+/// it could read ends at that look where nothing of its peer's waited, and not a lease later. A
+/// lease with time left is left as it is, `untold` not asked.
+pub fn put_off_lease<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+    now_ms: u64,
+    untold: impl FnOnce() -> bool,
+) {
+    if lease_deadlines(actions).is_some_and(|deadlines| now_ms >= deadlines.expiry) && untold() {
+        // The receipt whose lease ends at the next look, which no stamp the lease ended by is past:
+        // the expiry counts from the end of the stamp's millisecond.
+        let window_ms = actions.adopted_lease_ms().saturating_add(1);
+        actions.link.note_received_at(
+            now_ms
+                .saturating_add(LEASE_LOOK_MS)
+                .saturating_sub(window_ms),
+        );
     }
 }
 

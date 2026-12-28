@@ -889,11 +889,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let mut held = lock(&task.held);
             match held.run.take() {
                 // The task's own thread let go of the session last, and closes it: it ends as this
-                // returns to it, and is waited for by nobody.
-                Some(PathRun::Own(thread, id)) if id == os::current() => {
-                    drop(held);
-                    drop(thread);
-                }
+                // returns to it, and is waited for by nobody. Its handle is let go of behind the
+                // task's lock, as the arm ends.
+                Some(PathRun::Own(_thread, id)) if id == os::current() => drop(held),
                 Some(PathRun::Own(thread, id)) => {
                     drop(held);
                     #[cfg(not(feature = "task-deadlines"))]
@@ -1278,6 +1276,16 @@ mod tests {
     /// The bytes of the first path's lane, the next one's one more.
     const LANE: usize = 4_099;
 
+    /// The tasks of the paths `statements` states, of a session with no lease task of its own.
+    fn of_paths(statements: &RowStatements, limits: &SessionLimits) -> Option<PathTaskTable> {
+        PathTaskTable::of(
+            statements,
+            #[cfg(feature = "lease-beside-read")]
+            false,
+            limits,
+        )
+    }
+
     /// Two paths of one endpoint each, the two the config dials, each asking every task.
     fn two_paths() -> RowStatements {
         let mut statements = LinkStatements::new();
@@ -1312,7 +1320,7 @@ mod tests {
     /// put in another order, or by a lane made for a task that dispatches nothing.
     #[test]
     fn the_tasks_lie_by_kind_and_a_dispatch_task_alone_has_a_lane() {
-        let made = PathTaskTable::of(&two_paths(), &SessionLimits::defaults()).expect("room");
+        let made = of_paths(&two_paths(), &SessionLimits::defaults()).expect("room");
         assert_eq!((made.reads, made.leases_end(), made.dispatches), (2, 4, 2));
         let lies: Vec<_> = made
             .tasks
@@ -1336,6 +1344,37 @@ mod tests {
         assert_eq!(made.path_of(EndpointAt::Dial(1)), Some(1));
     }
 
+    /// The session's own lease task lies once behind the receive tasks and before the paths' lease
+    /// tasks, of every link and with no lane, and the lanes stay those of the dispatch tasks. Turned
+    /// red by its place left out of the count of `PathTaskTable::made` or taken past the paths'.
+    #[cfg(feature = "lease-beside-read")]
+    #[test]
+    fn the_sessions_own_lease_task_lies_before_the_paths_lease_tasks() {
+        let limits = SessionLimits::defaults();
+        let made = PathTaskTable::of(&two_paths(), true, &limits).expect("room");
+        assert_eq!((made.reads, made.leases_end(), made.dispatches), (2, 5, 2));
+        let lies: Vec<_> = made
+            .tasks
+            .iter()
+            .map(|task| {
+                let lane = lock(&task.held).dispatch.is_some();
+                (task.name.to_str().expect("a name"), task.path, lane)
+            })
+            .collect();
+        assert_eq!(
+            lies,
+            [
+                ("p0", 0, false),
+                ("p1", 1, false),
+                ("lease", EVERY_LINK, false),
+                ("p0/lease", 0, false),
+                ("p1/lease", 1, false),
+                ("p0/dispatch", 0, true),
+                ("p1/dispatch", 1, true),
+            ]
+        );
+    }
+
     /// Paths that ask no task are given none, and a link at one's endpoint stands at no path of a
     /// task. Turned red by a task counted for a path that asks none, or by such a path kept among
     /// the members.
@@ -1349,7 +1388,7 @@ mod tests {
         let statements = statements
             .bind([(EndpointAt::Dial(0), member)].into_iter())
             .expect("the heap has room");
-        let made = PathTaskTable::of(&statements, &SessionLimits::defaults()).expect("room");
+        let made = of_paths(&statements, &SessionLimits::defaults()).expect("room");
         assert!(made.tasks.is_empty());
         assert_eq!((made.reads, made.leases_end(), made.dispatches), (0, 0, 0));
         assert_eq!(made.path_of(EndpointAt::Dial(0)), None);
@@ -1364,7 +1403,7 @@ mod tests {
         let statements = two_paths();
         let limits = SessionLimits::defaults();
         assert_eq!(
-            held_after(|| drop(PathTaskTable::of(&statements, &limits).expect("room"))),
+            held_after(|| drop(of_paths(&statements, &limits).expect("room"))),
             0,
             "CONTROL: the tasks give back what they took"
         );
@@ -1380,7 +1419,7 @@ mod tests {
             let mut refused = false;
             let held = held_after(|| {
                 refuse_after(layout, first);
-                refused = PathTaskTable::of(&statements, &limits).is_none();
+                refused = of_paths(&statements, &limits).is_none();
             });
             assert!(!refusal_owed(), "place {at}: the heap was never asked");
             assert!(refused, "place {at}: the tasks are refused");

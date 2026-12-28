@@ -8024,9 +8024,8 @@ unsafe fn assemble_stated<'a>(
     // stated on the session here, where the policy is at hand, and read off it by the open's step
     // that would open them (`open_session_links`): a build whose domain leaves the value out holds
     // neither. One the application drives is one before that step.
-    let activation = policy.link_activation();
-    let at_first_run = activation == LinkActivation::AtFirstRun;
-    if activation != LinkActivation::AtOpen {
+    let at_first_run = policy.link_activation() == LinkActivation::AtFirstRun;
+    if policy.link_activation() != LinkActivation::AtOpen {
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         if *app_driven {
             prepared.driven_by_program();

@@ -864,6 +864,7 @@ config WZ_CAP_SEGMENT_SENDER
 	bool "segment-sender"
 	default n
 	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_PUBLICATION_OPTIONS
 	help
 	  The sending side of a declared segment profile: one message cut into the pieces the profile's header describes, put on a publisher or handed to a callback (wz_capi_c_segment_sender_*, zext_segment_sender_*, wz-own doors).
 	  Exported by: pico, c.
@@ -882,6 +883,7 @@ config WZ_CAP_TRANSFER_SENDER
 	default n
 	select WZ_CAP_UNSTABLE_API
 	select WZ_CAP_E2E_SENDER
+	select WZ_CAP_PUBLICATION_OPTIONS
 	help
 	  The sending side of a transfer: one message cut into protected segments, put on a publisher or handed to a visitor (zext_transfer_sender_*, wz-own doors).
 	  Exported by: pico.
@@ -911,6 +913,7 @@ config WZ_CAP_REPLAY_CACHE
 	select WZ_CAP_GET_TO_PEER
 	select WZ_CAP_REMOTE_DECLARATION_WATCH
 	select WZ_CAP_E2E_RECEIVER
+	select WZ_CAP_PUBLICATION_OPTIONS
 	help
 	  Replay what each publisher last sent to a subscriber that arrives later: a ring of sent frames per instance, answered on a suffixed key, asked of each publisher as it appears and merged with live data in one stated order (zext_replay_*, wz-own doors).
 	  Exported by: pico.

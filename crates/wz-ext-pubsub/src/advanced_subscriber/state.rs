@@ -766,6 +766,17 @@ impl SourceState {
     fn last_sn(&self) -> Option<u32> {
         self.last_delivered.map(sn_of)
     }
+
+    /// Whether the source's first samples wait for a get of its own, which asks from no number and so
+    /// for all that one more would. Not while a history get is out, which they wait for as they do in
+    /// both upstreams.
+    #[cfg(feature = "advanced-recovery")]
+    fn first_waits(&self, history_pending: bool) -> bool {
+        !history_pending
+            && self.last_delivered.is_none()
+            && self.held.len() != 0
+            && self.pending_queries != 0
+    }
 }
 
 /// The sequence number a sequenced source's key holds: its keys are the `u32` numbers they were
@@ -1105,6 +1116,9 @@ enum Hold {
     /// The hold-back had no room and lets the oldest go: what the source holds goes on first, then
     /// the sample, if it still goes.
     Overflowed,
+    /// The hold-back had no room, nothing of the source went on yet, and the sample comes before all
+    /// it holds: the sample goes on as its first, and what is held waits on.
+    First,
 }
 
 #[cfg(feature = "advanced-recovery")]
@@ -1212,7 +1226,9 @@ impl Outlet<'_> {
     /// the sample when [`goes`] lets it ([`Hold::Overflowed`]): the span's bound gives up the
     /// wait, never a sample or its order. Under [`Overflow::RefuseNew`] it goes no further and what
     /// is held stays: a numbered sample is a hole its source's recovery asks for again or reports
-    /// once it is given up, one of no number is counted lost on the subscriber.
+    /// once it is given up, one of no number is counted lost on the subscriber. A sample that would be
+    /// its source's first goes on under either ([`Hold::First`]): once a later one went before it, no
+    /// miss tells of it.
     // Out of line: both kinds and every site of each hold through it.
     #[inline(never)]
     fn hold_back(
@@ -1236,6 +1252,16 @@ impl Outlet<'_> {
         }
         if self.hold(&mut state.held, order, &sample) {
             return Hold::Held;
+        }
+        if matches!(order, Order::Sn)
+            && state.last_delivered.is_none()
+            && self
+                .held
+                .as_ref()
+                .and_then(|held| held.chain_first(&state.held, order))
+                .is_none_or(|(first, _)| sn_follows(sn_of(key), sn_of(first)))
+        {
+            return Hold::First;
         }
         if self.overflow == Overflow::RefuseNew {
             match order {
@@ -1445,7 +1471,8 @@ pub struct RecoveryRequest {
 
 /// The get that asks the sequenced source `source`, whose row `tag` names and whose state is
 /// `state`, for what followed its last delivered sample, the source marked as asked; with
-/// `waits`, none while a get of it is in flight. The end of a get its host does not send
+/// `waits`, or while its first samples wait for one ([`SourceState::first_waits`]), none while a
+/// get of it is in flight. The end of a get its host does not send
 /// takes its mark back, as zenoh-pico takes it back at once
 /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `_Z_WARN("Failed to run periodic query");`),
 /// and the next period asks again.
@@ -1455,8 +1482,9 @@ fn periodic_request(
     tag: SourceTag,
     state: &mut SourceState,
     waits: bool,
+    history_pending: bool,
 ) -> Option<RecoveryRequest> {
-    if waits && state.pending_queries != 0 {
+    if (waits && state.pending_queries != 0) || state.first_waits(history_pending) {
         return None;
     }
     state.pending_queries += 1;
@@ -2187,7 +2215,10 @@ impl State {
         //
         // A sequenced source: R311y86 — while the startup history GET is in flight, a first
         // sample (live or recovered) is HELD so the whole history delivers in order on completion
-        // (zenoh advanced_subscriber.rs:504-516), spilling at the history's depth; past a forward
+        // (zenoh advanced_subscriber.rs:504-516), spilling at the history's depth, and so while a
+        // get of its own is, whose answers the history's end may fall between: one handed on then as
+        // the first drops the older ones held before it with no miss told, as both upstreams do,
+        // which read the history's gets alone; past a forward
         // gap with retransmission no bound but the span's, as both upstreams hold a gap until its
         // get ends, the history's depth bounding only the history arm and the timestamped one
         // (`zenoh-ext/src/advanced_subscriber.rs` @ `if states.retransmission {`, and
@@ -2202,7 +2233,9 @@ impl State {
         // a buffer of one can hold nothing that reordering would help, so that build delivers live.
         let hold_depth = match &source {
             SourceKey::Sequenced(_) => match state.last_sn() {
-                None => held_for_history.then_some(max_history_depth),
+                None => {
+                    (held_for_history || state.pending_queries != 0).then_some(max_history_depth)
+                }
                 Some(last) => {
                     let sn = sn_of(key);
                     (retransmission && sn != last.wrapping_add(1) && sn_follows(last, sn))
@@ -2245,6 +2278,10 @@ impl State {
                 Hold::Overflowed => {
                     run.first = Some(Drain::one(tag, How::All));
                     run.lent = Handed::IfGoes(tag, key);
+                }
+                Hold::First => {
+                    run.lent = Handed::IfGoes(tag, key);
+                    run.then = Some(Drain::one(tag, How::Contiguous));
                 }
             }
         } else if let Some(miss) = goes(&source, &mut state.last_delivered, key) {
@@ -2512,7 +2549,7 @@ impl State {
                     let (tag, row) = sources.at_slot_mut(slot)?;
                     *from = slot + 1;
                     if let Some((SourceKey::Sequenced(source), state)) = row {
-                        let request = periodic_request(*source, tag, state, true);
+                        let request = periodic_request(*source, tag, state, true, history_pending);
                         if request.is_some() {
                             return request;
                         }
@@ -2531,7 +2568,7 @@ impl State {
                 if waits && history_pending {
                     return None;
                 }
-                periodic_request(*source, tag, state, waits)
+                periodic_request(*source, tag, state, waits, history_pending)
             }
             Job::Retention => None,
         }
@@ -2615,12 +2652,13 @@ impl State {
         // `|| state.last_delivered.is_some_and(|sn| heartbeat_sn > sn))`),
         // zenoh-pico whatever is in flight, every beacon one more GET
         // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-        // `(_z_seqnumber_diff(heartbeat_sn, state->_last_delivered) > 0 && state->_pending_queries == 0)) {`).
+        // `(_z_seqnumber_diff(heartbeat_sn, state->_last_delivered) > 0 && state->_pending_queries == 0)) {`),
+        // but for one whose first sample waits for the get in flight, which each more would put off.
         let asks = match state.last_sn() {
             Some(last) => sn_follows(last, hb_sn) && state.pending_queries == 0,
             None => match contract {
                 AdvancedContract::Zenoh => state.pending_queries == 0,
-                AdvancedContract::ZenohPico => true,
+                AdvancedContract::ZenohPico => !state.first_waits(global_pull_in_flight),
             },
         };
         if !asks {

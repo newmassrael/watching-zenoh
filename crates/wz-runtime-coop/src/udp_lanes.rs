@@ -507,6 +507,14 @@ where
         }
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn may_hold_unread(&self, starved: bool) -> bool {
+        match self {
+            Self::Own(socket) => socket.may_hold_unread(starved),
+            Self::Lane { .. } => starved,
+        }
+    }
+
     fn refuses_address(error: &S::Error) -> bool {
         S::refuses_address(error)
     }

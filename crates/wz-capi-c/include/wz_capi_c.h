@@ -830,7 +830,10 @@ void wz_capi_c_segment_put_options_default(
  * was refused before any piece (`refusal` says why, no number used); the
  * failing put's code, after `result->sent` pieces, when one failed (the
  * number is used); Z_ENULL for a null sender, publisher, or message with
- * a length. */
+ * a length. A piece one peer took and another missed does not stop the
+ * message, which the peers that took it join from every piece: the code
+ * of the first such piece is answered once every piece was put, with
+ * `result->sent` equal to `result->pieces`. */
 z_result_t wz_capi_c_segment_sender_put(
     const wz_capi_c_loaned_segment_sender_t *this_,
     const z_loaned_publisher_t *publisher, const uint8_t *message,
