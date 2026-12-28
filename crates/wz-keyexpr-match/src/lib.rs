@@ -489,26 +489,66 @@ mod tests {
             }
         }
 
+        /// A chunk none of the tests' keys spells, which a wildcard alone names.
         #[cfg(feature = "keyexpr-includes")]
-        pub(super) fn includes_by_descent(a: &[&str], b: &[&str]) -> bool {
-            match (a.first(), b.first()) {
-                (None, None) => true,
-                #[cfg(feature = "keyexpr-wildcard-double")]
-                (Some(&"**"), _) => {
-                    includes_by_descent(&a[1..], b)
-                        || match b.first() {
-                            None => false,
-                            Some(next) if is_verbatim_chunk(next) => false,
-                            Some(_) => includes_by_descent(a, &b[1..]),
-                        }
+        const FRESH: &str = "z";
+
+        /// Whether `superset` covers `subset` as inclusion is defined: every key `subset` names,
+        /// `superset` names. The keys asked are those that stand for all: a wildcard of `subset` spelled
+        /// as text nothing here spells, which only a wildcard that names every other text names too, and
+        /// each `**` as no chunk and as every number of them up to one more than `superset` has, since
+        /// what covers that many covers any more by a `**` of its own.
+        #[cfg(feature = "keyexpr-includes")]
+        pub(super) fn covers(superset: &[&str], subset: &[&str]) -> bool {
+            let spelled: std::vec::Vec<std::string::String> = subset
+                .iter()
+                .map(|chunk| {
+                    if super::WILD_SINGLE && *chunk == "*" {
+                        FRESH.into()
+                    } else if super::WILD_DSL {
+                        chunk.replace("$*", FRESH)
+                    } else {
+                        (*chunk).into()
+                    }
+                })
+                .collect();
+            covers_every_key(superset, subset, &spelled, &mut std::vec::Vec::new())
+        }
+
+        /// Whether `superset` names every key `key` begins and `subset`, `spelled`, goes on with.
+        #[cfg(feature = "keyexpr-includes")]
+        fn covers_every_key<'a>(
+            superset: &[&str],
+            subset: &[&str],
+            spelled: &'a [std::string::String],
+            key: &mut std::vec::Vec<&'a str>,
+        ) -> bool {
+            let Some(chunk) = subset.first() else {
+                return matches_by_walk(superset, key);
+            };
+            let from = key.len();
+            let mut all = true;
+            if super::WILD_DOUBLE && *chunk == "**" {
+                for _ in 0..superset.len() + 2 {
+                    all = all && covers_every_key(superset, &subset[1..], &spelled[1..], key);
+                    key.push(FRESH);
                 }
-                #[cfg(feature = "keyexpr-wildcard-double")]
-                (_, Some(&"**")) => false,
-                (None, _) | (_, None) => false,
-                (Some(ap), Some(bp)) => {
-                    chunk_includes(ap, bp) && includes_by_descent(&a[1..], &b[1..])
-                }
+            } else {
+                key.push(&spelled[0]);
+                all = covers_every_key(superset, &subset[1..], &spelled[1..], key);
             }
+            key.truncate(from);
+            all
+        }
+
+        /// Whether a key of these chunks is in canon form, which the matcher asks of a superset: no
+        /// `**` before a `*` or another `**`, and no chunk that is `$*` alone.
+        #[cfg(feature = "keyexpr-includes")]
+        pub(super) fn is_canon(chunks: &[&str]) -> bool {
+            !chunks.contains(&"$*")
+                && !chunks
+                    .windows(2)
+                    .any(|two| two[0] == "**" && matches!(two[1], "*" | "**"))
         }
 
         /// The glob walk of a pattern over a literal key, with one `**` backtrack frame.
@@ -937,6 +977,22 @@ mod tests {
         (chunks, len)
     }
 
+    /// The generated inclusion of `a` over `b` is the one its definition gives where `a` is in canon
+    /// form, and claims nothing the definition does not where it is not.
+    #[cfg(feature = "keyexpr-includes")]
+    #[track_caller]
+    fn assert_covers_as_defined(a: &[&str], b: &[&str]) {
+        let (answer, defined) = (
+            keyexpr_includes(&joined(a), &joined(b)),
+            reference::covers(a, b),
+        );
+        if reference::is_canon(a) {
+            assert_eq!(answer, defined, "includes {a:?} {b:?}");
+        } else {
+            assert!(!answer || defined, "includes {a:?} {b:?}");
+        }
+    }
+
     /// The `/`-joined text of a table sequence.
     fn joined(chunks: &[&str]) -> std::string::String {
         chunks.join("/")
@@ -968,11 +1024,7 @@ mod tests {
                     "intersects {a:?} {b:?}"
                 );
                 #[cfg(feature = "keyexpr-includes")]
-                assert_eq!(
-                    keyexpr_includes(&a_text, &b_text),
-                    reference::includes_by_descent(a, b),
-                    "includes {a:?} {b:?}"
-                );
+                assert_covers_as_defined(a, b);
                 assert_eq!(
                     keyexpr_matches(&a_text, &b_text),
                     reference::matches_by_walk(a, b),
@@ -1043,11 +1095,7 @@ mod tests {
                 "intersects {a:?} {b:?}"
             );
             #[cfg(feature = "keyexpr-includes")]
-            assert_eq!(
-                keyexpr_includes(&a_text, &b_text),
-                reference::includes_by_descent(a, b),
-                "includes {a:?} {b:?}"
-            );
+            assert_covers_as_defined(a, b);
             assert_eq!(
                 keyexpr_matches(&a_text, &b_text),
                 reference::matches_by_walk(a, b),
@@ -1315,8 +1363,8 @@ mod tests {
     }
 
     /// A covered key and a covering one that both hold `**` are answered however deep each is, as the
-    /// reference descent answers them: the covered key's `**` does not stretch and the covering one's
-    /// does.
+    /// definition does: a `**` of the covered key stands for more chunks than a covering key has with no
+    /// `**` there.
     #[cfg(all(
         feature = "alloc",
         not(feature = "bounded-heapless"),
@@ -1353,7 +1401,7 @@ mod tests {
             let (mut sup, mut sub) = ([""; 80], [""; 80]);
             let (sup_len, sub_len) = (chunks(superset, &mut sup), chunks(subset, &mut sub));
             assert_eq!(
-                reference::includes_by_descent(&sup[..sup_len], &sub[..sub_len]),
+                reference::covers(&sup[..sup_len], &sub[..sub_len]),
                 want,
                 "the reference on {superset:?} and {subset:?}"
             );
@@ -1361,6 +1409,93 @@ mod tests {
         assert!(keyexpr_includes(&deep, &deep));
         assert!(keyexpr_includes(&deep, &("a/".repeat(75) + "**")));
         assert!(!keyexpr_includes(&deep, &deep.replace("a/a/", "a/*/")));
+    }
+
+    /// A run of `*` that ends in a `**` covers a key whose `**` stand anywhere among as many other
+    /// chunks, whichever side of them its own is written on, and none with fewer, however deep both are;
+    /// nor a text that is no key. Turned red by a run that takes a `**` for a chunk
+    /// (`owed` in `keyexpr_walk.scxml`), or by a `**` that relates to nothing but a `**`.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "bounded-heapless"),
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double",
+        feature = "keyexpr-includes"
+    ))]
+    #[test]
+    fn a_run_of_single_stars_before_a_double_one_covers_as_many_chunks_or_more() {
+        assert!(keyexpr_includes("*/**", "**/door"));
+        assert!(!keyexpr_includes("*/**", "**"));
+        assert!(!keyexpr_includes("*/**", "**/@v"));
+        assert!(!keyexpr_includes("*/**", "**/door/"));
+        assert!(!keyexpr_includes("*/**", "**//door"));
+        assert!(!keyexpr_includes("*/x/**", "**/x"));
+        assert!(keyexpr_includes("a/*/**/x", "a/**/b/x"));
+        assert!(!keyexpr_includes("a/*/**/x", "a/**/x"));
+        let run = "*/".repeat(60) + "**";
+        for (chunks, covered) in [(61, true), (60, true), (59, false)] {
+            let apart = "**/a/".repeat(chunks) + "**";
+            assert_eq!(keyexpr_includes(&run, &apart), covered, "{chunks} chunks");
+            let behind = std::format!("**{}", "/a".repeat(chunks));
+            assert_eq!(keyexpr_includes(&run, &behind), covered, "{chunks} chunks");
+        }
+    }
+
+    /// Every pair of keys of one to four chunks relates as the keys the two name do: they intersect
+    /// where some key is named by both, and one covers the other as inclusion is defined. A shortest key
+    /// two patterns share has no chunk that a `**` of each names, but for the one chunk of two that are
+    /// `**` alone, so it has six at most; and it needs no text the patterns do not spell.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "bounded-heapless"),
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
+    #[test]
+    fn every_two_keys_of_four_chunks_relate_as_the_keys_they_name() {
+        fn sequences(
+            alphabet: &[&'static str],
+            most: usize,
+        ) -> std::vec::Vec<std::vec::Vec<&'static str>> {
+            let mut all: std::vec::Vec<std::vec::Vec<&'static str>> =
+                alphabet.iter().map(|chunk| std::vec![*chunk]).collect();
+            let mut from = 0;
+            for _ in 1..most {
+                let until = all.len();
+                for index in from..until {
+                    for chunk in alphabet {
+                        let mut longer = all[index].clone();
+                        longer.push(*chunk);
+                        all.push(longer);
+                    }
+                }
+                from = until;
+            }
+            all
+        }
+        let keys = sequences(&["a", "b", "@v"], 6);
+        let patterns = sequences(&["a", "b", "@v", "*", "**"], 4);
+        let named: std::vec::Vec<std::vec::Vec<bool>> = patterns
+            .iter()
+            .map(|pattern| {
+                keys.iter()
+                    .map(|key| reference::matches_by_walk(pattern, key))
+                    .collect()
+            })
+            .collect();
+        for (a, a_named) in patterns.iter().zip(&named) {
+            let a_text = joined(a);
+            for (b, b_named) in patterns.iter().zip(&named) {
+                let share = a_named.iter().zip(b_named).any(|(a, b)| *a && *b);
+                assert_eq!(
+                    keyexpr_intersects(&a_text, &joined(b)),
+                    share,
+                    "intersects {a:?} {b:?}"
+                );
+                #[cfg(feature = "keyexpr-includes")]
+                assert_covers_as_defined(a, b);
+            }
+        }
     }
 
     /// A text relates to itself every way where it is a key, whatever it holds, and in nothing where it

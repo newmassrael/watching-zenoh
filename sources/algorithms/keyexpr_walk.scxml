@@ -17,8 +17,9 @@
   `relation` names the relation, with the codes keyexpr_relation reads:
   * 0 - p is a pattern over the literal key t: a `*` or `**` of t is bytes.
   * 1 - p and t intersect: a `**` of t takes chunks of p as well.
-  * 2 - p covers t: a `**` of t relates to no chunk of p, and is taken by a
-    `**` of p as any chunk is.
+  * 2 - p covers t: a `**` of t is taken by a `**` of p as any chunk is, and
+    relates to no other chunk of p but the `*` of a run that ends in a `**`
+    (below).
 
   Where the walk reaches a `**` of t for the intersection, it is one of two.
   Where p has a `**` in the same segment too, before or behind, the two meet
@@ -26,6 +27,15 @@
   of both, as many as the shorter tail has. Where p has none, only t is a
   pattern there: the answer is 2 and the walk goes on with the two in each
   other's place, which the intersection does not tell apart.
+
+  Where the walk of 2 stands at a run of `*` of p that ends in a `**` and at a
+  `**` of t, the run and its `**` stand for so many chunks or more, in whatever
+  order they are written: the `**` of t may stand for none, so the run takes as
+  many chunks of t that are not a `**`, and the `**` of p goes on behind them.
+  Fewer before a VERBATIM chunk or the end are fewer wherever the `**` before
+  the run stopped, so the answer is 0. This is exact for a p in canon form,
+  which has no `*` behind a `**`; of another p the walk may answer 0 where p
+  covers t, and never 1 where it does not.
 
   Each chunk the walk passes is judged: an empty one answers 0. The caller
   judges those before p_from and t_from.
@@ -107,6 +117,44 @@
         <sce:assign target="ps_on" expr="keyexpr_chunks_on(p, p_tail.start, saturatingSub(p_tail.chunks, t_tail.chunks))"/>
         <sce:assign target="ts_on" expr="keyexpr_chunks_on(t, t_tail.start, saturatingSub(t_tail.chunks, p_tail.chunks))"/>
         <sce:else>
+          <sce:if cond="t_star &amp;&amp; wild_single &amp;&amp; pkind === 1">
+            <!-- The run of `*` of p from here on, to `over`, and the kind of the
+                 chunk that ends it. -->
+            <sce:var name="over" type="uint32" init="ps"/>
+            <sce:var name="over_end" type="uint32" init="pe"/>
+            <sce:while cond="pkind === 1" max-iter="key_text=4294967295">
+              <sce:assign target="over" expr="pn"/>
+              <sce:if cond="over_end &lt; pn">
+                <sce:assign target="over" expr="over_end + 1"/>
+              </sce:if>
+              <sce:assign target="over_end" expr="keyexpr_chunk_end(p, over)"/>
+              <sce:assign target="pkind" expr="keyexpr_chunk_kind(p, over, over_end)"/>
+            </sce:while>
+            <sce:if cond="pkind === 2">
+              <!-- What the run has still to take, two bytes of p for each `*` of it
+                   and the `/` behind. The walk then stands at the `**` of p. -->
+              <sce:var name="owed" type="uint32" init="saturatingSub(over, ps)"/>
+              <sce:while cond="owed &gt; 0" max-iter="key_text=4294967295">
+                <sce:if cond="ts === te || tkind === 3">
+                  <sce:return expr="refused"/>
+                </sce:if>
+                <sce:if cond="tkind !== 2">
+                  <sce:assign target="owed" expr="saturatingSub(owed, 2)"/>
+                </sce:if>
+                <sce:assign target="ts" expr="tn"/>
+                <sce:if cond="te &lt; tn">
+                  <sce:assign target="ts" expr="te + 1"/>
+                  <sce:if cond="ts === tn">
+                    <sce:return expr="refused"/>
+                  </sce:if>
+                </sce:if>
+                <sce:assign target="te" expr="keyexpr_chunk_end(t, ts)"/>
+                <sce:assign target="tkind" expr="keyexpr_chunk_kind(t, ts, te)"/>
+              </sce:while>
+              <sce:assign target="ps" expr="over"/>
+              <sce:assign target="pe" expr="over_end"/>
+            </sce:if>
+          </sce:if>
           <sce:var name="star_star" type="bool" init="wild_double &amp;&amp; pkind === 2"/>
           <sce:var name="take" type="bool" init="false"/>
           <sce:if cond="ps &lt; pn &amp;&amp; !star_star &amp;&amp; !t_star">
