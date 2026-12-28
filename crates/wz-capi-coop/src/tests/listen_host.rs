@@ -2753,6 +2753,86 @@ fn a_third_nodes_value_comes_within_one_call_of_a_flooded_get() {
     drop((peers, third));
 }
 
+/// Where one thread reads every link and makes the calls as well (`concurrent-reads` off), a third
+/// node's value put inside a call of a get two peers flood reaches the program within the calls each
+/// link's step may make before it stops: one for each of the two peers', and the one it was put in.
+/// Turned red by a step that hands every answer of a batch however long their calls take, or by a
+/// link read on ahead of the others once its answer was left (`left::CALLS_US`).
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_third_nodes_value_comes_within_a_call_of_each_peers_where_one_thread_reads() {
+    const THIRD: &str = "demo/third";
+    // The calls a value is put in, and how many later it must be heard at the latest.
+    const PUTS: [usize; 4] = [3, 40, 120, 300];
+    const WITHIN: usize = 3;
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 3;
+        config.lease_ms = 60_000;
+    });
+    let third = Arc::new(Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc3),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()]),
+    )));
+    let values = Arc::new(AtomicUsize::new(0));
+    let into = values.clone();
+    listener
+        .declare_entity_on_wire(
+            THIRD,
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    into.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
+    let count = 1_200;
+    let peers = flooding(&listener, &endpoint, (count, 100));
+    let late = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (puts, came, told) = (third.clone(), values.clone(), late.clone());
+    let handed = ask_flooding(
+        &listener,
+        100,
+        wz_session_core::query_mode::ConsolidationMode::None,
+        600_000,
+        None,
+        move |_, call| {
+            let Some(at) = PUTS
+                .iter()
+                .position(|put| (*put..=put + WITHIN).contains(&call))
+            else {
+                return;
+            };
+            if call == PUTS[at] {
+                puts.publish_on_wire_all(THIRD, &WireKey::literal(), b"t", &remote())
+                    .expect("the third node's link carries its put");
+            } else if call == PUTS[at] + WITHIN && came.load(Ordering::SeqCst) != at + 1 {
+                told.lock().unwrap().push(call);
+            }
+            // Longer than the calls of one step may take, so each step makes one.
+            std::thread::sleep(Duration::from_millis(20));
+        },
+    );
+    until("the get to end", || handed.lock().unwrap().ended);
+    let handed = handed.lock().unwrap();
+    assert_eq!(handed.errors, Vec::<Vec<u8>>::new(), "nothing lost");
+    for numbers in &handed.numbers {
+        assert!(
+            numbers.iter().copied().eq(0..count),
+            "each once and in order: {numbers:?}"
+        );
+    }
+    assert_eq!(*late.lock().unwrap(), Vec::<usize>::new(), "none is late");
+    assert_eq!(values.load(Ordering::SeqCst), PUTS.len());
+    drop((peers, third));
+}
+
 /// What a listener's floods from two peers cost it: from the first put to the last heard, the
 /// time and the takes of the session's lock by each site that takes it on the read's side.
 struct Flood {

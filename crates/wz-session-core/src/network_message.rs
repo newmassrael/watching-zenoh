@@ -2304,22 +2304,6 @@ pub(crate) fn for_each_record<'f>(
     .map(|_| ())
 }
 
-/// Whether `mid` names a TRANSPORT message (OAM, INIT, OPEN, CLOSE, KEEPALIVE, FRAME, FRAGMENT
-/// or JOIN) and not a network one. A Frame's records are network messages, and the next
-/// transport message of a batch (a second Frame header: the sender puts a message of the other
-/// reliability behind one) begins where the last record ends. The walk of a Frame stops there
-/// and leaves what follows to the reader of the batch.
-// Gated by its readers: the record walk (`pull::hand_records`, a unicast session's or an allocator-free
-// group's), and with an allocator the best-effort walk, which the heap profile's frame and the
-// dissector reach through it or beside it.
-#[cfg(all(
-    feature = "codec-frame",
-    any(
-        feature = "alloc",
-        feature = "session-unicast",
-        feature = "session-multicast"
-    )
-))]
 /// What a network message answers, by the id it names ([`answered_by`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answered {
@@ -2333,7 +2317,8 @@ pub enum Answered {
 /// whether its key names a declared one, and so is longer written out than on the wire. `None` of a
 /// message that answers nothing one by one, and of a `head` that ends before the id.
 pub fn answered_by(head: &[u8]) -> Option<(Answered, bool)> {
-    let mut cursor = SceCursor::new(head);
+    use wz_codecs::wire_const;
+    let mut cursor = sce_forge_runtime::codec::SceCursor::new(head);
     let header = cursor.peek_u8().ok()?;
     if !answers(header) {
         return None;
@@ -2352,6 +2337,7 @@ pub fn answered_by(head: &[u8]) -> Option<(Answered, bool)> {
 /// made for an Interest.
 #[inline(always)]
 pub(crate) fn answers(header: u8) -> bool {
+    use wz_codecs::wire_const;
     match header & 0x1F {
         wire_const::N_MID_RESPONSE => true,
         wire_const::N_MID_DECLARE => header & wire_const::FLAG_N_DECLARE_I != 0,
@@ -2359,6 +2345,22 @@ pub(crate) fn answers(header: u8) -> bool {
     }
 }
 
+/// Whether `mid` names a TRANSPORT message (OAM, INIT, OPEN, CLOSE, KEEPALIVE, FRAME, FRAGMENT
+/// or JOIN) and not a network one. A Frame's records are network messages, and the next
+/// transport message of a batch (a second Frame header: the sender puts a message of the other
+/// reliability behind one) begins where the last record ends. The walk of a Frame stops there
+/// and leaves what follows to the reader of the batch.
+// Gated by its readers: the record walk (`pull::hand_records`, a unicast session's or an allocator-free
+// group's), and with an allocator the best-effort walk, which the heap profile's frame and the
+// dissector reach through it or beside it.
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        feature = "alloc",
+        feature = "session-unicast",
+        feature = "session-multicast"
+    )
+))]
 pub(crate) fn is_transport_mid(mid: u8) -> bool {
     mid <= wz_codecs::wire_const::T_MID_JOIN
 }
