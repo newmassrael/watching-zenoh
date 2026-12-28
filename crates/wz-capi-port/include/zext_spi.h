@@ -71,7 +71,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 12
+#define ZEXT_INTERFACE_MINOR 13
 
 /* awaits of zext_after_answer_t, what zext_interface_after_answer waits for
  * of a query; both but the first added in minor version 12. */
@@ -82,6 +82,9 @@ extern "C" {
 #define ZEXT_AFTER_ANSWER_ROOM 1u
 /* the end of its answer, left short: it is sent no final */
 #define ZEXT_AFTER_ANSWER_OVER_SHORT 2u
+/* added to either end above, | or +: run puts what the caller held back for
+ * the answer. Added in minor version 13 */
+#define ZEXT_AFTER_ANSWER_PUTS 4u
 
 /* ================================================ types */
 
@@ -281,6 +284,19 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * nothing for as long as a send waits for room. Under ZEXT_AFTER_ANSWER_OVER_SHORT the answer takes no
  * reply from here and is sent no final, whether or not after is taken for it,
  * so whoever asked waits out its get rather than take the answer for whole.
+ *
+ * Since minor version 13 either end may have ZEXT_AFTER_ANSWER_PUTS added: run
+ * puts what the caller held back for the answer. A put it makes on its own
+ * thread waits for no room, and is not dropped for want of it whatever its
+ * congestion control: it goes to each link that has room, and answers
+ * ZEXT_ERR_BUSY where one had none, as does every put of the run after it,
+ * which is sent nowhere. run then returns, after stands, and run comes once
+ * more when that link has room or is gone: it makes the same put again first,
+ * which goes only to the links that did not take it. Any other answer is that
+ * of a put made outside run, and ends the put. One such after of a session has
+ * its turn at a time, until it is through; as the session closes each runs
+ * once, its puts refused. A library whose every put waits for room in its call
+ * waits there instead, and answers none so.
  *
  * Z_OK when it is to run for query. Otherwise it never does, and what after
  * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;

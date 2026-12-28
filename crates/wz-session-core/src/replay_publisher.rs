@@ -177,11 +177,11 @@ pub enum Dispatch {
 pub struct Counts {
     /// Frames recorded.
     pub recorded: u64,
-    /// Deferred event frames given up: the queue was full, or the frame did not fit the buffer
-    /// it was released into.
+    /// Deferred event frames that will not go out: the queue was full, the frame did not fit the
+    /// buffer it was released into, or no link was left to send it on.
     pub deferred_overwritten: u64,
-    /// Held periodic frames that will not go out: replaced by a later one of their instance, or
-    /// too long for the buffer they were released into.
+    /// Held periodic frames that will not go out: replaced by a later one of their instance, too
+    /// long for the buffer they were released into, or no link was left to send them on.
     pub periodic_replaced: u64,
     /// Answers begun.
     pub answers: u64,
@@ -624,11 +624,12 @@ impl<'a> ReplayPublisher<'a> {
         }
     }
 
-    /// While the held frames go out: copy the oldest held frame into `out` and give its length,
-    /// or, once none is left, end the release and give `None`. In any other phase it gives `None`
+    /// While the held frames go out: copy the oldest held frame into `out` and give its length and
+    /// kind, or, once none is left, end the release and give `None`. The frame is the caller's from
+    /// there: one it cannot send it gives up ([`Self::give_up`]). In any other phase it gives `None`
     /// and moves nothing. A frame longer than `out` is given up (counted as its kind is) so that
     /// the release always ends; an `out` of the cache's longest frame never gives one up.
-    pub fn next_held(&mut self, out: &mut [u8]) -> Option<usize> {
+    pub fn next_held(&mut self, out: &mut [u8]) -> Option<(usize, SendKind)> {
         if self.phase() != Phase::Releasing {
             return None;
         }
@@ -664,21 +665,31 @@ impl<'a> ReplayPublisher<'a> {
             // Free the cell: the flags of a latest cell and the length of a deferred one share
             // the word at 12.
             write_u32(self.storage, at.saturating_add(12), 0);
+            let kind = if periodic {
+                SendKind::Periodic
+            } else {
+                SendKind::Event
+            };
             if len > out.len() {
-                if periodic {
-                    self.counts.periodic_replaced = self.counts.periodic_replaced.saturating_add(1);
-                } else {
-                    self.counts.deferred_overwritten =
-                        self.counts.deferred_overwritten.saturating_add(1);
-                }
+                self.give_up(kind);
                 continue;
             }
             let held = read_bytes(self.storage, at.saturating_add(header), len);
             if let Some(into) = out.get_mut(..held.len()) {
                 into.copy_from_slice(held);
             }
-            return Some(len);
+            return Some((len, kind));
         }
+    }
+
+    /// Count a held frame of `kind` that will not go out: taken by [`Self::next_held`], and no link
+    /// is left to send it on.
+    pub fn give_up(&mut self, kind: SendKind) {
+        let count = match kind {
+            SendKind::Periodic => &mut self.counts.periodic_replaced,
+            SendKind::Event => &mut self.counts.deferred_overwritten,
+        };
+        *count = count.saturating_add(1);
     }
 }
 
@@ -811,7 +822,7 @@ mod tests {
     fn drain(cache: &mut ReplayPublisher<'_>) -> Vec<Vec<u8>> {
         let mut out = vec![0u8; cache.shape().frame_max];
         let mut sent = Vec::new();
-        while let Some(len) = cache.next_held(&mut out) {
+        while let Some((len, _)) = cache.next_held(&mut out) {
             sent.push(out[..len].to_vec());
         }
         sent
@@ -1074,7 +1085,7 @@ mod tests {
         cache.send(0, 2, b"e2", SendKind::Event).unwrap();
         cache.end_answer();
         let mut out = [0u8; 4];
-        let len = cache.next_held(&mut out).unwrap();
+        let (len, _) = cache.next_held(&mut out).unwrap();
         assert_eq!(&out[..len], b"e1");
         assert_eq!(
             cache.send(0, 3, b"e3", SendKind::Event),
@@ -1117,6 +1128,39 @@ mod tests {
         assert_eq!(cache.next_held(&mut out), None);
         assert_eq!(cache.phase(), Phase::Idle);
         assert_eq!(cache.counts().deferred_overwritten, 1);
+    }
+
+    /// A held frame is handed out with its kind, and one its caller gives up is counted as that kind
+    /// is, nothing counted for one that went. Turned red by a kind told of the other, or by a frame
+    /// given up uncounted.
+    #[test]
+    fn a_held_frame_given_up_is_counted_as_its_kind() {
+        let s = shape(4, 1, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, None, true).unwrap();
+        let mut order = [0usize; 4];
+        cache.begin_answer(&mut order);
+        cache.send(0, 1, b"e1", SendKind::Event).unwrap();
+        cache.send(0, 2, b"p1", SendKind::Periodic).unwrap();
+        cache.send(0, 3, b"e2", SendKind::Event).unwrap();
+        cache.end_answer();
+        let mut out = [0u8; 4];
+        let mut kinds = Vec::new();
+        while let Some((len, kind)) = cache.next_held(&mut out) {
+            kinds.push(kind);
+            if &out[..len] != b"e1" {
+                cache.give_up(kind);
+            }
+        }
+        assert_eq!(
+            kinds,
+            [SendKind::Event, SendKind::Periodic, SendKind::Event]
+        );
+        let counts = cache.counts();
+        assert_eq!(
+            (counts.deferred_overwritten, counts.periodic_replaced),
+            (1, 1)
+        );
     }
 
     #[test]

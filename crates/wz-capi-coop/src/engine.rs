@@ -5877,7 +5877,15 @@ enum Tried {
 impl Again {
     /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
     /// whose wait is spent stands in none, and one that has not begun to wait.
-    #[cfg(any(feature = "link-times", all(feature = "gossip", not(wz_told_at_once))))]
+    #[cfg(any(
+        feature = "link-times",
+        all(feature = "gossip", not(wz_told_at_once)),
+        all(
+            feature = "replay-cache",
+            wz_owes_answers,
+            not(any(wz_face_places, wz_send_lock, wz_dial_alone))
+        )
+    ))]
     const fn outside_the_lines(faces: DroppedOn) -> Self {
         #[cfg(not(any(wz_send_legs, feature = "link-times")))]
         let _ = faces;
@@ -20425,6 +20433,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     #[cfg(feature = "push")]
     fn count_unsent_drop(&self) {
+        // One that comes back is dropped nowhere.
+        #[cfg(all(feature = "transport-stats", feature = "replay-cache"))]
+        if self.comes_back() {
+            return;
+        }
         #[cfg(feature = "transport-stats")]
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);
     }
@@ -24607,17 +24620,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None if row.generation == query::LOCAL_QUERY => false,
             None => true,
         };
-        self.answered.run(&|room, row| {
-            if room {
-                #[cfg(wz_owes_answers)]
-                let asked = self.room_asked(row);
-                #[cfg(not(wz_owes_answers))]
-                let asked = false;
-                !(asked && self.answers(row))
-            } else {
-                names(row) && !self.answers(row)
-            }
-        });
+        self.answered.run(
+            &|room, row| {
+                if room {
+                    #[cfg(wz_owes_answers)]
+                    let asked = self.room_asked(row);
+                    #[cfg(not(wz_owes_answers))]
+                    let asked = false;
+                    !(asked && self.answers(row))
+                } else {
+                    names(row) && !self.answers(row)
+                }
+            },
+            #[cfg(wz_owes_answers)]
+            &|faces| self.puts_looked(faces),
+            #[cfg(wz_owes_answers)]
+            &|faces| self.ask_puts(faces),
+            #[cfg(wz_owes_answers)]
+            &|faces| self.leave_puts(faces),
+        );
     }
 
     /// Whether the query `row` names is being answered: a callback runs on it, the program keeps

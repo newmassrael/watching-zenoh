@@ -87,9 +87,14 @@ typedef uint8_t zext_replay_live_t;
  * a periodic one as its instance's latest, an event in a queue of
  * max(1, depth/2) that gives up its oldest; they go out once the final of the
  * last answer has left, oldest first, before any later put, so what a peer
- * reads behind an answer's final is live. That holds of up to 32 queries of one
+ * reads behind an answer's final is live. A link with no room then is waited
+ * for, whatever the congestion control of the publisher, the frame and those
+ * behind it kept meanwhile; a link lost meanwhile is waited for no more, and
+ * the frame is put as any put is then. One such a put refuses, as each is
+ * once the session closed, is given up, which the counts tell. That holds of up to 32 queries of one
  * session answered at once, every publisher of it counted together: the final
- * of one past them is not waited for, and what is held may leave before it.
+ * of one past them is not waited for, and what is held may leave before it, by
+ * ordinary puts.
  * An answer longer than its link takes at once goes on past the query's
  * callback, each time the session has room again, and the queries that come
  * meanwhile, up to 32, are answered after it in the order they came. A final
@@ -148,8 +153,11 @@ typedef struct zext_replay_publisher_counts_t {
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   uint64_t recorded;
-  uint64_t deferred_overwritten;
-  uint64_t periodic_replaced;
+  uint64_t deferred_overwritten; /* held events given up: the queue was full,
+                                    or the put was refused when it went out
+                                    (its link lost, the session closed) */
+  uint64_t periodic_replaced; /* held periodic frames that did not go out:
+                                 replaced by a later one, or refused so */
   uint64_t answers;
 } zext_replay_publisher_counts_t;
 

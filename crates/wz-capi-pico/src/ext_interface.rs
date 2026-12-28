@@ -422,6 +422,10 @@ pub const ZEXT_AFTER_ANSWER_ROOM: u32 = wz_capi_port::Awaited::Room as u32;
 /// `awaits` of `zext_after_answer_t`: the end of an answer left short, which is sent no final.
 #[cfg(feature = "replay-cache")]
 pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 = wz_capi_port::Awaited::OverShort as u32;
+/// Added to an end of an answer in `awaits` of `zext_after_answer_t`: the run puts what waited for
+/// that end, and comes again for a put a link had no room for.
+#[cfg(feature = "replay-cache")]
+pub const ZEXT_AFTER_ANSWER_PUTS: u32 = wz_capi_port::PUTS;
 
 /// What runs once an answer is over, and what of it the library keeps while it waits
 /// (`zext_after_answer_t`): the caller sets `run`, `context` and `awaits` and zeroes the rest. Added
@@ -436,8 +440,8 @@ pub struct zext_after_answer_t {
     pub reserved_next: *mut c_void,
     /// Zero, then the library's.
     pub reserved_waits: u32,
-    /// What it waits for, a `ZEXT_AFTER_ANSWER_*`. Zero, the end of the answer, before minor version
-    /// 12.
+    /// What it waits for, a `ZEXT_AFTER_ANSWER_*`, an end of the answer with
+    /// `ZEXT_AFTER_ANSWER_PUTS` added or not. Zero, the end of the answer, before minor version 12.
     pub awaits: u32,
 }
 
@@ -467,6 +471,16 @@ const _: () = {
 /// no final, whether or not `after` is taken for it, so its requester waits out its get rather than
 /// take the answer for the whole.
 ///
+/// Since minor version 13 either end may have `ZEXT_AFTER_ANSWER_PUTS` added: `run` puts what the
+/// caller held back for the answer. A put it makes on its own thread waits for no room, whatever
+/// thread that is, and is not dropped for want of it, whatever its congestion control: it goes to
+/// each link that has room, and answers `ZEXT_ERR_BUSY` where one had none, as does every put of the
+/// run after it, which is sent nowhere. The run then returns, `after` stands, and it runs again once
+/// that link has room or is gone, first making the same put again, which goes to the links alone that
+/// did not take it. Every other answer is that of a put made outside a run, and ends the put. One such
+/// `after` of a session is run at a time until it is through, and one the session's close runs is not
+/// run again.
+///
 /// Returns `Z_OK` once it is to run for `query`. Every refusal runs nothing for it, and leaves what
 /// `after` waits for besides: `Z_ERR_NULL` for a null `query` or `after`, or no `run`;
 /// `Z_ERR_GENERIC` for a query no session answers; `Z_ERR_SESSION_CLOSED` for a session closed or
@@ -478,7 +492,7 @@ const _: () = {
 /// `query` is null or a live loaned query of this library. `after` is null or writable, zero past
 /// `context` before it is first handed over, and stands, unmoved and unwritten, until it has run for
 /// each query it was taken for, all of one session; its `run` may be called with its `context` once
-/// for each, on any thread.
+/// for each, and again where a put of a run that puts answered `ZEXT_ERR_BUSY`, on any thread.
 #[cfg(feature = "replay-cache")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_interface_after_answer(
@@ -744,8 +758,13 @@ mod tests {
                     zext_interface_after_answer(query, after),
                     crate::result::Z_ERR_GENERIC
                 );
-                (*after).awaits = ZEXT_AFTER_ANSWER_OVER_SHORT + 1;
-                assert_eq!(zext_interface_after_answer(query, after), Z_EINVAL);
+                for nothing in [
+                    ZEXT_AFTER_ANSWER_OVER_SHORT + 1,
+                    ZEXT_AFTER_ANSWER_ROOM | ZEXT_AFTER_ANSWER_PUTS,
+                ] {
+                    (*after).awaits = nothing;
+                    assert_eq!(zext_interface_after_answer(query, after), Z_EINVAL);
+                }
                 (*after).run = None;
                 assert_eq!(zext_interface_after_answer(query, after), Z_ERR_NULL);
             }

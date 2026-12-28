@@ -978,6 +978,7 @@ impl BatchLoss {
 #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
 #[derive(Debug, Clone, Copy)]
 struct KeptChain {
+    /// [`NO_SENDER`] for a chain no one comes back for.
     sender: u64,
     // The lane and the digest are asked only by the sender that comes back with a message
     // (`PlaceState::resume_chain`), which a build without a body codec has none of.
@@ -990,6 +991,11 @@ struct KeptChain {
     #[cfg(wz_chain_to_end)]
     to_end: bool,
 }
+
+/// The sender of a chain its own gave up ([`SendPlace::disown_chain`]): no send is named so
+/// (`SessionLinkActions::set_chain_sender`).
+#[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+const NO_SENDER: u64 = 0;
 
 /// The digest of the bytes `body` writes (FNV-1a, 64 bits), zero for a body that refuses its
 /// message: what a kept chain tells its message by (`KeptChain`), taken once as it is kept and
@@ -1203,6 +1209,20 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     #[cfg(wz_chain_to_end)]
     pub fn room_is_owed(&self) -> bool {
         self.state.held() || self.state.kept.is_some_and(|kept| kept.to_end)
+    }
+
+    /// Have the chain the place keeps for `sender` be no one's: the next message its link has room
+    /// for goes on with it where it is the same message, and cuts it otherwise.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    pub fn disown_chain(&mut self, sender: u64) {
+        if let Some(kept) = self
+            .state
+            .kept
+            .as_mut()
+            .filter(|kept| kept.sender == sender)
+        {
+            kept.sender = NO_SENDER;
+        }
     }
 
     /// How many fragments of the chain the place keeps for `sender` left before the one that
@@ -2612,7 +2632,8 @@ impl PlaceState {
         body: WireWriter<'_>,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         let kept = self.kept?;
-        let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
+        let its_sender =
+            (kept.sender == deadline.sender() || kept.sender == NO_SENDER) && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             return Some(self.chain::<true, _, _, _>(io, sns, lane, deadline, body));
         }
@@ -2620,7 +2641,8 @@ impl PlaceState {
         if !its_sender && kept.to_end {
             return Some(Ok(PushOutcome::Congested));
         }
-        if !its_sender && !deadline.waited_out() && !ride.reserved {
+        let gives_way = kept.sender == NO_SENDER || deadline.waited_out();
+        if !its_sender && !gives_way && !ride.reserved {
             return Some(Ok(PushOutcome::Congested));
         }
         // A cut made for a message the link then refuses would leave the chain's fragments on the
@@ -4256,6 +4278,33 @@ mod tests {
         place.push_riding(socket, message, WireWriter::new(&body), ALONE, &mut {
             deadline
         })
+    }
+
+    /// A chain its sender gave up is no one's: the next message of any sender cuts it where its link
+    /// has the room, and is sent. Turned red by a message still held behind the chain, or by one
+    /// that is answered as sent with the chain kept.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_chain_its_sender_gave_up_gives_way_to_the_next_message() {
+        let conf = waits(0);
+        let socket = Socket::with_room(64);
+        let mut place = place(24, false);
+        keep_a_chain(&mut place, &socket, &conf);
+        let mut other = |place: &mut Place| {
+            push_by(
+                place,
+                &socket,
+                message(true, false),
+                b"other",
+                PushDeadline::probe(true, &conf),
+            )
+        };
+        place.disown_chain(8);
+        assert_eq!(other(&mut place), Ok(PushOutcome::Congested), "not its own");
+        place.disown_chain(7);
+        assert!(!place.keeps_chain_for(7));
+        assert_eq!(other(&mut place), Ok(PushOutcome::Pushed));
+        assert_eq!(socket.seen().len(), 2, "the message behind the cut chain");
     }
 
     /// A blocking chain whose fragment past its first finds no room is kept for the sender that

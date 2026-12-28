@@ -51,6 +51,9 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
         // told nothing of a link that failed under one, so its caller is answered success, as a
         // congestion drop is.
         wz_capi_port::FanoutError::LinkLost => Z_OK,
+        // Only a publish of a run behind an answer is answered so, which this ABI has none of: one
+        // refused for want of room.
+        wz_capi_port::FanoutError::ComesBack => Z_EGENERIC,
     }
 }
 

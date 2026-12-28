@@ -4631,6 +4631,23 @@ impl<R: SessionRuntime> TxConduits<R> {
         }
     }
 
+    /// Have the chain any conduit's place keeps for `sender` be no one's (`SendPlace::disown_chain`),
+    /// a conduit another holds now waited for.
+    #[cfg(all(
+        feature = "replay-cache",
+        feature = "tx-kept-chain",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
+    pub(crate) fn disown_chain(&self, sender: u64) {
+        #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+        for conduit in self.conduits.iter() {
+            hold_conduit::<R, _>(conduit, |batch| batch.place.disown_chain(sender));
+        }
+        #[cfg(not(all(feature = "transport-fragmentation", wz_data_send)))]
+        let _ = sender;
+    }
+
     /// Whether the conduit `priority` rides owes its link's next room to what its place keeps
     /// (`SendPlace::room_is_owed`). A conduit another holds now answers no, as for
     /// [`Self::keeps_chain_for`].

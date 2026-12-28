@@ -8837,6 +8837,10 @@ mod peer_interests;
     wz_place_waits
 ))]
 mod owed_interests;
+// What a program held back for an answer and puts behind its Final, which comes back for a link's
+// room.
+#[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+mod held_puts;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
 #[cfg(all(feature = "push", not(wz_in_place)))]

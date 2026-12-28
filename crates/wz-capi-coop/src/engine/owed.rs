@@ -110,7 +110,9 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// turn asks neither place that keeps them: `ANSWER` while the read owes a peer's Interest the rest
 /// of its answer, which goes with the link too, and `WAITS` while a wait for room is under way or
 /// spent. `ROOM` marks an answer its program goes on with once the link was looked at again
-/// (`Session::ask_room`), taken and set again as `ROW` is. The bits above them say where the Finals kept beside the word
+/// (`Session::ask_room`), taken and set again as `ROW` is. `PUTS` marks a put held back for an answer
+/// that found the link no room, and comes again once it was looked at (`Session::run_answered`):
+/// apart from the debts, as it is no answer. The bits above them say where the Finals kept beside the word
 /// begin and end, which of them are written, and how many a group's read dropped for want of room.
 ///
 /// Laid out as declared (`repr(C)`), the word each step reads first (`peer_row`, "Lines").
@@ -188,6 +190,14 @@ pub(super) const ROOM: usize = if cfg!(feature = "replay-cache") {
 } else {
     0
 };
+/// The bit of a face's mark set while a put its program held back for an answer waits for the
+/// face's room to come again (`answered::Answered::run`). Apart from `OWES`: it keeps no Request
+/// undispatched, and its wait has no end but the link's.
+#[cfg(wz_owes_answers)]
+const PUTS: usize = ROOM << 1;
+/// Every bit whose face the look for what the links are owed visits, counted while any is set.
+#[cfg(wz_owes_answers)]
+const LOOKED: usize = OWES | PUTS;
 /// What a link's own bits are, which go as the row lets the link go: its session's end, the answer
 /// its read owes, and the Request it left in the link's stream.
 const LINKS_OWN: MarkWord = {
@@ -208,7 +218,7 @@ const LINKS_OWN: MarkWord = {
 const SERVED: MarkWord = {
     let served = 0;
     #[cfg(wz_owes_answers)]
-    let served = served | OWES | KEPT | WAITS;
+    let served = served | LOOKED | KEPT | WAITS;
     #[cfg(not(wz_told_at_once))]
     let served = served | TOLD;
     #[cfg(feature = "interest-answer")]
@@ -221,7 +231,7 @@ const OWES: usize = FINAL | REPLIES | ROW | ROOM;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = 9 + LONG.is_some() as u32 + cfg!(feature = "replay-cache") as u32;
+const HEAD_SHIFT: u32 = 9 + LONG.is_some() as u32 + 2 * cfg!(feature = "replay-cache") as u32;
 #[cfg(wz_owes_answers)]
 const TAIL_SHIFT: u32 = HEAD_SHIFT + 3;
 /// The bits of one place's count.
@@ -244,7 +254,7 @@ const DROPS_SHIFT: u32 = READY_SHIFT + REFUSED_FINALS as u32;
 const _: () = {
     assert!(RING_BITS + 1 == 2 * REFUSED_FINALS);
     assert!(
-        (WAITS | LINKS_OWN | OWES) >> HEAD_SHIFT == 0
+        (WAITS | LINKS_OWN | LOOKED) >> HEAD_SHIFT == 0
             && TAIL_SHIFT >= HEAD_SHIFT + 3
             && READY_SHIFT >= TAIL_SHIFT + 3
     );
@@ -311,6 +321,20 @@ impl Debts {
     #[inline(always)]
     pub(super) fn owes(self) -> bool {
         self.0 & OWES != 0
+    }
+
+    /// Whether a put waited for the face's room to come again ([`OwedAnswers::ask_puts`]).
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    #[inline(always)]
+    pub(super) fn puts_wait(self) -> bool {
+        self.0 & PUTS != 0
+    }
+
+    /// Whether the look for what the links are owed visits the face.
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn looked_for(self) -> bool {
+        self.0 & LOOKED != 0
     }
 
     /// Whether the face kept a refused Request's Final it had not sent: what stops
@@ -665,15 +689,16 @@ impl OwedAnswers {
     fn marking(&self, change: impl FnOnce() -> usize) -> usize {
         self.owing.fetch_add(1, Ordering::AcqRel);
         let was = change();
-        if was & OWES != 0 {
+        if was & LOOKED != 0 {
             self.owing.fetch_sub(1, Ordering::AcqRel);
         }
         was
     }
 
-    /// A face whose mark was `was` before a clear of `bit` owes nothing now: it is counted no more.
+    /// A face whose mark was `was` before a clear of `bit` is looked for no more: it is counted no
+    /// more.
     fn unmarked(&self, was: usize, bit: usize) {
-        if was & OWES == bit {
+        if was & LOOKED == bit {
             self.owing.fetch_sub(1, Ordering::AcqRel);
         }
     }
@@ -789,6 +814,25 @@ impl OwedAnswers {
         }
         self.unmarked(was, ROOM);
         true
+    }
+
+    /// Mark `mark`'s face as one a put waits for to come again, counted as [`Self::ask_room`] counts
+    /// one.
+    #[cfg(feature = "replay-cache")]
+    pub(super) fn ask_puts(&self, mark: &OwesMark) {
+        self.marking(|| mark.note(PUTS));
+    }
+
+    /// Take the mark [`Self::ask_puts`] set: the face was looked at, or its link went.
+    #[cfg(feature = "replay-cache")]
+    pub(super) fn take_puts(&self, mark: &OwesMark) {
+        if !mark.word().puts_wait() {
+            return;
+        }
+        let was = mark.take(PUTS);
+        if was & PUTS != 0 {
+            self.unmarked(was, PUTS);
+        }
     }
 
     /// Whether any face is marked as owing: what a look for one asks first.
@@ -1131,6 +1175,38 @@ mod tests {
         assert_eq!(owed.unheld(), 0, "a mark counts no answer");
         owed.count_unheld();
         assert_eq!(owed.unheld(), 1);
+    }
+
+    /// A face a put waits for is visited by the look and counted once for it, beside whatever it owes,
+    /// and owes nothing for it: its Requests are dispatched and no answer's room is asked. Turned red
+    /// by a put taken for an answer owed, by a mark a second take counts back again, or by one that
+    /// goes with a Final of the face.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_face_a_put_waits_for_is_looked_for_and_owes_nothing() {
+        let owed = store();
+        let mark = OwesMark::new();
+        let stands = || {
+            let word = mark.word();
+            (
+                word.puts_wait(),
+                word.looked_for(),
+                mark.owes(),
+                owing(&owed),
+            )
+        };
+        owed.take_puts(&mark);
+        assert_eq!(stands(), (false, false, false, 0), "CONTROL: a new mark");
+        owed.ask_puts(&mark);
+        owed.ask_puts(&mark);
+        assert_eq!(stands(), (true, true, false, 1));
+        owed.keep_refused(&mark, UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT), false);
+        assert_eq!(stands(), (true, true, true, 1), "one face");
+        owed.pop_refused(&mark);
+        assert_eq!(stands(), (true, true, false, 1), "the put waits still");
+        owed.take_puts(&mark);
+        owed.take_puts(&mark);
+        assert_eq!(stands(), (false, false, false, 0));
     }
 
     /// The Finals a mark keeps leave in the order they were kept, across more than twice its slots
