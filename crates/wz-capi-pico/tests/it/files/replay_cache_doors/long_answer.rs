@@ -11,11 +11,12 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::{
-    z_bytes_to_slice, z_closure_reply, z_closure_reply_move, z_get, z_get_options_default,
-    z_get_options_t, z_loaned_reply_t, z_owned_config_t, z_owned_slice_t,
-    z_query_consolidation_none, z_reply_is_ok, z_reply_ok, z_sample_payload, z_session_loan,
-    z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_view_keyexpr_loan,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_bytes_copy_from_buf, z_bytes_move, z_bytes_to_slice, z_closure_reply, z_closure_reply_move,
+    z_get, z_get_options_default, z_get_options_t, z_loaned_reply_t, z_owned_config_t,
+    z_owned_slice_t, z_put, z_put_options_default, z_put_options_t, z_query_consolidation_none,
+    z_reply_is_ok, z_reply_ok, z_sample_payload, z_session_loan, z_slice_data, z_slice_drop,
+    z_slice_len, z_slice_loan, z_slice_move, z_view_keyexpr_loan, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_session_core::policy::{ReplayReplyShape, SessionPolicy};
 
@@ -553,6 +554,9 @@ mod held {
         z_undeclare_subscriber,
     };
 
+    /// pico's `Z_CONGESTION_CONTROL_BLOCK`: a put that is refused rather than dropped.
+    const CONGESTION_BLOCK: i32 = 1;
+
     /// How many frames are put behind an answer that has not ended.
     const PUT: usize = 6;
 
@@ -590,6 +594,10 @@ mod held {
 
     /// Subscribe `session` to the frames as they are put.
     unsafe fn subscribe(session: &Node) -> (z_owned_subscriber_t, Arc<Mutex<Live>>) {
+        subscribe_to(session, KEY)
+    }
+
+    unsafe fn subscribe_to(session: &Node, key: &CStr) -> (z_owned_subscriber_t, Arc<Mutex<Live>>) {
         let live: Arc<Mutex<Live>> = Arc::default();
         let mut closure = std::mem::zeroed();
         let context = Arc::into_raw(Arc::clone(&live)).cast_mut().cast();
@@ -597,7 +605,7 @@ mod held {
             z_closure_sample(&mut closure, Some(on_live), Some(on_live_drop), context),
             Z_OK
         );
-        let key = view(KEY);
+        let key = view(key);
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
@@ -975,13 +983,16 @@ mod held {
     fn a_dropped_cache_sends_no_link_what_it_has() {
         /// The links a cache of the smallest shape keeps apart, each by an answer.
         const APART: usize = 4;
-        const FRAME: usize = FRAME_BYTES;
+        /// Of frames this short, more of which would keep more links apart.
+        const FRAME: usize = 8;
+        /// What fills the link, which holds back what is shorter.
+        const FILLS: &CStr = c"demo/replay/fills";
         let _program = crate::programs::admit();
         let shape = SessionPolicy::from_build().replay_reply_shape();
         // The bytes a sample of a frame carries: the whole of it, or a piece.
         let samples: &[usize] = match shape {
             ReplayReplyShape::FramePerSample => &[FRAME],
-            ReplayReplyShape::Segmented => &[FRAME, CHUNK],
+            ReplayReplyShape::Segmented => &[FRAME, FRAME / 2],
         };
         // SAFETY: fresh sessions and handles, let go of before the test ends.
         for &sample in samples {
@@ -1022,7 +1033,8 @@ mod held {
                 }
                 assert_eq!(peer.serve_as(SUFFIX, LONG_SEGMENTS, sample), Z_OK);
                 let [apart @ .., (last, asker), (full, beside)] = &nodes;
-                let mut heard = [asker, beside].map(|node| subscribe(node));
+                let mut heard = [(asker, KEY), (beside, KEY), (beside, FILLS)]
+                    .map(|(node, key)| subscribe_to(node, key));
                 world.for_ms(100);
                 let stops = |at: usize, stopped| streams.stop_reading(answers, at, stopped);
                 let gets = apart.each_ref().map(|(at, node)| {
@@ -1034,6 +1046,23 @@ mod held {
                 world.for_ms(100);
                 assert_eq!([1, 2, 3].map(put), [Z_OK; 3]);
                 stops(*full, true);
+                let fill = || {
+                    let bytes = [0u8; FRAME_BYTES];
+                    let mut payload = std::mem::zeroed();
+                    let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+                    assert_eq!(copied, Z_OK);
+                    let mut options: z_put_options_t = std::mem::zeroed();
+                    z_put_options_default(&mut options);
+                    options.congestion_control = CONGESTION_BLOCK;
+                    z_put(
+                        z_session_loan(&*peer.session),
+                        z_view_keyexpr_loan(&view(FILLS)),
+                        z_bytes_move(&mut payload),
+                        &options,
+                    )
+                };
+                assert_eq!(fill(), Z_OK);
+                assert_ne!(fill(), Z_OK, "CONTROL: the link is full");
                 stops(*last, false);
                 world.until("the answer to end", || past.lock().unwrap().done);
                 world.for_ms(100);
@@ -1043,14 +1072,10 @@ mod held {
                     let runs = live.bytes.chunk_by(|one, next| one == next);
                     runs.map(|run| (run[0], run.len())).collect()
                 };
-                let two_samples = match sample {
-                    FRAME => vec![(1, FRAME), (2, FRAME)],
-                    part => vec![(1, 2 * part)],
-                };
                 assert_eq!(
                     (frames(0), frames(1)),
-                    (two_samples, vec![]),
-                    "CONTROL: it keeps one"
+                    (vec![(1, sample)], vec![]),
+                    "CONTROL: one sample went"
                 );
                 zext_replay_publisher_drop(zext_replay_publisher_move(&mut peer.cache));
                 stops(*full, false);
