@@ -10319,7 +10319,7 @@ fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
         wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
     peer.take_link_interest(
         &keys,
-        &mut tables,
+        &mut *tables,
         &view,
         0,
         true,
@@ -10350,7 +10350,7 @@ fn a_queryable_that_changes_no_answer_is_looked_for_in_no_table() {
         let mut told = None;
         let settled = peer.settle_aggregates(
             &keys,
-            &tables,
+            &*tables,
             Some(crate::pubsub::Moved {
                 kind: crate::declare_form::DeclaredKind::Queryable,
                 key: "a/b",
