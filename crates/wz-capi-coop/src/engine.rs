@@ -3504,8 +3504,9 @@ pub struct Session<
     idle_wait_ms: u32,
     /// Whether the session is a client, whose flush and stop return once its link wrote what they
     /// handed it (`Self::batch_written`): its config's, fixed at the open, and read with no take
-    /// of the session's lock, so a session of another kind takes none for it.
-    #[cfg(wz_window_waits)]
+    /// of the session's lock, so a session of another kind takes none for it. And whose put that
+    /// finds no link where its take found one is answered the link's failure (`Self::write_face`).
+    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     waits_written: bool,
     /// Whether a group of the session is joined (`groups_up`), as the last look at a group's life
     /// left it (`Session::look`): what the session's transport is read by with no take of its lock
@@ -18112,7 +18113,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let idle_wait_ms = core.engine.config.idle_wait_ms;
         #[cfg(feature = "group")]
         let joins_groups = core.engine.config.groups > 0;
-        #[cfg(wz_window_waits)]
+        #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
         #[cfg(wz_send_lock)]
         let send_lock_wait = core.engine.limits.pico_socket_timeout_ms_held();
@@ -18153,7 +18154,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).idle_wait_ms).write(idle_wait_ms);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
-            #[cfg(wz_window_waits)]
+            #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
             addr_of_mut!((*at).waits_written).write(waits_written);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
@@ -18359,7 +18360,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     idle_wait_ms: _,
                 #[cfg(feature = "group")]
                     joins_groups: _,
-                #[cfg(wz_window_waits)]
+                #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
                     waits_written: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
@@ -21494,10 +21495,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             leg.on_no_link(at);
             // The put left on no link of a face its take found up: it is answered as one decided
-            // after the loss is, since its caller cannot tell which came first. A get's answer is
-            // not read off its lane.
+            // after the loss is, since its caller cannot tell which came first: a client's, whose
+            // transport that link was, fails, and a peer's finds no link. A get's answer is not
+            // read off its lane.
             #[cfg(wz_lane_finds_lost)]
-            if self.answers_unsent() {
+            if self.waits_written && self.answers_unsent() {
                 *outcome = Err(FanoutError::LinkLost);
             }
             return;
@@ -26997,7 +26999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "joins_groups",
             self.joins_groups == (state.config.groups > 0),
         )]);
-        #[cfg(wz_window_waits)]
+        #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
         let copies = copies.chain([(
             "waits_written",
             self.waits_written == (state.config.whatami == WhatAmI::Client),

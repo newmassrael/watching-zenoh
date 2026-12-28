@@ -1951,6 +1951,14 @@ pub trait BoxedLinkDriver {
         false
     }
 
+    /// Whether the link ended as a send waited in it for room, or for what that send had begun,
+    /// asked by that send's owner once the send failed and forgotten as it is answered: such a send
+    /// is one its link failed, where one made as the link had ended is one more made after its
+    /// end. The default is a link no send waits in.
+    fn ended_a_wait(&self) -> bool {
+        false
+    }
+
     /// Give a granted slot back unsent: the frame did not fit, or the session
     /// is unwinding. The slot returns to the pool as it is.
     fn tx_slot_abort(&self, slot: TxSlot) {
