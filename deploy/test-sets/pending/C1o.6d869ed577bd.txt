@@ -1,0 +1,13 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1o keyexpr alloc :: wz-keyexpr-match|src/lib.rs|tests::the_walk_answers_what_the_table_answers_on_generated_pairs" = ""
+"C1o keyexpr alloc :: wz-keyexpr-match|src/lib.rs|tests::the_walk_answers_what_the_table_answers_under_every_switch" = ""
+"C1o keyexpr alloc+wildcards :: wz-keyexpr-match|src/lib.rs|tests::a_key_of_any_depth_is_covered_or_not" = ""
+"C1o keyexpr alloc+wildcards :: wz-keyexpr-match|src/lib.rs|tests::keys_of_any_depth_that_both_hold_a_double_star_are_answered" = ""
+"C1o keyexpr alloc+wildcards :: wz-keyexpr-match|src/lib.rs|tests::the_walk_answers_what_the_table_answers_on_generated_pairs" = ""
+"C1o keyexpr alloc+wildcards :: wz-keyexpr-match|src/lib.rs|tests::the_walk_answers_what_the_table_answers_under_every_switch" = ""
+"C1o keyexpr wildcards-no-alloc :: wz-keyexpr-match|src/lib.rs|tests::the_walk_answers_what_the_table_answers_on_generated_pairs" = ""
+"C1o keyexpr wildcards-no-alloc :: wz-keyexpr-match|src/lib.rs|tests::the_walk_answers_what_the_table_answers_under_every_switch" = ""
