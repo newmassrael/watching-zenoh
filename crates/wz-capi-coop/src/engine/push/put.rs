@@ -7141,6 +7141,8 @@ mod put_record_tests {
     /// ride its facts'. Turned red by a record that leaves the body out.
     #[test]
     fn a_bare_write_records_the_body_it_brings() {
+        use wz_session_core::publish_options::QosLevels;
+        use wz_session_core::session_tables::FilterFacts;
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
@@ -7152,12 +7154,16 @@ mod put_record_tests {
             attachment: Some(b"at"),
         };
         let wire = WireKey::literal();
-        let facts = crate::tests::bare_facts();
+        // Made here, as this module is a build's with no `std` too, where `crate::tests` is not.
+        let facts = FilterFacts::zero();
+        let levels = QosLevels::of_plain(&params);
+        let word = FilterFacts::word_of(levels, None).expect("levels and no encoding make a word");
+        facts.word().store(word, Ordering::Relaxed);
         let own = WriteOwn {
             body: Some(&brought),
             ..WriteOwn::NONE
         };
-        let put = put_on(&wire, PutBy::Bare(facts, own));
+        let put = put_on(&wire, PutBy::Bare(&facts, own));
         let decided = put.decided(key(), PutFacts::Plain(params), None, true);
         let body = &decided.put.body;
         assert_eq!(body.kind, SampleKind::Del);
