@@ -183,17 +183,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// Whether the node the lost link of the face at `at` reached says a token on `key` over another
-/// face's link: a token lives while one link says it, and which of a node's links ends first says
-/// nothing of the node. Read under the hold that took the token out of its own face's rows
-/// (`registry::Departed::take_lost_token`): the other link may have said it since the loss, and a
-/// lost link whose own retractions are owed counts as well, so of a node's links that all ended,
-/// on whichever threads, the hold that takes the last row finds none and tells it gone.
+/// Whether another face's link says a token on `key` beside the one taken out of the rows of the
+/// face at `at`, whose link was lost: a key is alive while one link says it, whichever node is at
+/// its far end, as zenoh's tables tell a key's end at a face's close only where no face holds a
+/// token on it (`zenoh/src/net/routing/dispatcher/face.rs` @
+/// `.filter(|hat| hat.remote_tokens_of(ctx.tables, &res))`). A node that starts again is another
+/// node on the same key, and its new link stands before its old one ends. Read under the hold that
+/// took the token (`registry::Departed::take_lost_token`): a lost link whose own retractions are
+/// owed counts as well, so of the links that all ended, on whichever threads, the hold that takes
+/// the last row finds none and tells the key gone.
 // Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame would
 // otherwise carry through every callback it makes.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
 #[inline(never)]
-fn node_still_says<
+fn another_link_says<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
@@ -202,22 +205,19 @@ fn node_still_says<
     at: usize,
     key: &str,
 ) -> bool {
-    let Some(lost) = core.faces.get(at) else {
-        return false;
-    };
-    let Some(node) = lost.facts.node() else {
-        return false;
-    };
+    #[cfg(feature = "link-sets")]
+    let lost = core
+        .faces
+        .get(at)
+        .and_then(|place| link_sets::face_link(&place.row).slot());
     core.faces.held_places().any(|(other, place)| {
         // A row may hear the links of one slot alone, so a link of another speaks for no row that
         // hears this one.
         #[cfg(feature = "link-sets")]
-        if link_sets::face_link(&place.row).slot() != link_sets::face_link(&lost.row).slot() {
+        if link_sets::face_link(&place.row).slot() != lost {
             return false;
         }
-        other != at
-            && place.facts.node() == Some(node)
-            && place.row.peer.tokens().iter().any(|(_, held)| held == key)
+        other != at && place.row.peer.tokens().iter().any(|(_, held)| held == key)
     })
 }
 
@@ -237,9 +237,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a
     /// time in ascending id, each taken under the session's lock and handed to each row it reaches
     /// once the lock is let go of ([`Self::hand_peer_token`]). A session the loss ended is owed
-    /// them too: they are taken whether it is open or closed. A token the same node still says
-    /// over another link is alive, and its row goes with nothing told
-    /// (`node_still_says`).
+    /// them too: they are taken whether it is open or closed. A key another link says a token
+    /// on is alive, and the row goes with nothing told (`another_link_says`).
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
@@ -256,7 +255,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             #[cfg(wz_counts_others)]
-            if node_still_says(core, at, news.sample().keyexpr) {
+            if another_link_says(core, at, news.sample().keyexpr) {
                 continue;
             }
             #[cfg(feature = "liveliness-by-key")]
