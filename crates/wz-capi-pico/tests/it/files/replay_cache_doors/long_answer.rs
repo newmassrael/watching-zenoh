@@ -431,6 +431,44 @@ fn an_answer_whose_link_is_lost_gives_the_next_query_its_turn() {
     }
 }
 
+/// An answer over a link that takes its bytes slowly and never stops for as long as a send waits is
+/// whole, however long it takes: every frame once and in order, and no error. The CONTROL is that it
+/// took longer than three such waits. Turned red by a wait that counts from the first reply the link
+/// had no room for, whatever it took since.
+#[test]
+fn an_answer_over_a_link_that_takes_it_slowly_is_whole() {
+    /// Between two writes the link takes.
+    const EACH_MS: u64 = 900;
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        let pair = Pair::new();
+        let asked = pair.ask_with_room_for(2);
+        let mut slow_ms = 0;
+        while slow_ms < 3 * FULL_MS {
+            pair.streams.give_room(pair.answers, Some(1));
+            pair.world.for_ms(EACH_MS);
+            slow_ms += EACH_MS;
+            assert!(!asked.lock().unwrap().done, "CONTROL: at {slow_ms} ms");
+        }
+        pair.streams.give_room(pair.answers, None);
+        pair.world
+            .until("the whole answer", || asked.lock().unwrap().done);
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.errors, 0);
+            assert!(
+                asked.bytes == joined(0..FRAMES),
+                "every frame, in order: {:?}",
+                frames_in(&asked.bytes)
+            );
+        }
+        pair.until_over();
+        assert_eq!(pair.counts().answers_short, 0);
+        pair.finish();
+    }
+}
+
 /// Past the five seconds a send waits for room, and short of the asker's lease.
 const FULL_MS: u64 = 6_000;
 

@@ -3028,7 +3028,8 @@ mod tx_half {
     pub(super) struct TxHalf<C: CellFlag> {
         /// Whether a [`TxHold`] of the half stands ([`HELD`]), and whether the ring owed its stream
         /// a record as the last hold let go ([`OWED`]), and, while a hold stands, whether a step
-        /// under it moved the ring ([`MOVED`]): the ring is reached only under a hold, so
+        /// under it moved the ring ([`MOVED`]), and whether the stream took bytes of what it was
+        /// owed since that was last asked ([`TOOK`]): the ring is reached only under a hold, so
         /// what a let-go read of it stands until the next hold, and a teller of what the link owes
         /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
@@ -3096,6 +3097,10 @@ mod tx_half {
     /// the ring owes again (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
     const MOVED: u8 = 1 << 2;
+
+    /// The stream took bytes of what it was owed since it was last asked (`TxHalf::take_took`).
+    #[cfg(feature = "keeps-rest")]
+    const TOOK: u8 = 1 << 3;
 
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
@@ -3169,7 +3174,16 @@ mod tx_half {
             } else {
                 0
             };
-            self.word.store(owed, Ordering::Release);
+            self.word.store(owed | (word & TOOK), Ordering::Release);
+        }
+
+        /// Whether the stream took bytes of what it was owed since this was last asked. Asked with
+        /// no hold of the half: a holder that lets go meanwhile may leave the answer standing, which
+        /// then says once more of the bytes just taken that they were.
+        #[cfg(feature = "keeps-rest")]
+        pub(super) fn take_took(&self) -> bool {
+            self.word.load(Ordering::Relaxed) & TOOK != 0
+                && self.word.fetch_and(!TOOK, Ordering::Relaxed) & TOOK != 0
         }
 
         /// Whether the ring owed its stream a record as the last hold of the half let go, read
@@ -3303,8 +3317,20 @@ mod tx_half {
         pub(super) fn ring_moves(&self) -> &TxRegion<C> {
             // The holder's own word while it holds: a try beside it adds `HELD` alone.
             #[cfg(feature = "keeps-rest")]
-            self.half.word.store(HELD | MOVED, Ordering::Relaxed);
+            self.mark(MOVED);
             &self.half.region
+        }
+
+        /// The stream took bytes of what the ring owes it ([`TxHalf::take_took`]).
+        #[cfg(feature = "keeps-rest")]
+        pub(super) fn note_took(&self) {
+            self.mark(TOOK);
+        }
+
+        #[cfg(feature = "keeps-rest")]
+        fn mark(&self, bit: u8) {
+            let word = self.half.word.load(Ordering::Relaxed);
+            self.half.word.store(word | bit, Ordering::Relaxed);
         }
 
         /// How many frames of room the promises counted in the link's row hold now
@@ -12152,6 +12178,25 @@ mod tests {
         let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
         link.tx_slot_abort(one.grant.slot);
         link.tx_slot_abort(two.grant.slot);
+    }
+
+    /// A link that owes says once of each write that its stream took bytes of what is owed, however
+    /// few, and says none of a write the stream took none of. Turned red by a write that keeps no
+    /// note of what was taken (`TxHold::note_took`), a let-go that drops the note, or an answer
+    /// that stands past its ask (`TxHalf::take_took`).
+    #[cfg(feature = "keeps-rest")]
+    #[test]
+    fn a_link_that_owes_says_once_that_its_stream_took_bytes() {
+        let link = trying();
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        let _ = link.took_owed();
+        for (takes, took) in [(0, false), (1, true), (0, false)] {
+            link.pipe().takes.set(Some(takes));
+            link.service();
+            assert!(link.owes(), "CONTROL: a rest is owed");
+            assert_eq!(link.took_owed(), took, "{takes} taken");
+            assert!(!link.took_owed(), "said once");
+        }
     }
 
     /// A frame the session hands over as bytes is copied into the ring and sent from there: while

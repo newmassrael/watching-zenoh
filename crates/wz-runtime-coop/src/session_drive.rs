@@ -452,6 +452,14 @@ pub trait SessionDatagramLink: LinkReadiness {
         Some(self.owes_write())
     }
 
+    /// Whether the stack took bytes of what the link owes it since this was last asked: what says
+    /// of a link that owes that its peer reads, however slowly. A session's wait for the link's room
+    /// counts from there. The provided form never owes, so it is never asked.
+    #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        false
+    }
+
     /// Write what the link owes its stack, as far as the stack takes it now, without waiting: what
     /// [`Self::service`] writes before it waits. A publish that finds every slot of its session's
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
@@ -1331,6 +1339,11 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
     }
 
     #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        (**self).took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1438,6 +1451,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     }
 
     #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        (**self).took_owed()
+    }
+
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1542,6 +1560,11 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
     #[cfg(wz_link_owes)]
     fn owes_write_if_free(&self) -> Option<bool> {
         (**self).owes_write_if_free()
+    }
+
+    #[cfg(wz_link_owes)]
+    fn took_owed(&self) -> bool {
+        (**self).took_owed()
     }
 
     #[cfg(wz_link_owes)]

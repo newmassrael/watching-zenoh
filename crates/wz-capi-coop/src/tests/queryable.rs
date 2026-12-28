@@ -4081,10 +4081,11 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
     }
 }
 
-/// A link that takes what it is owed slowly, a frame at a time and each well inside the wait for room,
-/// is not one that takes nothing: the replies held for it are all sent, and the Final behind them,
-/// however long they take together. The CONTROL is that they take longer than one wait. Turned red by a
-/// wait counted from the first reply held whatever left since (`Session::write_owed`).
+/// A link that takes what it is owed slowly, a piece of a reply at a time and each well inside the wait
+/// for room, is not one that takes nothing: the replies held for it are all sent, and the Final behind
+/// them, however long they take together. The CONTROL is that one reply alone takes longer than one
+/// wait. Turned red by a wait counted from the first reply held whatever left since
+/// (`Session::owed_until`), or by one that a whole reply alone starts anew.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
@@ -4093,7 +4094,9 @@ fn a_link_read_slowly_is_sent_every_reply_held_for_it() {
     const WAIT_US: u64 = 50_000;
     /// Between two frames the link takes.
     const EACH_MS: u64 = 30;
-    const REPLIES: usize = 6;
+    const REPLIES: usize = 4;
+    /// More than two batches of the stand-in's.
+    const LONG: usize = 3_000;
     let blocking = wz_session_core::sample::QosLevel::from_parts(
         wz_session_core::qos::Priority::Data,
         wz_session_core::qos::CongestionControl::Block,
@@ -4120,7 +4123,7 @@ fn a_link_read_slowly_is_sent_every_reply_held_for_it() {
         let into = told.clone();
         declare(&engine, "demo/slow/**", move |engine, query, row| {
             for _ in 0..REPLIES {
-                let answer = reply_own(engine, query, row, &[0x5a; 64]);
+                let answer = reply_own(engine, query, row, &[0x5a; LONG]);
                 into.lock().unwrap().push(answer.is_ok());
             }
         });
@@ -4135,7 +4138,7 @@ fn a_link_read_slowly_is_sent_every_reply_held_for_it() {
         });
         assert_eq!(*told.lock().unwrap(), [true; REPLIES], "CONTROL: each held");
         let mut waited_ms = 0;
-        while heard_of(&router, 47).2 == 0 && waited_ms < 20 * EACH_MS {
+        while heard_of(&router, 47).2 == 0 && waited_ms < 60 * EACH_MS {
             let mut passed = 0;
             sim.steps_with_time(&engine, 5, "the link to take nothing for a while", || {
                 passed += 5;
@@ -4144,7 +4147,10 @@ fn a_link_read_slowly_is_sent_every_reply_held_for_it() {
             waited_ms += EACH_MS;
             super::sim::room_for_one_write(STAND_IN_AT);
         }
-        assert!(waited_ms * 1000 > WAIT_US, "CONTROL: {waited_ms} ms");
+        assert!(
+            waited_ms * 1000 > WAIT_US * REPLIES as u64,
+            "CONTROL: {waited_ms} ms"
+        );
         assert_eq!(engine.answers_expired(), 0, "no wait is spent");
         assert_eq!(heard_of(&router, 47), (REPLIES, 0, 1), "seed {seed:#x}");
     });

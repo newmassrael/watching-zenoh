@@ -7854,7 +7854,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The face's link owes nothing, or took some of what it owes: its wait for room
-    /// (`Self::mark_owed`) ends, one under way or spent alike, so what it owes next waits its own. One load where none was under way.
+    /// (`Self::mark_owed`) ends, one under way or spent alike, so what it owes next waits its own.
+    /// One load where none was under way.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     fn end_owed_wait(&self) {
@@ -8293,8 +8294,9 @@ pub(super) struct DirectWords<
     /// The face's row in the session's table of faces, which its life and its link lie at: fixed
     /// at the open, so it is read with no hold of the face.
     row: usize,
-    /// When the read of the face's link last found it owing answers it had no room for, in the
-    /// engine's microseconds, and zero while it owes none (`Session::face_owes`): written by the
+    /// When the read of the face's link found it owing answers it had no room for, or found last that
+    /// it took bytes of them (`Session::owed_until`), in the engine's microseconds, and zero while it
+    /// owes none (`Session::face_owes`): written by the
     /// holder of its read slot at each walk's end, and read by each send of what is owed, which past
     /// the link's wait from it (`Session::owed_wait_on`) is settled by the session's expiry policy.
     #[cfg(wz_owes_answers)]
@@ -17473,7 +17475,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_owes_answers)]
         let owes = debts.owes() && {
-            let _ = face.mark_owed(pass.now_us, self.owed_wait_on(slot));
+            let _ = self.owed_until(face, slot, pass.now_us);
             self.send_answers_owed();
             face.words.owes.owes()
         };
@@ -17533,7 +17535,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             DebtsLeft {
                 waits_room: true,
                 stopped: self.reads_stop_for_room(debts),
-                due_us: face.mark_owed(pass.now_us, self.owed_wait_on(read)),
+                due_us: self.owed_until(face, read, pass.now_us),
                 #[cfg(wz_place_waits)]
                 waits_holder: false,
             }
@@ -17902,6 +17904,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records_of(read).map_or(self.owed_wait_us, |records| {
             records.actions.blocking_wait_us()
         })
+    }
+
+    /// The link of `face`, read by `read`, owes answers at `now_us`: when its wait for room ends
+    /// (`DirectFace::mark_owed`). The wait counts from when the link last took bytes of what it
+    /// owes, a piece of a message as well as a whole one: a link whose peer reads slowly has as long
+    /// for all of it as it takes, and one that takes nothing has one wait.
+    #[cfg(wz_owes_answers)]
+    fn owed_until(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        read: &RowRead<L, C, Abi>,
+        now_us: u64,
+    ) -> u64 {
+        #[cfg(wz_runtime_link_owes)]
+        if pump_of(read).is_some_and(|pump| pump.link().took_owed()) {
+            face.end_owed_wait();
+        }
+        face.mark_owed(now_us, self.owed_wait_on(read))
     }
 
     /// Whether the read of a link whose face owes `debts` stops before its next record, the
@@ -18274,13 +18294,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 owed::Sent::Took if asked == RoomAsk::Spent => self.answers_owed.count_expired(),
-                // What the link is still owed waits its own wait: one read slowly is not one that
-                // takes nothing.
+                // A link that writes each frame in its call took this one, and says of no bytes that
+                // it took them (`Self::owed_until`).
+                #[cfg(not(wz_runtime_link_owes))]
                 owed::Sent::Took => {
                     if let Some(face) = self.direct.get(at) {
                         face.end_owed_wait();
                     }
                 }
+                #[cfg(wz_runtime_link_owes)]
+                owed::Sent::Took => {}
             }
         }
     }
@@ -18343,26 +18366,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read here, the refusal is the reply's own: a reader holds the reply and its write finds
         // none to write again; a writer that waits for room comes back with it, and its caller is
         // told so where it does not.
-        // An answer its program goes on with as room comes is owed for as long as it lasts: a reply
-        // that left, or is held where those before it left, ends the wait for room it was made in.
-        #[cfg(feature = "replay-cache")]
-        let moved = || {
-            if let Some(face) = self.direct.get(to.place()) {
-                face.end_owed_wait();
-            }
-        };
         if !actions.take_room_refused() {
-            #[cfg(feature = "replay-cache")]
-            moved();
             return Ok(());
         }
         if reads {
-            let held = self.hold_reply(actions, to, parts, sent);
-            #[cfg(feature = "replay-cache")]
-            if held.is_ok() {
-                moved();
-            }
-            return held;
+            return self.hold_reply(actions, to, parts, sent);
         }
         actions.note_room_refused();
         Err(ReplyError::NoRoom)
