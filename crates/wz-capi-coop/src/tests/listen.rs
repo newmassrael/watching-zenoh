@@ -2032,6 +2032,73 @@ fn a_datagram_the_stack_refuses_is_lost_alone_and_its_udp_link_stands() {
     });
 }
 
+/// The datagram that carries the first declarations of a session that listens on `udp/` to the
+/// client that dialled it is refused by the stack, whatever its code: the link stands
+/// at both ends, and the client is told the declarations on it all the same. The CONTROLs are that
+/// the refusal met the declarations' datagram, the one longer than the handshake's, and that it
+/// left the client untold. Turned red by a refused datagram read as its link's refusal
+/// (`replay::lost_alone`), or by declarations counted as told by a datagram that never left
+/// (`Replay::tell_again`). Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "udp-listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "declaration-refusal-excludes",
+    not(wz_told_at_once)
+))]
+#[test]
+fn a_listeners_declarations_lost_with_their_datagram_are_told_again_on_their_link() {
+    /// ENOBUFS, EMSGSIZE and EPERM, as Linux numbers them.
+    const REFUSALS: [i32; 3] = [105, 90, 1];
+
+    let key = format!("demo/{}", "k".repeat(200));
+    for errno in REFUSALS {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening_on(&sim, SESSION_HOST, |config| {
+                config.set_listen(vec![format!("udp/{SESSION_HOST}:0")]);
+            });
+            listener
+                .declare_entity_on_wire(
+                    &key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(
+                            |_: &QueryRef<'_>, _: QueryRow, _: wz_capi_port::QblId| {},
+                        ),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            sim.refuse_next_datagram_of(SESSION_HOST, key.len(), errno);
+            let client = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("the declarations to meet the refusal", || {
+                !sim.owes_a_refusal(SESSION_HOST)
+            });
+            assert_eq!(
+                client.peers_answering(&key),
+                0,
+                "CONTROL: errno {errno}: untold"
+            );
+            sim.turns_with_time(1, "the client to be told", || {
+                client.peers_answering(&key) == 1
+            });
+            assert_eq!(
+                (
+                    client.faces_up(),
+                    listener.faces_up(),
+                    listener.excluded_faces()
+                ),
+                (1, 1, 0),
+                "errno {errno}: the link stands"
+            );
+        });
+    }
+}
+
 /// A put that meets the end of its `udp/` link's socket, and one made on that link after it, are
 /// answered as sent under `send-without-link = accept` and counted lost to the link, whichever code
 /// told the end. The CONTROLs are the put before, which is heard and counted by none, and that the
