@@ -90,8 +90,8 @@ fn deliver(
 /// answered with, the OpenSyn with a cookie the acceptor did not mint, and the Init of either side
 /// whose stated batch holds no Open. Over a link that says nothing of the kind, which may bring
 /// another, the ignoring values wait on. The CONTROL over the stream is a message out of its step,
-/// behind which the awaited one still comes: dropped, and the step waits on. Turned red by a step that waits on over a stream for what cannot come, or one a
-/// stream's stray message ends under `ignore`.
+/// behind which the awaited one still comes: dropped, and the step waits on. Turned red by a step
+/// that waits on over a stream for what cannot come, or one a stream's stray message ends under `ignore`.
 #[test]
 fn a_refused_answer_ends_the_attempt_over_a_stream_under_every_value() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_opensyn_wire};
@@ -140,17 +140,22 @@ fn a_refused_answer_ends_the_attempt_over_a_stream_under_every_value() {
             let state = if ends { S::Closing } else { S::SentInitAck };
             assert_eq!(accepts.get_current_state(), state, "{case}: the OpenSyn");
 
-            let mut small = craft_initsyn_wire();
-            let batch_size = small.len() - 2;
-            small[batch_size..].copy_from_slice(&1u16.to_le_bytes());
-            let small_ack = craft_initack_wire_with_caps(&[0x11; 8], 0x0a, 1);
-            for (starts, init, waits) in [
-                ([E::InboundStart].as_slice(), small, S::AwaitingInitSyn),
-                (
-                    [E::OutboundStart, E::LinkOpened].as_slice(),
-                    small_ack,
-                    S::SentInitSyn,
-                ),
+            // A batch of two bytes takes the Close that says why; one of a single byte takes
+            // nothing, and the attempt ends with its link.
+            let init = |batch: u16| {
+                let mut init = craft_initsyn_wire();
+                let batch_size = init.len() - 2;
+                init[batch_size..].copy_from_slice(&batch.to_le_bytes());
+                init
+            };
+            let ack = |batch| craft_initack_wire_with_caps(&[0x11; 8], 0x0a, batch);
+            let accepting = [E::InboundStart].as_slice();
+            let dialling = [E::OutboundStart, E::LinkOpened].as_slice();
+            for (starts, init, waits, ended) in [
+                (accepting, init(2), S::AwaitingInitSyn, S::Closing),
+                (accepting, init(1), S::AwaitingInitSyn, S::Closed),
+                (dialling, ack(2), S::SentInitSyn, S::Closing),
+                (dialling, ack(1), S::SentInitSyn, S::Closed),
             ] {
                 let (actions, mut engine) = session_over(value, Arc::clone(&outbound))
                     .expect("the value was selected above");
@@ -160,7 +165,7 @@ fn a_refused_answer_ends_the_attempt_over_a_stream_under_every_value() {
                 assert_eq!(engine.get_current_state(), waits, "CONTROL {case}");
                 let _ = deliver(&actions, &mut engine, init);
                 let (state, loss) = if ends {
-                    (S::Closing, Some(HandshakeLoss::SizesRefused))
+                    (ended, Some(HandshakeLoss::SizesRefused))
                 } else {
                     (waits, None)
                 };
