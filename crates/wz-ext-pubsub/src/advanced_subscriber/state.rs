@@ -700,12 +700,11 @@ struct SourceState {
     /// not asked again.
     #[cfg(feature = "advanced-recovery")]
     job: bool,
-    /// The last number the last recovery get of this sequenced source is known to have asked for:
-    /// its own bound, or the highest one held as it was asked, which its publisher had put by then.
-    /// `None` once what is held went on. A hole that ends past it was asked of nobody
-    /// ([`Self::unasked`]).
+    /// The first number of the hole the last recovery get of this sequenced source asked for whole:
+    /// one with no bound of its own, asked while a later sample was held, so all of the hole was put
+    /// by then. `None` for any other get, and once what is held went on ([`Self::unasked`]).
     #[cfg(feature = "advanced-recovery")]
-    asked_to: Option<u32>,
+    asked_from: Option<u32>,
     /// Whether a recovery get of this source found no row in the engine's table of gets and is asked
     /// again once there is one ([`State::owe_recovery`]); counted in `pending_queries` meanwhile, so
     /// what the source holds back waits for it as for one that is out.
@@ -761,7 +760,7 @@ impl SourceState {
             #[cfg(feature = "advanced-recovery")]
             job: false,
             #[cfg(feature = "advanced-recovery")]
-            asked_to: None,
+            asked_from: None,
             #[cfg(feature = "engine-host")]
             owed: false,
             #[cfg(feature = "engine-host")]
@@ -775,25 +774,25 @@ impl SourceState {
         self.last_delivered.map(sn_of)
     }
 
-    /// Note a recovery get of this source, up to `to` or open, as asked: the first number it asks
-    /// for, `None` before anything of the source was delivered.
+    /// Note a recovery get of this source, `open` or up to a number, as asked: the first number it
+    /// asks for, `None` before anything of the source was delivered.
     #[cfg(feature = "advanced-recovery")]
-    fn asks(&mut self, held: Option<Held>, to: Option<u32>) -> Option<u32> {
-        self.asked_to = to.or_else(|| held?.chain_last_sn(&self.held));
-        self.last_sn().map(|sn| sn.wrapping_add(1))
+    fn asks(&mut self, open: bool) -> Option<u32> {
+        let from = self.last_sn().map(|sn| sn.wrapping_add(1));
+        self.asked_from = from.filter(|_| open && self.held.len() != 0);
+        from
     }
 
-    /// Whether a hole lies between the last number delivered and `sn`, and no recovery get that
-    /// ended asked for all of it: one is out, or none was asked that far. Such a hole is not given
-    /// up, as nobody said it is gone.
+    /// Whether a hole lies between the last number delivered and `sn` that is not given up: a get
+    /// of the source is out, or none that ended asked for the hole from its first number on. One that
+    /// did and brought some of it moved that number, and the rest is asked for again, as its answer
+    /// may have been cut short on the way; one that brought none of it says that it is gone.
     #[cfg(feature = "advanced-recovery")]
     fn unasked(&self, sn: u32) -> bool {
-        self.last_sn()
-            .is_some_and(|last| sn_follows(last, sn) && sn != last.wrapping_add(1))
-            && (self.pending_queries != 0
-                || self
-                    .asked_to
-                    .is_none_or(|to| sn_follows(to, sn.wrapping_sub(1))))
+        let next = self.last_sn().map(|last| last.wrapping_add(1));
+        next.is_some_and(|next| {
+            sn_follows(next, sn) && (self.pending_queries != 0 || self.asked_from != Some(next))
+        })
     }
 
     /// Whether the source's first samples wait for a get of its own, which asks from no number and so
@@ -1474,7 +1473,7 @@ fn next_of(
                 let stops = first.is_none_or(|(key, _)| state.unasked(sn_of(key)));
                 if stops {
                     if state.pending_queries == 0 {
-                        state.asked_to = None;
+                        state.asked_from = None;
                     }
                     return None;
                 }
@@ -1524,7 +1523,6 @@ fn periodic_request(
     source: EntityGlobalId,
     tag: SourceTag,
     state: &mut SourceState,
-    held: Option<Held>,
     waits: bool,
     history_pending: bool,
 ) -> Option<RecoveryRequest> {
@@ -1535,7 +1533,7 @@ fn periodic_request(
     Some(RecoveryRequest {
         source,
         tag,
-        from_sn: state.asks(held, None),
+        from_sn: state.asks(true),
         to_sn: None,
     })
 }
@@ -2016,7 +2014,6 @@ impl State {
     /// `if (state != NULL && states->_retransmission && state->_pending_queries == 0 &&`).
     #[cfg(feature = "advanced-recovery")]
     pub(crate) fn recovery_after(&mut self, tag: SourceTag) -> Option<RecoveryRequest> {
-        let held = self.held;
         let (SourceKey::Sequenced(source), state) = self.sources.tagged_mut(tag)? else {
             return None;
         };
@@ -2027,7 +2024,7 @@ impl State {
         Some(RecoveryRequest {
             source: *source,
             tag,
-            from_sn: state.asks(held, None),
+            from_sn: state.asks(true),
             to_sn: None,
         })
     }
@@ -2621,7 +2618,6 @@ impl State {
         let history_pending = self.global_pending_queries != 0;
         #[cfg(not(feature = "advanced-history"))]
         let history_pending = false;
-        let held = self.held;
         let (sources, mut out) = self.parts();
         match job {
             // Only an image that links the declaration's job ever ticks one; in another the
@@ -2637,8 +2633,7 @@ impl State {
                     let (tag, row) = sources.at_slot_mut(slot)?;
                     *from = slot + 1;
                     if let Some((SourceKey::Sequenced(source), state)) = row {
-                        let request =
-                            periodic_request(*source, tag, state, held, true, history_pending);
+                        let request = periodic_request(*source, tag, state, true, history_pending);
                         if request.is_some() {
                             return request;
                         }
@@ -2657,7 +2652,7 @@ impl State {
                 if waits && history_pending {
                     return None;
                 }
-                periodic_request(*source, tag, state, held, waits, history_pending)
+                periodic_request(*source, tag, state, waits, history_pending)
             }
             Job::Retention => None,
         }
@@ -2714,7 +2709,6 @@ impl State {
         #[cfg(not(feature = "advanced-history"))]
         let global_pull_in_flight = false;
         let contract = self.contract.linked();
-        let held = self.held;
         let key = SourceKey::Sequenced(source);
         if global_pull_in_flight
             && contract == AdvancedContract::ZenohPico
@@ -2759,7 +2753,7 @@ impl State {
         Some(RecoveryRequest {
             source,
             tag,
-            from_sn: state.asks(held, to_sn),
+            from_sn: state.asks(false),
             to_sn,
         })
     }
@@ -2968,7 +2962,6 @@ impl State {
         now_ms: u64,
         room: RoomWord,
     ) -> Option<Owed> {
-        let held = self.held;
         loop {
             let (tag, row) = self.sources.at_slot_mut(*from)?;
             *from += 1;
@@ -2989,7 +2982,7 @@ impl State {
             let request = RecoveryRequest {
                 source: *source,
                 tag,
-                from_sn: state.asks(held, None),
+                from_sn: state.asks(true),
                 to_sn: None,
             };
             return Some(Owed::Ask(request, by.wrapping_sub(now_ms as u32)));
