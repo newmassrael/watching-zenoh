@@ -2223,7 +2223,10 @@ fn a_peer_declares_past_its_kept_rows_in_a_session_of_many_faces() {
         .map(|at| &*Box::leak(format!("demo/t/{at:02}").into_boxed_str()))
         .collect();
     // A build of fewer faces, or of none besides the dial's, is asked for those it admits.
-    for max_faces in [caps::MAX_FACES.min(21), caps::MAX_FACES] {
+    let admitted =
+        crate::arena::admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
+            .expect("the build admits its own faces");
+    for max_faces in [admitted.min(21), admitted] {
         super::warnings::keep();
         let sim = Sim::new(0x5eed_dec1);
         let router = sim.stand_in(CatchAll::None);
