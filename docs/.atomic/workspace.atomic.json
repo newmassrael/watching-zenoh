@@ -12512,6 +12512,71 @@
         "TP-CLOSE-12 has no verdict on zenoh-pico and wz-pico, which take the second link. TP-CLOSE-13 has none on the other four, which end the link with no Close.",
         "In TP-JOIN-9 the test case sees that the Join has the patch extension, and which patch it states only by what the implementation does next."
       ]
+    },
+    "Round 8375": {
+      "decision_summary": "One thread keeps a link's names in the room of its kept Push",
+      "changes_bullets": [
+        "RepeatedPush lends the room its Push leaves; the names lie there",
+        "A link of one thread keeps 128 bytes of its Pushes, from 160",
+        "A Push past 56 bytes keeps no name: its key is read each time",
+        "One walk finds the row alone and its place, and ends at a second",
+        "learn_name, keep_name and hand_named's arm for one row are gone",
+        "The replacement of the dial is closed: its owed bytes are repaid"
+      ],
+      "verification_bullets": [
+        "47, 50, 47, 46 and 45 push tests in five forms of the engine",
+        "616 tests of the session core's tables and Push records, all features",
+        "Clippy of both crates in the forms a kept name is compiled in",
+        "The static gates and the landing preflight pass on the merged tip",
+        "The image sizes were not known at the hand-in"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The nostd, api and pdef images are sized beside the landing",
+        "Clippy of the engine's default form is red on main by another change",
+        "The lines a message touches are counted again on the landed tree"
+      ]
+    },
+    "Round 8376": {
+      "decision_summary": "An arm of the read task for a thread of the program's, made while another thread stops the library's read task, waits for nothing. The stop may be waiting for the thread that arms, so an arm that waited for the stop could hold both for ever. The header says so now, and that a program which means the two never to run at once arms after the stop has returned. A build that keeps the deadlines of a task's stop refuses the arm instead, as before. No behaviour changes.",
+      "changes_bullets": [
+        "crates/wz-capi-port/include/zext/session.h: what zext_session_task_arm answers beside a stop. crates/wz-capi-pico/src/session_task.rs: the same, by reference. crates/wz-capi-pico/tests/model_sessions.rs: an_arm_beside_a_stop_waits_for_nothing. scripts/run-ci.sh and scripts/lib/nondefault-tests-gate.sh: the test named in Layer C1mc's legs. deploy/size-steps/register/stop-one-wait.toml: the 176 bytes the second stop's wait added to pdef and to api, to be paid back."
+      ],
+      "verification_bullets": [
+        "The new test and the two starts beside a stop pass in the model checker, 3 with the deadlines of a task's stop and 3 without. The new test was not shown red. Clippy of wz-capi-pico in the model's form passes. Layer C1mc's legs were not run."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "stop-one-wait: 176 bytes in pdef and in api. What the start's wait added to the images is not read yet."
+      ]
+    },
+    "Round 8377": {
+      "decision_summary": "A step reads its thread's word once, and a declaration asks what a match needs in one place\n\nThe word the door of a program's step refused no one by goes to the engine's step, whose read sits by it. The end of a pass flushes the log's sink only where this library installed one. A declaration asks what a peer's match needs of its rows behind one question past its row's write, and reads the caller's row only where it is another than the entity's own.",
+      "changes_bullets": [
+        "Session::step_reported_by and ReaderSeat::sit_as take the calling thread's word where the caller read it; the doors of both C libraries hand it",
+        "diag::flush calls the facade's logger only once diag::install made a sink's logger the process's; a logger the program gives the facade itself is flushed by the program",
+        "SessionTables::declare asks holds_for_match once for both rows, and looks up the caller's row only beside the entity's own",
+        "Sections 66 and 67 of decl-receive.md, and the rows DRX-80 and DRX-82"
+      ],
+      "verification_bullets": [
+        "On 19cd8c4c72, the code of both steps: cargo clippy -p wz-capi-coop --all-targets in the default form and with all features, -p wz-session-core with all features, -p wz-capi-pico with threads and -p wz-capi-c, exit 0; cargo check -p wz-capi-pico with the features of the host-peer-admin library, threads and one thread, exit 0",
+        "On the same code cargo test -p wz-capi-pico --lib by name, 22 passed; its log_sink test, 4 passed; -p wz-capi-coop with one thread, 19 passed",
+        "cargo test -p wz-capi-coop with app-transport-lend, listen, local-subscriber, query and queryable: 52 passed and 1 failed, a_door_called_inside_the_transports_own_send_is_refused_and_waits_for_nothing, which fails alike on main cefeb78bcc and is mended by fc1c69ef47",
+        "The declaration's step alone, 17edb9cbc4: cargo test -p wz-session-core --lib by name, 109 passed with the shipped features and 107 with tx-lend-only",
+        "Size over the two steps before them: ship -172, nostd -128, pdef -160 and api -128 bytes of code, no RAM",
+        "On 02b0e90745, the documents and register rows over it: 18 static gates and the landing preflight, exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The lines and instructions of both steps are not measured yet; asked for",
+        "The declaration's named tests of wz-session-core ran on its step alone and not on the stack of both"
+      ]
     }
   },
   "inventory_entries": {
