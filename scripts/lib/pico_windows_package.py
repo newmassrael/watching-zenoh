@@ -11719,17 +11719,17 @@ def selftest() -> int:
                 return path
 
             def limits_of(plan: dict) -> tuple[str | None, str | None]:
-                return plan["env"].get("WZ_LIMIT_HELD_SAMPLES"), plan["env"].get("WZ_LIMIT_HELD_HELLOS")
+                return plan["env"].get("WZ_LIMIT_MAX_PENDING_QUERIES"), plan["env"].get("WZ_LIMIT_HELD_HELLOS")
 
-            fewer = fragment("fewer", "CONFIG_WZ_LIMIT_HELD_SAMPLES=100", "CONFIG_WZ_LIMIT_HELD_HELLOS=7")
-            more = fragment("more", "CONFIG_WZ_LIMIT_HELD_SAMPLES=200")
+            fewer = fragment("fewer", "CONFIG_WZ_LIMIT_MAX_PENDING_QUERIES=100", "CONFIG_WZ_LIMIT_HELD_HELLOS=7")
+            more = fragment("more", "CONFIG_WZ_LIMIT_MAX_PENDING_QUERIES=200")
             merged = resolve_profile_file(decl, kept, (fewer, more))
             turned = resolve_profile_file(decl, kept, (more, fewer))
             expect("of two fragments beside a profile file that state one symbol the later one's value stands, over "
                    f"the profile's, and what one alone states stands wherever it is ({limits_of(merged)}, "
                    f"{limits_of(turned)})",
                    limits_of(merged) == ("200", "7") and limits_of(turned) == ("100", "7")
-                   and limits_of(outside_plan) == ("800", None) and merged["features"] == outside_plan["features"])
+                   and limits_of(outside_plan) == ("10000", None) and merged["features"] == outside_plan["features"])
             expect("the statement of a build with fragments names the profile file and each of them, in their order",
                    merged["statement"]["derived_from"]["inputs"] == [kept.name, fewer.name, more.name]
                    and turned["statement"]["derived_from"]["inputs"] == [kept.name, more.name, fewer.name]
@@ -13671,9 +13671,7 @@ def selftest() -> int:
         # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at, or
         # where a limit is derived from those alone (`[limit.derived]`), whose number the resolver
         # computes from them and no profile states, or takes one of their numbers as its default
-        # (`default_from`), which it follows where no profile states it, or grows with one of them
-        # (`[limit.grows_with]`), which the two profiles then state apart by exactly the declared
-        # share of that switch's difference and by nothing else.
+        # (`default_from`), which it follows where no profile states it.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
         value_ids |= {lim["id"] for lim in twin_decl["limits"]
@@ -13685,13 +13683,9 @@ def selftest() -> int:
         numbers = value_symbols | {wz_config.SESSION_PROFILES_SYMBOL}
 
         def unexplained(env: dict[str, str], base_env: dict[str, str]) -> list[str]:
-            """What two environments state apart beyond the numbers of zenoh-pico's value switches
-            and the limits that grow with them by their declared share."""
-            differ = {key for key in set(env) | set(base_env) if env.get(key) != base_env.get(key)}
-            grown = wz_config.grown_apart(twin_decl, env, base_env)
-            followed = {key for key, finding in grown.items() if finding is None}
-            return sorted(differ - numbers - followed - set(grown)) + [
-                finding for finding in grown.values() if finding is not None]
+            """What two environments state apart beyond the numbers of zenoh-pico's value switches."""
+            return sorted({key for key in set(env) | set(base_env) if env.get(key) != base_env.get(key)}
+                          - numbers)
 
         arm_values = {}
         arm_envs = {}
@@ -13709,28 +13703,10 @@ def selftest() -> int:
                    and added <= wz_config.closure(twin_decl["caps"], {switch})
                    and set(base_plan["features"]) <= set(arm_plan["features"])
                    and not left)
-        # A limit that grows with a value switch is held to its share: the arm's number changed
-        # alone, the switch changed alone, or the base's number changed alone is a finding, and
-        # the two changed together by the declared share is none.
-        grown = {lim["kconfig"]: (lim["grows_with"]["each"], symbols[lim["grows_with"]["per"]])
-                 for lim in twin_decl["limits"] if "grows_with" in lim}
-        expect("a layout arm's limits grow with a value switch only where the declaration says so",
-               bool(grown) and {per for _, per in grown.values()} <= value_symbols)
         arm_env, base_env = arm_envs["host-peer-admin"]
-
-        def moved(env: dict[str, str], key: str, by: int) -> dict[str, str]:
-            return {**env, key: str(int(env[key]) + by)}
-
-        for held, (each, per) in grown.items():
-            for word, env, base in (
-                    ("the arm's number", moved(arm_env, held, 16), base_env),
-                    ("the switch", moved(arm_env, per, 1), base_env),
-                    ("the base's number", arm_env, moved(base_env, held, -16))):
-                found = unexplained(env, base)
-                expect(f"{word} moved alone leaves {held} apart by other than its share ({found})",
-                       len(found) == 1 and held.removeprefix("WZ_LIMIT_") in found[0])
-            expect(f"{held} and {per} moved together by the declared share are no finding",
-                   unexplained(moved(moved(arm_env, per, 3), held, 3 * each), base_env) == [])
+        found = unexplained({**arm_env, "WZ_LIMIT_HELD_SAMPLES": "800"}, base_env)
+        expect(f"a limit no value switch of zenoh-pico's anchors, stated by an arm alone, is named ({found})",
+               found == ["WZ_LIMIT_HELD_SAMPLES"])
         # The package may hold more than its twin of a limit a session opens under: what it
         # declares past the number a session opens at is its capacity, and the zenoh-pico each is
         # compared with is built at what their sessions open at.

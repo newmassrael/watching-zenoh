@@ -343,9 +343,10 @@ pub const CALLBACK_THREADS: usize = generated::CALLBACK_THREADS;
 pub const ENGINE_ROWS: usize = generated::ENGINE_ROWS;
 
 /// The slots of each pool of the objects a program holds through the C ABI whose memory is committed
-/// as the pools are reserved, in a build that commits a reservation in two steps (`commit-rows`):
-/// the rest of each is committed a chunk at a time as its slots are first taken. The default is every
-/// slot, as a build without that feature commits whatever this states.
+/// as the pools are reserved, in a build that commits a reservation in two steps (`commit-rows`, and
+/// every build for Windows): the rest of each is committed a chunk at a time as its slots are first
+/// taken. The default leaves the count to the library; any other build commits every slot whatever
+/// this states.
 pub const HELD_COMMITTED_SLOTS: usize = generated::HELD_COMMITTED_SLOTS;
 
 /// The owned samples a program holds through the C ABI at once: the slots of the process's pool of
@@ -404,8 +405,9 @@ pub const MAX_ADVANCED_SUBSCRIBERS: usize = generated::MAX_ADVANCED_SUBSCRIBERS;
 pub const MAX_SAMPLE_MISS_LISTENERS: usize = generated::MAX_SAMPLE_MISS_LISTENERS;
 
 /// The sources one advanced subscriber orders at once, of each of its two kinds (sequenced and
-/// timestamped): the rows of the tables kept with the subscriber. A source met while every row is
-/// taken takes the row of the idle one met longest ago; while none is idle it is not ordered.
+/// timestamped): the rows of the table kept with the subscriber, the ones past the first in the
+/// memory it holds samples back in. A source met while every row is taken is not ordered, and the
+/// others keep their rows.
 pub const MAX_ADVANCED_SOURCES: usize = generated::MAX_ADVANCED_SOURCES;
 
 /// The bytes one advanced subscriber holds samples back in, kept with the subscriber: one ring of
@@ -533,7 +535,7 @@ pub const INLINE_REMOTE_DECLS: usize =
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
 /// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):
 /// the rows of the session's one table of held replies
-/// (`crate::reply_hold::HeldReplies`). A reply of a key past them is handed to the
+/// (`crate::reply_hold::HeldReplies`) and, past those, of its key arena. A reply of a key past them is handed to the
 /// get's callback at once, unconsolidated, and counted. A queryable writes each reply
 /// as it makes it (`crate::reply_pass::ReplyPass`), so this count bounds none of its
 /// replies.
@@ -696,10 +698,19 @@ pub const INLINE_GROUP_MEMBERS: usize =
 pub const MAX_SESSION_GROUPS: usize = generated::MAX_SESSION_GROUPS;
 
 /// The keyexpr ids one member of a multicast group may hold declared to a session whose group
-/// lends its records: no member takes the room of another's. A declaration of one more new id is
-/// refused and counted as one past the alias table's room is, and a key the member names by it is
-/// dropped, as one naming an undeclared id is.
+/// lends its records. A declaration of one more new id is refused and counted as one past the alias
+/// table's room is, and a key the member names by it is dropped, as one naming an undeclared id is.
 pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
+
+/// The rows a group's face is held to for each of its members, together and at least:
+/// [`MAX_MEMBER_KEYEXPRS`], but 16 where a host's build lets a member declare more than 1,024, as
+/// [`INLINE_KEY_ALIASES`] is held.
+pub const KEPT_MEMBER_KEYEXPRS: usize =
+    if MAX_MEMBER_KEYEXPRS > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        16
+    } else {
+        MAX_MEMBER_KEYEXPRS
+    };
 
 /// The nodes a session's gossip holds beside its own: the rows of the nodes a face reached or a
 /// list told of. A node told of when every row is held is not kept, not dialled and counted, and

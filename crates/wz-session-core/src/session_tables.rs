@@ -4902,8 +4902,8 @@ pub enum LegSettle<'m> {
     /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
     /// group's with its whole count, and the get's end is read: the hold that asked or took back
     /// the get's legs is done with them. `cut` where a link they were to go to ended under the
-    /// request: the fate that leaves the get, which goes on without that peer
-    /// ([`GetFate::Lost`]).
+    /// request, or did not take it: the fate that leaves the get, which goes on without that peer
+    /// ([`GetFate::Lost`], [`GetFate::Unasked`]).
     TakeBack {
         links: &'m [u64],
         cut: Option<GetFate>,
@@ -6064,6 +6064,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         {
             table.limit_to(rows.pending_gets);
         }
+        #[cfg(feature = "storage-profile")]
+        self.held.limit_to(rows.held_replies);
     }
 
     // ---- key expressions -------------------------------------------------------------------
@@ -8827,7 +8829,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
-            &mut self.held.lend(held).of(row.held.get_mut()),
+            &mut self.held.lend(held, &self.keys).of(row.held.get_mut()),
             reply,
             &mut |_| {},
         );
@@ -8891,7 +8893,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
-            self.held.lend(held),
+            self.held.lend(held, &self.keys),
             mark,
         )
     }
@@ -10318,7 +10320,17 @@ impl TableRows {
             .with(RowCount::Subscribers, self.subscribers)
             .with(RowCount::WriteFilters, self.write_filters())
             .with(RowCount::PendingGets, self.pending_gets)
-            .with(RowCount::HeldReplies, self.held_replies)
+            .with(RowCount::HeldReplies, self.table_replies())
+    }
+
+    /// The rows of the held replies' own table, of the replies the session may hold: those past them
+    /// take no memory until they are held ([`HELD_ROWS`](crate::reply_hold::HELD_ROWS)).
+    const fn table_replies(&self) -> usize {
+        #[cfg(feature = "storage-profile")]
+        if self.held_replies > crate::reply_hold::HELD_ROWS {
+            return crate::reply_hold::HELD_ROWS;
+        }
+        self.held_replies
     }
 }
 
@@ -11623,7 +11635,7 @@ mod plans;
 mod row_fact;
 
 pub use get_end::{EndsGets, GetsPicked, TakenGet};
-pub use get_row::{GetFate, GetRow, GetsOwner, GET_ROW_FEATURES};
+pub use get_row::{GetFate, GetRow, GetsOwner, GET_ROW_FEATURES, MAY_TELL_CUT};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

@@ -17,7 +17,7 @@ use super::{
     ENDED_LEFT,
 };
 use crate::bounded::Storage;
-use crate::reply_sink::{link_lost_reply, timeout_reply, ReplyRef};
+use crate::reply_sink::{link_full_reply, link_lost_reply, timeout_reply, ReplyRef};
 use crate::slot_map::Removal;
 use crate::wire_id::RequestId;
 
@@ -96,6 +96,9 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// that was stopped.
     #[cfg(feature = "storage-profile")]
     pub held: crate::reply_hold::HeldLentChain<P>,
+    /// A build that holds no reply back keeps nothing by its storage.
+    #[cfg(not(feature = "storage-profile"))]
+    pub(super) held: core::marker::PhantomData<fn() -> P>,
     /// Whether the table holds another get the take picks after this one, read under the same hold,
     /// so an end that finds none left takes no hold of its own to learn it.
     pub more: bool,
@@ -104,12 +107,13 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
 impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
     /// What the get is handed where it ended short of a Final it was owed, after what it held and
     /// before its end, once: zenoh's timeout reply where its deadline ended it, and the word that a
-    /// link of it ended where that did. `None` for a get every Final of came, for one a pick
+    /// link of it ended, or did not take its request, where that cut it. `None` for a get every Final of came, for one a pick
     /// stopped, and in a session that tells none. `rid` is the get's id ([`super::request_of`]),
     /// which its caller made for what the get held.
     pub fn cut_reply(&self, rid: RequestId) -> Option<ReplyRef<'static>> {
         self.told.then(|| match self.end {
             GetFate::TimedOut => timeout_reply(rid),
+            GetFate::Unasked => link_full_reply(rid),
             _ => link_lost_reply(rid),
         })
     }
@@ -167,14 +171,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             } else {
                 crate::reply_hold::HeldChain::default()
             };
-            self.held.lend(held_lend).lend_chain(&mut chain)
+            self.held.lend(held_lend, &self.keys).lend_chain(&mut chain)
         };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
         let callback = match Self::retire_entry(
             entry,
             #[cfg(feature = "storage-profile")]
-            self.held.lend(held_lend),
+            self.held.lend(held_lend, &self.keys),
             |callback| ender.mark(callback, end),
         )? {
             Removal::Taken(GetRow { callback, .. }) => Some(callback),
@@ -190,6 +194,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             expose,
             #[cfg(feature = "storage-profile")]
             held,
+            #[cfg(not(feature = "storage-profile"))]
+            held: core::marker::PhantomData,
             more,
         })
     }

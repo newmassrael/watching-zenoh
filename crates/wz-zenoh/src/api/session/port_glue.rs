@@ -727,6 +727,12 @@ pub(super) fn publish_error(
             publication.key
         )
         .into(),
+        FanoutError::TookInPart => zerror!(
+            "the publication on {} may not be dropped, and a link that stands did not take it: \
+             the peers of the others were sent it",
+            publication.key
+        )
+        .into(),
         FanoutError::NoPush => zerror!(
             "the publication on {} was not sent: the engine was built without the Push",
             publication.key

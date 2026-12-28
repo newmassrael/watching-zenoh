@@ -1785,6 +1785,7 @@ mod searches {
     use wz_capi_port::SessionDrive;
     use wz_host_sync::model::{scope, switch_point};
     use wz_host_sync::Parker;
+    use wz_runtime_coop::ClockSource;
 
     /// Sets its flag when dropped: what a callback holds.
     struct Dropped(Arc<AtomicBool>);
@@ -1975,13 +1976,12 @@ mod searches {
             "CONTROL: the get came first in some schedules and the cancel in others"
         );
     }
-    /// A reply's call runs on one thread while another ends its get at its deadline, every
-    /// schedule of the two: the end hands the get its timeout through a call of its own beside the
-    /// running one, and the get's row, retired, is let go of by the call that ends last, the
-    /// reply's. Each call is made by the one hand-out of the session's rows. The CONTROL is the
-    /// reply, handed and its call still running when the deadline passes. Turned red by a row let
-    /// go of while a call of it runs, a timeout lost, or a get's call made by a body of its own
-    /// (the one hand-out's count short of the two calls).
+    /// A reply's call runs on one thread while another's step passes its get's deadline, every
+    /// schedule of the two: the end is left to that call, whose thread hands the get its timeout once
+    /// it returned and lets the row go. Each call is made by the one hand-out of the session's rows.
+    /// The CONTROL is the reply, handed and its call still running when the deadline passes. Turned
+    /// red by a timeout handed beside the running call (`SessionTables::take_get`), by one lost, or by
+    /// a get's call made by a body of its own (the one hand-out's count short of the two calls).
     #[test]
     fn a_gets_end_beside_its_running_reply_lets_the_row_go_with_the_last_call() {
         every_schedule(|sim| {
@@ -1989,6 +1989,7 @@ mod searches {
             let engine = sim.open_delivering();
             settle(sim, &router, &engine, Command::Silence);
             let kept = keeping(&engine, "demo/lq/**", None);
+            let asked = sim.clock().now_us();
             // The reply's call tells the test it runs, then waits to be let go on.
             let (running, go) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
             let mut opts = get_for(Locality::SessionLocal);
@@ -2020,28 +2021,31 @@ mod searches {
                     )
                 });
                 running.park();
-                sim.steps_with_time(&engine, 10, "the deadline", || seen.replies().len() >= 2);
+                sim.steps_with_time(&engine, 10, "the deadline", || {
+                    sim.clock().now_us().saturating_sub(asked) >= 350_000
+                });
                 assert_eq!(
                     seen.replies(),
-                    [
-                        (ReplyKind::Put, b"racing".to_vec()),
-                        (ReplyKind::Err, b"Timeout".to_vec())
-                    ],
-                    "the reply, then the timeout beside it"
+                    [(ReplyKind::Put, b"racing".to_vec())],
+                    "nothing beside the reply's call"
                 );
                 assert_eq!(
                     seen.dropped(),
                     0,
-                    "the retired row stands while the reply's call runs"
+                    "the row stands while the reply's call runs"
                 );
                 go.unpark();
                 replier.join().expect("the reply is taken");
             });
             assert_eq!(
-                seen.dropped(),
-                1,
-                "let go of as the reply's call ended, once"
+                seen.replies(),
+                [
+                    (ReplyKind::Put, b"racing".to_vec()),
+                    (ReplyKind::Err, b"Timeout".to_vec())
+                ],
+                "the timeout after it"
             );
+            assert_eq!(seen.dropped(), 1, "let go of after them, once");
             assert_eq!(
                 engine.takes.hand_outs.load(Ordering::SeqCst) - walks,
                 2,

@@ -1967,7 +1967,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "local-subscriber")]
         let (sent, unsent) = match sent {
             Ok(sent) => (sent, None),
-            Err(error) if self.hands_on(error) => (0, Some(error)),
+            // One some links took is the session's own subscribers' as one every link took is,
+            // and told all the same.
+            Err(error) if error == FanoutError::TookInPart || self.hands_on(error) => {
+                (0, Some(error))
+            }
             Err(error) => return FilteredPut::Sent(Err(error)),
         };
         #[cfg(not(feature = "local-subscriber"))]
@@ -2031,7 +2035,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Options(_) | PutBy::Plain(_) | PutBy::Bare(..) => sent,
         };
         #[cfg(feature = "local-subscriber")]
-        if let Some(unsent) = unsent.filter(|_| sent == 0) {
+        if let Some(unsent) =
+            unsent.filter(|unsent| sent == 0 || *unsent == FanoutError::TookInPart)
+        {
             return FilteredPut::Sent(Err(unsent));
         }
         FilteredPut::Sent(Ok(sent))
@@ -4055,6 +4061,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         legs.wait
             .answered(fate, kept, || alone.actions.kept_chain_sent(legs.sender));
+        legs.wait.failed_on(failed);
         if fate == LegFate::NoRoom {
             no_room.insert(at);
         }
@@ -6153,6 +6160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
                 #[cfg(not(wz_send_waits))]
                 wait.made(sent.fate);
+                wait.failed_on(sent.failed);
             }
         }
         // A put so dropped is counted once and its caller told as its profile says. A publish
@@ -6610,8 +6618,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let more = self.publish_handed_to_subscribers(keyexpr, payload, opts)?;
             return match sent {
                 // Taken by one of them, where no link took it: the leg is owed past no other
-                // failure (`Self::hands_on`).
-                Err(_) if more > 0 => Ok(more),
+                // failure (`Self::hands_on`) but that of a link beside one that took it, which is
+                // told whatever they took.
+                Err(error) if more > 0 && error != FanoutError::TookInPart => Ok(more),
                 sent => sent.map(|sent| sent.saturating_add(more)),
             };
         }

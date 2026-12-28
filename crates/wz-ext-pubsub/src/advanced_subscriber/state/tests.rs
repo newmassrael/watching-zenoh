@@ -30,8 +30,15 @@ fn no_jobs() -> HostOut {
     unsafe fn refuse(_at: *const (), _job: JobOut) -> bool {
         false
     }
-    // SAFETY: `refuse` reads nothing.
-    unsafe { HostOut::new(core::ptr::null(), refuse) }
+    /// Told of no block's jobs: none is started.
+    unsafe fn told(
+        _at: *const (),
+        _block: usize,
+        _jobs: core::ptr::NonNull<crate::advanced_subscriber::host::SourceJob>,
+    ) {
+    }
+    // SAFETY: neither reads anything.
+    unsafe { HostOut::new(core::ptr::null(), refuse, told) }
 }
 
 /// The [`Miss`] a source of `zid`/`eid` reports for `nb` skipped samples.
@@ -263,11 +270,11 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
     let d = Arc::clone(&delivered);
     // Declared before the state's place, so they stand until the state is dropped.
-    let mut span = Box::new(PendingSpan::empty());
+    let span = zero_span();
     let mut share = Box::new(None);
-    // SAFETY: the span is the test's box, zero, reached by nothing but the share, and both stand
-    // while the state does.
-    let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut *span)), &mut share) };
+    // SAFETY: the span is the test's, zero, reached by nothing but the share, and both stand while
+    // the state does.
+    let held = unsafe { held_over(PendingSpan::at(span.at()), &mut share) };
     let mut place = Box::<State>::new_zeroed();
     // SAFETY: the hold-back is the test's, reached by nothing but the state, and stands while it
     // does.
@@ -346,6 +353,13 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     );
 }
 
+/// A span of the build's for a hold-back, zero.
+#[cfg(feature = "advanced-recovery")]
+fn zero_span() -> crate::advanced_subscriber::held::Leaked<PendingSpan> {
+    // SAFETY: zeroes are a span.
+    unsafe { crate::advanced_subscriber::held::Leaked::zeroed(|_| ()) }
+}
+
 /// The periodic requests `state` hands, in the order it hands them.
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(
@@ -353,15 +367,11 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     not(feature = "periodic-jobs-per-source")
 ))]
 fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
-    let mut requests = Vec::new();
-    state.periodic_requests(Job::Periodic, |request| {
-        requests.push(request);
-        true
-    });
-    requests
+    let mut from = 0;
+    core::iter::from_fn(|| state.periodic_next(Job::Periodic, &mut from)).collect()
 }
 
-/// R311y83 periodic-trigger unit (no session): `periodic_requests` re-asks
+/// R311y83 periodic-trigger unit (no session): `periodic_next` re-asks
 /// every retransmission source `_sn=last+1..` once, marking each with a GET
 /// in flight so a second tick is a no-op until the GET finalises.
 #[cfg(feature = "advanced-recovery")]
@@ -408,8 +418,8 @@ fn periodic_requests_reask_each_source_once() {
 }
 
 /// A get the host could not send leaves its source unmarked, so the next period asks it again, as
-/// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused request
-/// whose mark stays: the source is then never asked again.
+/// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused get whose
+/// end leaves the mark: the source is then never asked again.
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(
     feature = "periodic-jobs-at-declare",
@@ -419,12 +429,10 @@ fn periodic_requests_reask_each_source_once() {
 fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     let mut state = silent(true);
     put(&mut state, src(&[0x01], 1), source_at(Some(4)));
-    let mut refused = 0;
-    state.periodic_requests(Job::Periodic, |_| {
-        refused += 1;
-        false
-    });
-    assert_eq!(refused, 1, "the source was asked");
+    let refused = periodic(&mut state);
+    assert_eq!(refused.len(), 1, "the source was asked");
+    // The end a host makes of a get it could not send.
+    state.finish_recovery(refused[0].tag);
     let again = periodic(&mut state);
     assert_eq!(
         again
@@ -440,16 +448,15 @@ fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     );
 }
 
-/// A period's list holds a request for every row of a full table of sources, in the order met.
-/// Turned red by a list shorter than the table: the request past it would be dropped, its source
-/// left unasked for a period.
+/// A period asks every source of a full table, in the order met, whichever block its row lies in.
+/// Turned red by a walk of the rows that stops before the last: its source would go unasked.
 #[cfg(feature = "advanced-recovery")]
 #[cfg(any(
     feature = "periodic-jobs-at-declare",
     not(feature = "periodic-jobs-per-source")
 ))]
 #[test]
-fn a_periods_list_holds_every_source_of_a_full_table() {
+fn a_period_asks_every_source_of_a_full_table() {
     let mut state = silent(true);
     let rows = caps::MAX_ADVANCED_SOURCES;
     for eid in 0..rows {
@@ -457,7 +464,7 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
         let [.., high, low] = eid.to_be_bytes();
         put(&mut state, src(&[0x01, high, low], eid), source_at(Some(0)));
     }
-    let list = state.periodic_list(Job::Periodic);
+    let list = periodic(&mut state);
     assert_eq!(
         list.iter().map(|r| r.source.eid()).collect::<Vec<_>>(),
         (0..rows)
@@ -465,8 +472,8 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
             .collect::<Vec<_>>()
     );
     assert!(
-        state.periodic_list(Job::Periodic).is_empty(),
-        "every listed source has its get in flight"
+        periodic(&mut state).is_empty(),
+        "every source asked has its get in flight"
     );
 }
 
@@ -831,8 +838,8 @@ fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() 
     );
 
     let empty = SourceTag::of_word(word).slot() + 1;
-    let list = state.periodic_list(Job::Source(empty as u64));
-    assert!(list.is_empty());
+    let asked = state.periodic_next(Job::Source(empty as u64), &mut 0);
+    assert!(asked.is_none());
     assert_eq!(jobs.lock().unwrap()[2..], [JobOut::Stop(empty as u64)]);
 
     taking.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1322,89 +1329,51 @@ fn from_publisher(eid: u32, sn: u32, payload: Vec<u8>) -> Sample {
     s
 }
 
-/// A source met while every row is taken takes the row of the idle source met longest ago, and
-/// the others keep theirs; while every row is busy (a get in flight), the new source's sample is
-/// delivered as it came and takes no row.
-///
-/// # Control
-///
-/// A table that took the row met most recently (`max_by_key` for `min_by_key` in
-/// `Sources::entry`) lets source 0 go, which reds the second assertion; one that took a busy row
-/// reds the last two.
+/// A source met while every row is taken has none and its samples go on as they come, twice where
+/// they come twice, and every source that has a row keeps it and its order: a late or a repeated
+/// sample of the first still goes no further, and a hole of the last is still told. Turned red by a
+/// new source that takes the row of another, which the sources past the table would then each do
+/// to the next.
 #[cfg(feature = "advanced-recovery")]
 #[test]
-fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
+fn a_source_past_the_table_takes_the_row_of_none() {
     let rows = u32::try_from(caps::MAX_ADVANCED_SOURCES).expect("a table of a u32 of rows");
-    assert!(rows >= 2, "the test meets two sources at least");
-    let delivered = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let delivered = Arc::new(Mutex::new(Vec::<(u32, u32)>::new()));
+    let misses = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut state = machine(
-        Box::new(move |s: Sample| d.lock().unwrap().push(s.source_info.unwrap().eid())),
-        MissHandlers::default(),
-        true,
+        Box::new(move |s: Sample| {
+            let source = s.source_info.unwrap();
+            d.lock().unwrap().push((source.eid(), source.sn()));
+        }),
+        recording_miss_handlers(Arc::clone(&misses)),
+        false,
         0,
         usize::MAX,
     );
-    for eid in 0..rows {
-        assert!(state
-            .handle_recovered(&from_publisher(eid, 0, vec![0]).record(), NOW)
-            .is_none());
-    }
-    // Source 0 is met again, so source 1 is the one met longest ago.
-    assert!(state
-        .handle_recovered(&from_publisher(0, 1, vec![0]).record(), NOW)
-        .is_none());
-    assert!(state
-        .handle_recovered(&from_publisher(rows, 0, vec![0]).record(), NOW)
-        .is_none());
-    assert!(has(&state, &src(&[0x02], rows)));
-    assert!(
-        has(&state, &src(&[0x02], 0)),
-        "the source met again keeps its row"
-    );
-    assert!(
-        !has(&state, &src(&[0x02], 1)),
-        "the source met longest ago gave its row"
-    );
-
-    // Every row busy: a new source has none, and its sample still goes on.
-    for (_, _, row) in state.sources.iter_mut() {
-        row.pending_queries = 1;
+    for sn in 0..2 {
+        for eid in 0..rows {
+            let _ = state.handle_live(&from_publisher(eid, sn, vec![0]).record(), NOW);
+        }
     }
     delivered.lock().unwrap().clear();
-    assert!(state
-        .handle_recovered(&from_publisher(rows + 1, 0, vec![0]).record(), NOW)
-        .is_none());
-    assert_eq!(*delivered.lock().unwrap(), vec![rows + 1]);
-    assert!(
-        !has(&state, &src(&[0x02], rows + 1)),
-        "no busy row is taken"
-    );
-}
-
-/// While a get of every publisher's history is out, a source something of which was delivered keeps
-/// its row, idle as it is: forgotten, that get's replies would hand its history on once more. The
-/// CONTROL is the same table once the history is in. Turned red by a row given to a new source
-/// while the history is out.
-#[cfg(feature = "advanced-history")]
-#[test]
-fn a_delivered_source_keeps_its_row_while_every_history_is_asked_for() {
-    let rows = u32::try_from(caps::MAX_ADVANCED_SOURCES).expect("a table of a u32 of rows");
-    let mut state = silent(true);
-    for eid in 0..rows {
-        put(&mut state, src(&[0x02], eid), source_at(Some(0)));
+    for (eid, sn) in [
+        (rows, 0),
+        (rows + 1, 5),
+        (rows, 0),
+        (0, 1),
+        (0, 0),
+        (rows - 1, 3),
+    ] {
+        let _ = state.handle_live(&from_publisher(eid, sn, vec![0]).record(), NOW);
     }
-    state.open_global_history_slot();
-    assert!(state
-        .handle_recovered(&from_publisher(rows, 0, vec![0]).record(), NOW)
-        .is_none());
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [(rows, 0), (rows + 1, 5), (rows, 0), (rows - 1, 3)]
+    );
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], rows - 1, 1)]);
     assert!(!has(&state, &src(&[0x02], rows)));
     assert!((0..rows).all(|eid| has(&state, &src(&[0x02], eid))));
-    state.finish_history();
-    assert!(state
-        .handle_recovered(&from_publisher(rows, 1, vec![0]).record(), NOW)
-        .is_none());
-    assert!(has(&state, &src(&[0x02], rows)), "CONTROL");
 }
 
 /// A gap's samples are held in the subscriber's ring until one finds no room; then what the
@@ -1618,7 +1587,7 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
-    let mut span = PendingSpan::empty();
+    let span = zero_span();
     let mut share = None;
     #[cfg(feature = "advanced-history")]
     let mut lost = 0;
@@ -1627,7 +1596,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut drained = source_at(Some(4));
     // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back, which the share
     // and the span outlive.
-    let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut span)), &mut share) };
+    let held = unsafe { held_over(PendingSpan::at(span.at()), &mut share) };
     let mut out = Outlet {
         held,
         overflow: Overflow::EvictOldest,
@@ -2145,8 +2114,8 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
-    let mut inline = Box::new(PendingSpan::empty());
-    let span = PendingSpan::at(NonNull::from(&mut *inline));
+    let inline = zero_span();
+    let span = PendingSpan::at(inline.at());
     let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;
     assert_eq!(Some(span.len()), span_aligned(built));
     let zid = [6; 16];

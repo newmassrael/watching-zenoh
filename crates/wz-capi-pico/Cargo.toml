@@ -544,7 +544,7 @@ resource-snapshot = [
 session-memory = ["unstable-api", "wz-capi-coop?/memory-rows"]
 # `commit-rows`: a host's library commits the memory its sessions' tables and its process pools
 # reserve in two steps: every guaranteed row at the reservation (`OPEN_COMMITTED_ROWS`,
-# `HELD_COMMITTED_SLOTS`, every row by default), the rest of each table and pool a chunk at a time
+# `HELD_COMMITTED_SLOTS`), the rest of each table and pool a chunk at a time
 # as its rows are first used, a chunk the system refuses being the refusal of the call that asked for
 # the row. wz's own, which zenoh-pico has not, so off as the reference build is. The session's is the
 # engine's (`wz-capi-coop/commit-rows`), where its tables are placed at the open; memory a program
@@ -2356,7 +2356,7 @@ required-features = ["memory-provider", "object-pool"]
 name = "memory_provider_tls_door"
 required-features = ["memory-provider", "tls-mbedtls"]
 
-# The same pools where the key is unread (no `config-limits`): an open asks the build's held values
+# The same pools where the key is unread (no `config-limits`): an open asks a full channel's values
 # and is refused by pools reserved below them. A process of its own for the same reason; the file is
 # empty in a build that reads the key.
 [[test]]
@@ -2364,6 +2364,21 @@ name = "object_pool_unread_limits"
 required-features = [
     "object-pool",
     "peer",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
+
+# What a program holds at once in the build's own pools: a process of its own, as they are the
+# process's and the share of `it` states others.
+[[test]]
+name = "held_at_once"
+required-features = [
+    "os-host",
+    "peer",
+    "query",
+    "queryable",
     "app-transport",
     "time-base",
     "session-step",
@@ -2538,7 +2553,8 @@ freertos-sys = { path = "../freertos-sys", optional = true }
 # `original-zenoh-pico` in every build: a session of this ABI opens at zenoh-pico's own value of
 # each policy the build states nothing of, a build that keeps only its defaults included.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "original-zenoh-pico"] }
-# The tables of chunks the process pools lay, and the late commits of their pages (`commit-rows`).
+# The tables of chunks the process pools lay, and the late commits of their pages (`commit-rows`, and
+# on Windows below).
 wz-heap = { path = "../wz-heap", default-features = false }
 # The ownership kernel's reach of a parent that counts nothing (`Under`), which what lies in a
 # session's own places reads the session's engine by: no `std`, nothing allocated.
@@ -2603,6 +2619,13 @@ wz-cdylib-runtime = { path = "../wz-cdylib-runtime", optional = true }
 # (`src/os/windows.rs`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# The process pools reserve more addresses than a program fills, and Windows charges a page to its
+# commit limit as it is committed (`build.rs`, `wz_pools_late`).
+[target.'cfg(windows)'.dependencies.wz-heap]
+path = "../wz-heap"
+default-features = false
+features = ["commit-rows"]
 
 # The Windows host layer (`src/os/windows.rs`). pico's own Windows backend types its
 # mutex as SRWLOCK, its condvar as CONDITION_VARIABLE, its clock as a performance

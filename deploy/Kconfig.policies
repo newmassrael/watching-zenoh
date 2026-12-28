@@ -2331,9 +2331,8 @@ config WZ_POLICY_ADVANCED_SOURCE_RETENTION
 	help
 	  Whether an advanced subscriber sweeps the sources that went away, as upstream
 	  zenoh's does. Off, as zenoh-pico's subscriber, a source keeps its row until the
-	  subscriber goes or a new source takes the row met longest ago. On, every
-	  retention period a source not heard from and whose liveliness token is gone
-	  lets go of its row. A build without the advanced-source-retention capability
+	  subscriber goes. On, every retention period a source not heard from and whose
+	  liveliness token is gone lets go of its row. A build without the advanced-source-retention capability
 	  has only off.
 	  Upstream: zenoh-pico's advanced subscriber keeps each source until the
 	  subscriber goes and runs no sweep of the sources that went away.
@@ -4435,9 +4434,11 @@ config WZ_POLICY_GET_TELLS_CUT_SHORT
 	  Whether a get that ended before every node it was to ask had ended its answer
 	  tells its program so. On, its callback is called once more, with an error
 	  reply, after every reply that came and before the get's end: "Timeout" where
-	  the deadline ended it, as zenoh does, and "Link lost" where a link it was asked on
-	  ended, by the peer's close or by a failure, still owing the end of its answer.
-	  What cut it first is what is told.
+	  the deadline ended it, as zenoh does, "Link lost" where a link it was asked on
+	  ended, by the peer's close or by a failure, still owing the end of its answer, and
+	  "Link full" where others were asked and one was not, its link having no room for
+	  the request to the end of its wait, or refusing it. One is told: the deadline's where
+	  it ended the get, else the first of the other two that came.
 	  A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 	  alone and a program that counts what came cannot tell a cut answer from a
 	  whole one. A get the program ended itself, by its cancellation token, its

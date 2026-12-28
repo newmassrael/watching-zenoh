@@ -95,7 +95,7 @@ const fn raised(value: usize, of: usize, each: usize, plus: usize) -> usize {
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
 pub(super) const KEY_ARENA_BYTES: usize = limit(
     option_env!("WZ_LIMIT_KEY_ARENA_BYTES"),
-    no_os_or(11984, 4194304),
+    no_os_or(11984, 16777216),
 );
 #[cfg(feature = "commit-rows")]
 pub(super) const OPEN_COMMITTED_ROWS: usize =
@@ -161,13 +161,18 @@ pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);
 pub(super) const HELD_COMMITTED_SLOTS: usize =
     limit(option_env!("WZ_LIMIT_HELD_COMMITTED_SLOTS"), 4294967295);
-pub(super) const HELD_SAMPLES: usize = limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), 18);
-pub(super) const HELD_REPLIES: usize = limit(option_env!("WZ_LIMIT_HELD_REPLIES"), 18);
-pub(super) const HELD_QUERIES: usize = limit(option_env!("WZ_LIMIT_HELD_QUERIES"), 18);
+pub(super) const HELD_SAMPLES: usize =
+    limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), no_os_or(18, 16384));
+pub(super) const HELD_REPLIES: usize =
+    limit(option_env!("WZ_LIMIT_HELD_REPLIES"), no_os_or(18, 16384));
+pub(super) const HELD_QUERIES: usize =
+    limit(option_env!("WZ_LIMIT_HELD_QUERIES"), no_os_or(18, 16384));
 pub(super) const HELD_CONFIGS: usize = limit(option_env!("WZ_LIMIT_HELD_CONFIGS"), 8);
 pub(super) const HELD_HELLOS: usize = limit(option_env!("WZ_LIMIT_HELD_HELLOS"), 16);
-pub(super) const HELD_PAYLOAD_BYTES: usize =
-    limit(option_env!("WZ_LIMIT_HELD_PAYLOAD_BYTES"), 137024);
+pub(super) const HELD_PAYLOAD_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_HELD_PAYLOAD_BYTES"),
+    no_os_or(137024, 67108864),
+);
 pub(super) const HELD_ENCODINGS: usize = limit(option_env!("WZ_LIMIT_HELD_ENCODINGS"), 16);
 pub(super) const MAX_ENCODING_SCHEMA_BYTES: usize =
     limit(option_env!("WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES"), 255);
@@ -202,7 +207,10 @@ pub(super) const MAX_REMOTE_DECLS: usize = limit(
     option_env!("WZ_LIMIT_MAX_REMOTE_DECLS"),
     no_os_or(16, 65535),
 );
-pub(super) const MAX_PENDING_REPLIES: usize = limit(option_env!("WZ_LIMIT_MAX_PENDING_REPLIES"), 8);
+pub(super) const MAX_PENDING_REPLIES: usize = limit(
+    option_env!("WZ_LIMIT_MAX_PENDING_REPLIES"),
+    no_os_or(8, 1024),
+);
 pub(super) const MAX_PENDING_FINALS: usize = limit(
     option_env!("WZ_LIMIT_MAX_PENDING_FINALS"),
     no_os_or(8, 1024),
@@ -238,11 +246,13 @@ pub(super) const MAX_ADVANCED_SUBSCRIBERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_ADVANCED_SUBSCRIBERS"), 8);
 pub(super) const MAX_SAMPLE_MISS_LISTENERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_SAMPLE_MISS_LISTENERS"), 4);
-pub(super) const MAX_ADVANCED_SOURCES: usize =
-    limit(option_env!("WZ_LIMIT_MAX_ADVANCED_SOURCES"), 16);
+pub(super) const MAX_ADVANCED_SOURCES: usize = limit(
+    option_env!("WZ_LIMIT_MAX_ADVANCED_SOURCES"),
+    no_os_or(16, 1024),
+);
 pub(super) const ADVANCED_SUBSCRIBER_PENDING_BYTES: usize = limit(
     option_env!("WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES"),
-    1632,
+    no_os_or(1632, 1048576),
 );
 pub(super) const MAX_LOCATOR_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_LOCATOR_LEN"), no_os_or(64, 270));
@@ -255,8 +265,10 @@ pub(super) const MAX_GROUP_MEMBERS: usize = limit(
     no_os_or(32, 1000),
 );
 pub(super) const MAX_SESSION_GROUPS: usize = limit(option_env!("WZ_LIMIT_MAX_SESSION_GROUPS"), 4);
-pub(super) const MAX_MEMBER_KEYEXPRS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"), 16);
+pub(super) const MAX_MEMBER_KEYEXPRS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"),
+    no_os_or(16, 65535),
+);
 pub(super) const MAX_GOSSIP_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_NODES"), 16);
 pub(super) const MAX_GOSSIP_LOCATORS: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_LOCATORS"), 4);
 pub(super) const MAX_SCOUT_INTERFACES: usize =

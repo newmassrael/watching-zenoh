@@ -2775,7 +2775,8 @@ fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
 /// (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`), so its
 /// program never learns that its config names a link the session does not have: the cell
 /// `z_open 0 scene-an-endpoint-that-is-no-address-among-others`. A config that names that endpoint
-/// alone is answered with zenoh-pico's code. An endpoint read and not reached is the engine's to go
+/// alone is answered with zenoh-pico's code, and with that code still where zenoh-pico is told to go on
+/// past a listener: the cell `z_open 0 scene-an-endpoint-no-link-opens-told-to-go-on`. An endpoint read and not reached is the engine's to go
 /// on past ([`OpenPersistence`]).
 ///
 /// A config that states more to dial than the region holds rows for is refused here, as a value of
@@ -7491,10 +7492,10 @@ unsafe fn place_in<'a>(
     let room = room.assume_init_mut();
     let limits: &mut SessionLimits = limits_at.write(opening_limits());
     #[cfg(feature = "config-limits")]
-    let mut held = crate::process_pool::Held::BUILD;
+    let mut held = crate::process_pool::Held::LEAST;
     // No config of a build without `config-limits` states a held value.
     #[cfg(not(feature = "config-limits"))]
-    let held = crate::process_pool::Held::BUILD;
+    let held = crate::process_pool::Held::LEAST;
     let mut endpoints =
         ValuePlace::new(place_within(&mut room.endpoints)).write(ReadEndpoints::unread());
     let read = read_open_in(

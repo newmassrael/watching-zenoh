@@ -20,7 +20,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::limit_binding::{
-    LimitDomain, LimitEntry, LimitIds, LimitSpec, LimitValue, Outside, Quota, UNBOUNDED,
+    LimitDomain, LimitEntry, LimitIds, LimitSpec, LimitValue, Outside, Quota, LIMIT_WORD_MOST,
+    UNBOUNDED,
 };
 use crate::limits::{
     MaxSubscriptions, RuntimeLimits, SessionLimits, RUNTIME_LIMITS, SESSION_LIMITS,
@@ -243,13 +244,39 @@ pub fn cases() -> Vec<LimitCase> {
     ];
     // Past the most the build's domain allows: past its capacity, or, where the domain is one
     // value, another value than that one. A bound the build sized no storage by has no such
-    // count: the one past the largest is the quota no bound is held as.
+    // count, its largest being the last under the value that states no bound: the cases after this
+    // one state the values about it.
     if let Some(past) = past(domain) {
         cases.push(alike(
             "a limit of a session past its domain",
             format!("{{ {SUBS}: {past} }}"),
             stated(SUBS, domain, LimitValue::Integer(past)),
         ));
+    }
+    // The most a snapshot's word holds states no bound on every target, the count before it is the
+    // last a bound counts to, and the one after it, where the target has one, no word keeps.
+    for (name, value) in [
+        (
+            "the last count a bound states",
+            LIMIT_WORD_MOST.checked_sub(1),
+        ),
+        ("the integer that states no bound", Some(LIMIT_WORD_MOST)),
+        (
+            "a count past the integer that states no bound",
+            LIMIT_WORD_MOST.checked_add(1),
+        ),
+    ] {
+        if let Some(value) = value {
+            cases.push(alike(
+                name,
+                format!("{{ {SUBS}: {value} }}"),
+                stated(
+                    SUBS,
+                    domain,
+                    Quota::of_value(LimitValue::Integer(value)).as_value(),
+                ),
+            ));
+        }
     }
     // Refused by name before its scope or its value is asked, whatever the creator holds.
     let session = SessionLimits::defaults();
@@ -354,13 +381,13 @@ fn restated(
     (other, stated(limit, domain, other))
 }
 
-/// The count one past the most `domain` allows, where that count is not the quota no bound is
-/// held as.
+/// The count one past the most `domain` allows, where that count is not the one that states no
+/// bound.
 fn past(domain: LimitDomain) -> Option<usize> {
     domain
         .integers()
         .and_then(|(_, most)| most.checked_add(1))
-        .filter(|past| !Quota::at_most(*past).is_unbounded())
+        .filter(|past| !Quota::of_value(LimitValue::Integer(*past)).is_unbounded())
 }
 
 /// What a statement of `value` for the limit `limit` resolves to: its refusal, naming why, where

@@ -17,12 +17,14 @@ pub(crate) const fn block_of(parts: usize) -> usize {
     (TAIL + OWN_STAMPS + parts).next_multiple_of(GRANULE)
 }
 
-/// Memory on a granule, for an arena of `blocks` bytes past its control.
+/// Memory on a granule, for an arena of `blocks` bytes past its control, none of it zero, as an
+/// arena's holder promises nothing of what its span held.
 pub(crate) struct Span(Vec<u128>);
 
 impl Span {
     pub(crate) fn new(bytes: usize) -> Self {
-        Self(vec![0; bytes.div_ceil(size_of::<u128>())])
+        let dirty = u128::from_ne_bytes([0xA5; 16]);
+        Self(vec![dirty; bytes.div_ceil(size_of::<u128>())])
     }
 
     /// The span of an arena whose blocks are `blocks` bytes.

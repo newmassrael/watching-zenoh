@@ -685,6 +685,10 @@ enum Command {
     /// each with the payload `.2`, as a get on a wildcard is answered by a key of each.
     #[cfg(feature = "query")]
     AnswerOnKeys(&'static str, &'static [&'static str], &'static [u8]),
+    /// Hold a queryable on the key `.0` that answers each query with the replies `.1`, each a key,
+    /// the ticks past the router's first stamp it is stamped at, and a payload.
+    #[cfg(all(feature = "push", feature = "query"))]
+    AnswerOnKeysStamped(&'static str, &'static [(String, u64, &'static [u8])]),
     /// Answer no query from now on, as a peer gone quiet: a frame that carries one is dropped.
     #[cfg(feature = "query")]
     Silence,
@@ -2915,6 +2919,36 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                             None,
                                             (&stamp).into(),
                                         ));
+                                    }
+                                },
+                            ),
+                        )
+                    })
+                    .expect("the router's queryable");
+                self.seen.lock().unwrap().settled = true;
+            }
+            #[cfg(all(feature = "push", feature = "query"))]
+            Command::AnswerOnKeysStamped(key, replies) => {
+                let first = router_stamp(self.zid);
+                self.observer
+                    .borrow_mut()
+                    .with_app(|app| {
+                        app.queryables.register_sink(
+                            key,
+                            Locality::Any,
+                            false,
+                            BoxedQuerySink::new(
+                                move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                                    for (answered, later, value) in replies {
+                                        let mut stamp = first.clone();
+                                        stamp.time += later;
+                                        out.send(AnswerParts::keyed_stamped(
+                                            answered,
+                                            value,
+                                            None,
+                                            (&stamp).into(),
+                                        ))
+                                        .expect("the stand-in sends each reply");
                                     }
                                 },
                             ),
@@ -8647,6 +8681,9 @@ mod close_tells;
 mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
+// How long a session's close listens to a peer whose stack throws away at a reset what it had.
+#[cfg(all(feature = "listen", feature = "push"))]
+mod close_quiet;
 #[cfg(all(
     feature = "listen",
     feature = "push",
@@ -8776,6 +8813,14 @@ mod lost_in_a_wait;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
+// A get of two peers whose link to one takes no request.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+mod unasked;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;
@@ -8953,6 +8998,15 @@ mod transmit_hold;
 // nothing of the session held.
 #[cfg(all(feature = "push", feature = "listen", wz_runtime_link_owes))]
 mod tx_pool;
+// A write some of its links took and another that stands did not.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[cfg(feature = "push")]
+mod took_in_part;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "push")]
 mod tx_expiry;

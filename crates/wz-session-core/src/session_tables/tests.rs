@@ -129,7 +129,7 @@ fn an_owners_standing_gets_are_counted_apart_from_its_ended_ones() {
 #[cfg(feature = "storage-profile")]
 fn rows_held<P: Storage>(tables: &mut SessionTables<Calls, P>) -> usize {
     let lend = tables.held_lend();
-    tables.held.lend(lend).len()
+    tables.held.lend(lend, &tables.keys).len()
 }
 
 /// The keys and payloads the standing get `get` holds back, in order, read where they lie.
@@ -143,7 +143,7 @@ fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
     };
     let lend = tables.held_lend();
     let mut held = Vec::new();
-    tables.held.lend(lend).each_of(&chain, |row| {
+    tables.held.lend(lend, &tables.keys).each_of(&chain, |row| {
         let reply = row.record(super::request_of(get));
         let mut payload = Vec::new();
         reply
@@ -419,7 +419,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     fn give_held_back(&mut self, lent: crate::reply_hold::HeldLentChain<P>) {
         let held = self.held_lend();
-        self.held.lend(held).give_chain_back(lent);
+        self.held.lend(held, &self.keys).give_chain_back(lent);
     }
 
     /// The one exit of a hold taken with its row whatever the session rules
@@ -2008,12 +2008,19 @@ fn a_message_of_no_plan_has_its_one_row_found_by_a_walk_to_the_second() {
             .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
             .unwrap();
     }
+    // A build with no wildcard matches `a/*` as the text it is: its row hears neither key, and the
+    // second of `a/b` is the row after.
+    let (wild, second, both) = if cfg!(feature = "keyexpr-wildcard-single") {
+        (Some(2), 4, std::vec![2, 4, 5])
+    } else {
+        (None, 5, std::vec![4, 5])
+    };
     for (key, one, walked, pinned) in [
         // The rows walked: every one and the table's end, or as many as the second one's place.
         ("y", Some(3), 6, std::vec![]),
-        ("a/c", Some(2), 6, std::vec![]),
+        ("a/c", wild, 6, std::vec![]),
         ("none", None, 6, std::vec![]),
-        ("a/b", None, 4, std::vec![2, 4, 5]),
+        ("a/b", None, second, both),
     ] {
         let mut fan = PinnedFanOut::new(key, None).through(PEER_LINK);
         let before = plans::WALKED.with(|count| count.get());
@@ -4682,6 +4689,77 @@ fn a_get_cut_short_is_handed_the_reply_that_says_why_and_no_other_is() {
     assert!(ends(true).iter().all(|(_, _, reply)| reply.is_none()));
 }
 
+/// A get whose issue took back a leg no link took goes on for the other face and is handed, before
+/// its end, the one reply that a link was full, as is one whose other face is lost behind that; one
+/// its deadline ended is handed the deadline's alone, and an ender that tells none hands none. Where
+/// a call of it runs as it ends, that reply is left to the call and handed after it. Turned red by
+/// `TakenGet::cut_reply` reading that end as another, by a later cut told in place of the first
+/// (`GetRow::cut`), or by an end told beside a call that runs (`SessionTables::take_get`).
+#[test]
+fn a_get_not_every_peer_was_asked_is_handed_the_word_of_the_full_link_alone() {
+    use crate::get_legs::LegOwes;
+    #[derive(Clone, Copy)]
+    enum Other {
+        Answers,
+        IsLost,
+        IsLate,
+    }
+    let told = |other, silent, in_a_call: bool| {
+        let mut tables = latched_tables();
+        let ask = PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline: u64::MAX,
+        };
+        let get = tables.begin_get(ask, latched(1)).unwrap().handle;
+        let running = in_a_call.then(|| tables.begin_reply(get).expect("a call of the get"));
+        for at in [3, 5] {
+            assert!(tables.owe_leg(get, at, LegOwes::Final));
+        }
+        let full = Some(GetFate::Unasked);
+        assert_eq!(
+            tables.settle_get_issue(get, &[1 << 3], full),
+            Some(LegEnded::Owed),
+            "the other face owes its Final still"
+        );
+        match other {
+            Other::Answers => assert_eq!(tables.answer_leg(get, 5), Some(LegEnded::Over)),
+            Other::IsLost => {
+                tables.lose_face_legs(5);
+            }
+            Other::IsLate => assert!(tables.time_out_get(get)),
+        }
+        let mut claim = tables.take_ended_gets().expect("the get ended");
+        let mut ender = Ender {
+            silent,
+            ..Ender::default()
+        };
+        if let Some(running) = running {
+            let beside = tables.take_get(GetsPicked::Claim(claim), &mut 0, &mut ender);
+            assert!(beside.is_none(), "left to the call that runs");
+            // SAFETY: the row stands where the call was begun on it, and the call is ended once.
+            let end = unsafe { running.finish() };
+            assert_eq!(end, crate::row_callback::Finish::Again, "owed its end");
+            claim = tables.take_left_gets().expect("the get was left");
+        }
+        let taken = tables
+            .take_get(GetsPicked::Claim(claim), &mut 0, &mut ender)
+            .expect("the get is handed out");
+        taken
+            .cut_reply(request_of(get))
+            .map(|reply| reply.payload.to_vec())
+    };
+    let full = crate::session_tables::get_row::MAY_TELL_CUT.then(|| b"Link full".to_vec());
+    for in_a_call in [false, true] {
+        assert_eq!(told(Other::Answers, false, in_a_call), full);
+        assert_eq!(told(Other::IsLost, false, in_a_call), full);
+        let late = Some(b"Timeout".to_vec());
+        assert_eq!(told(Other::IsLate, false, in_a_call), late);
+        assert_eq!(told(Other::Answers, true, in_a_call), None);
+    }
+}
+
 /// Retiring the earliest get never loses the next one's due: the due it leaves is a lower bound,
 /// at or before the next get's deadline, and the walk that finds it passed with no get expired
 /// moves it to that deadline. The CONTROL is the due before the retirement. Turned red by a miss
@@ -5344,7 +5422,7 @@ fn a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names() {
 #[test]
 fn a_retired_get_hands_back_every_row_it_held() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
-    let keys: Vec<std::string::String> = (0..caps::MAX_PENDING_REPLIES)
+    let keys: Vec<std::string::String> = (0..crate::reply_hold::HELD_ROWS)
         .map(|n| std::format!("k/{n}"))
         .collect();
     let mut tables = keys_open(of_build::<Calls>());
@@ -5419,7 +5497,7 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     fn held(tables: &mut LatchedTables) -> usize {
         let lend = tables.held_lend();
-        tables.held.lend(lend).len()
+        tables.held.lend(lend, &tables.keys).len()
     }
     let mut tables = keys_open(latched_tables());
     let mut begin = |n| {
@@ -5525,7 +5603,7 @@ fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     fn held(tables: &mut LatchedTables) -> usize {
         let lend = tables.held_lend();
-        tables.held.lend(lend).len()
+        tables.held.lend(lend, &tables.keys).len()
     }
     fn begin(tables: &mut LatchedTables, n: u32) -> PendingGetHandle {
         let get = tables
@@ -15810,9 +15888,9 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         "an ended get takes none"
     );
 
-    // One of the links it was to go to ended under the request: the get is cut short of that peer's answer, whether another still owes one as it is taken back or none does.
-    for left in [0, 1 << 5] {
-        let cut = GetFate::Lost;
+    // One of the links it was to go to ended under the request, or did not take it: the get is cut
+    // short of that peer's answer, whether another still owes one as it is taken back or none does.
+    for (left, cut) in [(0, GetFate::Lost), (1 << 5, GetFate::Unasked)] {
         let get = begun_get(&mut tables, GetKind::Query, 2);
         assert!(tables.owe_legs(get.handle, &[(1 << 3) | left]));
         let settled = tables.settle_get_issue(get.handle, &[1 << 3], Some(cut));

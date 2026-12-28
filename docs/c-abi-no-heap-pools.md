@@ -210,8 +210,9 @@ payload, attachment), its Final owed until the hold is dropped; the replies a qu
   dispatch to the drop of the program's hold.
 - Exhausted: `z_get` answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` having sent nothing; a query that
   finds no held-query row is answered with an Err that says why and its Final at once, counted and
-  told in the log (the request is not left without an end); a reply past `MAX_PENDING_REPLIES` is refused to the replier, as the session
-  core does today.
+  told in the log (the request is not left without an end); a reply past `MAX_PENDING_REPLIES`, or one the key
+  arena has no room for, is handed on as it comes instead of held for the latest of its key, and
+  told in the log.
 
 ### 4.5 Peer-written tables
 
@@ -643,7 +644,8 @@ suites (C1co, Layer Z) unchanged.
     as zenoh-pico allocates only for a schema, and a kept sample, reply or query copies its schema
     into the payloads' area with its other bytes.
     The bytes of payloads, strings and slices are blocks of one arena beside them, of
-    `HELD_PAYLOAD_BYTES` bytes, its allocator's control among them (a TLSF allocator, each payload a
+    `HELD_PAYLOAD_BYTES` bytes (at the default, which a host's pages alone hold, memory taken whole
+    reserves the bytes of a full channel instead), its allocator's control among them (a TLSF allocator, each payload a
     block of its own bytes, refused only when no free block holds it; `bytes.rs` `Block` with its
     count in its head in place of `Arc<Backing>`; docs/size/steps/payload-arena.md); every constructor and copy is fallible and answers
     `_Z_ERR_SYSTEM_OUT_OF_MEMORY` with its output null, an alias's release run at once. A reply's and
@@ -896,7 +898,7 @@ The limits zenoh-pico has a constant for already default to it (`PICO_UNICAST_BA
 `MAX_KEYEXPR_BYTES` keeps 256: zenoh-pico bounds no key, and a shorter bound would refuse keys a
 router declares and samples it delivers that zenoh-pico takes. The limits of what the peer writes
 (`MAX_INBOUND_SUB_INTERESTS`, `MAX_REMOTE_DECLS`, `MAX_PEER_KEYEXPR_ALIASES`, and
-`MAX_MEMBER_KEYEXPRS`, one group member's own keyexprs, whose default is one peer's 16) keep theirs too: the
+`MAX_MEMBER_KEYEXPRS`, one group member's own keyexprs, whose default is one peer's) keep theirs too: the
 peer, not the program, decides how many it sends, and zenoh-pico allocates each as it comes with no
 bound, so a lower preset would refuse declarations zenoh-pico accepts. Their memory is cut by the
 form of their rows instead: one pool of each kind the faces share, bounded by what the session's

@@ -141,7 +141,7 @@ config WZ_CAP_ADVANCED_SOURCE_RETENTION
 	bool "advanced-source-retention"
 	default n
 	help
-	  The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes or a new source takes the row met longest ago, as zenoh-pico's subscriber keeps its sources.
+	  The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes, as zenoh-pico's subscriber keeps its sources.
 	  Exported by: pico.
 
 config WZ_CAP_LINK_HISTORY_GATE
