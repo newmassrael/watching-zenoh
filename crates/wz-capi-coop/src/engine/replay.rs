@@ -351,6 +351,9 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
 pub(super) struct OwedTurn {
     pub(super) end: TurnEnd,
     pub(super) whole_refused: bool,
+    /// Whether the link refused any change of it.
+    #[cfg(not(wz_plans))]
+    refused: bool,
 }
 
 #[cfg(not(wz_told_at_once))]
@@ -359,6 +362,8 @@ impl OwedTurn {
     const NONE: Self = Self {
         end: TurnEnd::Kept,
         whole_refused: false,
+        #[cfg(not(wz_plans))]
+        refused: false,
     };
 }
 
@@ -383,6 +388,9 @@ pub(super) struct OwedWalked {
     owed_whole: bool,
     /// Whether the link refused the operation's change.
     whole_refused: bool,
+    /// Whether the link refused any change of the walk.
+    #[cfg(not(wz_plans))]
+    refused: bool,
     /// The time the write is paced at (`Replay::paced_at`).
     now_ms: u64,
 }
@@ -1193,12 +1201,6 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> bool;
 
-    /// Whether the link of a face that is up failed before this decision, as what it was owed was
-    /// written ahead of it: such a face is told nothing more, so no write of the decision's own
-    /// finds the refusal.
-    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    fn link_failed_before(&self, legs: &Legs<'_, C, L, Abi>) -> bool;
-
     /// The faces that are up and owed something still, but for those whose replay waits for the time
     /// of its next turn: what the session's reader writes once their links have room.
     #[cfg(not(wz_told_at_once))]
@@ -1454,7 +1456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // under the same take: left to a later one, the row would stand owed, and a write that
             // fails no declaration whole would be refused it and exclude the face.
             #[cfg(not(wz_plans))]
-            if self.tell_rows(legs) || self.tell_owed_faces(legs) {
+            if legs.left_view() || self.tell_rows(legs) || self.tell_owed_faces(legs) {
                 return true;
             }
         }
@@ -1484,7 +1486,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the link was owed was written before this decision.
         #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
         {
-            fails_whole(true, self.engine.config.whatami) && self.link_failed_before(legs)
+            fails_whole(legs.link_failed, self.engine.config.whatami)
         }
     }
 
@@ -1512,7 +1514,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Written now, as [`Self::announce`] writes one made now. One the link was owed was
             // written before this decision.
             #[cfg(not(wz_plans))]
-            if self.tell_rows(legs) || self.tell_owed_faces(legs) || self.link_failed_before(legs) {
+            if legs.link_failed || self.tell_rows(legs) || self.tell_owed_faces(legs) {
                 return true;
             }
         }
@@ -1941,7 +1943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_groups(&self, change: &Delta<'_>, links: RowLinks, legs: &mut Legs<'_, C, L, Abi>) {
         let mut entry = None;
         let groups = crate::engine::groups_of(&self.faces).joins();
-        for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
+        for group in groups.filter(|group| link_sets::reaches_group(links, group.nth())) {
             legs.tell_group(group, change, &mut entry);
         }
     }
@@ -2183,6 +2185,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         whole: Option<Owed>,
     ) -> Option<OwedWalked> {
         let mut whole_refused = false;
+        #[cfg(not(wz_plans))]
+        let mut refused = false;
         let pacing = self.replay_pacing;
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
@@ -2302,6 +2306,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         Wrote::Refused => {
                             whole_refused |= whole == Some(owed);
+                            #[cfg(not(wz_plans))]
+                            {
+                                refused = true;
+                            }
                             // A refusal outside a turn is the refusing face's miss alone, as
                             // zenoh-pico's peer reads no peer's refusal: the face is held to hold
                             // it, and told the rest.
@@ -2346,6 +2354,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             sends_ended: offer.sends_ended,
             owed_whole,
             whole_refused,
+            #[cfg(not(wz_plans))]
+            refused,
             now_ms,
         })
     }
@@ -2369,11 +2379,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             mut sends_ended,
             owed_whole,
             whole_refused,
+            #[cfg(not(wz_plans))]
+            refused,
             now_ms,
         } = walked;
         let mut out = OwedTurn {
+            end: TurnEnd::Kept,
             whole_refused,
-            ..OwedTurn::NONE
+            #[cfg(not(wz_plans))]
+            refused,
         };
         let pacing = self.replay_pacing;
         let tables = super::tables_mut(&mut self.app);
@@ -2426,9 +2440,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let lost = gathered && !reach.scatter(&wire, &mut sends_ended);
         if lost && !sends_ended {
             out.whole_refused |= owed_whole;
+            #[cfg(not(wz_plans))]
+            {
+                out.refused = true;
+            }
             out.end = face.replay.refused(told, now_ms, pacing);
             #[cfg(feature = "declaration-refusal-excludes")]
             exclude_refusing(&face.replay, &wire);
+        }
+        // A refusal of another change, which ended the walk before the operation's and put the face
+        // out of the view, refuses the operation's with it.
+        #[cfg(feature = "declaration-refusal-excludes")]
+        {
+            out.whole_refused |= owed_whole
+                && !face.replay.admits_changes()
+                && whole.is_some_and(|whole| tables.untaken(at, told_face, whole));
         }
         if out.end == TurnEnd::EndsLink {
             wz_runtime_coop::faces::FaceWire::abort(&wire);
@@ -2493,7 +2519,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     tx: legs.tx,
                     waits: held.has(at),
                 };
-                refused |= self.tell_owing(at, None, &reach, whole).whole_refused;
+                let turn = self.tell_owing(at, None, &reach, whole);
+                refused |= turn.whole_refused;
+                legs.link_failed |= turn.refused;
             }
             if !held.has(at) {
                 continue;
@@ -2507,13 +2535,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         refused
-    }
-
-    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    fn link_failed_before(&self, legs: &Legs<'_, C, L, Abi>) -> bool {
-        self.faces.placed().any(|(_, place)| {
-            super::FaceRec::up_wire(place).is_some_and(|wire| legs.link_failed(&wire))
-        })
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -2577,7 +2598,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.faces.placed().all(|(at, place)| {
             tables.is_told(row, at)
                 || !tables.tells(row, super::FaceRec::told_face(place))
-                || !super::FaceWires::reaches_face(self, reach, place)
+                || !super::FaceWires::reaches_face(self, reach, at, place)
                 || super::FaceRec::up_wire(place).is_none()
         })
     }
@@ -3099,9 +3120,9 @@ enum AnswerReach {
     /// The face of the linked peer whose link this is.
     #[cfg(feature = "interest-answer")]
     Link(FaceLink),
-    /// The group in this row of the session's list of groups.
+    /// This group of the session's.
     #[cfg(feature = "group")]
-    Group(usize),
+    Group(super::group::NthGroup),
 }
 
 #[cfg(any(feature = "interest-answer", feature = "group"))]
@@ -3112,7 +3133,7 @@ impl AnswerReach {
             #[cfg(feature = "interest-answer")]
             Self::Link(link) => links.admits(link),
             #[cfg(feature = "group")]
-            Self::Group(row) => super::link_sets::reaches_group(links, row),
+            Self::Group(nth) => super::link_sets::reaches_group(links, nth),
         }
     }
 }
@@ -3244,7 +3265,7 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
         replies,
         refused: false,
     };
-    let reach = AnswerReach::Group(answering.row);
+    let reach = AnswerReach::Group(answering.group);
     let to = InterestAnswer::over(&mut answer, MemberAnswer::step);
     let tells_keyexprs = asked.keyexprs && answering.told.declares_keyexprs();
     let read = ToldPasses::NONE
@@ -4228,6 +4249,11 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     behind: super::ToldFaces,
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     held_own: super::ToldFaces,
+    /// Whether a link refused what it was owed as the operation wrote it
+    /// (`Replays::tell_owed_faces`), ahead of its decision too: the call that wrote it answers the
+    /// failure, as its own message goes behind.
+    #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+    link_failed: bool,
     /// The key of the operation's declaration, which what its rows are told as names
     /// (`MadeSays::said`): empty where the operation declares on none.
     key: &'a str,
@@ -4268,6 +4294,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             behind: super::ToldFaces::NONE,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             held_own: super::ToldFaces::NONE,
+            #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+            link_failed: false,
             #[cfg(not(wz_told_at_once))]
             made: None,
             #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
@@ -4313,6 +4341,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             behind: super::ToldFaces::NONE,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             held_own: super::ToldFaces::NONE,
+            #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
+            link_failed: false,
             #[cfg(not(wz_told_at_once))]
             made: None,
             #[cfg(all(wz_send_lock, wz_in_place, feature = "push"))]
@@ -4545,14 +4575,12 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         core::mem::take(&mut self.held_own)
     }
 
-    /// Whether the link of `wire` failed a write a caller is answered for
-    /// (`SessionLinkActions::fails_unsent`), which its receive has not ended it by yet.
+    /// Whether the refusal `Self::link_failed` keeps put the face out of the view, so no write of
+    /// the decision's own finds the link's failure. One that is the refusing face's miss alone leaves the decision's write
+    /// to be made and answered.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    fn link_failed(&self, wire: &super::FaceLink<'_, C, L, Abi>) -> bool {
-        let failed = |actions: &LinkActions<C, SinkOf<L>>| {
-            actions.fails_unsent() && !actions.session_send_available()
-        };
-        super::send_through(wire, self.tx, &failed) == Some(true)
+    fn left_view(&self) -> bool {
+        self.link_failed && cfg!(feature = "declaration-refusal-excludes")
     }
 
     /// The change whose refusal by a face's link is the operation's answer (`Made::whole`).
@@ -4578,6 +4606,10 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             made.whole = made
                 .row(0)
                 .filter(|gone| fails_whole(true, whatami) && matches!(gone, Owed::Retraction(_)));
+            #[cfg(not(wz_plans))]
+            if made.whole.is_some() {
+                return self.left_view();
+            }
         }
         false
     }
@@ -5409,7 +5441,7 @@ mod tests {
                 &asked,
                 &mut AnswerProgress::start(tables),
                 super::super::group::Answering {
-                    row: 0,
+                    group: super::super::group::NthGroup::of_config(0),
                     told: GroupDeclarations::Entities,
                     form: wz_session_core::declare_ext_qos::DeclareForm::of(
                         wz_session_core::policy::DeclareQosExt::Stamped,
@@ -5553,7 +5585,7 @@ mod tests {
                 key: None,
             };
             let answering = super::super::group::Answering {
-                row: 0,
+                group: super::super::group::NthGroup::of_config(0),
                 told: GroupDeclarations::Entities,
                 form: wz_session_core::declare_ext_qos::DeclareForm::of(
                     wz_session_core::policy::DeclareQosExt::Stamped,
@@ -6012,7 +6044,7 @@ mod tests {
             }
             expected.push(String::from("final 7"));
             let answering = super::super::group::Answering {
-                row: 0,
+                group: super::super::group::NthGroup::of_config(0),
                 told: GroupDeclarations::Entities,
                 form: wz_session_core::declare_ext_qos::DeclareForm::of(
                     wz_session_core::policy::DeclareQosExt::Stamped,

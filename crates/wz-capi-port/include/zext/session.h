@@ -144,7 +144,8 @@ typedef struct zext_session_step_report_t {
  * with Z_OK and no further than its struct_size: set struct_size first, e.g.
  * zext_session_step_report_t r = {.struct_size = sizeof r};.
  *
- * Z_OK once the step ran; ZEXT_ERR_SESSION_CLOSED for a closed session;
+ * Z_OK once the step ran; ZEXT_ERR_SESSION_CLOSED for a closed session, or why
+ * its links did not come up (link-activation at-first-run);
  * ZEXT_ERR_UNSUPPORTED from a library that runs every session on a thread of
  * its own; ZEXT_ERR_NULL for a NULL session; Z_EINVAL for a report whose
  * struct_size is short of the struct, the session not stepped then.
@@ -371,8 +372,8 @@ zext_session_task_arm(const z_loaned_session_t *session, size_t index);
  * (link-activation at-first-run) has them opened by its run, on this thread.
  * Z_OK once the run ended, also for a task stopped before its run began;
  * Z_EINVAL for a task not armed or run already; ZEXT_ERR_SESSION_CLOSED for a
- * session closed before the run began, or whose links did not come up, which
- * closes it. */
+ * session closed before the run began; the code z_open would have answered for
+ * one whose links did not come up, which closes it. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_run(const z_loaned_session_t *session, size_t index);
 
@@ -445,7 +446,18 @@ typedef struct zext_task_attributes_t {
  * session is started on from its next start (zp_start_read_task, an open that
  * starts the task): every thread of the read task, or the thread of a path's
  * task. A task the program runs on a thread of its own (zext_session_task_arm)
- * is the program's to place, so this reaches none. What the host does not take
+ * is the program's to place, so this reaches none.
+ * A session whose read task has any of these attributes stated (the deadlines
+ * are none) reads with threads of its own, two where its concurrent-reads
+ * policy is on and one where it is off: they read its links and run the
+ * callbacks of what arrives, but for a path's own tasks. One with none stated
+ * shares the process's receiving threads with the other such sessions under
+ * that policy. So two sessions may state each otherwise, and neither refuses
+ * nor changes the other. A read task that runs keeps what it was started with:
+ * zp_stop_read_task, this and zp_start_read_task give its threads what was
+ * stated last, and with all zeros the shared threads again. The host may give
+ * a thread a larger stack than stated, never a smaller one.
+ * What the host does not take
  * is refused, never left unset: here where it can be judged before a thread is
  * made, and by the start otherwise, the task then not running
  * (ZEXT_ERR_UNSUPPORTED for an attribute the host has no form of, Z_EINVAL for
@@ -751,7 +763,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * is answered by nobody, its closure dropped before it returns; and a batch
  * call answers ZEXT_ERR_TRANSPORT_NOT_AVAILABLE. A close lets the dial go. Where
  * the links do not come up the session is closed: z_session_is_closed answers
- * true, a step ZEXT_ERR_SESSION_CLOSED, and zext_session_get_state why. */
+ * true, and the step that found it, as each after it, the code z_open would
+ * have answered, which zext_session_get_state tells too. */
 
 /* ================================================ where a session is in its life
  *

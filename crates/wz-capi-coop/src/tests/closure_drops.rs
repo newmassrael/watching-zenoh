@@ -1488,7 +1488,7 @@ pub(super) mod searches {
                 let (given, ended) = (given.clone(), ended.clone());
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let engine = session.upgrade().expect("the test holds the session");
-                    let refused = engine.start_reader(|made| {
+                    let refused = engine.start_reader(false, |made| {
                         if asked.fetch_add(1, Ordering::SeqCst) > 0 {
                             return Err(ReadTaskStartRefused::NoThread);
                         }

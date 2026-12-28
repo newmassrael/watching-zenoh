@@ -20,9 +20,9 @@ use alloc::vec::Vec;
 use wz_runtime_coop::session_drive::{AnySet, LinkWaits, WaitOn};
 
 use super::super::leader_seat::LentSet;
-use super::super::owners::{Owned, OwnedRun, MOST_OWNERS};
+use super::super::owners::{Owned, OwnedRun, RowOwner, MOST_OWNERS};
 use super::super::{lock, ClockSource, CoopLinks, EngineCallbacks, Session};
-use super::{PathRun, PathTask, PathTasks, MOST_PATH_TASKS};
+use super::{PathTask, PathTasks, MOST_PATH_TASKS};
 use crate::atomic::Ordering;
 use wz_platform::os;
 
@@ -33,12 +33,10 @@ const PATH_KEYS: usize = 16;
 /// What a path's receive task holds of the faces it reads, under the task's lock.
 #[derive(Default)]
 pub(super) struct ReadHeld {
-    /// Whether the task's thread reads the faces it is given: set as its body begins in the run
-    /// current, cleared under the lock as it ends, so a face is given only to a body that will
-    /// take it in.
-    live: bool,
-    /// The run of read tasks the body reads in, while it is live.
-    body_run: usize,
+    /// The owner of rows the task's body is while it takes in the faces it is given, in the run it
+    /// reads in: put here as the body begins, taken back as it ends. A face is given to this owner
+    /// and let go of by it, so no row is marked with a run its body does not let go of it in.
+    reader: Option<RowOwner>,
     /// The faces given since the task's last turn took them in.
     given: Vec<Owned>,
     /// The faces the task holds, its turns' list kept apart by its thread: what a close made on
@@ -55,6 +53,14 @@ impl PathTasks {
             .get(..self.reads)?
             .iter()
             .position(|task| task.path == path)
+    }
+
+    /// Whether the row `at` stands at a path that asks a receive task, which has its face
+    /// (`Session::give_path`).
+    #[cfg(feature = "task-attributes")]
+    pub(in super::super) fn reads_row(&self, at: usize) -> bool {
+        self.of_row(at)
+            .is_some_and(|path| self.read_of(path).is_some())
     }
 
     /// Whether the calling thread runs a task of the session's paths that calls the program: a
@@ -93,28 +99,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Give the face of row `at`, whose link's own entry of a wait is `on`, to the receive task
     /// of its path where its link stands at an endpoint a path's receive task reads: `None` where
-    /// none does, the face then the pool's to have; `Some(false)` where the task does not run in
-    /// the run `run` or its set refused the link, the face then the seat's.
+    /// none does, the face then the pool's to have; `Some(false)` where no body of the task takes
+    /// faces in the run `run` or its set refused the link, the face then the seat's: a body of a
+    /// run that is over is given none, whatever it still does. Its caller holds the reader's lock,
+    /// under which `run` is the run now.
     pub(in super::super) fn give_path(&self, at: usize, on: WaitOn, run: usize) -> Option<bool> {
         let index = self.paths.read_of(self.paths.of_row(at)?)?;
         let task = self.paths.tasks.get(index)?;
         let mut held = lock(&task.held);
-        let runs = match held.run.as_ref() {
-            Some(PathRun::Own(_)) => true,
-            Some(PathRun::Running { run: ran }) => *ran == run,
-            _ => false,
-        };
-        if !(runs && held.read.live) || self.run_now() != run || self.closed.load(Ordering::Acquire)
-        {
-            return Some(false);
-        }
-        let Some(set) = held.read.set.clone() else {
+        let reader = held.read.reader.filter(|reader| reader.run() == run);
+        let (Some(reader), Some(set)) = (reader, held.read.set.clone()) else {
             return Some(false);
         };
-        if !set.hold(on, at, false) {
+        if self.shut().is_some() || !set.hold(on, at, false) {
             return Some(false);
         }
-        self.owners.give(at, member_of(index), run);
+        self.owners.give(at, reader);
         held.read.given.push(Owned {
             at,
             on: Some(on),
@@ -139,28 +139,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// Let go of every face the receive task `index`, whose turn the calling thread is in, holds
-    /// or was given, and give them back to the seat: its turn finds none of them its own from
-    /// here.
-    pub(super) fn let_go_here(&self, index: usize, task: &PathTask) {
-        let member = member_of(index);
+    /// Let go of every face the task `task`, whose turn the calling thread is in, holds or was
+    /// given, and give them back to the seat: its turn finds none of them its own from here. A
+    /// dispatch task holds none.
+    pub(super) fn let_go_here(&self, task: &PathTask) {
         let mut back = LentSet::new();
         {
             let mut held = lock(&task.held);
             let ReadHeld {
-                live,
+                reader,
                 given,
                 faces,
                 set,
-                body_run,
             } = &mut held.read;
-            *live = false;
+            let Some(reader) = reader.take() else {
+                return;
+            };
             faces.append(given);
             for owned in faces.drain(..) {
                 if let (Some(set), Some(on)) = (set.as_ref(), owned.on) {
                     set.let_go(on);
                 }
-                if self.owners.release(owned.at, member, *body_run) {
+                if self.owners.release(owned.at, reader) {
                     back.lend(owned.at);
                 }
             }
@@ -176,18 +176,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let member = member_of(index);
+        let reader = RowOwner::new(member, run);
         let set = {
             let mut held = lock(&path.held);
-            if self.run_now() != run {
+            let Some(set) = held.read.set.clone().filter(|_| self.run_now() == run) else {
                 return;
-            }
-            held.read.live = true;
-            held.read.body_run = run;
-            held.read.set.clone()
-        };
-        let Some(set) = set else {
-            lock(&path.held).read.live = false;
-            return;
+            };
+            held.read.reader = Some(reader);
+            set
         };
         path.on.store(os::current_word(), Ordering::Release);
         let mut mine = OwnedRun::default();
@@ -206,7 +202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.wait_dispatched(path.path, run);
             let pass = self.own_pass(member, run, 0, &mut mine, came, &set);
             if !pass.gone.none() {
-                self.leave_path(path, &set, member, run, |at| pass.gone.holds(at));
+                self.leave_path(path, &set, reader, |at| pass.gone.holds(at));
                 mine.faces.retain(|owned| !pass.gone.holds(owned.at));
             }
             let Some(wait_ms) = pass.wait_ms else {
@@ -219,26 +215,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let mut held = lock(&path.held);
             let ReadHeld {
-                live, given, faces, ..
+                reader,
+                given,
+                faces,
+                ..
             } = &mut held.read;
-            *live = false;
+            *reader = None;
             faces.append(given);
         }
-        self.leave_path(path, &set, member, run, |_| true);
+        self.leave_path(path, &set, reader, |_| true);
         path.on.store(0, Ordering::Release);
         wz_session_core::diag::flush();
     }
 
-    /// The faces of the receive task `path` that `which` names are the task's no longer: each
-    /// let go of by its set and its row's owner released, then given back to the session's seat.
+    /// The faces of the receive task `path` that `which` names are its body `reader`'s no longer:
+    /// each let go of by its set and its row's owner released, then given back to the session's
+    /// seat.
     /// A face a close on the task's own thread let go of already (`Self::stop_path_tasks`) is no
     /// longer among them.
     fn leave_path(
         &self,
         path: &PathTask,
         set: &AnySet,
-        member: usize,
-        run: usize,
+        reader: RowOwner,
         which: impl Fn(usize) -> bool,
     ) {
         let mut back = LentSet::new();
@@ -249,7 +248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(on) = owned.on {
                 set.let_go(on);
             }
-            if self.owners.release(owned.at, member, run) {
+            if self.owners.release(owned.at, reader) {
                 back.lend(owned.at);
             }
             false
@@ -274,6 +273,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (0..crate::arena::MAX_FACE_SETS)
             .filter(|&at| self.owners.owner_of(at) == Some(member_of(task)))
             .count()
+    }
+
+    /// Whether the body of the receive task `task` takes in the faces it is given.
+    // Read by the search beside a stop alone (`tests::owned_faces`), built where it is.
+    #[cfg(all(feature = "driven-reader", feature = "model", feature = "push"))]
+    pub(crate) fn path_reads(&self, task: usize) -> bool {
+        self.paths
+            .tasks
+            .get(task)
+            .is_some_and(|task| lock(&task.held).read.reader.is_some())
     }
 }
 

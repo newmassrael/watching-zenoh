@@ -42,7 +42,7 @@ use wz_runtime_coop::socket_place::SocketPlace;
 #[cfg(feature = "stream-socket-buffers")]
 use wz_runtime_coop::stream_link::endpoint_buffers;
 use wz_runtime_coop::stream_link::{
-    DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+    DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken, WriteWake,
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locator_grammar::StreamBuffers;
@@ -721,6 +721,10 @@ impl StreamSocket for PosixTcpSocket {
         let started = crate::PosixClock.now_us();
         let room = poll_writable(self.fd, timeout_us);
         (room, crate::PosixClock.now_us().saturating_sub(started))
+    }
+
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        crate::net::wait_to_write(self.fd, timeout_us, input)
     }
 
     fn try_read_by(

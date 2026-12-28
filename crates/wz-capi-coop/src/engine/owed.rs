@@ -110,7 +110,8 @@ type MarkCell = crate::atomic::portable::AtomicU8;
 /// next is placed. The last two are states the holder of the row's read slot alone writes, so that a
 /// turn asks neither place that keeps them: `ANSWER` while the read owes a peer's Interest the rest
 /// of its answer, which goes with the link too, and `WAITS` while a wait for room is under way or
-/// spent. The bits above them say where the Finals kept beside the word
+/// spent. `ROOM` marks an answer its program goes on with once the link was looked at again
+/// (`Session::ask_room`), taken and set again as `ROW` is. The bits above them say where the Finals kept beside the word
 /// begin and end, which of them are written, and how many a group's read dropped for want of room.
 ///
 /// Laid out as declared (`repr(C)`), the word each step reads first (`peer_row`, "Lines").
@@ -180,6 +181,14 @@ const LONG: Option<MarkWord> = if caps::REJOINS_PAST_A_STORE {
 } else {
     None
 };
+/// The bit of a face's mark set while a queryable's program waits for the face's room to go on with
+/// its answer (`Session::ask_room`). No bit in a build no program asks it in.
+#[cfg(wz_owes_answers)]
+pub(super) const ROOM: usize = if cfg!(feature = "replay-cache") {
+    1 << (9 + LONG.is_some() as u32)
+} else {
+    0
+};
 /// What a link's own bits are, which go as the row lets the link go: its session's end, the answer
 /// its read owes, and the Request it left in the link's stream.
 const LINKS_OWN: MarkWord = {
@@ -209,11 +218,11 @@ const SERVED: MarkWord = {
 };
 /// Every bit that says the face owes answers.
 #[cfg(wz_owes_answers)]
-const OWES: usize = FINAL | REPLIES | ROW;
+const OWES: usize = FINAL | REPLIES | ROW | ROOM;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = 9 + LONG.is_some() as u32;
+const HEAD_SHIFT: u32 = 9 + LONG.is_some() as u32 + cfg!(feature = "replay-cache") as u32;
 #[cfg(wz_owes_answers)]
 const TAIL_SHIFT: u32 = HEAD_SHIFT + 3;
 /// The bits of one place's count.
@@ -236,7 +245,7 @@ const DROPS_SHIFT: u32 = READY_SHIFT + REFUSED_FINALS as u32;
 const _: () = {
     assert!(RING_BITS + 1 == 2 * REFUSED_FINALS);
     assert!(
-        (WAITS | LINKS_OWN) >> HEAD_SHIFT == 0
+        (WAITS | LINKS_OWN | OWES) >> HEAD_SHIFT == 0
             && TAIL_SHIFT >= HEAD_SHIFT + 3
             && READY_SHIFT >= TAIL_SHIFT + 3
     );
@@ -462,6 +471,12 @@ impl OwesMark {
     #[cfg(wz_owes_answers)]
     pub(super) fn holds_replies(&self) -> bool {
         self.word.load(Ordering::Acquire) & REPLIES != 0
+    }
+
+    /// Whether a program waits for the face's room to go on with its answer.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    pub(super) fn asks_room(&self) -> bool {
+        self.word.load(Ordering::Acquire) & ROOM != 0
     }
 
     /// Whether the face is owed changes of the declarations its link had no room for.
@@ -749,6 +764,31 @@ impl OwedAnswers {
             return false;
         }
         self.unmarked(was, ROW);
+        true
+    }
+
+    /// Mark `mark`'s face as asked for its room by a program that goes on with an answer over it,
+    /// counted as owing as the answers' bits are. A bit found set is left alone: every program that
+    /// waits looks once it is taken.
+    #[cfg(feature = "replay-cache")]
+    pub(super) fn ask_room(&self, mark: &OwesMark) {
+        if !mark.asks_room() {
+            self.marking(|| mark.note(ROOM));
+        }
+    }
+
+    /// Take the ask for the room of `mark`'s face, by the sender of the place's answers with the
+    /// place held: whether it was set.
+    #[cfg(feature = "replay-cache")]
+    pub(super) fn take_room(&self, mark: &OwesMark) -> bool {
+        if !mark.asks_room() {
+            return false;
+        }
+        let was = mark.take(ROOM);
+        if was & ROOM == 0 {
+            return false;
+        }
+        self.unmarked(was, ROOM);
         true
     }
 

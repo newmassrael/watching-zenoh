@@ -7,11 +7,11 @@ Status: accepted by the coordinator on 2026-12-22, with the conditions in the se
 Three test purposes need the lower tester (LT) to act on its link, or to observe it, in a way
 that no message on the link says:
 
-- TP-BATCH-1 (`conformance/suite/purposes/transport.toml` @ `id = "TP-BATCH-1"`): the LT writes
+- TP-BATCH-1 (`conformance/suite/purposes/transport/TP-BATCH-1.toml`): the LT writes
   one batch as two writes, split inside the second Push.
-- TP-LEASE-1 (`conformance/suite/purposes/transport.toml` @ `id = "TP-LEASE-1"`): the
+- TP-LEASE-1 (`conformance/suite/purposes/transport/TP-LEASE-1.toml`): the
   implementation closes the link once the lease has run out, so the LT must see the link close.
-- TP-KA-1 (`conformance/suite/purposes/transport.toml` @ `id = "TP-KA-1"`) needs the same
+- TP-KA-1 (`conformance/suite/purposes/transport/TP-KA-1.toml`) needs the same
   observation as a failure branch: a close while KeepAlives are expected fails the purpose.
 
 ## Why this is not TMP
@@ -71,9 +71,25 @@ In, from the adapter to the LT:
 
 Nothing else is added until a purpose needs it.
 
+### Joining writes
+
+TP-OPEN-3 (`conformance/suite/purposes/transport/TP-OPEN-3.toml`) needs the OpenAck and what
+the LT sends behind it to be there together when the implementation reads. Two sends are two writes,
+and which of them an implementation finds in one read is the hosts' to choose. So the LT has one more
+message out:
+
+- `join-next-write { more: uint8 }`: the adapter holds the next message the component sends on `link`
+  until `more` others were sent after it, and writes them all as one write. A `more` of 0 is a dynamic
+  error. While a message is held, so are a split, a join and an end of the link, and a run that ends
+  then has the messages that were not written among its faults. A datagram carries one message, so a
+  join on a multicast group is a dynamic error too.
+
+Whether the implementation reads the octets of one write at once is still its own choice: one that
+reads each batch by its length does not. The purpose asks the same of both.
+
 ### Holding the reading
 
-TP-FRAG-18 (`conformance/suite/purposes/transport.toml` @ `id = "TP-FRAG-18"`) needs the
+TP-FRAG-18 (`conformance/suite/purposes/transport/TP-FRAG-18.toml`) needs the
 implementation to give a message up between two of its Fragments, which it does where its link takes
 nothing more. Nothing the LT sends brings that about; the LT not reading does. So the LT has one more
 message out:
@@ -91,7 +107,7 @@ one that sees no message given up ends inconclusive.
 
 ### Ending the link
 
-TP-CLOSE-9 (`conformance/suite/purposes/transport.toml` @ `id = "TP-CLOSE-9"`) needs a link that ends
+TP-CLOSE-9 (`conformance/suite/purposes/transport/TP-CLOSE-9.toml`) needs a link that ends
 with no Close on it, as when the program of a peer is gone. No message on the link says that, so the LT
 has one more message out:
 

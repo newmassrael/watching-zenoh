@@ -82,6 +82,16 @@ the one kept for them, else the one bx lays), and the exit status
        which says nothing of the commit: another machine, or a later call, may answer.
 
 Why is on stderr, and stdout is empty unless the status is 0. Any other status is of no answer.
+
+THE CONSTANTS. TLC starts no search where a module declares a constant its configuration gives no value, and
+says so only of the run it was asked for; the modules of the transport chart are written again by the landing
+that moves the SCE pin, so a generator that declares one constant more leaves every configuration beside them
+short of it, unread until the lane's night. `--check` compares the two with no TLC (`constant_findings`): each
+configuration of docs/formal, with the module its manifest runs it on (or, for one no manifest names, the one
+module of its directory), gives every constant that module and those it extends declare, and no other name. The
+events a manifest states as `outside` are the value of `Outside`, as the judge gives them.
+
+    python3 scripts/lib/formal_units.py --check
 """
 
 from __future__ import annotations
@@ -121,7 +131,9 @@ LIST_PATTERNS = {"unit": "^[^/]+/.+$", "key": "^[0-9a-f]{64}$", "generator": "^(
 SEAMS_FIELDS = ("packages",)
 SEAMS_KINDS = ("implementation",)
 #: What the build-free arm reads of the tree (`changed_gate_selftests.py`): the pin, whose schema the reader is held to.
-ARM_READS = {"--selftest": ("vendor/sce",)}
+#: And what `--check` reads: the models and their configurations, and the pin, whose modules the generated ones extend.
+ARM_READS = {"--selftest": ("vendor/sce",),
+             "--check": ("docs/formal/**/*.tla", "docs/formal/**/*.cfg", "docs/formal/**/models.json", "vendor/sce")}
 #: The schema word of the product.
 PRODUCT_SCHEMA = "wz-formal-units/1"
 #: The product action of bx.toml that makes the units, and where it lays them.
@@ -515,6 +527,160 @@ def manifests(root: Path) -> list[str]:
     return sorted(found)
 
 
+#: Where the pinned SCE tree holds the modules the generated ones extend and this repository does not: its semantics,
+#: and the folds the judge writes beside each run.
+SEMANTICS_ROOTS = ("vendor/sce/docs/formal", "vendor/sce/sce-build/crates/formal/src/formal/iteration")
+#: The modules of the tools themselves, which declare no constant.
+TOOL_MODULES = frozenset({"Apalache", "Bags", "FiniteSets", "Integers", "Naturals", "Reals", "Sequences", "TLAPS",
+                          "TLC", "TLCExt", "Variants"})
+#: The constant the judge gives a run from the events its manifest states (SCE docs/adr/0146).
+OUTSIDE = "Outside"
+#: The words a configuration's statements begin with, each of which ends the constants before it.
+CONFIG_WORDS = ("ACTION_CONSTRAINT", "ACTION_CONSTRAINTS", "ALIAS", "CHECK_DEADLOCK", "CONSTANT", "CONSTANTS",
+                "CONSTRAINT", "CONSTRAINTS", "INIT", "INVARIANT", "INVARIANTS", "NEXT", "POSTCONDITION",
+                "PROPERTIES", "PROPERTY", "SPECIFICATION", "SYMMETRY", "VIEW")
+_CONFIG_WORD = re.compile(r"\b(" + "|".join(sorted(CONFIG_WORDS, key=len, reverse=True)) + r")\b")
+_QUIET = re.compile(r'"(?:\\.|[^"\\])*"|\\\*[^\n]*|\(\*')
+_COMMENT_EDGE = re.compile(r"\(\*|\*\)")
+_TLA_NAME = r"[A-Za-z_]\w*"
+_CONSTANT = rf"{_TLA_NAME}(?:\s*\(\s*_(?:\s*,\s*_)*\s*\))?"
+_CONSTANTS = re.compile(rf"^[ \t]*CONSTANTS?\s+({_CONSTANT}(?:\s*,\s*{_CONSTANT})*)", re.M)
+_EXTENDS = re.compile(rf"^[ \t]*EXTENDS\s+({_TLA_NAME}(?:\s*,\s*{_TLA_NAME})*)", re.M)
+_DEFINED = re.compile(rf"^[ \t]*({_TLA_NAME})[ \t]*(?:\([^)]*\))?[ \t]*==(?!=)", re.M)
+_GIVEN = re.compile(rf"({_TLA_NAME})\s*(=|<-)")
+
+
+def tla_code(text: str) -> str:
+    """`text`, a module or a configuration, with its comments and what its strings hold left out."""
+    out: list[str] = []
+    depth = at = 0
+    while at < len(text):
+        m = (_COMMENT_EDGE if depth else _QUIET).search(text, at)
+        if not depth:
+            out.append(text[at:m.start() if m else len(text)])
+        if m is None:
+            break
+        at = m.end()
+        depth += (m.group() == "(*") - (m.group() == "*)")
+        if m.group()[0] == '"':
+            out.append('""')
+    return "".join(out)
+
+
+class Module(NamedTuple):
+    """What a TLA+ module says of its own: the modules it extends, the constants it declares and the
+    operators it defines."""
+
+    extends: tuple[str, ...]
+    constants: frozenset[str]
+    defines: frozenset[str]
+
+
+def read_module(text: str) -> Module:
+    code = tla_code(text)
+    return Module(tuple(n for m in _EXTENDS.finditer(code) for n in re.findall(_TLA_NAME, m[1])),
+                  frozenset(re.match(_TLA_NAME, c.strip())[0] for m in _CONSTANTS.finditer(code)
+                            for c in re.findall(_CONSTANT, m[1])),
+                  frozenset(_DEFINED.findall(code)))
+
+
+def read_config(text: str) -> dict[str, str]:
+    """The names the CONSTANTS of a configuration give, each with the word it gives it by, `=` or `<-`."""
+    parts = _CONFIG_WORD.split(tla_code(text))
+    return {name: how for word, body in zip(parts[1::2], parts[2::2]) if word in ("CONSTANT", "CONSTANTS")
+            for name, how in _GIVEN.findall(body)}
+
+
+def runs_of(manifest: dict) -> dict[tuple[str, str], bool]:
+    """Each configuration the runs of a manifest name with the module it is of, and whether the judge gives it
+    `Outside`: a run states the module, or is of its model's, and a symbolic run has the events of the run it names."""
+    runs: dict[tuple[str, str], bool] = {}
+
+    def walk(at: object, module: str, outside: frozenset[str]) -> None:
+        if isinstance(at, list):
+            for x in at:
+                walk(x, module, outside)
+        elif isinstance(at, dict):
+            module = at.get("module", module)
+            if isinstance(at.get("config"), str):
+                key = (at["config"], module)
+                runs[key] = runs.get(key, False) or "outside" in at or at.get("run") in outside
+            for x in at.values():
+                walk(x, module, outside)
+
+    for model in manifest.get("models") or []:
+        walk(model, "", frozenset(r["config"] for r in model.get("runs") or [] if "outside" in r))
+    return runs
+
+
+def constant_findings(root: Path) -> tuple[list[str], int]:
+    """Each configuration of the models under `root` that does not give the constants its module and those it extends
+    declare, or that gives another name, and how many were compared; Refused for a module or a file that cannot be read."""
+    formal = root / FORMAL_ROOT
+    read: dict[Path, Module] = {}
+
+    def text_of(path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as err:
+            raise Refused(f"{path.relative_to(root)}: {err}") from err
+
+    def closure(name: str, near: Path) -> tuple[frozenset[str], frozenset[str]]:
+        """What `name`, extended by a module of the directory `near`, declares and defines with all it extends."""
+        places = [near, *(p for p in near.parents if p == formal or formal in p.parents),
+                  *(root / r for r in SEMANTICS_ROOTS)]
+        constants: set[str] = set()
+        defines: set[str] = set()
+        todo, seen = [name], set()
+        while todo:
+            at = todo.pop()
+            if at in seen or at in TOOL_MODULES:
+                continue
+            seen.add(at)
+            path = next((p / f"{at}.tla" for p in places if (p / f"{at}.tla").is_file()), None)
+            if path is None:
+                raise Refused(f"{near.relative_to(root)}: the module {at}, which {name} extends or is, is neither here"
+                              f" nor in the pinned SCE tree")
+            if path not in read:
+                read[path] = read_module(text_of(path))
+            constants |= read[path].constants
+            defines |= read[path].defines
+            todo += read[path].extends
+        return frozenset(constants), frozenset(defines)
+
+    of: dict[tuple[Path, str], bool] = {}
+    for manifest in manifests(root):
+        near = (root / manifest).parent
+        try:
+            told = runs_of(json.loads(text_of(root / manifest)))
+        except ValueError as err:
+            raise Refused(f"{manifest} is no JSON: {err}") from err
+        of.update({(near / config, module): outside for (config, module), outside in told.items()})
+    named = {config for config, _ in of}
+    for config in sorted(formal.rglob("*.cfg")):
+        if config not in named:
+            beside = sorted(config.parent.glob("*.tla"))
+            if len(beside) != 1:
+                raise Refused(f"{config.relative_to(root)}: no manifest names it, and its directory holds"
+                              f" {len(beside)} modules, so which it is of is not said")
+            of[config, beside[0].stem] = False
+    if not of:
+        raise Refused(f"no configuration under {FORMAL_ROOT}")
+    findings = []
+    for (config, module), outside in sorted(of.items()):
+        declared, defined = closure(module, config.parent)
+        given = read_config(text_of(config))
+        where = f"{config.relative_to(root)} ({module})"
+        short = sorted(declared - given.keys() - ({OUTSIDE} if outside else set()))
+        if short:
+            findings.append(f"{where} gives no value to {', '.join(short)}, which TLC starts no search without")
+        # An operator may be replaced by another (`<-`), and by nothing else.
+        spare = sorted(n for n, how in given.items() if n not in declared and not (how == "<-" and n in defined))
+        if spare:
+            findings.append(f"{where} gives {', '.join(spare)}, which neither the module nor one it extends declares")
+    return findings, len(of)
+
+
 #: How a program is run: its argv and the directory it runs in, to its end, its output kept;
 #: OSError when it cannot start. `system_run` is the machine's, and only `main`'s caller and
 #: `bx_product` hand it on, so the selftest runs no program.
@@ -678,9 +844,23 @@ def main(argv: list[str], here: Path, run: Run, lay: Lay, store: Path | None = N
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--out", metavar="FILE")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--check", action="store_true")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.check:
+        if len(argv) != 1:
+            ap.error("--check takes nothing beside it")
+        try:
+            findings, compared = constant_findings(here)
+        except Refused as err:
+            print(f"formal-units: {err}", file=sys.stderr)
+            return REFUSED
+        for finding in findings:
+            print(f"formal-units: FAIL {finding}")
+        if not findings:
+            print(f"formal-units: OK, {compared} configurations give the constants their modules declare")
+        return int(bool(findings))
     if (args.command == "units-at") != (args.at is not None):
         ap.error("units-at takes --at COMMIT, and no other command does")
     try:
@@ -954,6 +1134,56 @@ def selftest() -> int:
                and (item.get("properties") or {}).get("path", {}).get("minLength") == 1, (props["weight"], item))
     else:
         print(f"formal_units selftest: {pinned} is not checked out; the reader is not held to it here")
+
+    # What a module declares and a configuration gives. Red if a comment, a string or the list's end is read as a
+    # constant, a definition of a bound name as one of the module's, or the statements after the constants as given.
+    said_of = read_module('---- MODULE M ----\nEXTENDS N, \\* no Z\n    Naturals\nCONSTANTS A, \\* CONSTANT X\n'
+                          '    (* B, (* C *) \\* *) D,\n    F(_, _)\nCONSTANT E\nVARIABLE v\nP(x) == "CONSTANT Y" /\\ x = A\n====\n')
+    expect("a module's own names are read", said_of == Module(("N", "Naturals"), frozenset("ADEF"), frozenset("P")), said_of)
+    gave = read_config('SPECIFICATION Spec\nCONSTANTS A = {a1, a2} \\* Z = 1\n  D <- Doc E = "Q = 1"\nINVARIANTS I\nCONSTANT F = 1\n')
+    expect("a configuration's names are read", gave == {"A": "=", "D": "<-", "E": "=", "F": "="}, gave)
+
+    def constants_of(config: str, module: str = "CONSTANTS A, B\nOp == 1\n", run: dict | None = None,
+                     more: dict[str, str] | None = None) -> tuple[list[str], int] | str:
+        """The findings over one manifest of one model M, whose module extends Base of the pinned SCE tree."""
+        with tempfile.TemporaryDirectory(prefix="wz-formal-constants-selftest-") as tmp:
+            at = Path(tmp)
+            files = {root: json.dumps({"models": [{"module": "M", "runs": [{"config": "M.cfg", **(run or {})}]}]}),
+                     "docs/formal/M.tla": f"---- MODULE M ----\nEXTENDS Base, Naturals\n{module}====\n",
+                     "docs/formal/M.cfg": config,
+                     f"{SEMANTICS_ROOTS[0]}/Base.tla": "---- MODULE Base ----\nCONSTANT Part\n====\n", **(more or {})}
+            for path, text in files.items():
+                (at / path).parent.mkdir(parents=True, exist_ok=True)
+                (at / path).write_text(text, encoding="utf-8")
+            try:
+                return constant_findings(at)
+            except Refused as err:
+                return str(err)
+
+    # Red if a constant left out is passed over, of the module's own or of one it extends, a name none declares is
+    # taken, `Outside` is asked of a run whose manifest gives it, or a configuration no manifest names is not read.
+    whole = "CONSTANTS\n  A = 1\n  B = 2\n  Part = TRUE\nINVARIANT I\n"
+    expect("a configuration that gives every constant holds", constants_of(whole) == ([], 1), constants_of(whole))
+    for name, got, says in [
+        ("the module's own constant left out", constants_of(whole.replace("  B = 2\n", "")), "no value to B,"),
+        ("an extended module's constant left out", constants_of(whole.replace("  Part = TRUE\n", "")), "no value to Part,"),
+        ("a name no module declares", constants_of(whole.replace("B = 2", "B = 2\n  Gone = 3")), "gives Gone, which"),
+        ("an operator given a value", constants_of(whole.replace("B = 2", "B = 2\n  Op = 3")), "gives Op, which"),
+        ("Outside where the manifest states no events", constants_of(whole, "CONSTANTS A, B, Outside\n"), "no value to Outside,"),
+        ("a constant of a configuration no manifest names",
+         constants_of(whole, more={"docs/formal/x/K.tla": "CONSTANT C\n", "docs/formal/x/K_2.cfg": "INIT Init\n"}), "no value to C,"),
+    ]:
+        expect(f"{name} is found", isinstance(got, tuple) and len(got[0]) == 1 and says in got[0][0], got)
+    for name, got in [
+        ("an operator replaced by another", constants_of(whole.replace("B = 2", "B = 2\n  Op <- Other"))),
+        ("Outside given by the manifest", constants_of(whole, "CONSTANTS A, B, Outside\n", {"outside": ["e"]})),
+    ]:
+        expect(f"{name} holds", got == ([], 1), got)
+    for name, got, says in [
+        ("a module that is nowhere", constants_of(whole, "EXTENDS Lost\n"), "the module Lost"),
+        ("a configuration of no one module", constants_of(whole, more={"docs/formal/x/K.cfg": "INIT Init\n"}), "holds 0 modules"),
+    ]:
+        expect(f"{name} is refused", isinstance(got, str) and says in got, got)
 
     # Reading the product. Red if one of another schema, a part that is not its unit's name or
     # inputs that are not the repository's sorted paths are read.

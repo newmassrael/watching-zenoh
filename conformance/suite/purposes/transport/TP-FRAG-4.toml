@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-FRAG-4", words = ["Fragments of one channel, in sequence number order"] },
+    { of = "B-SN-2", words = ["on the same channel"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends two Pushes on a/b in three Fragments each, one on the reliable channel and one on the best-effort channel, the Fragments of the one between those of the other and both numbered from the initial sequence number."
+then = "The UT indicates the sample of each Push, whole."

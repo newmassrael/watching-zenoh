@@ -2398,6 +2398,29 @@ names no row from the start to the end, so a drop that panics finds the table em
 
 The estimate is 150 to 350 bytes less in an image with a peer's tables; none of it is measured.
 
+## 59. A listener's kind is stated, and a door's rare arms lie behind it: DRX-65, DRX-67
+
+The run of section 57 told the kind of a listener three times in `SessionTables::write_row`, 126 bytes: once for its bound, once
+for the row and its counts, and once behind `DeclaredTable::of_listener`. The declaration knows the kind before it asks, as its
+order holds it beside the callback, so the row is handed it (DRX-65) and the callback is asked for nothing but its id.
+
+The door ran 32 lines for 1,374 bytes, which would lie in 22. What lay among them unrun, by the same run:
+
+| what lay unrun | bytes |
+|---|--:|
+| the background door's hold of its session, and the end of a door with no block | 103 |
+| a declaration that writes its own handle | 55 |
+| a publisher's stated room and listeners | 82 |
+| the refusals of the set, the node, the session and the key | 124 |
+| the second weak hold of the session, for the other kind of block | 32 |
+
+They are marked rare (DRX-67), and the weak hold is taken once, before the two kinds of block part. The handle is written by
+one body of the door and of an entity declared into a session its open prepared, whose three refusals are marked too. That is
+what is left of the plan for that body: the engine's half already lies in it since its ask is one.
+
+The estimate is 1 line of `write_row` and 2 to 4 of the door, 15 to 30 instructions, and 1 to 2 lines of each entity an open
+declares; no bytes, or 100 less. None of it is measured.
+
 ## 60. A row of the tree is stood in for by a link: DRX-72
 
 A row taken out of a tree of rows was replaced by the last row under it: its item was moved into the place, its own row given
@@ -2448,3 +2471,49 @@ The estimate, of lines and instructions of a received declaration:
 
 The instructions win in every form by it. Four cells of lines are 7 to 19 short, and DRX-65 and DRX-67 do not pay for them:
 they act on a session's own declarations. None of the last three columns is measured.
+
+## 62. A declaration that moved nothing lets the session go as a read: DRX-76
+
+A received declaration ends its hold of the session by asking what the hold may have left owing. The questions are of what
+another record moves. Per one received declaration, at 13f79710afe:
+
+| what the end asks | lines | instructions, one thread | the reference |
+|---|--:|--:|---|
+| the ended gets, called as a body (`end_held`) | 2 | 12 | none |
+| the queue of the ended gets (`take_ended_gets`) | 2 | 14 | none |
+| the due and the verdicts, as the lock is let go of | 5 | 37 | an unlock |
+| the matching listeners (`tell_matching`) | 2 | 17 | none |
+| the sum | 11 | 80 | |
+
+Both columns are counted in the run lists of that commit. With threads the default settings run 9 lines and 61 instructions of
+it.
+
+Each dispatch of a Declare now answers one `DeclareCame`, whether it moved what the end reads and whether the rows refused it.
+A subscriber or a queryable moves it, as do a token that reaches a get, a DeclFinal that ends one, and a gateway heard of. A
+key declared or taken back moves nothing but for the first word that the peer answers Interests. A hold under which nothing
+moved is let go of as a read's is. A take of many declarations under one hold is quiet only while each of them was, and
+anything else done under the hold ends that.
+
+The estimate, of lines, before the 0.7 a merge is discounted by: -10 to -11 with one thread, -7 to -9 with threads. The answer
+handed back costs 1 to 2 of them, which is within the range. None of it is measured.
+
+## 63. A publisher reserves its room at its own door: DRX-77
+
+DRX-65 took the arm that reserves a publisher's metadata and listeners out of the body every declaration shares, and by it a
+publisher's declaration of the default settings grew by 31 instructions with one thread, by the bodies:
+
+| body | instructions |
+|---|--:|
+| the arm apart (`door::declare_entity::{closure#2}`) | +124 |
+| `publisher_record::Record::reserve` | +17 |
+| `door::declare_stated` | -99 |
+| `SessionTables::write_row` | -10 |
+| `declare_matching` | -1 |
+
+The arm is no seldom one to a publisher that states a room, and no other declaration has one. So the door that states it,
+`zext_declare_publisher`, now reserves it once the declaration stands: `PublisherStated` is gone, the shared body asks nothing
+of a room, and a build with no such door keeps no byte of it. A room the session has not left takes the publisher back as it
+came, with the code it answered before and the block null.
+
+The estimate is -20 to -31 instructions of a publisher's declaration, and at most -6 of a subscriber's or a queryable's, which
+no longer test for the arm. None of it is measured.

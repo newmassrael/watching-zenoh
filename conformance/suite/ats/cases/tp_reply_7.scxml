@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REPLY-7 (purposes/network.toml): a Response is given whatever extensions
+  TP-REPLY-7 (purposes/network): a Response is given whatever extensions
   the base defines it has.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

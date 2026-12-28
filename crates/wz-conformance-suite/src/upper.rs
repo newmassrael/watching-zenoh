@@ -424,15 +424,13 @@ impl Count {
     /// How every purpose stands above every library, in the files' order.
     pub fn standings(&self) -> Result<Vec<PurposeRow<'_>>, String> {
         let mut out = Vec::new();
-        for (_, file) in &self.structure.purposes {
-            for purpose in &file.purposes {
-                let standings = (0..self.file.testers.len()).map(|at| self.standing(purpose, at));
-                out.push(PurposeRow {
-                    purpose,
-                    has_case: self.ats.realises(&file.part, &purpose.id),
-                    standings: standings.collect::<Result<_, _>>()?,
-                });
-            }
+        for purpose in &self.structure.purposes {
+            let standings = (0..self.file.testers.len()).map(|at| self.standing(purpose, at));
+            out.push(PurposeRow {
+                purpose,
+                has_case: self.ats.realises(&purpose.id),
+                standings: standings.collect::<Result<_, _>>()?,
+            });
         }
         Ok(out)
     }
@@ -1085,6 +1083,7 @@ mod tests {
                 ("CF-UC-FOUR-DIAL", one("peer listen-on")),
                 ("CF-UC-DGRAM", one("client connect-to datagram")),
                 ("CF-MC-GROUP", one("peer listen-on group")),
+                ("CF-ROUTER-ONE", one("router listen-on")),
                 ("CF-ROUTER-TWO", one("router listen-on")),
                 ("CF-ROUTER-THREE", one("router listen-on")),
             ]
@@ -1154,10 +1153,9 @@ mod tests {
     #[test]
     fn a_purpose_runs_when_the_pics_the_upper_tester_and_a_test_case_all_say_so() {
         let mut count = count_of(&with_one_unwritten());
-        count.ats.parts.clear();
         count.ats.purposes = ["TP-OPEN-1", "TP-ROUTE-1", "TP-JOIN-1"]
             .map(String::from)
-            .to_vec();
+            .into();
         let runs = |count: &Count, tester: &str| -> Vec<String> {
             let testers = &count.file.testers;
             let at = testers.iter().position(|t| t.id == tester).unwrap();
@@ -1165,10 +1163,10 @@ mod tests {
             let rows = rows.iter().filter(|row| row.runs(at));
             rows.map(|row| row.purpose.id.clone()).collect()
         };
-        assert_eq!(runs(&count, "zenoh-pico"), ["TP-OPEN-1", "TP-JOIN-1"]);
+        assert_eq!(runs(&count, "zenoh-pico"), ["TP-JOIN-1", "TP-OPEN-1"]);
         assert_eq!(
             runs(&count, "wz-zenoh"),
-            ["TP-OPEN-1", "TP-JOIN-1", "TP-ROUTE-1"]
+            ["TP-JOIN-1", "TP-OPEN-1", "TP-ROUTE-1"]
         );
         let none: [&str; 0] = [];
         assert_eq!(

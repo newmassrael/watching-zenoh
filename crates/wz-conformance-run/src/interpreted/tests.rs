@@ -158,7 +158,7 @@ faults! {
     EndsLinkAtCut,
     /// It ends the link over a Push on what is no key expression.
     EndsOverIllFormed,
-    /// It ends the session over a network OAM.
+    /// It ends the session over an OAM.
     EndsOverOam,
     /// It ends the session over a Request of a target it does not know.
     EndsOverTarget,
@@ -174,6 +174,8 @@ faults! {
     ForgetsHeld,
     /// It holds nothing of what it declared for an Interest once it has read the one of mode final.
     ForgetsTold,
+    /// It gives a delete as a put of nothing.
+    GivesDeleteAsPut,
     /// It gives the encoding of an error as the beginning of its payload.
     GivesEncodingToo,
     /// It indicates a reply that is an error as one that is a sample.
@@ -285,6 +287,8 @@ faults! {
     LeavesTimeout,
     /// It takes back no liveliness token of a face that ended.
     LeavesToken,
+    /// It drops what came in one write behind the OpenAck.
+    LosesBehindOpen,
     /// It does not hold what its peer declared.
     LosesDeclared,
     /// It closes with the last put it was given not sent.
@@ -362,12 +366,18 @@ faults! {
     RecoversByFrame,
     /// It tells its user that a put it gave up in the middle failed.
     RefusesCutMessage,
+    /// It refuses a peer of its own zenoh id with a Close of the reason invalid.
+    RefusesItselfAsInvalid,
+    /// It refuses a peer of its own zenoh id at the Open its peer sends, and not at the Init.
+    RefusesItselfLate,
     /// It closes every link it accepts, at the InitSyn.
     RefusesLink,
     /// It refuses a message that has a node id, as one with an extension it does not know.
     RefusesNodeId,
     /// It refuses an optional extension it does not know.
     RefusesOptional,
+    /// It refuses a Frame whose QoS extension has a reserved bit set.
+    RefusesReservedBits,
     /// It takes no member whose Join states no sizes.
     RefusesUnsized,
     /// It holds what a client declared past the end of its session.
@@ -444,6 +454,8 @@ faults! {
     StatesNoSizes,
     /// Its puts carry the default priority.
     StatesOtherQos,
+    /// Its InitAck states the role of a peer as a router, and that of a router as a peer.
+    StatesOtherRole,
     /// Its InitAck states its own request id resolution, whatever the InitSyn did.
     StatesOwnIds,
     /// Its InitAck states its own resolutions, whatever the InitSyn did.
@@ -472,6 +484,8 @@ faults! {
     TakesHalfOn,
     /// It sends a Request to all complete to a queryable that is not complete.
     TakesIncomplete,
+    /// It opens a session with a peer of its own zenoh id.
+    TakesItself,
     /// It takes a message that says no quality of service for one of the last it was told.
     TakesLastQos,
     /// It gives a reply that comes after the end of its get.
@@ -498,6 +512,8 @@ faults! {
     TakesUnsizedAsOwn,
     /// It opens over an InitAck wider than its InitSyn.
     TakesWider,
+    /// It takes zero for the zenoh id of its peer.
+    TakesZeroId,
     /// It tells what follows an Interest under the Interest's id.
     TellsLaterUnderId,
     /// It tells nothing of what follows an Interest.
@@ -541,6 +557,8 @@ struct Implementation {
     handle: u8,
     /// Whether it listens, and the lower tester opens the session.
     listens: bool,
+    /// Whether the session that listens is a router's, and not a peer's.
+    is_router: bool,
     /// Its subscribers, queryables and tokens.
     entities: Vec<Entity>,
     /// Whether it took the OpenSyn of its peer.
@@ -558,6 +576,8 @@ struct Implementation {
     begins: u8,
     /// The largest batch its peer takes.
     peer_takes: usize,
+    /// Its link keeps message boundaries, so a batch has no length before it.
+    in_datagrams: bool,
     /// Whether both sides of the session stated the patch 1.
     patched: bool,
     /// Whether both sides of the session offered channels of priorities.
@@ -589,8 +609,12 @@ struct Implementation {
     told_qos: Option<u8>,
     /// The octets the first write of the next batch holds, where it leaves as two.
     first_write: Option<usize>,
+    /// How many of the next batches come in one write.
+    joined: u16,
     /// Whether it took a Close of its session, or ended it for a reason of its own.
     closed: bool,
+    /// Whether the peer it began a session with has its own zenoh id.
+    itself: bool,
     /// What it holds of the time on the link of its session, while the session is open.
     idle: Option<Idle>,
 }
@@ -638,6 +662,8 @@ const ENCODED: u8 = 0x40;
 const EXTENDED: u8 = 0x80;
 /// The header of an attachment beside a Put and of the body of a Query: id 3 and a byte sequence.
 const BESIDE: u8 = 0x43;
+/// The header of a Del, which has no timestamp and no extension.
+const DEL: u8 = 0x02;
 /// The encodings the made implementation has a name for. An id is of its own choice.
 const ENCODINGS: [&str; 2] = ["text/plain", "application/json"];
 
@@ -736,7 +762,10 @@ impl Implementation {
     }
 
     fn puts(&mut self, now: Instant, message: &[u8]) {
-        let mut batch = u16::try_from(message.len()).unwrap().to_le_bytes().to_vec();
+        let mut batch = match self.in_datagrams {
+            true => Vec::new(),
+            false => u16::try_from(message.len()).unwrap().to_le_bytes().to_vec(),
+        };
         batch.extend_from_slice(message);
         match &mut self.room {
             Some(room) => {
@@ -1084,11 +1113,7 @@ impl Implementation {
         if self.fault == Fault::SendsOther {
             payload[0] ^= 1;
         }
-        let length = u8::try_from(payload.len() & 0x7f).unwrap();
-        let length = match u8::try_from(payload.len() >> 7).unwrap() {
-            0 => vec![length],
-            high => vec![length | 0x80, high],
-        };
+        let length = length_of(&payload);
         let put = [&[0x01 | flags], before, &length, &payload].concat();
         self.pushes(now, key, extensions, &put);
     }
@@ -1154,6 +1179,9 @@ impl Implementation {
             _ => past_extensions(encoded),
         };
         let length = messages.len() - rest.len();
+        if body[0] & 0x1f == DEL {
+            return length;
+        }
         let payload = messages[length];
         assert!(payload < 0x80, "a payload of a one-byte length");
         length + 1 + usize::from(payload)
@@ -1321,8 +1349,12 @@ impl Implementation {
         const PUT: u8 = 0x01;
         assert!(message[0] & NAMED != 0);
         let (key, body) = message[3..].split_at(usize::from(message[2]));
-        assert_eq!(body[0] & !ENCODED, PUT);
-        let (length, payload) = Self::payload_of(message);
+        let deletes = body[0] == DEL;
+        assert!(deletes || body[0] & !ENCODED == PUT);
+        let (length, payload) = match deletes {
+            true => (0, &[][..]),
+            false => Self::payload_of(message),
+        };
         let encoding = match self.fault {
             Fault::GivesNoEncoding => String::new(),
             _ => encoding_text(&body[..past_encoding(body)]),
@@ -1388,6 +1420,7 @@ impl Implementation {
         ]
         .concat();
         let fields = 5 + u8::from(!encoding.is_empty()) + u8::from(!attachment.is_empty());
+        let given = u8::from(deletes && self.fault != Fault::GivesDeleteAsPut);
         for handle in matching {
             let sample: [&[u8]; 13] = [
                 &[0xa0 | fields],
@@ -1402,7 +1435,7 @@ impl Implementation {
                 &subscriber,
                 &uint(handle.into()),
                 &kind,
-                &[0],
+                &[given],
             ];
             self.indicates(now, "SAMPLE", &sample);
             if self.fault == Fault::GivesTwice {
@@ -1456,7 +1489,9 @@ impl Implementation {
             let record: [&[u8]; 5] = [&[0xa2], &version, &[5], &name, &text("made")];
             self.answers(now, "hello_reply", &record);
         } else if holds("listen_on") {
+            const ROUTER: u8 = 2;
             self.listens = true;
+            self.is_router = after("session_mode").unwrap()[0] == ROUTER;
             self.handle = 1;
             self.confirms_made(now, number, 1);
         } else if holds("SESSION_OPEN") {
@@ -1587,6 +1622,10 @@ impl Implementation {
             let stamp = self.stamped(after("timestamp_time"), after("timestamp_id"), true);
             let head = if stamp.is_empty() { 0x02 } else { 0x22 };
             self.pushes(now, "a/b", &[], &[&[head], &stamp[..]].concat());
+        } else if holds("SESSION_ZID") {
+            let (said, of, to) = (text("answer"), text("result"), text("sequence_number"));
+            let record: [&[u8]; 8] = [&[0xa3], &said, &[0x44], &ZID, &of, &[0], &to, &uint(number)];
+            self.answers(now, "confirm", &record);
         } else if holds("TIMESTAMP_NEW") {
             let (of, to) = (text("result"), text("sequence_number"));
             let (id, time) = (text("timestamp_id"), text("timestamp_time"));
@@ -1865,6 +1904,16 @@ impl Implementation {
     fn refuses(&mut self, now: Instant) {
         self.closed = true;
         self.puts(now, &[0x23, 0x02]);
+    }
+
+    /// Ends the link to a peer of its own zenoh id.
+    fn refuses_itself(&mut self, now: Instant) {
+        let reason = match self.fault {
+            Fault::RefusesItselfAsInvalid => 0x02,
+            _ => 0x07,
+        };
+        self.closed = true;
+        self.puts(now, &[0x23, reason]);
     }
 
     /// Ends the link its peer closed the session of.
@@ -2185,7 +2234,15 @@ impl Implementation {
                 if self.fault == Fault::RefusesLink {
                     return self.puts(now, &[0x23, 0x00]);
                 }
-                assert_eq!(of & 0xfc, 0x70, "a zenoh id of 8 bytes");
+                assert_eq!(of & 0x0c, 0, "no reserved bit");
+                let (id, rest) = message[3..].split_at(usize::from(of >> 4) + 1);
+                if id.iter().all(|octet| *octet == 0) && self.fault != Fault::TakesZeroId {
+                    return;
+                }
+                self.itself = id == ZID && self.fault != Fault::TakesItself;
+                if self.itself && self.fault != Fault::RefusesItselfLate {
+                    return self.refuses_itself(now);
+                }
                 match of & 0x03 {
                     0b10 => {}
                     0b11 if self.fault == Fault::TakesReservedRole => {}
@@ -2193,7 +2250,7 @@ impl Implementation {
                     other => panic!("{other} is no client's role"),
                 }
                 let unsaid = message[0] & SIZED == 0;
-                let (sizes, extensions) = match &message[11..] {
+                let (sizes, extensions) = match rest {
                     extensions if unsaid => (&DEFAULTS[..], extensions),
                     rest => rest.split_at(SIZES.len()),
                 };
@@ -2213,9 +2270,12 @@ impl Implementation {
                     let syn: [&[u8]; 3] = [&[0x41, 9, 0x31], &ZID, &sizes];
                     return self.puts(now, &syn.concat());
                 }
-                let ack: [&[u8]; 5] = [&[0x61, 9, 0x31], &ZID, &sizes, &[COOKIE as u8], cookie];
+                let as_router = self.is_router != (self.fault == Fault::StatesOtherRole);
+                let of = if as_router { 0x30 } else { 0x31 };
+                let ack: [&[u8]; 5] = [&[0x61, 9, of], &ZID, &sizes, &[COOKIE as u8], cookie];
                 self.puts(now, &ack.concat());
             }
+            of if of & !IN_SECONDS == OPEN_SYN && self.itself => self.refuses_itself(now),
             of if of & !IN_SECONDS == OPEN_SYN => {
                 let (lease, rest) = self.lease_stated(message);
                 assert_eq!(rest[..2], [1, COOKIE as u8]);
@@ -2251,6 +2311,7 @@ impl Implementation {
         const REQUEST: u8 = 0x1c;
         const RESPONSE: u8 = 0x1b;
         const RESPONSE_FINAL: u8 = 0x1a;
+        const INTEREST: u8 = 0x19;
         const OAM: u8 = 0x1f;
         if message[0] & 0x1f == OAM {
             return match self.fault {
@@ -2265,14 +2326,18 @@ impl Implementation {
             Fault::RefusesNodeId => &[TARGET],
             _ => &[NODE_ID, TARGET],
         };
-        if has_mandatory(message, known) {
+        const MANDATORY: u8 = 0x10;
+        let (plain, extensions) = without_extensions(message);
+        if extensions
+            .iter()
+            .any(|header| header & MANDATORY != 0 && !known.contains(header))
+        {
             match self.fault {
                 Fault::TakesMandatory => {}
                 Fault::SkipsRefused => return,
                 _ => return self.refuses(now),
             }
         }
-        let plain = without_extensions(message);
         match self.fault {
             _ if plain.len() == message.len() => {}
             Fault::RefusesOptional => return self.refuses(now),
@@ -2372,16 +2437,21 @@ impl Implementation {
                     }
                 }
             }
+            INTEREST => self.answers_interest(message, now),
             _ => self.takes_push(message, held.as_deref(), qos, now),
         }
     }
 
     /// The octets of the first transport message of `batch`, which stands before others only where it
-    /// is a KeepAlive or a Frame of Pushes.
+    /// is an OAM, a KeepAlive or a Frame of Pushes.
     fn length_of_message(batch: &[u8]) -> usize {
+        const OAM: u8 = 0x00;
         const KEEP_ALIVE: u8 = 0x04;
         const FRAME: u8 = 0x05;
         const PUSH: u8 = 0x1d;
+        if batch[0] & 0x1f == OAM {
+            return batch.len() - past_oam(batch).len();
+        }
         if batch[0] == KEEP_ALIVE {
             return 1;
         }
@@ -2438,6 +2508,7 @@ impl Implementation {
         if self.listens {
             return self.accepts(message, now);
         }
+        const OAM: u8 = 0x00;
         const INIT_ACK: u8 = 0x21;
         const OPEN_ACK: u8 = 0x22;
         const CLOSE: u8 = 0x03;
@@ -2447,6 +2518,8 @@ impl Implementation {
         const RELIABLE: u8 = 0x20;
         match message[0] & 0x1f {
             _ if self.closed => return,
+            OAM if self.fault == Fault::EndsOverOam => return self.refuses(now),
+            OAM => return,
             CLOSE if message[0] & EXTENDED != 0 && self.fault == Fault::DropsExtended => return,
             CLOSE if self.handle > 0 => {
                 const SESSION: u8 = 0x20;
@@ -2464,6 +2537,10 @@ impl Implementation {
                     _ => {}
                 }
                 return;
+            }
+            _ if message[0] & 0x3f == OPEN_ACK && self.itself => {
+                self.refuses_itself(now);
+                return self.confirms(now, 1, 5);
             }
             _ if message[0] & 0x3f == OPEN_ACK => {
                 self.handle = 1;
@@ -2493,11 +2570,15 @@ impl Implementation {
                     _ => DATA,
                 };
                 if header & EXTENDED != 0 && carried[0] & !EXTENDED == SAID {
+                    let (said, after) = read_number(&carried[1..]);
+                    if said > 0x07 && self.fault == Fault::RefusesReservedBits {
+                        return self.refuses(now);
+                    }
                     if self.fault != Fault::SharesPriorities {
-                        priority = usize::from(carried[1] & 0x07);
+                        priority = usize::try_from(said & 0x07).unwrap();
                     }
                     header = header & !EXTENDED | carried[0] & EXTENDED;
-                    carried = &carried[2..];
+                    carried = after;
                 }
                 if priority == 0 && self.fault == Fault::DropsControl {
                     return;
@@ -2544,7 +2625,15 @@ impl Implementation {
         self.of_priorities = extension == Some(&0x01);
         let wider = resolution & 0x03 > SIZES[0] & 0x03 || resolution >> 2 > SIZES[0] >> 2;
         let mandatory = extension.is_some_and(|header| header & 0x10 != 0);
+        let of = &message[3..zid];
+        self.itself = of == ZID && self.fault != Fault::TakesItself;
+        if self.itself && self.fault != Fault::RefusesItselfLate {
+            self.refuses_itself(now);
+            return self.confirms(now, 1, 5);
+        }
+        let none = of.iter().all(|octet| *octet == 0);
         let refuses = (wider && self.fault != Fault::TakesWider)
+            || (none && self.fault != Fault::TakesZeroId)
             || (mandatory && self.fault != Fault::TakesMandatory)
             || (extension.is_some() && self.fault == Fault::RefusesOptional);
         if refuses {
@@ -2609,7 +2698,7 @@ fn past_extension(octets: &[u8]) -> &[u8] {
     past_body(octets[0], &octets[1..])
 }
 
-/// What follows the network OAM that begins `octets`.
+/// What follows the OAM, of the transport or of the network, that begins `octets`.
 fn past_oam(octets: &[u8]) -> &[u8] {
     let (_, after) = read_number(&octets[1..]);
     let body = match octets[0] & EXTENDED {
@@ -2649,54 +2738,30 @@ fn of_text(scope: u8, text: &str) -> Vec<u8> {
 
 /// The extension of the header `BESIDE`, the last of its chain, that holds `bytes`.
 fn beside(bytes: &[u8]) -> Vec<u8> {
-    let length = u8::try_from(bytes.len()).unwrap();
-    assert!(length < 0x80, "a length of one byte");
-    [&[BESIDE, length], bytes].concat()
+    [&[BESIDE], &length_of(bytes)[..], bytes].concat()
 }
 
-/// Whether the Push, the Request or the Declare `message` has a mandatory extension of the message
-/// itself other than those of the headers `known`.
-fn has_mandatory(message: &[u8], known: &[u8]) -> bool {
-    const REQUEST: u8 = 0x1c;
-    const PUSH: u8 = 0x1d;
-    const MANDATORY: u8 = 0x10;
-    const DECLARE: u8 = 0x1e;
-    const OF_INTEREST: u8 = 0x20;
-    let of = Plain {
-        plain: Vec::new(),
-        rest: message,
-    };
-    let at = match message[0] & 0x1f {
-        _ if message[0] & EXTENDED == 0 => return false,
-        PUSH => of.past_key(1),
-        REQUEST => of.past_key(of.past_number()),
-        DECLARE if message[0] & OF_INTEREST == 0 => 1,
-        _ => return false,
-    };
-    let mut extensions = &message[at..];
-    loop {
-        let header = extensions[0] & !EXTENDED;
-        if header & MANDATORY != 0 && !known.contains(&header) {
-            return true;
+/// The length before `bytes`, a variable-length integer of at most two bytes.
+fn length_of(bytes: &[u8]) -> Vec<u8> {
+    let low = u8::try_from(bytes.len() & 0x7f).unwrap();
+    match u8::try_from(bytes.len() >> 7).unwrap() {
+        0 => vec![low],
+        high => {
+            assert!(high < 0x80, "a length of two bytes");
+            vec![low | 0x80, high]
         }
-        if extensions[0] & EXTENDED == 0 {
-            return false;
-        }
-        extensions = past_extension(extensions);
     }
 }
 
-/// What the extension of the header `BESIDE` holds of the Put a Push has or of the Query a Request
-/// has: an attachment or a body. None where there is no such extension, or where `message` is
+/// What the attachment or the body beside the Put or the Del a Push has, or the Query a Request has,
+/// holds: the extension of the header `BESIDE`, or that of a Del, which is of another id. None where
+/// there is no such extension, or where `message` is
 /// another.
 fn held_beside(message: &[u8]) -> Option<Vec<u8>> {
     const REQUEST: u8 = 0x1c;
     const PUSH: u8 = 0x1d;
     const PUT: u8 = 0x01;
-    let mut of = Plain {
-        plain: Vec::new(),
-        rest: message,
-    };
+    let mut of = Plain::of(message);
     match message[0] & 0x1f {
         PUSH => of.takes(of.past_key(1)),
         REQUEST => of.takes(of.past_key(of.past_number())),
@@ -2712,8 +2777,13 @@ fn held_beside(message: &[u8]) -> Option<Vec<u8>> {
     } else {
         1
     };
+    const BESIDE_DEL: u8 = 0x42;
+    let beside = match body[0] & 0x1f {
+        DEL => BESIDE_DEL,
+        _ => BESIDE,
+    };
     let mut extensions = &body[before..];
-    while extensions[0] & !EXTENDED != BESIDE {
+    while extensions[0] & !EXTENDED != beside {
         if extensions[0] & EXTENDED == 0 {
             return None;
         }
@@ -2729,18 +2799,32 @@ struct Plain<'a> {
     plain: Vec<u8>,
     /// What it has not read of it.
     rest: &'a [u8],
+    /// The headers of the extensions it left out, each without the flag that another follows.
+    extensions: Vec<u8>,
 }
 
-impl Plain<'_> {
+impl<'a> Plain<'a> {
+    fn of(message: &'a [u8]) -> Self {
+        Plain {
+            plain: Vec::new(),
+            rest: message,
+            extensions: Vec::new(),
+        }
+    }
+
     /// Takes a header and the `before - 1` octets that stand before its extensions.
     fn takes(&mut self, before: usize) {
         let (taken, rest) = self.rest.split_at(before);
         self.plain.push(taken[0] & !EXTENDED);
         self.plain.extend(&taken[1..]);
-        self.rest = match taken[0] & EXTENDED {
-            0 => rest,
-            _ => past_extensions(rest),
-        };
+        self.rest = rest;
+        let mut goes_on = taken[0] & EXTENDED != 0;
+        while goes_on {
+            let header = self.rest[0];
+            self.extensions.push(header & !EXTENDED);
+            self.rest = past_extension(self.rest);
+            goes_on = header & EXTENDED != 0;
+        }
     }
 
     /// Where the key at `at` ends: a scope of one byte, and a suffix of a one-byte length where N
@@ -2787,10 +2871,7 @@ fn encoding_text(before: &[u8]) -> String {
 fn asked_of(message: &[u8]) -> (u8, &str) {
     const CONSOLIDATED: u8 = 0x20;
     const PARAMETERED: u8 = 0x40;
-    let of = Plain {
-        plain: Vec::new(),
-        rest: message,
-    };
+    let of = Plain::of(message);
     let body = &message[of.past_key(of.past_number())..];
     let (consolidation, rest) = match body[0] & CONSOLIDATED {
         0 => (0, &body[1..]),
@@ -2810,10 +2891,7 @@ fn target_of(message: &[u8]) -> Option<u8> {
     if message[0] & (EXTENDED | 0x1f) != EXTENDED | REQUEST {
         return None;
     }
-    let of = Plain {
-        plain: Vec::new(),
-        rest: message,
-    };
+    let of = Plain::of(message);
     let extensions = &message[of.past_key(of.past_number())..];
     (extensions[0] & !EXTENDED == TARGET).then(|| extensions[1])
 }
@@ -2852,18 +2930,18 @@ fn qos_of(message: &[u8], by_id: bool) -> Option<u8> {
     if message[0] & (EXTENDED | 0x1f) != EXTENDED | PUSH {
         return None;
     }
-    let of = Plain {
-        plain: Vec::new(),
-        rest: message,
-    };
+    let of = Plain::of(message);
     let extensions = &message[of.past_key(1)..];
     let known = if by_id { ID } else { !EXTENDED };
     (extensions[0] & known == QOS & known).then(|| extensions[1])
 }
 
 /// The network message `message` with no extension on it or on what it holds, as what reads one here
-/// takes it. A message that nothing here reads with an extension is given back as it is.
-fn without_extensions(message: &[u8]) -> Vec<u8> {
+/// takes it, and the headers of those it had, each without the flag that another follows. A message
+/// that nothing here reads with an extension is given back as it is.
+fn without_extensions(message: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    const INTEREST: u8 = 0x19;
+    const FINAL: u8 = 0;
     const RESPONSE_FINAL: u8 = 0x1a;
     const RESPONSE: u8 = 0x1b;
     const REQUEST: u8 = 0x1c;
@@ -2872,10 +2950,7 @@ fn without_extensions(message: &[u8]) -> Vec<u8> {
     const REPLY: u8 = 0x04;
     const CONSOLIDATED: u8 = 0x20;
     const ERR: u8 = 0x05;
-    let mut of = Plain {
-        plain: Vec::new(),
-        rest: message,
-    };
+    let mut of = Plain::of(message);
     match message[0] & 0x1f {
         PUSH => {
             of.takes(of.past_key(1));
@@ -2894,15 +2969,26 @@ fn without_extensions(message: &[u8]) -> Vec<u8> {
             }
         }
         RESPONSE_FINAL => of.takes(of.past_number()),
+        INTEREST if message[0] & 0x60 != FINAL => {
+            const RESTRICTED: u8 = 0x10;
+            const NAMED: u8 = 0x20;
+            let options = of.past_number();
+            let (asks, scope) = (message[options], options + 1);
+            of.takes(match asks & (RESTRICTED | NAMED) {
+                0 => scope,
+                RESTRICTED => scope + 1,
+                _ => scope + 2 + usize::from(message[scope + 1]),
+            });
+        }
         DECLARE if message[0] & 0x20 == 0 => {
             of.takes(1);
             if of.rest[0] & 0x1f == 0 {
                 of.takes(of.past_key(of.past_number()));
             }
         }
-        _ => return message.to_vec(),
+        _ => return (message.to_vec(), Vec::new()),
     }
-    [&of.plain[..], of.rest].concat()
+    ([&of.plain[..], of.rest].concat(), of.extensions)
 }
 
 /// The text of fewer than 24 bytes that begins `octets`, in CBOR.
@@ -2960,6 +3046,7 @@ impl SystemAdapter for Implementation {
                     Asked::Split(split) => {
                         self.first_write = Some(usize::from(split.first_octets));
                     }
+                    Asked::Join(more) => self.joined = u16::from(more) + 1,
                     Asked::Hold(held) => self.held(held, now),
                     Asked::Close => panic!("no case ends the one link of an implementation"),
                 }
@@ -2968,7 +3055,16 @@ impl SystemAdapter for Implementation {
         };
         match system_port {
             "ut" => self.told(octets, now),
-            "link" => self.receives_batch(&octets[2..], now),
+            "link" => {
+                const OPEN: u8 = 0x02;
+                let joined = self.joined > 0;
+                self.joined = self.joined.saturating_sub(1);
+                let batch = &octets[2..];
+                if joined && self.fault == Fault::LosesBehindOpen && batch[0] & 0x1f != OPEN {
+                    return;
+                }
+                self.receives_batch(batch, now);
+            }
             other => panic!("{other} is no port of the case"),
         }
     }
@@ -3039,6 +3135,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         sent: Vec::new(),
         handle: 0,
         listens: false,
+        is_router: false,
         entities: Vec::new(),
         established: false,
         interests: Vec::new(),
@@ -3048,6 +3145,7 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         largest: 0,
         begins,
         peer_takes: 0,
+        in_datagrams: false,
         patched: false,
         of_priorities: false,
         declared: Vec::new(),
@@ -3062,7 +3160,9 @@ fn recorded_from(prepared: &Prepared, fault: Fault, begins: u8) -> (TestCaseResu
         owed: None,
         told_qos: None,
         first_write: None,
+        joined: 0,
         closed: false,
+        itself: false,
         idle: None,
     };
     let codecs = case.test_case.codecs;
@@ -3296,6 +3396,33 @@ fn a_join_without_sizes_is_of_a_member_of_the_default_ones() {
     ] {
         let result = verdict(batch, fault);
         assert_eq!(result.verdict, expected, "{batch}: {:#?}", result.log);
+    }
+}
+
+/// A put of 8192 bytes and its heads needs no Fragment where the batch size of the group holds it.
+#[test]
+fn a_put_on_a_group_is_judged_by_the_batch_size_its_members_state() {
+    let mut pics = pics("pico");
+    let mut verdict = |batch: &str, fault: Fault| {
+        let batch = PicsAnswer::Value(batch.to_string());
+        pics.insert("T-BATCH-MCAST".to_string(), batch);
+        let prepared = prepare("TP-BATCH-4", &pics, &environment()).unwrap();
+        recorded_of(&prepared, fault).0
+    };
+    for (batch, fault, expected) in [
+        ("2048", Fault::None, Verdict::Pass),
+        ("2048", Fault::IgnoresSize, Verdict::Fail),
+        ("8192", Fault::None, Verdict::Pass),
+        ("8192", Fault::WidensFragments, Verdict::Fail),
+        ("8192", Fault::IgnoresSize, Verdict::Fail),
+        ("9000", Fault::None, Verdict::Pass),
+    ] {
+        let result = verdict(batch, fault);
+        assert_eq!(
+            result.verdict, expected,
+            "{batch} {fault:?}: {:#?}",
+            result.log
+        );
     }
 }
 

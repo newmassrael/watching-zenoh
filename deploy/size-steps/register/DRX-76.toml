@@ -1,0 +1,12 @@
+title = "a declaration that moved nothing lets the session go as a read"
+design = "docs/size/steps/decl-receive.md"
+section = "62"
+status = "branch"
+branch = "drx-quiet-docs-1228"
+change = "I05e1df9e03eb05d070ced04201dcd4c2bbfd2642"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-75"]
+estimate = [-60, 160]
+deletes = ["the asks at the end of a hold under which no declaration moved what they read"]

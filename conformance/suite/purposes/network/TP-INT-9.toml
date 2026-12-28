@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode future ... without an interest id."] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, and the LT has established a session with it and sent it 17 Interests of mode future in subscribers, each restricted to key expressions none of the others matches."
+when = "The UT declares a subscriber that the last of the Interests alone matches; the LT sends a Request on e/f with request id 6."
+then = "Before the ResponseFinal of request id 6 the LT reads a Declare of the subscriber, without an interest id."

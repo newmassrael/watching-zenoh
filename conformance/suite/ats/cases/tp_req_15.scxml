@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-15 (purposes/network.toml): a node answers each of 20 Requests its
+  TP-REQ-15 (purposes/network): a node answers each of 20 Requests its
   user holds the queries of at once.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

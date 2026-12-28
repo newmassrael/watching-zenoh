@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-DECL-7", words = ["An undeclaration ends the declaration of its id"] },
+    { of = "B-DECL-3", words = ["Its undeclaration carries the expression id alone."] },
+    { of = "B-NET-3", words = ["A wire expression ... followed by its suffix."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression a under the expression id 7 and under the id 8, undeclares the id 7, and sends a Push of the scope 8 and the suffix /b, then one on a/b written whole."
+then = "The UT indicates two samples on a/b, the first Push's first."

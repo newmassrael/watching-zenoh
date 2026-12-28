@@ -51,6 +51,14 @@
 #
 # HEAD must be committed (the driver is a commit, and a receipt is keyed by a commit's tree).
 #
+# Every image of both sides is asked of bx at once, each a wait of its own in the fleet's queue: one
+# asked after the other ended waited there again, some half an hour for two minutes of building, eight
+# times in a row. bx answers a kept product at once and makes the rest once each. An image is judged
+# and printed as soon as its two sides are laid, whatever the others still wait for; one that could not
+# be measured is said when that is known, the others are judged all the same, and the exit is 2. A
+# verdict that is stopped (INT, TERM, HUP) gives back what it asked for: it ends each of its calls of
+# bx and waits for them, and bx ends a call's run with the call (bx docs/rfc/0105, 18).
+#
 # Prints, per image, its flash and RAM at the base and at HEAD with the parts that moved, what is
 # not judged (the other allocated sections, the sum of the symbols), the symbols that grew most when
 # the image grew, and writes the whole per-symbol difference under $WZ_SIZE_RECEIPTS/diff, beside the
@@ -65,7 +73,8 @@
 # became. A name is one objdump labels, so an image without a symbol table gives few. Unset, nothing
 # is disassembled.
 # Exit: 0 no image grew; 1 an image grew; 2 a measurement could not be made, or its pair was built by
-# different tools, or HEAD has more than one merge base with origin main.
+# different tools, whatever the images measured say, or HEAD has more than one merge base with origin
+# main; 129, 130 or 143 it was stopped.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -77,10 +86,28 @@ BX="$(command -v bx || printf '%s' "$HOME/.local/bin/bx")"
 declare -A ACTION=([nostd]=size-nostd [pdef]=size-pdef [api]=size-api [ship]=size-ship)
 
 die() { echo "size-verdict: $*" >&2; exit 2; }
+# fault <why>: an image that is not measured. It is said and the others are judged.
+faulted=0
+fault() { echo "size-verdict: $*" >&2; faulted=1; }
 
+# The calls of bx that run, each the process of one and the product it asks for.
+declare -A RUNS=()
 # What a verdict lays and writes for itself, taken away at its exit; a product is laid read-only.
 scratch="$(mktemp -d)"
-trap 'chmod -R u+w "$scratch" 2>/dev/null || true; rm -rf "$scratch"' EXIT
+# shellcheck disable=SC2329  # the trap below runs it
+leave() {
+    trap '' INT TERM HUP
+    if [ "${#RUNS[@]}" -gt 0 ]; then
+        kill -TERM "${!RUNS[@]}" 2>/dev/null || true
+        wait "${!RUNS[@]}" 2>/dev/null || true
+    fi
+    chmod -R u+w "$scratch" 2>/dev/null || true
+    rm -rf "$scratch"
+}
+trap leave EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 cases=("$@")
 [ ${#cases[@]} -gt 0 ] || cases=(nostd pdef api ship)
@@ -138,35 +165,53 @@ projected() {
         || die "what the images are built from of $(git rev-parse --short=10 "$1") could not be read"
 }
 
-# lay <image> <commit> <toolchain commit>: the receipt of <image> built from <commit> with
-# <toolchain commit>'s rust-toolchain.toml, taken from bx and kept under <commit>'s tree; its path in
-# $kept, and the image the product holds beside it in $laid (empty when it holds none). A product bx
-# could not make or lay is exit 2, with what bx said.
+# ask <image> <commit> <toolchain commit>: call bx for <image> built from <commit> with <toolchain
+# commit>'s rust-toolchain.toml, and do not wait. Two commits that hold the same of what an image is
+# built from are one product, asked for once: ASKED names the directory of each, ENDED its exit.
+declare -A ASKED=() ENDED=()
+ask() {
+    local c="$1" rev="$2" tc="$3" product at
+    product="$c ${PROJECTED[$rev]} $tc"
+    [ -z "${ASKED[$product]:-}" ] || return 0
+    at="$scratch/ask.${#ASKED[@]}"
+    mkdir "$at"
+    ASKED[$product]="$at"
+    "$BX" --product "${ACTION[$c]}" --at "$driver" --source "measured=${PROJECTED[$rev]}" --source "toolchain=$tc" \
+        --into "$at/laid" >"$at/said" 2>&1 &
+    RUNS[$!]="$product"
+}
+
+# ended <image> <commit> <toolchain commit>: whether the call for that product has ended.
+ended() { [ -n "${ENDED[$1 ${PROJECTED[$2]} $3]:-}" ]; }
+
+# lay <image> <commit> <toolchain commit>: the receipt of the product ask called for, kept under <commit>'s
+# tree; its path in $kept, and the image the product holds beside it in $laid (empty when it holds
+# none). A product bx could not make or lay is a fault, with what bx said.
 kept=""
 laid=""
 lay() {
-    local c="$1" rev="$2" tc="$3" into said rc=0 rec tree made img
-    into="$(mktemp -d "$scratch/laid.XXXXXX")"
-    said="$scratch/said"
-    "$BX" --product "${ACTION[$c]}" --at "$driver" --source "measured=${PROJECTED[$rev]}" --source "toolchain=$tc" \
-        --into "$into" >"$said" 2>&1 || rc=$?
+    local c="$1" rev="$2" tc="$3" product at rc rec tree made img
+    product="$c ${PROJECTED[$rev]} $tc"
+    at="${ASKED[$product]}"
+    rc="${ENDED[$product]}"
     if [ "$rc" -ne 0 ]; then
-        echo "size-verdict: $c of $(git rev-parse --short=10 "$rev") could not be measured (bx exit $rc), built from its projection ${PROJECTED[$rev]} (scripts/lib/size_inputs.py):" >&2
-        tail -n 8 "$said" >&2
-        exit 2
+        fault "$c of $(git rev-parse --short=10 "$rev") could not be measured (bx exit $rc), built from its projection ${PROJECTED[$rev]} (scripts/lib/size_inputs.py):"
+        tail -n 8 "$at/said" >&2
+        return 1
     fi
     made=kept
-    if grep -q '"made": *true' "$said"; then made=made; fi
-    rec="$into/products/${ACTION[$c]}/receipt"
-    [ -f "$rec" ] || die "bx laid no receipt of $c of $(git rev-parse --short=10 "$rev") in $into"
+    if grep -q '"made": *true' "$at/said"; then made=made; fi
+    rec="$at/laid/products/${ACTION[$c]}/receipt"
+    [ -f "$rec" ] || { fault "bx laid no receipt of $c of $(git rev-parse --short=10 "$rev") in $at/laid"; return 1; }
     laid=""
-    for img in "$into/products/${ACTION[$c]}/image".*; do
+    for img in "$at/laid/products/${ACTION[$c]}/image".*; do
         if [ -f "$img" ]; then laid="$img"; fi
     done
     tree="$(git rev-parse "$rev^{tree}")"
     { printf 'HOST -\nTOOLCHAIN %s\n' "${BX_TOOLCHAIN:--}"; cat "$rec"; } >"$scratch/receipt"
     kept="$(python3 "$ROOT/scripts/lib/size_verdict.py" keep --receipts "$RECEIPTS" --tree "$tree" \
-        --image "$c" "$scratch/receipt")" || die "the receipt of $c of $(git rev-parse --short=10 "$rev") does not read"
+        --image "$c" "$scratch/receipt")" \
+        || { fault "the receipt of $c of $(git rev-parse --short=10 "$rev") does not read"; return 1; }
     echo "size-verdict: $c of $(git rev-parse --short=10 "$rev") ($made by bx): $kept"
 }
 
@@ -174,7 +219,7 @@ lay() {
 # its own toolchain; a share that cannot be read is said so, and the verdict goes on.
 share() {
     local c="$1" judged="$2" step verb a
-    lay "$c" "$base" "$base"
+    lay "$c" "$base" "$base" || return 0
     step="$(python3 "$ROOT/scripts/lib/size_verdict.py" share "$kept" "$judged")" || {
         echo "  $c toolchain share: not read: a receipt could not be read"
         return 0
@@ -196,7 +241,7 @@ judge() {
     case "$rc" in
         0) ;;
         1) grew=1 ;;
-        *) die "the $c receipts could not be read or compared" ;;
+        *) fault "the $c receipts could not be read or compared"; return 0 ;;
     esac
     echo "      every symbol: $diff_file"
 }
@@ -215,7 +260,8 @@ disassemble() {
             continue
         fi
         whole="$scratch/$c.$side.objdump"
-        objdump -d --no-show-raw-insn -C "$file" >"$whole" || die "objdump could not read the $side image of $c"
+        objdump -d --no-show-raw-insn -C "$file" >"$whole" \
+            || { fault "objdump could not read the $side image of $c"; continue; }
         awk '/^Disassembly of section / { keep = 0; next }
              /^[0-9a-f]+ <.*>:$/ { name = $0; sub(/^[0-9a-f]+ </, "", name); sub(/>:$/, "", name)
                                    keep = (name ~ ENVIRON["SIZE_VERDICT_ASM"]) }
@@ -232,14 +278,53 @@ echo "size-verdict: HEAD $(git rev-parse --short=10 "$head") against merge base 
 projected "$base"
 projected "$head"
 for c in "${cases[@]}"; do
-    lay "$c" "$base" "$head"
+    ask "$c" "$base" "$head"
+    ask "$c" "$head" "$head"
+    [ "$toolchain_moved" -eq 0 ] || ask "$c" "$base" "$base"
+done
+
+# settle <image>: judge the pair of <image>, both of whose sides bx has answered for.
+settle() {
+    local c="$1" base_image head_image
+    # Both sides, so that a verdict says all of what could not be measured.
+    if ! lay "$c" "$base" "$head"; then
+        lay "$c" "$head" "$head" || true
+        return 0
+    fi
     base_sym="$kept"
     base_image="$laid"
-    lay "$c" "$head" "$head"
+    lay "$c" "$head" "$head" || return 0
     head_sym="$kept"
     head_image="$laid"
     [ "$toolchain_moved" -eq 0 ] || share "$c" "$base_sym"
     judge "$c"
     [ -z "${SIZE_VERDICT_ASM:-}" ] || disassemble "$c" "$base_image" "$head_image"
+}
+
+# Each image as its calls end, asked for at intervals that grow to two seconds: `wait -n` of bash 5.1
+# refuses a call that ended before it.
+declare -A SETTLED=()
+nap=0.1
+while :; do
+    running=" $(jobs -rp | tr '\n' ' ')"
+    for pid in "${!RUNS[@]}"; do
+        case "$running" in *" $pid "*) continue ;; esac
+        rc=0
+        wait "$pid" || rc=$?
+        ENDED[${RUNS[$pid]}]="$rc"
+        unset "RUNS[$pid]"
+    done
+    for c in "${cases[@]}"; do
+        [ -z "${SETTLED[$c]:-}" ] || continue
+        ended "$c" "$base" "$head" || continue
+        ended "$c" "$head" "$head" || continue
+        [ "$toolchain_moved" -eq 0 ] || ended "$c" "$base" "$base" || continue
+        SETTLED[$c]=1
+        settle "$c"
+    done
+    [ "${#RUNS[@]}" -gt 0 ] || break
+    sleep "$nap"
+    case "$nap" in 0.1) nap=0.2 ;; 0.2) nap=0.5 ;; 0.5) nap=1 ;; *) nap=2 ;; esac
 done
+[ "$faulted" -eq 0 ] || exit 2
 exit "$grew"

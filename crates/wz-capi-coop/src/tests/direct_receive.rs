@@ -355,6 +355,67 @@ fn a_query_shows_its_whole_key_however_the_peer_named_it() {
     });
 }
 
+/// A query whose composed key is past the buffer a build of a fixed one composes keys in is handed
+/// by its owned projection, once, under its whole key, and ended; composed and handed as any other
+/// where the buffer grows; and ended with no queryable asked in a build that keeps no projection.
+/// Turned red by `DirectSink::request` leaving a Request `request_in` owes to its projection, by
+/// `request_projected` handing it with no hold of the session, or by a projection made of a Request
+/// the lent form represents.
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_query_past_the_key_buffer_is_handed_by_its_projection() {
+    use wz_session_core::driver_loop::OwedToProjection;
+    use wz_session_core::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
+
+    const PREFIX: &str = "demo/h/";
+    const SUFFIX: &str = "/past/the/buffer";
+    let filled = wz_session_core::caps::MAX_KEYEXPR_BYTES - PREFIX.len() - SUFFIX.len() / 2;
+    let base: &'static str = Box::leak(format!("{PREFIX}{}", "b".repeat(filled)).into_boxed_str());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = seen.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/h/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |query, _out| {
+                        into.lock().unwrap().push(query.keyexpr.to_owned());
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::DeclareKeyexpr(7, base));
+        router.send(Command::QueryById(4, 7, Some(SUFFIX)));
+        sim.reads_until(&engine, "the query's Final", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        let asked = !KEYEXPR_BUF_IS_FIXED || OwedToProjection::BUILT;
+        let whole = format!("{base}{SUFFIX}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            if asked { vec![whole] } else { vec![] },
+            "the queryable is shown the whole key"
+        );
+        assert_eq!(router.seen(|s| s.answers.clone()), ["final"]);
+        assert_eq!(
+            engine.takes.projected_queries.load(Ordering::SeqCst),
+            usize::from(KEYEXPR_BUF_IS_FIXED && OwedToProjection::BUILT),
+            "the projection is made for a key past the buffer alone"
+        );
+    });
+}
+
 /// A query's callback runs while its session holds the datagram the query came in, as a sample's
 /// does, and a read it makes reads nothing: every query of the peer is handed once, in order, by
 /// the read that was under way, and answered. Turned red by a take that gives a unit back that left
@@ -599,11 +660,14 @@ fn taken_of_three_queries(seed: u64) -> usize {
 /// datagram the session holds, so the link hands that datagram once; the CONTROL is the same
 /// queries in datagrams of their own, each handed in one of its own. Turned red by a take that
 /// gives its unit back to the link at a query (`LinkSession::take_input_now`), whose link hands it
-/// again for each.
+/// again for each. A walk is over with the frame's last query alone, and with none before it: turned
+/// red by one said to be over in a unit read short of its end (`LinkSession::ends_with`), and by one
+/// made again to find its link holds nothing (`Session::hand_left`).
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn the_queries_of_one_frame_are_read_from_the_datagram_the_session_holds() {
     const QUERIES: u8 = 3;
+    let walks_over = AtomicUsize::new(0);
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -630,10 +694,15 @@ fn the_queries_of_one_frame_are_read_from_the_datagram_the_session_holds() {
             router.seen(|s| s.declares) >= 1
         });
         let queries = || handed.lock().unwrap().len();
+        let over = || engine.takes.walks_over.load(Ordering::SeqCst);
+        let before = over();
         router.send(Command::QueryBatch(1, QUERIES, "demo/a"));
         sim.reads_until(&engine, "the queries of one frame", || {
             queries() == usize::from(QUERIES)
         });
+        let frame = over() - before;
+        assert!(frame <= 1, "{frame} walks over with the queries of a frame");
+        walks_over.fetch_add(frame, Ordering::SeqCst);
         for id in 0..QUERIES {
             router.send(Command::Query(11 + u32::from(id), "demo/a"));
             sim.turn();
@@ -652,6 +721,10 @@ fn the_queries_of_one_frame_are_read_from_the_datagram_the_session_holds() {
             "CONTROL: a datagram each: {apart:?}"
         );
     });
+    assert!(
+        walks_over.load(Ordering::SeqCst) != 0,
+        "each walk was made again past the last query of its frame"
+    );
 }
 
 /// One hand-out makes the calls of every kind one pin of the one table of entities began: a

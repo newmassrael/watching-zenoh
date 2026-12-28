@@ -106,6 +106,10 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 pub(super) struct SendWait {
     #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     droppable: bool,
+    /// Whether the message is block-first and waits for its priority's place at a link
+    /// ([`Self::goes_first`]).
+    #[cfg(all(feature = "push", wz_link_pipeline))]
+    first: core::cell::Cell<bool>,
     /// Whether nothing but the loss of its links ends it ([`Self::go_to_the_end`]).
     #[cfg(wz_promises)]
     to_end: core::cell::Cell<bool>,
@@ -122,6 +126,10 @@ pub(super) struct SendWait {
     /// Whether a face's link took the message on any pass.
     #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
     took: core::cell::Cell<bool>,
+    /// Whether the message waited on links that are gone, none having taken it, in a session that
+    /// answers it as the failed send it is ([`Session::lost_in_wait`]).
+    #[cfg(wz_waits_find_lost)]
+    lost: core::cell::Cell<bool>,
     /// Whether the message goes to every face of its set or to none ([`Self::every_face_or_none`]).
     #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
     whole: core::cell::Cell<bool>,
@@ -162,6 +170,8 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable,
+            #[cfg(all(feature = "push", wz_link_pipeline))]
+            first: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
             to_end: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
@@ -172,9 +182,33 @@ impl SendWait {
             left: core::cell::Cell::new(false),
             #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
             took: core::cell::Cell::new(false),
+            #[cfg(wz_waits_find_lost)]
+            lost: core::cell::Cell::new(false),
             #[cfg(all(feature = "link-times", feature = "publish-targets", wz_promises))]
             whole: core::cell::Cell::new(false),
         }
+    }
+
+    /// Wait as a `first` message, one sent block-first: a link with no room keeps the one that asks
+    /// first and lets its sender go on, so a send still waiting has another of its priority before
+    /// it, and waits for that one's place as long as a message that may be dropped does
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+    /// `.wait_timeout(self.manager.config.wait_before_drop)`).
+    #[cfg(all(feature = "push", wz_link_pipeline))]
+    pub(super) fn goes_first(&self, first: bool) {
+        self.first
+            .set(first && wz_session_core::session_actions::KEEPS_FIRSTS);
+    }
+
+    /// Whether the message is dropped once its wait is spent: one that may be, or a block-first one
+    /// that waits for its priority's place.
+    #[cfg(all(feature = "push", wz_send_waits))]
+    fn drops_past_its_wait(&self) -> bool {
+        #[cfg(wz_link_pipeline)]
+        if self.first.get() {
+            return true;
+        }
+        self.droppable
     }
 
     /// Wait as a message sent to every face of its set or to none: the first link whose own wait
@@ -291,6 +325,17 @@ impl SendWait {
         self.took.set(true);
     }
 
+    /// Whether the message waited on links that are gone and none took it, on a face or on a group
+    /// beside the faces, in a session that answers it as the failed send it is.
+    #[cfg(wz_waits_find_lost)]
+    pub(super) fn lost(&self) -> bool {
+        #[cfg(all(wz_send_legs, not(wz_dial_alone)))]
+        if self.took.get() {
+            return false;
+        }
+        self.lost.get()
+    }
+
     /// What a face's link made of a send of the message that waited for its room in place
     /// (`LegFate`): whether it took it.
     #[cfg(all(wz_send_legs, wz_in_place, not(wz_dial_alone)))]
@@ -314,12 +359,18 @@ impl SendWait {
     /// whose queue is too short for it (`FanoutError::RetriedChain`) is one more such failure
     /// ([`of_a_link`]). A retry spent
     /// with no face's link taking the message (`FanoutError::RetrySpent`) is answered so too where
-    /// a group beside the faces took it. A caller told of
+    /// a group beside the faces took it. A message whose links were lost as it waited on them, none
+    /// having taken it, is answered as one its link failed ([`Self::lost`]): its deadline is a
+    /// live link's, and a message no link took is no message sent. A caller told of
     /// a drop sends again, which would hand the faces that took the message a second copy.
     #[cfg(all(feature = "push", not(wz_dial_alone)))]
     pub(super) fn answer(&self, outcome: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
         // Most messages fail on no link, and nothing below is of one of them.
         if outcome.is_ok() {
+            #[cfg(wz_waits_find_lost)]
+            if self.lost() {
+                return Err(FanoutError::LinkLost);
+            }
             return outcome;
         }
         if self.took.get() && of_a_link(&outcome) {
@@ -373,7 +424,7 @@ impl SendWait {
             return PushDeadline::new(false, &until_lost);
         }
         #[cfg(feature = "push")]
-        let droppable = self.droppable;
+        let droppable = self.drops_past_its_wait();
         #[cfg(not(feature = "push"))]
         let droppable = false;
         PushDeadline::new(droppable, conf).within(true, || keep_alive.lease_left_us(lease_ms, pace))
@@ -618,7 +669,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if self.waits_for_no_room() {
             #[cfg(feature = "push")]
-            if wait.droppable() {
+            if wait.drops_past_its_wait() {
                 if self.held_drop.tells() {
                     return PassesEnded::ToReader(wz_capi_port::FanoutError::HeldConduit);
                 }
@@ -644,6 +695,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "link-times")]
                 (&mut no_room, &mut ended.faces),
             ) else {
+                #[cfg(wz_waits_find_lost)]
+                self.lost_in_wait(wait);
                 return PassesEnded::Done;
             };
             // Passed over on every face it waits on, the send sleeps until one of them may hold it
@@ -668,6 +721,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "link-times")]
                 (&mut no_room, &mut ended.faces),
             ) else {
+                #[cfg(wz_waits_find_lost)]
+                self.lost_in_wait(wait);
                 return PassesEnded::Done;
             };
             let spent = left_us == 0;
@@ -696,9 +751,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             no_room = found;
             if no_room.is_empty() || (spent && !wait.turned_to_the_end()) {
+                // The pass was made to the faces the send waited on alone: where each neither took
+                // it nor had too little room, the link it waited on is gone. A droppable message's
+                // spent pass is its drop, which its profile tells or does not.
+                #[cfg(all(wz_waits_find_lost, not(wz_dial_alone)))]
+                if no_room.is_empty() && !(spent && wait.droppable()) {
+                    self.lost_in_wait(wait);
+                }
                 return PassesEnded::Done;
             }
         }
+    }
+
+    /// The links the message of `wait` waited on are gone, or the session with them: a message none
+    /// of them took is one its link failed, where the session answers such a write
+    /// (`Session::answers_unsent`).
+    #[cfg(wz_waits_find_lost)]
+    #[cold]
+    pub(super) fn lost_in_wait(&self, wait: &SendWait) {
+        wait.lost.set(self.answers_unsent());
     }
 
     /// One hold of the session of a send that waits for room: its links asked what they owe for
@@ -742,6 +813,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let config = &core.0.engine.config;
         if wait.turned_to_the_end() {
             *spending = None;
+        }
+        // A lowlatency transport has no block-first
+        // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `pub(super) fn send(`): its links
+        // keep none.
+        #[cfg(all(feature = "push", feature = "transport-lowlatency", wz_link_pipeline))]
+        if config.transport_mode == Some(crate::engine::TransportMode::LowLatency) {
+            wait.goes_first(false);
         }
         let spending = spending.get_or_insert_with(|| {
             Spending::new(
@@ -790,7 +868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
     pub(super) fn behind_waiting_sends(&self) {
         let waited = self.rooms.waited();
-        if waited.is_empty() {
+        if waited.is_empty() || self.is_in_program_call() {
             return;
         }
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {

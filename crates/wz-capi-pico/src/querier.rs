@@ -272,12 +272,14 @@ impl FilterHandle {
     /// The hold of the session a get through the querier is asked on. pico checks the session
     /// first, then the write filter, and on either refusal runs the closure's `drop`
     /// (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session answers
-    /// `_Z_ERR_SESSION_CLOSED`, and R2962 — a write filter that says no queryable matches SENDS
-    /// NOTHING and the call still answers `Z_OK`, the refusal's code here.
+    /// `_Z_ERR_SESSION_CLOSED`, and R2962 — a write filter that says no queryable matches, once the
+    /// peers told all they hold, SENDS NOTHING and the call still answers `Z_OK`, the refusal's
+    /// code here. Before that the get is sent, where pico refuses it so (the cell
+    /// `z_querier_get 0 scene-untold-peer`).
     pub(crate) fn asked(&self) -> Result<EngineHold, ZResult> {
         let engine = self.engine().ok_or(Z_ERR_SESSION_CLOSED)?;
-        if engine.is_closed() {
-            return Err(Z_ERR_SESSION_CLOSED);
+        if let Some(code) = crate::session::shut_code(&engine) {
+            return Err(code);
         }
         if self.entity().holds_back(&engine) {
             return Err(Z_OK);
@@ -1087,7 +1089,7 @@ mod handle_tests {
     /// through a querier answers with no session, its closure let go of, a matching status is
     /// refused with `Z_ERR_SESSION_CLOSED`, and the undeclaration answers `Z_OK`, as zenoh-pico's
     /// does, and leaves the block null. Turned red by a handle that counts the engine
-    /// (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past the session's
+    /// (`EngineHold::weak` in `door::write_handle`): the engine then stands past the session's
     /// drop; and by a key lent of a held engine alone (`FilterHandle::loaned_keyexpr`).
     #[test]
     #[cfg_attr(

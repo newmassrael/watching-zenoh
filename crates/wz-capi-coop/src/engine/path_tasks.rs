@@ -607,9 +607,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // task's turn or a dispatch task's, which holds no face and ends as its callback
                 // returns, reading the session ended.
                 #[cfg(wz_owners)]
-                if index < self.paths.reads {
-                    self.let_go_here(index, task);
-                }
+                self.let_go_here(task);
                 continue;
             }
             if !waits {
@@ -797,7 +795,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a task of the run `run` turns on: the run is current and the session open.
     fn runs_in(&self, run: usize) -> bool {
-        self.run_now() == run && !self.closed.load(Ordering::Acquire)
+        self.run_now() == run && self.shut().is_none()
     }
 
     /// The body of the lease task `index` in the run `run`: a turn of its path's keep-alives
@@ -879,6 +877,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn run_lease_on(&self, door: usize) {
         let index = self.task_at(door).expect("a path task of the session");
         self.run_lease(index, self.run_now());
+    }
+}
+
+// Called by the search of a path's receive task beside a stop (`tests::owned_faces`), built where it
+// is.
+#[cfg(all(
+    test,
+    feature = "std",
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "model",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// Start the library's threads of the path tasks in the run now, which is answered, as a start
+    /// of the read task does, with no read task beside them: the test reads the seat.
+    pub(crate) fn start_paths_alone(&self) -> usize {
+        let run = self.run_now();
+        self.start_path_tasks(
+            run,
+            #[cfg(feature = "task-deadlines")]
+            None,
+        )
+        .expect("the run's threads are made");
+        run
+    }
+
+    /// Wait for the path tasks of the run `run`, which is over (`Session::end_reader_run`), as the
+    /// stop that ended it does.
+    pub(crate) fn join_paths_of(&self, run: usize) {
+        #[cfg(not(feature = "task-deadlines"))]
+        self.stop_path_tasks(Some(run), true);
+        #[cfg(feature = "task-deadlines")]
+        assert!(self.stop_path_tasks(Some(run), true, None));
     }
 }
 

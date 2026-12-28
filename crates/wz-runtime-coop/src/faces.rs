@@ -160,6 +160,14 @@ pub trait FaceSession {
         false
     }
 
+    /// Whether the link's session ended its handshake on an answer it refused
+    /// (`HandshakeLoss::is_refusal`), which no second dial of the node would answer otherwise, where
+    /// the reason of its Close need not say so. The provided form says not, as
+    /// [`Self::closed_by_peer`] does.
+    fn refused_answer(&self) -> bool {
+        false
+    }
+
     /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
     /// provided form tells nothing: a handle that reads its link's facts apart from its session
     /// leaves the cause to the read that steps the session.
@@ -1212,13 +1220,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::hold_for_placing`] within `wait_ns` of waiting, for the end of the face's link: the
     /// close left to the place is written by its holder as it lets go or by this take, before the
     /// caller lets anything of the link go. `None` once the time ran out: the change left is that
-    /// holder's still, and the link is to stand for it. A call with no time to wait tries the place
-    /// alone, so the calling thread may be inside a hold of it.
+    /// holder's still, and the link is to stand for it.
     #[inline(never)]
     pub fn hold_for_placing_within(&self, wait_ns: u64) -> Option<SitePlacing<'_, K, P>> {
-        if wait_ns == 0 {
-            return self.try_hold_for_placing();
-        }
         Self::check_order();
         let (mut held, left) = self.place.hold_place_noted_for(wait_ns)?;
         if left != 0 {
@@ -1578,6 +1582,8 @@ pub struct ReadFacts {
     pub close_word: u64,
     /// Whether the link's session ended on a Close its peer sent ([`FaceSession::closed_by_peer`]).
     pub peer_closed: bool,
+    /// Whether the link's session refused its peer's answer ([`FaceSession::refused_answer`]).
+    pub refused_answer: bool,
 }
 
 /// The bit of a read's word that is its link's establishment ([`ReadFacts::established`]).
@@ -1604,6 +1610,9 @@ const READ_WAITS_FOR_PLACE: u32 = 1 << 7;
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
 const READ_CLOSE_MASK: u64 = 0xff;
+/// The bit of a read's word that is the answer its session refused ([`ReadFacts::refused_answer`]),
+/// past the byte of its Close, which it says more than.
+const READ_REFUSED_ANSWER: u32 = 1 << 16;
 /// The bits of a read's word that owe its link a step, or a wait on more than its input.
 #[cfg(any(feature = "listen", feature = "group"))]
 const READ_UNREST: u32 = READ_HOLDS_INPUT
@@ -1626,6 +1635,7 @@ impl ReadFacts {
         reads_stopped: false,
         close_word: 0,
         peer_closed: false,
+        refused_answer: false,
     };
 
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
@@ -1647,6 +1657,7 @@ impl ReadFacts {
             reads_stopped: false,
             close_word,
             peer_closed: false,
+            refused_answer: false,
         }
     }
 
@@ -1665,6 +1676,7 @@ impl ReadFacts {
             | u32::from(self.waits_for_room).wrapping_mul(READ_WAITS_FOR_ROOM)
             | u32::from(self.reads_stopped).wrapping_mul(READ_STOPPED)
             | u32::from(self.peer_closed).wrapping_mul(READ_PEER_CLOSED)
+            | u32::from(self.refused_answer).wrapping_mul(READ_REFUSED_ANSWER)
             // The byte of the mask, so nothing is cut off: the session's words of its reasons fit it.
             | ((self.close_word & READ_CLOSE_MASK) as u32) << READ_CLOSE_SHIFT
     }
@@ -1682,6 +1694,7 @@ impl ReadFacts {
             reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
             peer_closed: word & READ_PEER_CLOSED != 0,
+            refused_answer: word & READ_REFUSED_ANSWER != 0,
         }
     }
 }
@@ -2960,6 +2973,10 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
         self.facts().peer_closed
     }
 
+    fn refused_answer(&self) -> bool {
+        self.facts().refused_answer
+    }
+
     // What a wait found is not told: a link whose parts lie in a place is stepped by the face's
     // read where it lies, which reads its input at every step, so the provided form, which keeps
     // nothing, is the view's, and a wait lends nothing of the place.
@@ -3521,46 +3538,20 @@ impl<D> Dial<D> {
         self.begun.pending.as_mut()?.poll()
     }
 
-    /// Begin the dial over `links`, over the stack `over` names, and ask it nothing
-    /// (`crate::dial::begin`): the link made in the call, held as `hold` holds one, none for a dial
-    /// left under way, or the refusal. Each address is begun as an address of the endpoint the dial
-    /// reaches: the one it names apart, or the session's own to dial in `row` of `texts`
-    /// ([`Self::endpoint_text`]).
-    // One place serves every address of the call: a refused one wrote nothing in it.
+    /// Take a step of the dial over `links` (`crate::dial::step`): begun over the stack `begin` names
+    /// and asked nothing, or asked where none is named. The link it made, held as `hold` holds one, the
+    /// refusal, or `None` while it is under way. Each address is begun as an address of the endpoint
+    /// the dial reaches: the one it names apart, or the session's own to dial in `row` of `texts`
+    /// ([`Self::endpoint_text`]). `late` answers whether the address under way is out of its time.
+    // One place serves every address of the step: a refused one wrote nothing in it.
     #[inline(always)]
-    fn begin_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
+    fn step_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
         &mut self,
         links: &L,
         hold: &mut H,
         row: usize,
         texts: &EndpointTexts<Q>,
-        over: DialOver,
-    ) -> Result<Option<H::Made>, Refusal>
-    where
-        L: SessionLinks<N, Dial = D>,
-    {
-        let (peer, begun) = (dial_peer(&self.named, row, texts), &mut self.begun);
-        let (made, answer) = hold
-            .open(&links.link_cells(), |place| {
-                let answer = crate::dial::begin::<N, L>(peer, links, begun, over, place);
-                Ok((answer.is_ok() && begun.pending.is_none(), answer))
-            })
-            .map_err(Refusal::Link)?;
-        answer.map(|()| made)
-    }
-
-    /// Ask the dial over `links` (`crate::dial::ask`): the link it made, held as `hold` holds one,
-    /// the refusal, or `None` while it is under way. An address it passes to is begun as an address
-    /// of its endpoint, as the first was ([`Self::begin_on`]). `late` answers whether the address
-    /// under way is out of its time.
-    // One place serves every address of the ask: a refused one wrote nothing in it.
-    #[inline(always)]
-    fn ask_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
-        &mut self,
-        links: &L,
-        hold: &mut H,
-        row: usize,
-        texts: &EndpointTexts<Q>,
+        begin: Option<DialOver>,
         late: impl Fn() -> bool,
     ) -> DialAnswer<H::Made, Refusal>
     where
@@ -3568,11 +3559,11 @@ impl<D> Dial<D> {
     {
         let (named, begun) = (&self.named, &mut self.begun);
         let peer = || dial_peer(named, row, texts);
-        let asked = hold.open(&links.link_cells(), |place| {
-            let answer = crate::dial::ask::<N, L>(peer, links, begun, late, place);
+        let stepped = hold.open(&links.link_cells(), |place| {
+            let answer = crate::dial::step::<N, L>(peer, links, begun, begin, late, place);
             Ok((matches!(answer, Some(Ok(()))), answer))
         });
-        match asked {
+        match stepped {
             Ok((Some(made), _)) => Some(Ok(made)),
             Ok((None, answer)) => answer?.err().map(Err),
             Err(why) => Some(Err(Refusal::Link(why))),
@@ -4613,7 +4604,8 @@ impl<
         texts: &EndpointTexts<Q>,
         hold: &mut H,
     ) -> Result<Option<K::MadeBy>, Refusal> {
-        dial.begin_on::<N, L, Q, H>(&self.links, hold, 0, texts, over)
+        dial.step_on::<N, L, Q, H>(&self.links, hold, 0, texts, Some(over), || false)
+            .transpose()
     }
 
     /// Listen on `at`, read from `text`, the port in `row` of the list the session listens on,
@@ -5206,8 +5198,7 @@ impl<
 
     /// Dial the endpoint of the session's own that the life of the face at `at` dials, over the
     /// stack `over` names, in place of the link the face holds: the dial is begun in the face's
-    /// row, and asked there once (`Self::step_dial`) when its begin returned, so nothing the ask
-    /// reads or places lies on the frames the stack's open runs under. The input the face's life
+    /// row, and asked there once when that step returned (`Self::step_dial`). The input the face's life
     /// takes, the dial under way while the network has not answered. `texts` writes the endpoint. A dial for a
     /// face past the table is not begun, and reads as under way. The time the dial is given up at
     /// is its face's life's, read once the ask returned, so a host whose ask blocks (a refused
@@ -5224,14 +5215,11 @@ impl<
         let Some(place) = faces.face_mut(at) else {
             return LinkInput::DialPending;
         };
-        let row = place.life.endpoint_row();
-        let begun = Dial::named(DialNamed::default(), Begun::default());
-        let dial = place.dial.insert(begun);
-        let made = dial.begin_on::<N, L, Q, H>(&self.links, hold, row, texts, over);
-        if let Some(answer) = made.transpose() {
-            return self.place_answer(place, answer);
-        }
-        self.step_dial(place, None, texts, hold)
+        place
+            .dial
+            .insert(Dial::named(DialNamed::default(), Begun::default()));
+        self.step_dial(place, Some(over), None, texts, hold)
+            .or_else(|| self.step_dial(place, None, None, texts, hold))
             .unwrap_or(LinkInput::DialPending)
     }
 
@@ -5318,7 +5306,7 @@ impl<
             let dialled = match place.link {
                 // A dial is asked only while its face's link is that dial, which has no wire
                 // (`Self::put_dial`).
-                Link::Dialing => self.step_dial(place, Some(now_us), texts, hold),
+                Link::Dialing => self.step_dial(place, None, Some(now_us), texts, hold),
                 // A link made as its dial began, held for its handshake while its life still dials
                 // (`Self::put_begun`), is the dial's answer.
                 Link::Made(_) if matches!(phase, LinkPhase::Dialing { .. }) => {
@@ -5358,14 +5346,16 @@ impl<
         // The life reads its link off the wire: an establishment only in its handshake, whose end
         // alone can find the node it reached held by another face, and an end at every phase.
         let read = life.read_link(now_us, || wire.established(), || wire.over());
-        // A handshake this end closed for a reason no second dial answers (`Refusal::retries`),
-        // of a link the open waits on, ends the open's retry: a session that goes on without the
-        // link dials its endpoint on, as zenoh's peer does whatever a connection ended with.
+        // A handshake this end closed for a reason no second dial answers (`Refusal::retries`), or
+        // for an answer it refused, of a link the open waits on, ends the open's retry: a session
+        // that goes on without the link dials its endpoint on, as zenoh's peer does whatever a
+        // connection ended with.
         let refused = read.over
             && !life.rests_when_unreached()
-            && wire
-                .close_reason()
-                .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries());
+            && (wire.refused_answer()
+                || wire
+                    .close_reason()
+                    .is_some_and(|reason| !Refusal::HandshakeClosed(reason).retries()));
         // Asked only where the build may take a peer's Close as final.
         let closed_by_peer = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && read.input == LinkInput::Ended
@@ -5475,10 +5465,10 @@ impl<
             .is_some()
     }
 
-    /// Ask the dial in `row` over these links, where it lies (`crate::dial::ask`), and place what the
-    /// network answered in the row (`Self::place_answer`). `now_us` is the time of the read of the
-    /// face that asks, `None` for the ask a dial's beginning makes, whose time the life counts from
-    /// that ask's report. The input the face's life takes, `None` while the network has not
+    /// Take a step of the dial in `row` over these links, where it lies (`crate::dial::step`): begun
+    /// over the stack `begin` names, or asked where none is named. Place what the step came to in the
+    /// row (`Self::place_answer`). `now_us` is the time of the read of the face that asks, `None` for
+    /// the two steps a dial's beginning takes, whose time the life counts from their report. The input the face's life takes, `None` while the network has not
     /// answered, and for a row that holds no dial. `texts` are the session's endpoints, which an
     /// address passed to is begun as an address of. Out of line and cold: a dial just begun and one
     /// under way at a read of its face are asked in this one body, and no read once a link is made
@@ -5488,6 +5478,7 @@ impl<
     fn step_dial<Q: Storage, H: MadeHold<L::Body, N, Made = K::MadeBy>>(
         &mut self,
         row: &mut PeerLocked<K>,
+        begin: Option<DialOver>,
         now_us: Option<u64>,
         texts: &EndpointTexts<Q>,
         hold: &mut H,
@@ -5499,7 +5490,8 @@ impl<
         let left = dial.begun.walk.left();
         let life = &row.life;
         let late = || now_us.is_some_and(|now| life.dial_deadline().is_some_and(|at| now >= at));
-        let answer = dial.ask_on::<N, L, Q, H>(&self.links, hold, endpoint_row, texts, late);
+        let answer =
+            dial.step_on::<N, L, Q, H>(&self.links, hold, endpoint_row, texts, begin, late);
         if let Some(answer) = answer {
             return Some(self.place_answer(row, answer));
         }
@@ -5521,7 +5513,7 @@ impl<
     /// session's own its face's life dials unless the dial names one apart; the dial let go of and
     /// the face holding no link. A dial that made its link lets go of the stack's dial alone, and
     /// what it names stays where it lies until the link is placed. The input the face's life takes.
-    // Out of line: a dial's begin and its ask each place an answer, once a link.
+    // Out of line, so a step's frame, which the stack's open runs under, holds none of it.
     #[cold]
     #[inline(never)]
     fn place_answer(
@@ -5863,24 +5855,31 @@ impl<
         Some(node)
     }
 
-    /// End the handshake of the face at `at` that is over, say why, and let go of its link: the
-    /// answer this end refused where `loss` names it, else the Close this end staged for it, else
-    /// `loss`, how its session's one record of the end reads
-    /// (`SessionLinkActions::handshake_loss`), which a face's view of its link holds nothing of,
-    /// its task's end included. The link's task is told to end once it is read, and the face holds
-    /// no link after. A face that holds no link ended with it.
+    /// End the handshake of the face at `at` that is over, say why, and let go of its link: `loss`,
+    /// how its session's one record of the end reads (`SessionLinkActions::handshake_loss`), where
+    /// it says more than the Close this end staged for it
+    /// ([`HandshakeLoss::says_more_than_its_close`]), else that Close, else `loss`, and unanswered
+    /// where the record was told nothing, as nothing ended it before the deadline it was given up
+    /// at. A face's view of its link holds nothing of the record, its task's end included. The
+    /// link's task is told to end once it is read, and the face holds no link after. A face that
+    /// holds no link ended with it.
     pub fn end_handshake<P: FacePlaces<K, N>>(
         &mut self,
         faces: &mut P,
         at: usize,
-        loss: HandshakeLoss,
+        loss: Option<HandshakeLoss>,
     ) -> HandshakeEnd {
         // Read before the link is let go. Its task is ended and its link let go of through the
         // bodies every end and put of a link goes through (`Self::abort_link`, `Self::put_link`),
         // not through copies of them in the look that ends the handshake.
         let (closed, loss) = match faces.face(at).and_then(|face| face.link.wire()) {
-            Some(_) if loss.is_refusal() => (None, loss),
-            Some(wire) => (wire.close_reason(), loss),
+            Some(wire) => match loss {
+                Some(told) if told.says_more_than_its_close() => (None, told),
+                told => (
+                    wire.close_reason(),
+                    told.unwrap_or(HandshakeLoss::Unanswered),
+                ),
+            },
             None => (None, HandshakeLoss::LinkLost),
         };
         self.abort_link(faces, at);
@@ -6755,7 +6754,7 @@ mod tests {
             self.links.held_node(&self.table, at, id)
         }
 
-        fn end_handshake(&mut self, at: usize, loss: HandshakeLoss) -> HandshakeEnd {
+        fn end_handshake(&mut self, at: usize, loss: Option<HandshakeLoss>) -> HandshakeEnd {
             self.links.end_handshake(&mut self.table, at, loss)
         }
 
@@ -7073,6 +7072,10 @@ mod tests {
 
         fn closed_by_peer(&self) -> bool {
             (**self).closed_by_peer()
+        }
+
+        fn refused_answer(&self) -> bool {
+            (**self).refused_answer()
         }
 
         fn end_cause(&self) -> wz_session_core::link::LinkCause {
@@ -7720,9 +7723,14 @@ mod tests {
         dial: &mut Dial<Answer>,
         hosts: &Hosts,
     ) -> DialAnswer<OpenedLink<OwnedHeapLink>, Refusal> {
-        dial.ask_on::<OneTask, Hosts, Lent, InCell>(hosts, &mut InCell, 0, &texts_of(NAMED), || {
-            false
-        })
+        dial.step_on::<OneTask, Hosts, Lent, InCell>(
+            hosts,
+            &mut InCell,
+            0,
+            &texts_of(NAMED),
+            None,
+            || false,
+        )
     }
 
     impl SessionLinks for Hosts {
@@ -7834,7 +7842,7 @@ mod tests {
     /// A dial of a host whose first address is refused once under way passes to the next address
     /// in the order the resolver answered, and is under way again; the address refused at once
     /// is passed over the same way. Turned red by a refused address ending the dial while another
-    /// is left, or by an address dialled out of its order or twice (`crate::dial::ask`).
+    /// is left, or by an address dialled out of its order or twice (`crate::dial::step`).
     #[test]
     fn a_dial_refused_later_passes_to_the_hosts_next_address() {
         let (v6, v4) = loopbacks();
@@ -7952,7 +7960,7 @@ mod tests {
         assert_eq!(texts.write_dial(TLS), Ok(0));
         assert_eq!(texts.write_dial(TLS), Ok(1));
         assert!(dial
-            .ask_on::<OneTask, Hosts, Lent, InCell>(&hosts, &mut InCell, 1, &texts, || false)
+            .step_on::<OneTask, Hosts, Lent, InCell>(&hosts, &mut InCell, 1, &texts, None, || false)
             .is_none());
         assert_eq!(*hosts.dialled.borrow(), vec![v6, v4]);
         assert_eq!(*hosts.peers.borrow(), [TLS, TLS]);
@@ -10621,12 +10629,14 @@ mod tests {
             reads_stopped: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
             peer_closed: true,
+            refused_answer: true,
         });
         site.facts().tell_node(&node, false);
         assert!(at.holds_input(), "the input the read told");
         assert!(at.established(), "the establishment the read told");
         assert_eq!(at.close_reason(), Some(CloseReason::Expired));
         assert!(at.closed_by_peer(), "the peer's Close the read told");
+        assert!(at.refused_answer(), "the refused answer the read told");
         assert!(at.node() == Some(node), "the node the read told");
         assert!(site.lend(|_| ()).is_some());
         assert_eq!(
@@ -11081,8 +11091,9 @@ mod tests {
         for close_word in 0..=8u64 {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
-            for bits in 0..128u32 {
+            for bits in 0..256u32 {
                 let told = ReadFacts {
+                    refused_answer: bits & 128 != 0,
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
                     waits_for_buffer: bits & 4 != 0,
@@ -12043,7 +12054,7 @@ mod tests {
     fn a_row_that_stands_at_rest_is_one_a_look_finds_so() {
         let facts = SiteFacts::new();
         let mut stood = 0;
-        for bits in 0..128_u8 {
+        for bits in 0..=u8::MAX {
             for close_word in [0, 1, READ_CLOSE_MASK] {
                 let set = |at: u8| bits & (1 << at) != 0;
                 let told = ReadFacts {
@@ -12055,6 +12066,7 @@ mod tests {
                     close_word,
                     peer_closed: set(5),
                     waits_for_place: set(6),
+                    refused_answer: set(7),
                 };
                 facts.tell(told);
                 assert_eq!(facts.read(), told);
@@ -12973,7 +12985,7 @@ mod tests {
     /// asked nothing until the face's next read; one the network begins no address of, and one no dial reads, is refused in the call, the
     /// refusal kept in the face's place under the endpoint its life dials and the row let go of.
     /// Turned red by a dial not asked as it begins, a refusal at the begin that is not kept or
-    /// leaves the dial in the row, or one that ends in another refusal (`Dial::begin_on`), or by an
+    /// leaves the dial in the row, or one that ends in another refusal (`Dial::step_on`), or by an
     /// address passed to asked in the same call.
     #[test]
     fn a_faces_endpoint_is_begun_and_asked_once_in_its_row() {
@@ -14706,11 +14718,12 @@ mod tests {
         }
     }
 
-    /// A handshake that ended names the answer this end refused, else the Close this end staged
-    /// over how its session's record says it ended, else how that record says it, its task's end
-    /// read as nothing of it, and leaves its face holding no link. Turned red by a refused answer
-    /// read as its Close's reason, a record's loss read over the Close this end staged, a loss
-    /// read as another, a task's end read as a loss of its own, or a link left in its face.
+    /// A handshake that ended names the answer this end refused or that none came, else the Close
+    /// this end staged over how its session's record says it ended, else how that record says it,
+    /// unanswered where it says nothing, its task's end read as nothing of it, and leaves its face
+    /// holding no link. Turned red by a refused answer or a deadline's end read as its Close's
+    /// reason, another loss read over the Close this end staged, a loss read as another, a task's
+    /// end read as a loss of its own, or a link left in its face.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -14723,20 +14736,37 @@ mod tests {
         };
         let mut faces = supervisor(opening(closed), 1);
         assert_eq!(
-            faces.end_handshake(0, HandshakeLoss::ClosedByPeer),
+            faces.end_handshake(0, Some(HandshakeLoss::ClosedByPeer)),
             HandshakeEnd::Closed(CloseReason::Generic),
             "this end's Close first"
         );
-        for refused in [HandshakeLoss::SizesRefused, HandshakeLoss::MessageRefused] {
+        faces.put_link(
+            0,
+            opening(Session {
+                closed: Some(CloseReason::Generic),
+                ..session(false, None)
+            }),
+        );
+        assert_eq!(
+            faces.end_handshake(0, None),
+            HandshakeEnd::Closed(CloseReason::Generic),
+            "a Close of a session told no end"
+        );
+        for refused in [
+            HandshakeLoss::SizesRefused,
+            HandshakeLoss::MessageRefused,
+            HandshakeLoss::PatchRefused,
+            HandshakeLoss::Unanswered,
+        ] {
             let closed = Session {
                 closed: Some(CloseReason::Invalid),
                 ..session(false, None)
             };
             faces.put_link(0, opening(closed));
             assert_eq!(
-                faces.end_handshake(0, refused),
+                faces.end_handshake(0, Some(refused)),
                 HandshakeEnd::Ended(refused),
-                "what this end refused over the reason its Close carries"
+                "what this end refused, or waited out, over the reason its Close carries"
             );
         }
         for loss in [
@@ -14745,21 +14775,30 @@ mod tests {
             HandshakeLoss::Unanswered,
         ] {
             faces.put_link(0, opening(session(false, None)));
-            assert_eq!(faces.end_handshake(0, loss), HandshakeEnd::Ended(loss));
+            assert_eq!(
+                faces.end_handshake(0, Some(loss)),
+                HandshakeEnd::Ended(loss)
+            );
             faces.put_link(0, ended(session(false, None)));
             assert_eq!(
-                faces.end_handshake(0, loss),
+                faces.end_handshake(0, Some(loss)),
                 HandshakeEnd::Ended(loss),
                 "a task that ended says nothing of how"
             );
         }
+        faces.put_link(0, opening(session(false, None)));
         assert_eq!(
-            faces.end_handshake(0, HandshakeLoss::Unanswered),
+            faces.end_handshake(0, None),
+            HandshakeEnd::Ended(HandshakeLoss::Unanswered),
+            "given up with nothing told"
+        );
+        assert_eq!(
+            faces.end_handshake(0, None),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
             "the face holds no link once its handshake ended"
         );
         assert_eq!(
-            faces.end_handshake(9, HandshakeLoss::Unanswered),
+            faces.end_handshake(9, Some(HandshakeLoss::Unanswered)),
             HandshakeEnd::Ended(HandshakeLoss::LinkLost),
             "past the table"
         );

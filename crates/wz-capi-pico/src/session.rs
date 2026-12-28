@@ -1041,9 +1041,25 @@ pub(crate) struct PicoSessionHandle {
 
 impl PicoSessionHandle {
     /// The code `z_open` answers with where the engine refused the session's links for `refused`.
-    #[cfg(any(feature = "session-state", feature = "open-declared"))]
+    #[cfg(any(
+        feature = "session-state",
+        feature = "open-declared",
+        feature = "session-step",
+        not(feature = "multi-thread")
+    ))]
     pub(crate) fn open_refusal(&self, refused: &wz_capi_coop::OpenError) -> ZResult {
         walk_answer(self.passed_over, coop_open_refusal(refused))
+    }
+
+    /// The code a call that steps the session answers with where it finds the session closed: what
+    /// `z_open` would have answered, where the open returned before the links
+    /// (`link-activation` `at-first-run`) and they did not come up; `closed` for any other close.
+    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+    #[cold]
+    pub(crate) fn closed_code(&self, closed: ZResult) -> ZResult {
+        self.drive
+            .opening_failed()
+            .map_or(closed, |refused| self.open_refusal(&refused))
     }
 
     /// Make the handle of the session `drive` runs where it lies, at `at`, the handle written
@@ -1093,12 +1109,6 @@ impl PicoSessionHandle {
                 .write(core::sync::atomic::AtomicBool::new(start_task_at_start));
             core::ptr::addr_of_mut!((*at).passed_over).write(passed_over);
         }
-    }
-
-    /// Whether the session has been closed. A declaration or a get made after it is refused with
-    /// `_Z_ERR_SESSION_CLOSED`, and the closure the call consumed runs its `drop(context)`.
-    pub(crate) fn is_closed(&self) -> bool {
-        self.drive.is_closed()
     }
 }
 
@@ -1226,9 +1236,14 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     ),
 ) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
     let handle = session_of(zs)?;
-    if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
-        cold_path();
-        return Err(Z_ERR_SESSION_CLOSED);
+    match shut_code(engine_held(handle)) {
+        // The engine's refusal of a closed session answers such a door.
+        Some(Z_ERR_SESSION_CLOSED) if matches!(on_closed, OnClosed::Declare) => {}
+        Some(code) => {
+            cold_path();
+            return Err(code);
+        }
+        None => {}
     }
     let key = crate::keyexpr::key_of(keyexpr)?;
     if let Some(told) = told {
@@ -1248,6 +1263,32 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
             .entity_set(*set, || engine_held(handle).named_link_set(kind?, key));
     }
     Ok((handle, key))
+}
+
+/// The code a door answers where its session on `engine` takes nothing of the calling thread's
+/// ([`wz_capi_coop::Shut`]): `Z_ERR_SESSION_CLOSED` for a closed one, and
+/// `Z_ERR_TRANSPORT_TX_FAILED` on a thread inside a call the session's own transport makes into the
+/// program. `None` where the session takes what it is asked.
+#[inline(always)]
+pub(crate) fn shut_code(engine: &Engine) -> Option<ZResult> {
+    Some(match engine.shut()? {
+        wz_capi_coop::Shut::Closed => Z_ERR_SESSION_CLOSED,
+        wz_capi_coop::Shut::InCall => Z_ERR_TRANSPORT_TX_FAILED,
+    })
+}
+
+/// `code`, what the engine's refusal of a door reads as, or `Z_ERR_TRANSPORT_TX_FAILED` where the
+/// engine refused the door as closed because its thread is inside a call of the session's own
+/// transport ([`shut_code`]).
+// Each door that asks it is a feature's, which a small client leaves off.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) fn shut_or(engine: &Engine, code: ZResult) -> ZResult {
+    if engine.is_in_program_call() && code == Z_ERR_SESSION_CLOSED {
+        Z_ERR_TRANSPORT_TX_FAILED
+    } else {
+        code
+    }
 }
 
 /// The place a session's handle lies in: a span of the session's arena, lent while the engine
@@ -1299,6 +1340,10 @@ crate::abi::impl_type_facts!(
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is
 /// made: no table of its functions is made, so the operations the build never calls are not linked.
 pub(crate) type Engine = wz_capi_coop::Session<PicoLinks, SessionClockOf, Callbacks>;
+
+// What the engine asserts of its own types, read here so that a check of this crate reads it too
+// (`wz_capi_coop::Session::BUILD_HOLDS`).
+const _: () = Engine::BUILD_HOLDS;
 
 /// The cooperative engine lies in its session's arena, counted there by its holders.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
@@ -2664,23 +2709,14 @@ fn open_retry(timeout_ms: i32) -> wz_capi_coop::OpenRetry {
 /// Read [`OpenPersistence`] off `cfg` for a session of `whatami` under `policy`, refusing a value
 /// pico's reading refuses with `_Z_ERR_CONFIG_INVALID_VALUE`: a timeout that is not a 32-bit
 /// integer or is below `-1`, a flag that is neither `true` nor `false`. The keys are read with
-/// the unstable API alone, as pico reads them only with `Z_FEATURE_UNSTABLE_API`, in its order:
-/// the listen timeout, the listen flag, the connect timeout, the connect flag; a key the config
-/// does not state is its default, which a client's connect flag is `true` of and a peer's `false`
-/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
-/// `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`), and the connect timeout's is
-/// [`unstated_connect_timeout_ms`].
+/// the unstable API alone, as pico reads them only with `Z_FEATURE_UNSTABLE_API`. A key the config
+/// does not state is what [`UnstatedKeys`] says, the listen keys and the connect keys alike.
 fn open_persistence(
     cfg: &ConfigState,
     whatami: WhatAmI,
     policy: &SessionPolicy,
 ) -> Result<OpenPersistence, ZResult> {
-    let unstated = OpenPersistence {
-        listen_timeout_ms: 0,
-        listen_exit_on_failure: true,
-        connect_timeout_ms: unstated_connect_timeout_ms(whatami, policy),
-        connect_exit_on_failure: whatami == WhatAmI::Client,
-    };
+    let unstated = UnstatedKeys::of(whatami, policy);
     #[cfg(feature = "unstable-api")]
     {
         use crate::config::{
@@ -2697,46 +2733,75 @@ fn open_persistence(
         }
         // Most configs state none of the four, which follow one another, and one question tells it.
         if cfg.entries.holds_any::<FIRST, LAST>() {
+            let listen_exit_on_failure = open_flag(
+                cfg.get(Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY),
+                unstated.listen_exit_on_failure,
+            )?;
+            let connect_exit_on_failure = open_flag(
+                cfg.get(Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY),
+                unstated.connect_exit_on_failure,
+            )?;
             return Ok(OpenPersistence {
                 listen_timeout_ms: open_timeout(
                     cfg.get(Z_CONFIG_LISTEN_TIMEOUT_KEY),
-                    unstated.listen_timeout_ms,
+                    unstated.timeout_ms(listen_exit_on_failure),
                 )?,
-                listen_exit_on_failure: open_flag(
-                    cfg.get(Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY),
-                    unstated.listen_exit_on_failure,
-                )?,
+                listen_exit_on_failure,
                 connect_timeout_ms: open_timeout(
                     cfg.get(Z_CONFIG_CONNECT_TIMEOUT_KEY),
-                    unstated.connect_timeout_ms,
+                    unstated.timeout_ms(connect_exit_on_failure),
                 )?,
-                connect_exit_on_failure: open_flag(
-                    cfg.get(Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY),
-                    unstated.connect_exit_on_failure,
-                )?,
+                connect_exit_on_failure,
             });
         }
     }
     #[cfg(not(feature = "unstable-api"))]
     let _ = cfg;
-    Ok(unstated)
+    Ok(OpenPersistence {
+        listen_timeout_ms: unstated.timeout_ms(unstated.listen_exit_on_failure),
+        listen_exit_on_failure: unstated.listen_exit_on_failure,
+        connect_timeout_ms: unstated.timeout_ms(unstated.connect_exit_on_failure),
+        connect_exit_on_failure: unstated.connect_exit_on_failure,
+    })
 }
 
-/// The connect timeout of an open whose config states none. zenoh-pico's is `0`, each endpoint
-/// dialled once (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
-/// `#define Z_CONFIG_CONNECT_TIMEOUT_DEFAULT "0"`). A peer under `listen-in-background` starts
-/// alone where nothing it does not require answers, as zenoh's peer does, so it dials as zenoh's
-/// peer dials too: `-1`, its endpoints dialled again behind the open until one answers
-/// (`commons/zenoh-config/src/defaults.rs` @ `peer: Some(-1),`,
-/// `zenoh/src/net/runtime/orchestrator.rs` @
-/// `if let Err(e) = self.spawn_peer_connector(endpoint.clone()).await {`); without it the peer
-/// would start alone and never dial again. A client's is `0` under both
-/// (`commons/zenoh-config/src/defaults.rs` @ `client: Some(0),`).
-fn unstated_connect_timeout_ms(whatami: WhatAmI, policy: &SessionPolicy) -> i32 {
-    if whatami != WhatAmI::Client && policy.listen_in_background() {
-        -1
-    } else {
-        0
+/// What a session's open keys mean where its config does not state them: the one reading of the
+/// listen keys and the connect keys.
+///
+/// zenoh-pico's open tries each locator once and fails on a listener it could not open and, a
+/// client's, on a node it did not reach (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_CONNECT_TIMEOUT_DEFAULT "0"`, `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`).
+/// A peer or a router under `listen-in-background` starts with what it could open and goes on with the
+/// rest behind its open, so it requires neither.
+struct UnstatedKeys {
+    behind: bool,
+    listen_exit_on_failure: bool,
+    connect_exit_on_failure: bool,
+}
+
+impl UnstatedKeys {
+    fn of(whatami: WhatAmI, policy: &SessionPolicy) -> Self {
+        let client = whatami == WhatAmI::Client;
+        let behind = !client && policy.listen_in_background();
+        Self {
+            behind,
+            listen_exit_on_failure: !behind,
+            connect_exit_on_failure: client,
+        }
+    }
+
+    /// The timeout of the locators the open fails on where `required`. One the session goes on
+    /// without is tried again behind the open for good, as zenoh's peer dials
+    /// (`commons/zenoh-config/src/defaults.rs` @ `peer: Some(-1),`,
+    /// `zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if let Err(e) = self.spawn_peer_connector(endpoint.clone()).await {`): tried once, it would
+    /// never be opened. One the open fails on is tried once, or the open would never fail.
+    fn timeout_ms(&self, required: bool) -> i32 {
+        if self.behind && !required {
+            -1
+        } else {
+            0
+        }
     }
 }
 
@@ -3212,17 +3277,25 @@ mod open_persistence_tests {
         );
     }
 
-    /// A peer under `listen-in-background` that states no connect timeout dials its endpoints
-    /// again without end, as zenoh's peer does, where under pico's policy it dials them once; a
-    /// client dials once under both, and a stated timeout is read as stated under both. Turned red
-    /// by the policy read past (`unstated_connect_timeout_ms`), by a client given the peer's
-    /// default, or by the default read over a stated `0`.
+    /// A peer under `listen-in-background` that states no open key requires neither its listeners
+    /// nor its endpoints and tries both again without end, where under pico's policy it tries each
+    /// once and requires its listeners; a client's keys mean the same under both. A stated key is
+    /// read as stated, the one beside it keeping its meaning: one stated required is tried once
+    /// where no timeout is. Turned red by the listen keys or the connect keys read past the policy
+    /// (`UnstatedKeys`), by a client given the peer's meaning, by a default read over a stated `0`,
+    /// or by a required locator tried without end.
     #[cfg(feature = "listen-in-background")]
     #[test]
-    fn a_peer_starting_alone_dials_without_end_where_nothing_is_stated() {
+    fn a_peer_starting_alone_tries_all_it_names_without_end_where_nothing_is_stated() {
         use super::SessionPolicy;
         use wz_session_core::policy::ListenInBackground;
         let pico = opening_policy();
+        const BEHIND: OpenPersistence = OpenPersistence {
+            listen_timeout_ms: -1,
+            listen_exit_on_failure: false,
+            connect_timeout_ms: -1,
+            connect_exit_on_failure: false,
+        };
         let mut alone = opening_policy();
         alone
             .select_listen_in_background(ListenInBackground::On)
@@ -3242,10 +3315,59 @@ mod open_persistence_tests {
             Ok(wz_capi_coop::OpenRetry::Endless)
         );
         assert_eq!(connect(&nothing, WhatAmI::Client, &alone), Ok(0));
+        let read = |cfg: &ConfigState, whatami, policy: &SessionPolicy| {
+            open_persistence(cfg, whatami, policy)
+        };
+        assert_eq!(read(&nothing, WhatAmI::Peer, &alone), Ok(BEHIND));
+        assert_eq!(
+            read(&nothing, WhatAmI::Client, &alone),
+            read(&nothing, WhatAmI::Client, &pico),
+            "a client's keys mean what they do under pico's policy"
+        );
         #[cfg(feature = "unstable-api")]
         {
-            let once = config(&[(crate::config::Z_CONFIG_CONNECT_TIMEOUT_KEY, "0")]);
-            assert_eq!(connect(&once, WhatAmI::Peer, &alone), Ok(0));
+            use crate::config::{
+                Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
+                Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
+            };
+            for (stated, expected) in [
+                (
+                    (Z_CONFIG_CONNECT_TIMEOUT_KEY, "0"),
+                    OpenPersistence {
+                        connect_timeout_ms: 0,
+                        ..BEHIND
+                    },
+                ),
+                (
+                    (Z_CONFIG_LISTEN_TIMEOUT_KEY, "0"),
+                    OpenPersistence {
+                        listen_timeout_ms: 0,
+                        ..BEHIND
+                    },
+                ),
+                (
+                    (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, "true"),
+                    OpenPersistence {
+                        connect_timeout_ms: 0,
+                        connect_exit_on_failure: true,
+                        ..BEHIND
+                    },
+                ),
+                (
+                    (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, "true"),
+                    OpenPersistence {
+                        listen_timeout_ms: 0,
+                        listen_exit_on_failure: true,
+                        ..BEHIND
+                    },
+                ),
+            ] {
+                assert_eq!(
+                    read(&config(&[stated]), WhatAmI::Peer, &alone),
+                    Ok(expected),
+                    "{stated:?}"
+                );
+            }
         }
     }
 
@@ -8882,7 +9004,8 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A message this end's step does not wait for is
 /// pico's unexpected one too, and an answer past the sizes offered is pico's own code for it
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), as one of a newer patch than was offered is its
+/// generic one (there, `ret = _Z_ERR_GENERIC;`).
 const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) -> ZResult {
     use wz_session_core::transport_refusal::HandshakeLoss;
     match how {
@@ -8892,6 +9015,7 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
         }
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
+        HandshakeLoss::PatchRefused => Z_ERR_GENERIC,
     }
 }
 
@@ -9211,9 +9335,10 @@ mod coop_open_refusal_tests {
     /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`); a message out of its step is pico's
     /// unexpected one, and an answer past the sizes offered pico's own
     /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). A dial nothing answered in time, and a
+    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), one of a newer patch its generic one (there,
+    /// `ret = _Z_ERR_GENERIC;`). A dial nothing answered in time, and a
     /// handshake this end closed for another reason, stay a failed open (the CONTROL). Turned red
-    /// by any of the five left to the failed open's arm, or a dial unanswered read as a handshake
+    /// by any of the six left to the failed open's arm, or a dial unanswered read as a handshake
     /// unanswered.
     #[test]
     fn a_handshakes_end_answers_as_picos_open_answers_it() {
@@ -9244,6 +9369,10 @@ mod coop_open_refusal_tests {
         assert_eq!(
             first(Refusal::HandshakeEnded(HandshakeLoss::SizesRefused)),
             crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION
+        );
+        assert_eq!(
+            first(Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)),
+            crate::result::Z_ERR_GENERIC
         );
         for control in [
             Refusal::NoAnswerInTime,
@@ -9511,6 +9640,16 @@ pub(crate) unsafe fn begin_closing(zs: *const z_loaned_session_t) {
     }
 }
 
+/// Whether the calling thread is inside a call the links of the session `zs` make into the program
+/// ([`wz_capi_coop::Shut::InCall`]): `false` for a null or vacant one.
+///
+/// # Safety
+/// As [`session_handle`].
+#[cfg(feature = "open-declared")]
+pub(crate) unsafe fn is_in_program_call(zs: *const z_loaned_session_t) -> bool {
+    session_handle(zs).is_some_and(|handle| engine_ref(handle).is_in_program_call())
+}
+
 /// State that the undeclarations of the session `zs` from here on are its close's, `begun`, or,
 /// with `false`, that the close stopped and left it open
 /// ([`wz_capi_coop::Session::begin_close_undeclarations`]): `zext_close`'s steps. Nothing for a
@@ -9562,8 +9701,9 @@ pub(crate) unsafe fn hold_close<'a>(
 
 /// The handle of the session `zs` a close is asked of: `Z_ERR_NULL` for a null or gravestone
 /// loan, `Z_ERR_SESSION_CLOSED` for a copy of a session kept past its drop, which finds its place
-/// vacant, and the refusal of a thread that is not the drive thread of a session the application
-/// drives, which is closed there alone, where its links are called.
+/// vacant, the refusal of a thread that is not the drive thread of a session the application
+/// drives, which is closed there alone, where its links are called, and
+/// `Z_ERR_TRANSPORT_TX_FAILED` inside such a call.
 ///
 /// # Safety
 /// As [`session_handle`].
@@ -9584,6 +9724,10 @@ unsafe fn closing_handle<'a>(
         .and_then(crate::drive_mode::DriveThread::refuses_call)
     {
         return Err(code);
+    }
+    // The close would wait for what the frames below this call hold.
+    if engine_ref(handle).is_in_program_call() {
+        return Err(Z_ERR_TRANSPORT_TX_FAILED);
     }
     Ok(handle)
 }
@@ -9791,8 +9935,10 @@ fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -
 /// pico's is. The session reads nothing and sends no keep-alive until it is
 /// started again; a put still writes, on the caller's thread as pico's does.
 /// It returns once no callback is running, as pico's does after joining its
-/// executor's thread, and from inside one of the session's own callbacks it
-/// answers `_Z_ERR_INVALID` and stops nothing. In a build with
+/// executor's thread, a call made while another thread stops the task as well.
+/// From inside one of the session's own callbacks it answers
+/// `_Z_ERR_INVALID` while the task runs, being stopped or not, and stops
+/// nothing. In a build with
 /// `task-deadlines`, with a stop deadline stated
 /// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
 /// deadline, and a later stop, or the close, waits for the rest. A loan that holds no session is
@@ -9918,10 +10064,14 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
 /// Run `call`, one of this arm's calls that drive `handle`'s session (`zp_read`, `zp_spin_once`,
 /// `zp_send_keep_alive`, `zp_send_join`): for a session the application drives, on its drive
 /// thread alone and never inside its step (`crate::drive_mode::drive_call`), the code of the
-/// refusal otherwise; for any other session, as it is.
+/// refusal otherwise; for any other session, as it is. Inside a call of the session's own transport
+/// none is made, whoever drives the session.
 #[cfg(not(feature = "multi-thread"))]
 #[inline(always)]
 fn driven<R>(handle: &PicoSessionHandle, call: impl FnOnce() -> R) -> Result<R, ZResult> {
+    if engine_ref(handle).is_in_program_call() {
+        return Err(crate::result::ZEXT_ERR_STEP_REENTERED);
+    }
     #[cfg(feature = "config-drive")]
     {
         crate::drive_mode::drive_call(handle.drive_thread.as_ref(), call)
@@ -9971,7 +10121,9 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 /// `z_result_t _z_read(_z_transport_t *zt, bool single_read) {`), and so does this one:
 ///
 /// - a session with no transport, one closed (its close let its links go) or a client's whose
-///   link is gone, answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and reads nothing;
+///   link is gone, answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE`, and reads nothing; one whose open
+///   returned before its links (`link-activation` `at-first-run`) and whose links did not come up
+///   answers the code `z_open` would have;
 /// - one whose transport carries no peer and joined no group, a peer that listens and that no
 ///   peer dialled, as the read's own facts of its faces tell it, answers
 ///   `_Z_ERR_TRANSPORT_RX_FAILED`, the code of zenoh-pico's guard against
@@ -10028,7 +10180,7 @@ pub unsafe extern "C" fn zp_read(
             }
             Ok(ReadTook::Nothing | ReadTook::NoDatagram) => Z_NO_DATA_PROCESSED,
             // Closed before or while it read: its links went with the close.
-            Ok(ReadTook::NoTransport) | Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            Ok(ReadTook::NoTransport) | Err(_) => handle.closed_code(Z_ERR_TRANSPORT_NOT_AVAILABLE),
         }
     })
 }
@@ -10069,12 +10221,12 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         driven(handle, || {
             engine_ref(handle).make_first_step();
             if !engine_ref(handle).has_transport() {
-                return Z_ERR_TRANSPORT_NOT_AVAILABLE;
+                return handle.closed_code(Z_ERR_TRANSPORT_NOT_AVAILABLE);
             }
             match handle.drive.send_keep_alive() {
                 Ok(()) => Z_OK,
                 // Closed while it sent: its links went with the close.
-                Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                Err(_) => handle.closed_code(Z_ERR_TRANSPORT_NOT_AVAILABLE),
             }
         })
         .unwrap_or_else(|code| code)
@@ -10120,7 +10272,7 @@ pub unsafe extern "C" fn zp_send_join(
             {
                 return Z_OK;
             }
-            Z_ERR_TRANSPORT_NOT_AVAILABLE
+            handle.closed_code(Z_ERR_TRANSPORT_NOT_AVAILABLE)
         })
         .unwrap_or_else(|code| code)
     })
@@ -10177,8 +10329,13 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
             let engine = engine_ref(handle);
             // Read by the one body every write's door reads the session's life in; a prepared
             // session holds no transport yet, which the next reading answers.
-            if crate::pubsub::life_refusal(engine) == Z_ERR_SESSION_CLOSED {
+            let refused = crate::pubsub::life_refusal(engine);
+            if refused == Z_ERR_SESSION_CLOSED {
                 return Z_ERR_SESSION_CLOSED;
+            }
+            #[cfg(feature = "app-transport")]
+            if refused == Z_ERR_TRANSPORT_TX_FAILED {
+                return refused;
             }
             // The step reads the transport off the links and groups it reaches, and asks the
             // session only where none took it (`wz_capi_coop::Session::batch_door`). A client's

@@ -1,0 +1,12 @@
+asks = [
+    { of = "B-ROUTE-2", words = ["A router sends ... all of them (all)", "It answers the requester ... has ended it."] },
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-REQ-1", words = ["the extensions when Z is set", "The extensions", "target id 0x4 a 64-bit integer with M = 1"] },
+    { of = "B-REQ-2", words = ["The target of a Request is", "1 all"] },
+    { of = "B-DECL-4", words = ["then the extensions."] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable on q/*, complete."
+when = "lt1 sends a Request on q/1 with target all; lt2 answers the Request it reads with one Response and its ResponseFinal."
+then = "lt1 reads one Response carrying its own request id, then one ResponseFinal of that id."

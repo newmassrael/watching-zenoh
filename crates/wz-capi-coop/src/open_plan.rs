@@ -619,31 +619,35 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
 /// Whether the session `plan` opens as no node becomes one with its first link to a remote south of
 /// it (`CoopConfig::node_at_south`): a peer's that can route for its clients
 /// ([`routes_for_clients`]). Not one whose links do a node's part ([`links_do_a_nodes_part`]), as
-/// those links stand by then: one that listens is a node from its open ([`opens_as_node`]), and no
-/// client comes to one that does not.
+/// those links stand by then, nor one that joins a group, whose members were told by then what the
+/// session declared: one that listens is a node from its open ([`opens_as_node`]), and no client
+/// comes to one that does not.
 #[cfg(feature = "router")]
 fn becomes_node(plan: &OpenPlan) -> bool {
-    routes_for_clients(plan) && !links_do_a_nodes_part(plan)
+    routes_for_clients(plan) && !links_do_a_nodes_part(plan) && plan.groups.is_empty()
 }
 
 /// Whether the session `plan` opens is a node from its open though it keeps no south apart: a
 /// peer's that listens, so that a client may come to it, and whose links would do a node's part
-/// until one did ([`links_do_a_nodes_part`]), which its router does from the open instead.
+/// until one did ([`links_do_a_nodes_part`]), which its router does from the open instead, or that
+/// joins a group, which its router holds from the open. A peer in more groups than a router holds
+/// ([`uncarried_on_node`]) opens as it did, a plain session that joins them all.
 #[cfg(feature = "router")]
 fn opens_as_node(plan: &OpenPlan) -> bool {
-    routes_for_clients(plan) && !plan.listen.is_empty() && links_do_a_nodes_part(plan)
+    routes_for_clients(plan)
+        && !plan.listen.is_empty()
+        && (links_do_a_nodes_part(plan) || !plan.groups.is_empty())
+        && uncarried_on_node(plan).is_none()
 }
 
 /// Whether `plan` opens a peer that can route for its clients, as upstream's does by its role
-/// alone. Not one that joins a group, whose members were told by the first client what the session
-/// declared, nor one of a policy whose value the router does not do
+/// alone. Not one of a policy whose value the router does not do
 /// (`SessionPolicy::kept_from_node`): one that answers no peer's Interest, say, which the router
 /// would answer.
 #[cfg(feature = "router")]
 fn routes_for_clients(plan: &OpenPlan) -> bool {
     plan.role == WhatAmI::Peer
         && plan.carries.router_node
-        && plan.groups.is_empty()
         && plan.session_policy.kept_from_node().is_none()
 }
 
@@ -978,7 +982,7 @@ fn millis(duration: std::time::Duration) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use wz_open_plan::open_plan::{dial_role, StatedEndpoints};
     use wz_session_core::policy::Original;
@@ -1075,7 +1079,8 @@ mod tests {
         );
     }
 
-    fn opened(document: &str, mode: Option<&str>, connect: &[&str]) -> PlannedOpen {
+    /// The open of the plan of `document` ([`plan`]), both of which this engine takes.
+    pub(crate) fn opened(document: &str, mode: Option<&str>, connect: &[&str]) -> PlannedOpen {
         let plan = plan(document, mode, connect).expect("a document this engine reads");
         PlannedOpen::of(plan, choices()).expect("a plan this engine opens")
     }
@@ -1455,6 +1460,42 @@ mod tests {
         assert_eq!(
             made(r#""udp/224.0.0.224:7446#iface=lo", "udp/224.0.0.225:7447#iface=lo""#).err(),
             Some(PlanNotOpened::NotOnNode("more than one multicast group"))
+        );
+    }
+
+    /// A peer that listens and joins a group opens as a node, whose router holds the group, for a
+    /// client may come to it and the group's members would be told of the session twice by a router
+    /// made later. The CONTROLs are the peer of the group alone, which no client comes to, and the
+    /// one that joins a second group, which no router holds beside the first: each opens as none,
+    /// and becomes none. Turned red by a group that keeps the peer from routing for its clients
+    /// (`opens_as_node`), or by a second one that refuses its open.
+    #[cfg(all(
+        feature = "router",
+        feature = "interest-answer",
+        feature = "group",
+        feature = "multicast-beside-unicast"
+    ))]
+    #[test]
+    fn a_listening_peer_in_a_group_opens_as_a_node() {
+        const PORT: &str = r#""tcp/127.0.0.1:0""#;
+        const ONE: &str = r#""udp/224.0.0.224:7446#iface=lo""#;
+        const OTHER: &str = r#""udp/224.0.0.225:7447#iface=lo""#;
+        let opens = |listens: &[&str]| {
+            let document =
+                alone("peer", "").replacen("[]", &format!("[{}]", listens.join(", ")), 1);
+            let config = opened(&document, Some("peer"), &[]).config;
+            assert!(
+                config.node_at_south.is_none(),
+                "{listens:?} becomes one later"
+            );
+            (config.node.is_some(), config.groups)
+        };
+        assert_eq!(opens(&[PORT, ONE]), (true, 1));
+        assert_eq!(opens(&[ONE]), (false, 1), "CONTROL: it listens on nothing");
+        assert_eq!(
+            opens(&[PORT, ONE, OTHER]),
+            (false, 2),
+            "CONTROL: two groups"
         );
     }
 

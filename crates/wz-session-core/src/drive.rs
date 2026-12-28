@@ -903,8 +903,9 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
 }
 
 /// Refuse the message the link's step awaits for what it carries ([`crate::link_step::judge_refused`]):
-/// `event` for the engine and `outcome` under `fail`, and the message dropped with nothing of it
-/// recorded, the step waiting on for one it takes, under `ignore`.
+/// `event` for the engine and `outcome` under `fail`, and over a link that brings each message
+/// once whatever the policy; elsewhere the message dropped with nothing of it recorded, the step
+/// waiting on for one it takes, under `ignore`.
 #[cfg(all(
     wz_frame_admission,
     any(
@@ -919,7 +920,8 @@ fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> DriverLoopOutcome {
     use crate::link_step::{judge_refused, Verdict};
-    if judge_refused(actions.params.policy.handshake_stray_message()) == Verdict::Reject {
+    let policy = actions.params.policy.handshake_stray_message();
+    if judge_refused(policy, actions.link.brings_each_once()) == Verdict::Reject {
         note_refused(&outcome, actions);
         *to_engine = Some(event);
         return outcome;
@@ -928,9 +930,9 @@ fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Tell the session its handshake ended on an answer this end refused, where `outcome` names one
-/// the reason of its Close does not say apart: an InitAck past the sizes offered, and a message out
-/// of its step. Told before the machine is handed the end, whose own cause then finds it told; any
-/// other outcome tells nothing here.
+/// the reason of its Close does not say apart: an InitAck past the sizes or the patch offered, and a
+/// message out of its step. Told before the machine is handed the end, whose own cause then finds
+/// it told; any other outcome tells nothing here.
 #[cfg(feature = "codec-frame")]
 fn note_refused<R: SessionRuntime, T: TimeSource>(
     outcome: &DriverLoopOutcome,
@@ -941,6 +943,8 @@ fn note_refused<R: SessionRuntime, T: TimeSource>(
     let how = match outcome {
         #[cfg(feature = "codec-init-body")]
         DriverLoopOutcome::InitAckCapsRejected => HandshakeLoss::SizesRefused,
+        #[cfg(feature = "codec-init-body")]
+        DriverLoopOutcome::InitAckPatchRejected => HandshakeLoss::PatchRefused,
         DriverLoopOutcome::HandshakeStrayRejected => HandshakeLoss::MessageRefused,
         _ => return,
     };
@@ -1017,9 +1021,10 @@ fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeadAdmission {
-    /// The head passed both gates of [`admit_head_in_place`]: its payload is read. `follows` is
-    /// whether the SN gate found it the next on its channel.
-    Admitted { follows: bool },
+    /// The head passed both gates of [`admit_head_in_place`]: its payload is read. `missing` is
+    /// how many numbers the SN gate found missing between it and the last it admitted on its
+    /// channel: none for the next there, and for the first the gate saw.
+    Admitted { missing: u32 },
     /// The SN gate dropped it: what follows its payload in the batch is read on.
     Dropped,
     /// Its link ended: nothing more of the unit is read.
@@ -1053,9 +1058,9 @@ enum HeadOf {
 /// then the two gates it passes before its payload is read. A priority other than the default on a
 /// session that negotiated no QoS is link-fatal ([`crate::link::LostCause::UnknownPriority`]), and
 /// its channel's gate is not asked; the per-(priority, reliable) conduit SN gate then judges it
-/// (pico `_z_sn_precedes`). `follows` of one admitted is whether the gate found it the next on its
-/// channel, one past the last `Frame` or `Fragment` it admitted there or the first it saw, rather
-/// than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
+/// (pico `_z_sn_precedes`). `missing` of one admitted is none where the gate found it the next on
+/// its channel, one past the last `Frame` or `Fragment` it admitted there or the first it saw,
+/// rather than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
 // Inlined in the read of a `Frame`, the traffic's path, where the next frame on its channel is
 // answered; every other verdict is [`refuse_frame`]'s.
 #[cfg(feature = "codec-frame")]
@@ -1083,7 +1088,7 @@ fn admit_head_in_place<
     let known = read_for.actions.negotiated_qos() || head.priority == crate::qos::Priority::DEFAULT;
     let verdict = known.then(|| read_for.actions.admit_rx_head(read_for.peer, head));
     if verdict == Some(crate::sn::RxAdmit::Accept) {
-        return HeadAdmission::Admitted { follows: true };
+        return HeadAdmission::Admitted { missing: 0 };
     }
     refuse_frame(read_for, engine, head, unit, verdict, on_event)
 }
@@ -1126,7 +1131,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     use crate::policy::ReliableGapReconnect as Mode;
     use crate::sn::RxAdmit;
     let cause = match verdict {
-        Some(RxAdmit::Accept) => return HeadAdmission::Admitted { follows: true },
+        Some(RxAdmit::Accept) => return HeadAdmission::Admitted { missing: 0 },
         Some(RxAdmit::Stale) => {
             on_event.event(crate::driver_loop::IterationEvent::Poll(
                 &DriverLoopOutcome::RxSnRejected {
@@ -1153,7 +1158,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 || matches!(mode, Mode::Off)
                 || !crate::sn::reacts_to_gap(mode, read_for.actions.peer_declarations_settled())
             {
-                return HeadAdmission::Admitted { follows: false };
+                return HeadAdmission::Admitted { missing };
             }
             let excused = match unit {
                 HeadOf::Frame => {
@@ -1168,7 +1173,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 HeadOf::BareFragment => missing == 1,
             };
             if excused {
-                return HeadAdmission::Admitted { follows: false };
+                return HeadAdmission::Admitted { missing };
             }
             crate::link::LostCause::ReliableGap
         }
@@ -1576,7 +1581,10 @@ pub fn dispatch_datagram_in<
         keep_batch(reader, batch);
         return DatagramPath::Inflated;
     }
-    path
+    match path {
+        Some(path) => path,
+        None => no_unit(unit, read_for, engine, on_event),
+    }
 }
 
 /// The bytes of a datagram, counted once as they came off the wire, the copying path's parity
@@ -1664,9 +1672,9 @@ fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Eve
 
 /// The dispatch of a datagram: its transport messages one after the other where the datagram
 /// lies, `units` reading each (its unit, where the next record of a `Frame` stopped in
-/// starts), and the path of the first. A datagram that holds more than one message is read on a
-/// message at a time, as upstream's batch walk does: nothing of it is copied to wait for a later
-/// turn.
+/// starts), and the path of the first, `None` for a datagram that holds no message. A datagram that
+/// holds more than one message is read on a message at a time, as upstream's batch walk does:
+/// nothing of it is copied to wait for a later turn.
 ///
 /// A datagram its link keeps (`kept`, [`LentDatagram::kept`]) is
 /// read from where the last step stopped (`resume`, taken), and before each message after the
@@ -1687,7 +1695,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     kept: bool,
     on_event: &mut F,
     units: impl FnMut(&[u8], Option<usize>, &mut F) -> UnitRead,
-) -> DatagramPath {
+) -> Option<DatagramPath> {
     // Only a kept datagram has a step to go on from, and only a build with an allocator keeps one.
     #[cfg(feature = "alloc")]
     let from = if kept { resume.at.take() } else { None };
@@ -1706,7 +1714,33 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     }
     #[cfg(not(feature = "alloc"))]
     let _ = (stop, resume);
-    path.unwrap_or(DatagramPath::InPlace)
+    path
+}
+
+/// The path of a datagram that holds no message: an open session passes it over, as both upstreams
+/// read a batch until nothing of it is left, and a link whose establishment awaits a message has
+/// got another in its place ([`step_verdict`]), as both upstreams read one message of a batch there
+/// and end the attempt on a batch that holds none
+/// (`io/zenoh-transport/src/unicast/link.rs` @
+/// `.map_err(|_| zerror!("Decode error on link: {}", self))?;`,
+/// `vendor/zenoh-pico/src/transport/common/rx.c` @
+/// `ret = _z_transport_message_decode(&l_t_msg, &zbf);`).
+#[cfg(feature = "codec-frame")]
+#[cold]
+#[inline(never)]
+fn no_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    datagram: &[u8],
+    read_for: ReadFor<'_, R, T>,
+    engine: &mut SessionEngine<R, T>,
+    on_event: &mut F,
+) -> DatagramPath {
+    let at = crate::link_step::LinkStep::of(engine.get_current_state());
+    // A kept datagram read on from its own end holds none more, which is no message missing.
+    if datagram.is_empty() && matches!(at, crate::link_step::LinkStep::Awaits(_)) {
+        control_unit(datagram, ControlRead::Step(at), read_for, engine, on_event);
+        return DatagramPath::Control;
+    }
+    DatagramPath::InPlace
 }
 
 /// The one dispatch of the unit at the front of `unit`, whichever receive reads the datagram
@@ -1714,8 +1748,9 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
 /// ([`read_unit`]) and the unit handed to the arm that reads it, `stage` being what the receive
 /// does with a `Fragment` ([`RxReassembly`]), which a build that rejoins none leaves unread. Answered with the path the unit took, how many bytes of `unit` it was, and
 /// whether it stopped part-way. A `Fragment`, a lean batch and a refused unit consume what is left
-/// of the datagram; a `Frame` consumes its records, and a control message its own length, the
-/// datagram being read on from where it ended. For a datagram the link keeps, a `Frame` may stop
+/// of the datagram, as does a message of the establishment; a `Frame` consumes its records, and a
+/// control message of an open session its own length, the datagram being read on from where it
+/// ended. For a datagram the link keeps, a `Frame` may stop
 /// before a record, the bytes it consumed then being where that record starts, and `step` says
 /// where its records go on from on a later step ([`frame_in_place`]).
 // The arm of a `Frame`, its head's read and its gates are one body with the walk of the datagram:
@@ -1923,8 +1958,8 @@ where
 /// An admissible `Fragment` read into its face's buffer for its
 /// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop leaving the channel's buffer as it was; then the buffer's own
-/// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
-/// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
+/// checks (`FaceRejoin::fragment`), which read the SN gate's verdict of whether the fragment is the
+/// next on its channel and what number it admitted there before it; and
 /// the message a last fragment completes walked where the buffer holds it. A first fragment that
 /// finds no buffer free closes the session, as zenoh-pico drops a peer whose buffer it cannot
 /// allocate, rather than reading on past a lost message.
@@ -1981,9 +2016,9 @@ where
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     let carried = unit.len().saturating_sub(payload_at);
-    let follows = match admit_fragment(read_for, engine, &head, carried, step.received_ms, on_event)
+    let missing = match admit_fragment(read_for, engine, &head, carried, step.received_ms, on_event)
     {
-        HeadAdmission::Admitted { follows } => follows,
+        HeadAdmission::Admitted { missing } => missing,
         HeadAdmission::Dropped | HeadAdmission::Ended => {
             return (DatagramPath::FragmentInPlace, unit.len(), false)
         }
@@ -1993,9 +2028,13 @@ where
     ));
     // What the handshake settled, read off the receive state the admitted Open wrote it in: the
     // markers rule; and the session's configured message bound.
+    let ring = read_for.peer.gates().ring();
+    let number = crate::sn::from_wire(sn) & ring;
     let fragment = FaceFragment {
         reliable,
-        follows,
+        follows: missing == 0,
+        sn: number,
+        after: crate::sn::last_before(ring, number, missing),
         more,
         priority,
         markers: read_for.peer.honours_fragment_markers().then_some(markers),
@@ -2101,7 +2140,8 @@ enum ControlRead {
 /// transport message at its front that carries no data (a handshake message, a KeepAlive, a
 /// Close, and any message this build reads no data from), read where the link holds it and
 /// judged as the session's machine judges it ([`read_control_in_place`]); the reader of the
-/// datagram goes on from where the message ended, as upstream's batch walk does. A refused unit
+/// datagram goes on from where the message ended, as upstream's batch walk does, past a message of
+/// an open session, and is done with it past one of the establishment. A refused unit
 /// is not decoded a second time: the session takes `framing.error`, and `on_event` is told the
 /// error the head's decode gave, or, for a refused extension chain, the step: one transport message
 /// read, as a control message counts one. Either way the engine takes the event the read decided,
@@ -2240,6 +2280,13 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
             crate::diag::PeerId(read_for.actions.peer_session_zid().as_deref())
         );
     }
+    // A step of the establishment is one message, and upstream reads one of a batch there: what
+    // follows the message in its batch goes with it.
+    let used = if at == crate::link_step::LinkStep::Open {
+        used
+    } else {
+        unit.len()
+    };
     let got = crate::link_step::Message::of_header(unit.first().copied());
     let policy = read_for.actions.params.policy.handshake_stray_message();
     // Off an open session the step's verdict took the message before it was read
@@ -2994,7 +3041,10 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
     }
     if now_ms >= deadlines.expiry {
         // Told as the lease's end before the event, which a Close owed may follow.
-        actions.lease_lost();
+        actions.note_end_cause(crate::link::LinkCause::new(
+            crate::link::LinkCauseKind::Timeout,
+            0,
+        ));
         let event = failing_event(&actions.params, true, E::LinkLost);
         step_session(engine, event, sink);
         LeaseCheckOutcome::Expired
@@ -3585,7 +3635,7 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
 
 /// R311kx — absolute next keepalive TX deadline (ms): the end of the link's
 /// keepalive tick, `max(established_at, keepalive_tick_at) + keepalive_interval_ms`,
-/// the establishment itself while no tick has ended, or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
+/// the establishment itself while no tick of a dialled link has ended, or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
 /// the lease deadline watches the PEER's silence, this one watches OURS —
 /// zenoh-pico's keep-alive task wakes every
 /// `_lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR` and emits when nothing was
@@ -3677,7 +3727,9 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     // Under `tick` the first tick ends at the establishment, as zenoh-pico's keep-alive task first
     // turns as the transport starts (`vendor/zenoh-pico/src/net/session.c` @
     // `tasks[_Z_TRANSPORT_TASK_KEEP_ALIVE] = _zp_unicast_keep_alive_task_fn;`), and then after
-    // each interval: its ticks end at 0, i, 2i. Under `after-last-send` the first due is an
+    // each interval: its ticks end at 0, i, 2i. A link this node accepted has none that ends at the
+    // establishment: its answer to the OPEN began its first tick (`begin_tick_at_open_answer`),
+    // which ends at i. Under `after-last-send` the first due is an
     // interval after the establishment, as zenoh's tracker first sleeps a whole one
     // (`io/zenoh-transport/src/unicast/universal/link.rs` @
     // `tokio::time::sleep_until((latest_reset + timeout).into()).await;`).
@@ -3959,9 +4011,10 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with
-/// a cause of their own: the peer's Close, and a message this side refused,
-/// which it closes the link for; and how a handshake it ends ended, which tells the peer's Close
-/// apart from a link its peer let go of (`SessionLinkActions::handshake_loss`). A loss of the
+/// a cause of their own: the peer's Close, a message this side refused,
+/// which it closes the link for, and a deadline of the dialled handshake that passed; and how a handshake it
+/// ends ended, which tells the peer's Close apart from a link its peer let go of
+/// (`SessionLinkActions::handshake_loss`). A loss of the
 /// link itself, and the lease's end, are told with their cause where they are read
 /// ([`dispatch_link_lost`], [`judge_lease`]).
 fn end_cause_of(
@@ -3976,6 +4029,9 @@ fn end_cause_of(
     let (kind, how) = match event {
         E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
         E::FramingError => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
+        E::InitAckTimeout | E::OpenAckTimeout => {
+            (LinkCauseKind::Timeout, HandshakeLoss::Unanswered)
+        }
         _ => return None,
     };
     Some((LinkCause::new(kind, 0), how))
@@ -4711,8 +4767,9 @@ mod end_cause_tests {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     use crate::transport_refusal::HandshakeLoss;
 
-    /// The peer's Close ends the link as the peer's close, marked as its Close, and a message this
-    /// side refused as another failure; an event that ends nothing of its own tells no cause, a
+    /// The peer's Close ends the link as the peer's close, marked as its Close, a message this
+    /// side refused as another failure, and a deadline of the dialled handshake as a time run out
+    /// that no one answered in; an event that ends nothing of its own tells no cause, a
     /// loss and a lease's end being told where they are read. Turned red by an end told as
     /// another kind, or a mark on any end but the peer's Close.
     #[test]
@@ -4731,6 +4788,16 @@ mod end_cause_tests {
                 HandshakeLoss::LinkLost
             ))
         );
+        for deadline in [E::InitAckTimeout, E::OpenAckTimeout] {
+            assert_eq!(
+                end_cause_of(deadline),
+                Some((
+                    LinkCause::new(LinkCauseKind::Timeout, 0),
+                    HandshakeLoss::Unanswered
+                )),
+                "{deadline:?}"
+            );
+        }
         assert_eq!(end_cause_of(E::LinkLost), None);
         assert_eq!(end_cause_of(E::SessionClose), None);
     }

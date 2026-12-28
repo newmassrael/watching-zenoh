@@ -338,10 +338,32 @@ pub(super) const fn group_place(row: usize) -> Option<usize> {
     FIRST_GROUP_PLACE.checked_add(row)
 }
 
-/// The row of the config's groups whose group lies at place `at` of the face table, as
-/// `group_place` places it; `None` for a place before the groups'.
-pub(super) const fn group_row(at: usize) -> Option<usize> {
-    at.checked_sub(FIRST_GROUP_PLACE)
+/// Which of the session's groups one is, in the order its config lists them: its row of the
+/// session's table of groups, and what its link's slot is numbered by (`link_sets::group`). A type
+/// of its own, as the place of the group's face in the face table counts the same groups from
+/// [`FIRST_GROUP_PLACE`] on, and a place read for this names the next group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NthGroup(usize);
+
+impl NthGroup {
+    /// The group in row `row` of the config's groups.
+    pub(super) const fn of_config(row: usize) -> Self {
+        Self(row)
+    }
+
+    /// The group whose face lies at place `at` of the face table, as `group_place` places it;
+    /// `None` for a place before the groups'. The one reading of a place as a group.
+    pub(super) const fn at_place(at: usize) -> Option<Self> {
+        match at.checked_sub(FIRST_GROUP_PLACE) {
+            Some(row) => Some(Self(row)),
+            None => None,
+        }
+    }
+
+    /// Its row of the config's groups.
+    pub(super) const fn row(self) -> usize {
+        self.0
+    }
 }
 
 /// A handle on a group's row of the session's table of groups ([`GroupSlot`]), which the row's
@@ -889,7 +911,7 @@ impl<
     /// ([`group_place`]); `None` for a place before the groups' or past the rows. Whether the
     /// place holds a group is its kind's to say, which the caller reads.
     pub(super) fn key_at(self, at: usize) -> Option<GroupKey> {
-        self.key(group_row(at)?)
+        self.key(NthGroup::at_place(at)?.row())
     }
 
     /// The group the row `key` names holds, while it holds a join of it.
@@ -1958,7 +1980,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         let facts = JoinFacts {
             face,
             answering: Answering {
-                row,
+                group: NthGroup::of_config(row),
                 told: declarations,
                 form: DeclareForm::of(params.policy.declare_qos_ext()),
             },
@@ -2512,10 +2534,10 @@ impl<
         self.facts().face.at()
     }
 
-    /// The config's row the group is stated in: a group is found by its face's place, and named
-    /// by this row where it is refused.
-    pub(super) fn row(&self) -> usize {
-        self.facts().answering.row
+    /// Which of the session's groups this is: a group is found by its face's place, and named by
+    /// this in a set of links and to the program.
+    pub(super) fn nth(&self) -> NthGroup {
+        self.facts().answering.group
     }
 
     /// What the session tells the group of its declarations, as the config's group states it.
@@ -4988,12 +5010,12 @@ wz_session_core::thin_fn! {
     where [K: ?Sized + DynSink, C: ClockSource];
 }
 
-/// A group as a member's Interest is answered on it (`replay::answer_member`): its row of the
-/// session's list of groups, which a declaration's links are tested against, and what the session
+/// A group as a member's Interest is answered on it (`replay::answer_member`): which of the
+/// session's groups it is, which a declaration's links are tested against, and what the session
 /// tells it of its declarations, whose dialect the answer is in.
 #[derive(Clone, Copy)]
 pub(super) struct Answering {
-    pub(super) row: usize,
+    pub(super) group: NthGroup,
     pub(super) told: GroupDeclarations,
     /// The form the group's session writes its Declares in, which each declaration of the answer
     /// is written in: no byte in a build of one form.
@@ -6770,6 +6792,8 @@ mod place_tests {
             let first = FaceFragment {
                 reliable: true,
                 follows: true,
+                sn: 1,
+                after: 0,
                 more: true,
                 priority: Priority::DEFAULT,
                 markers: None,
@@ -7087,7 +7111,7 @@ mod place_tests {
         JoinFacts {
             face: HeldFace::new(FIRST_GROUP_PLACE, 0),
             answering: Answering {
-                row: 0,
+                group: NthGroup::of_config(0),
                 told: GroupDeclarations::Entities,
                 form: DeclareForm::of(DeclareQosExt::Stamped),
             },
@@ -7209,7 +7233,7 @@ mod place_tests {
 
 #[cfg(test)]
 mod group_row_tests {
-    use super::{group_place, group_row, FIRST_GROUP_PLACE};
+    use super::{group_place, NthGroup, FIRST_GROUP_PLACE};
 
     /// The row a group's place names is the row the place was given for, and a place before the
     /// groups' names none. Turned red by a row read off a place without the dial role's place
@@ -7217,11 +7241,17 @@ mod group_row_tests {
     #[test]
     fn a_groups_place_names_the_row_it_was_placed_for() {
         for row in 0..3 {
-            assert_eq!(group_place(row).and_then(group_row), Some(row));
+            assert_eq!(
+                group_place(row).and_then(NthGroup::at_place),
+                Some(NthGroup::of_config(row))
+            );
         }
-        assert_eq!(group_row(FIRST_GROUP_PLACE), Some(0));
         assert_eq!(
-            group_row(0),
+            NthGroup::at_place(FIRST_GROUP_PLACE).map(NthGroup::row),
+            Some(0)
+        );
+        assert_eq!(
+            NthGroup::at_place(0),
             None,
             "CONTROL: the dial role's place names no group"
         );

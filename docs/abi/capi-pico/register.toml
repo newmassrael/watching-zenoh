@@ -3035,6 +3035,72 @@ Z_EINVAL (-75) for a loan of no session, as zp_start_read_task does; it answered
 A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the header promises 0 for a task that started, and a program that reads 0 waits for a session nothing reads.
 '''
 
+[[revision]]
+revision = 163
+major = 1
+records = ["listen-keys-behind"]
+summary = '''
+Under the policy `listen-in-background` `on` a peer or a router whose config states no listen key
+opens with no listener where its port is held, and listens on it again behind the open, as it dials an
+endpoint again whose dial was refused. Until now z_open failed with
+ZEXT_ERR_TRANSPORT_OPEN_FAILED. A stated key is read as stated: a listener or an endpoint stated
+required (`exit_on_failure` `true`) with no timeout stated is tried once and fails the open, where a
+required endpoint was dialled without end in the call. With the policy `off`, its value where a program
+states none, and for a client, every key means what it did.
+
+Of a session whose open returned before its links (`link-activation` `at-first-run`) and whose links
+did not come up, zext_session_step, zext_session_task_run, zp_read, zp_send_keep_alive and zp_send_join
+answer the code z_open would have, where they answered ZEXT_ERR_SESSION_CLOSED or
+_Z_ERR_TRANSPORT_NOT_AVAILABLE. Any other closed session answers as it did.
+A change of meaning, approved by the owner, 2026-12-26: a peer told to go on with its listeners behind its open had one reading of the unstated connect keys
+and another of the unstated listen keys, so it failed on the port the policy says it may wait for; and
+a program whose open answered Z_OK was told of the failed links by no call it makes but the state's.
+The owner's words are that the public ABI is put right at all times, with no release note: existing
+functions are corrected to the right behaviour without asking each time. It adds no function.
+'''
+
+[[revision]]
+revision = 164
+major = 1
+records = ["unanswerable-final"]
+summary = '''
+The session policy `query-unanswerable-final` is, where a program states none, `empty-final` and no
+longer `none`: a query whose key names an id the peer never declared, which no queryable can be asked,
+is ended at once with a Final and no reply, as zenoh ends it. Before, the session said nothing and the
+one who asked waited until its own timeout. `none` is still a value a program can state. The
+profiles `standard` and `extended` state `empty-final` too.
+A change of meaning, approved by the owner, 2026-12-24: the owner ruled that a defect of zenoh-pico is not to be followed, and none is one: the protocol ends each query with a Final, zenoh sends it for such a query, and zenoh-pico drops the query and says nothing. The approval is of what a session does where its program states no value, and of nothing else.
+'''
+
+[[revision]]
+revision = 165
+major = 1
+records = ["replay-whole-answer"]
+summary = '''
+A replay publisher's answer that is longer than its link takes at once is sent whole: it goes on
+past the query's callback each time the session has room again, where it was cut at the first reply
+refused and its final sent behind the part that went. An answer that cannot be finished ends with an
+error reply before its final, or, where none can be sent, with no final. A library of the additional
+features built apart asks this of the core through zext_interface_after_answer, whose
+zext_after_answer_t says what it waits for in awaits, bytes that were reserved.
+'''
+
+[[revision]]
+revision = 166
+major = 1
+records = ["open-answers-its-cause"]
+summary = '''
+z_open to a peer that never answers answers _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED (-120) whichever
+bound of the handshake gave it up; it answered _Z_ERR_TRANSPORT_OPEN_FAILED (-102) where the
+endpoint's init_phase_ms or open_phase_ms did. z_open answers _Z_ERR_GENERIC (-128), as zenoh-pico's
+does, for a peer whose InitAck states a newer patch than it was offered; it answered -102, and it
+dials that peer no more within its open. Under the values ignore and ignore-and-replay of the policy
+handshake-stray-message, an InitAck past what the open offered ends the attempt at once over a
+stream, z_open then answering as under fail (-101 for a size, -128 for the patch); it waited out its
+time and answered -120.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: the header promises that an open whose handshake did not complete answers as zenoh-pico's does, and that no answer within its bound is told as that.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-KE-2 (purposes/transport.toml): the sub-chunk wildcard "$*" matches any text within a chunk,
+  TP-KE-2 (purposes/transport): the sub-chunk wildcard "$*" matches any text within a chunk,
   and nothing past it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
