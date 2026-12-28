@@ -1076,6 +1076,88 @@ pub(super) mod searches {
         });
     }
 
+    /// A get whose deadline passes on another thread while its callback runs for a reply, which then
+    /// closes the session: the get is told of its deadline once that call returned, by whichever
+    /// thread ends it, and its callback let go of last, before the close returns. The calls of one
+    /// get never overlap. Turned red by an end handed beside the call
+    /// (`SessionTables::take_get`), by one left to a call that tells nothing
+    /// (`Session::get_call_ended`), or by a close that lets go of an ended get told nothing.
+    #[test]
+    #[cfg(feature = "query")]
+    fn a_get_timed_out_beside_its_call_is_told_after_it_and_before_the_close_returns() {
+        use super::super::get::remote_get;
+        use wz_capi_port::{GetOf, GetOrder, ReplyCallback};
+        use wz_session_core::query_mode::ConsolidationMode;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        /// What the callback was handed, and its let-go, in order.
+        type Told = Arc<wz_host_sync::Mutex<Vec<String>>>;
+
+        /// Tells its callback let go of.
+        struct LetGo(Told);
+        impl Drop for LetGo {
+            fn drop(&mut self) {
+                self.0.lock().push("let go".to_owned());
+            }
+        }
+
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
+            router.send(Command::Silence);
+            sim.reads_until(&engine, "the router to settle", || {
+                router.seen(|s| s.settled)
+            });
+            let told = Told::default();
+            let begun = Arc::<Parker>::default();
+            let callback = {
+                let (told, begun, last) = (told.clone(), begun.clone(), LetGo(told.clone()));
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    let _ = &last;
+                    let what = String::from_utf8_lossy(&reply.payload.to_vec()).into_owned();
+                    told.lock().push(format!("{what} begins"));
+                    begun.unpark();
+                    switch_point();
+                    told.lock().push(format!("{what} returns"));
+                })
+            };
+            let opts = remote_get().with_consolidation(ConsolidationMode::None);
+            let issued = engine.issue_get(
+                &GetOrder::plain("demo/g/a", &WireKey::literal(), GetOf::Query(opts.ask())),
+                None,
+                callback,
+            );
+            assert_eq!(issued, Ok(1));
+            sim.reads_until(&engine, "the router to hold the query", || {
+                router.seen(|s| s.queries) == 1
+            });
+            let rid = router
+                .seen(|s| s.request_ids.last().copied())
+                .expect("the router holds the query");
+            router.send(Command::ReplyBatch(rid, "demo/g/a", 1));
+            let at_the_close = scope(|threads| {
+                let closing = threads.spawn(|| {
+                    begun.park();
+                    engine.time_out_every_get();
+                    SessionDrive::close(&*engine);
+                    told.lock().clone()
+                });
+                // The closing thread runs beside the call, or once this one waits for it.
+                sim.reads_until(&engine, "the reply's call", || told.lock().len() >= 2);
+                closing.join()
+            });
+            assert_eq!(
+                at_the_close,
+                [
+                    "v begins",
+                    "v returns",
+                    "Timeout begins",
+                    "Timeout returns",
+                    "let go"
+                ]
+            );
+        });
+    }
+
     /// A declaration made once the close has begun is refused as on a closed session, its callback
     /// let go of with the refusal, though the close still waits for the subscriber's call to end: a
     /// subscriber's callback waits until the close has begun on another thread, then declares. The

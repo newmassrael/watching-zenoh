@@ -8,16 +8,16 @@
 //! takes, its ender picking the get as a filter of the table: marked as the ender says, retired,
 //! its row let go of where no call of it runs and its callback handed back, with what it held back
 //! lent whole. The engine makes the calls once it let the session go, so no
-//! callback runs under the session's lock and no part of a get's end is read outside its row.
+//! callback runs under the session's lock and no part of a get's end is read outside its row. The
+//! calls of one get never overlap: the end of one a call of which runs is left to that call.
 
 use super::GetsOwner;
 use super::{
-    EndedGets, GetFate, GetRow, PendingGet, PendingGetHandle, ReplyCallback, RowCallbacks,
-    SessionTables,
+    EndedGets, GetFate, GetRow, PendingGetHandle, ReplyCallback, RowCallbacks, SessionTables,
+    ENDED_LEFT,
 };
 use crate::bounded::Storage;
 use crate::reply_sink::{link_lost_reply, timeout_reply, ReplyRef};
-use crate::row_callback::RowCall;
 use crate::slot_map::Removal;
 use crate::wire_id::RequestId;
 
@@ -84,8 +84,9 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// Whether it is told that it was cut short, by [`Self::cut_reply`].
     pub told: bool,
     /// The callback of a row let go of as it was taken, no call of it running, for its caller to
-    /// hand what the get is owed through and drop with no lock held; `None` where a call of it
-    /// runs, whose last end lets the row go ([`SessionTables::release_get`]).
+    /// hand what the get is owed through and drop with no lock held; `None` where a call of a get
+    /// that is no claim's runs, whose last end lets the row go, or leaves it to the taker that waits
+    /// for it ([`SessionTables::release_get`]).
     pub callback: Option<ReplyCallback<F>>,
     /// Whether a reply is handed with its timestamp, read off the row as it was taken.
     pub expose: bool,
@@ -95,10 +96,6 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// that was stopped.
     #[cfg(feature = "storage-profile")]
     pub held: crate::reply_hold::HeldLentChain<P>,
-    /// The call what it held and that reply are handed through where a call of it ran as it was
-    /// taken: begun before its retirement, its row kept where it lies until the last call ends.
-    /// `None` where its row was handed back by value, or nothing is to be handed.
-    pub call: Option<RowCall<PendingGet<F, P>>>,
     /// Whether the table holds another get the take picks after this one, read under the same hold,
     /// so an end that finds none left takes no hold of its own to learn it.
     pub more: bool,
@@ -127,9 +124,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Take out of the table the next get at or after `cursor` that `picked` names, under the hold
     /// its caller took: `ender`'s mark run on it first, then retired, its row handed back by value
     /// where no call of it runs; of a get no stop ended, the reply that it was cut short and what it
-    /// held back, lent whole, handed through a call of its own where one runs. `None` once no get is
-    /// left to take. The cursor moves past the get, so takes from cursor `0` until `None` take each
-    /// such get once.
+    /// held back, lent whole. A claim's get a call of which runs is not taken but left to that call
+    /// ([`Self::left_to_its_call`]). `None` once no get is left to take. The cursor moves past the
+    /// get, so takes from cursor `0` until `None` take each such get once.
     // Out of line: every end of gets takes them out through this one body.
     #[inline(never)]
     pub fn take_get(
@@ -138,11 +135,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         cursor: &mut usize,
         ender: &mut impl EndsGets<F>,
     ) -> Option<TakenGet<F, P>> {
-        let handle = match picked.named() {
-            // Taken once: no row past it is read, for it or for another.
-            Some(get) if core::mem::replace(cursor, usize::MAX) == 0 => get,
-            Some(_) => return None,
-            None => self.next_to_end(picked, cursor)?.0,
+        let handle = loop {
+            let handle = match picked.named() {
+                // Taken once: no row past it is read, for it or for another.
+                Some(get) if core::mem::replace(cursor, usize::MAX) == 0 => get,
+                Some(_) => return None,
+                None => self.next_to_end(picked, cursor)?.0,
+            };
+            if picked.stops().is_some() || !self.left_to_its_call(handle) {
+                break handle;
+            }
         };
         #[cfg(feature = "storage-profile")]
         let held_lend = self.held_lend();
@@ -151,32 +153,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // Read in place: a call that runs names the whole row, which a reference that may change
         // it would end.
         let row = entry.get()?;
-        // A stop is written before anything is lent or begun, so no call made after it hands.
+        // A stop is written before anything is lent, so no call made after it hands.
         if let Some(stop) = picked.stops() {
             row.give_fate(stop);
         }
         let end = row.fate();
         let expose = row.expose;
-        let running = row.callback.running();
         let told = end.cut_short() && ender.tells_cut();
-        let hands = told;
         #[cfg(feature = "storage-profile")]
-        let (held, hands) = {
+        let held = {
             let mut chain = if end.hands() {
                 row.held.take()
             } else {
                 crate::reply_hold::HeldChain::default()
             };
-            let held = self.held.lend(held_lend).lend_chain(&mut chain);
-            let hands = hands || !held.is_empty();
-            (held, hands)
-        };
-        // Begun before the retirement, which no call begins after: the row stays where it lies
-        // until the last call of it ends, this one among them.
-        let call = if hands && running {
-            Self::begin_on(row)
-        } else {
-            None
+            self.held.lend(held_lend).lend_chain(&mut chain)
         };
         // The row is let go of here, under the hold, its key the key arena's: only its callback
         // leaves the table, to be handed through and dropped once the session is let go.
@@ -199,9 +190,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             expose,
             #[cfg(feature = "storage-profile")]
             held,
-            call,
             more,
         })
+    }
+
+    /// Leave the end of the get `handle` names to the call of it that runs, as a taker of what was
+    /// left takes it ([`SessionTables::take_left_gets`]): whether one runs. That call's end answers
+    /// [`Finish::Again`](crate::row_callback::Finish::Again), and its maker takes what was left, so
+    /// what the get is owed comes after the call and never beside it. The row stands till then, so a
+    /// cancel or the close made meanwhile finds it.
+    fn left_to_its_call(&mut self, handle: PendingGetHandle) -> bool {
+        let Some(row) = self.kept_pending_get_mut(handle) else {
+            return false;
+        };
+        let left = row.callback.leave();
+        if left {
+            row.until = ENDED_LEFT;
+        }
+        left
     }
 
     /// The next get at or after `cursor` that `picked` picks, and how it stands, the cursor moved

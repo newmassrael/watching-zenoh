@@ -2700,6 +2700,13 @@
 "z_mutex_unlock 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_threads_functions_hold_their_rows_against_real_libzenohpico"
 "z_mutex_unlock 1 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_threads_functions_hold_their_rows_against_real_libzenohpico"
 
+# A config that states `Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY` and then the one endpoint to listen on.
+# zenoh-pico's read of every value of a key hands the rest of the key's bucket of its map with them, so
+# its open counts the key's file as a second endpoint to listen on and refuses the config, and opens it
+# where the two are stated the other way round. `Z_CONFIG_TLS_ENABLE_MTLS_KEY` stated before an endpoint
+# to connect to is read as one of those the same way, and passed over. wz reads a key's own values.
+"z_open 0 scene-a-key-of-the-listen-keys-bucket" = "pico-defect `vendor/zenoh-pico/src/collections/hashmap.c` @ `return _z_list_find(map->_vals[idx], map->_f_equals, &e);` against `vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `* A locator to listen on.` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::a_key_of_the_listen_keys_bucket_is_an_endpoint_to_zenoh_pico_alone"
+
 # The lease a node's Open says is the one its peer lets it go after, and it paces what it sends by it.
 # zenoh-pico's dialler takes the smaller of the two, so it lets a quiet peer of a longer lease go before
 # that peer owes it a word, and its listener keeps its own, so it holds a dead peer past the lease that

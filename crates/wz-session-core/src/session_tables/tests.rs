@@ -5104,7 +5104,6 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
             get.cut_reply(request_of(get.handle)).is_none(),
             "a pick's take hands no error"
         );
-        assert!(get.call.is_none(), "and begins no call");
         #[cfg(feature = "storage-profile")]
         assert!(get.held.is_empty(), "nor lends what it held");
         retired.push((get.handle, get.more));
@@ -5156,7 +5155,6 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         .expect("a get a call of which runs is retired, not refused");
     assert_eq!(retired.handle, get.handle);
     assert!(retired.callback.is_none(), "a call runs");
-    assert!(retired.call.is_none(), "a pick's take begins no call");
     assert!(!retired.more, "no other get stands");
     assert!(ended(call), "the last call of a retired get");
     assert!(held.release_get(get.handle).is_some());
@@ -5468,7 +5466,6 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
             get.callback.is_some(),
             "no call of it runs, so its callback is in hand"
         );
-        assert!(get.call.is_none(), "and no call is begun");
         if get.handle == late {
             assert_eq!(
                 held(&mut tables),
@@ -5514,16 +5511,17 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     assert_eq!(held(&mut tables), 0, "every row the gets held is free");
 }
 
-/// A get of a claim a call of which runs as it is taken is retired to leave after its calls, what
-/// it held lent whole and its timeout handed through a call of its own begun before the
-/// retirement, so its row stays where it lies until that call ends; the lent rows stay out of
+/// A get of a claim a call of which runs is not taken but left to that call: its row stands, what it
+/// held with it, the call's end answers that it is owed more, and a take of what was left then
+/// hands its callback back, what it held lent whole and its timeout told. The lent rows stay out of
 /// every chain past the get's let go, and a later get's replies fill other rows until they are
-/// given back. The CONTROL is the rows held before the take. Turned red by a take that begins no
-/// call where one runs (`SessionTables::take_get`), by a retirement that frees a lent row
-/// (`SessionTables::retire_marked`), or by a give back that keeps it.
+/// given back. The CONTROL is the rows held before the take. Turned red by a take that ends a get
+/// beside a call of it (`SessionTables::left_to_its_call`), by one that leaves it to nobody, by a
+/// retirement that frees a lent row (`SessionTables::retire_marked`), or by a give back that keeps
+/// it.
 #[cfg(feature = "storage-profile")]
 #[test]
-fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
+fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     fn held(tables: &mut LatchedTables) -> usize {
         let lend = tables.held_lend();
@@ -5560,25 +5558,34 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
     let running = tables
         .begin_reply(get)
         .expect("a call begun on the get's row");
-    let taken = tables
-        .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
-        .expect("the claim's get");
     assert!(
-        taken.callback.is_none(),
-        "a call runs, so the get leaves after its calls"
+        tables
+            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .is_none(),
+        "a call runs, so the get is left to it"
     );
+    assert_eq!(held(&mut tables), 2, "what it held with it");
+    let beside = tables.take_left_gets().expect("the get was left");
+    assert!(
+        tables
+            .take_get(GetsPicked::Claim(beside), &mut 0, &mut Ender::default())
+            .is_none(),
+        "and left again to a taker that comes while the call runs"
+    );
+    // SAFETY: the row stands where the call was begun on it, and the call is ended once.
+    let end = unsafe { running.finish() };
+    assert_eq!(end, crate::row_callback::Finish::Again, "owed its end");
+    let left = tables.take_left_gets().expect("the get was left");
+    let taken = tables
+        .take_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
+        .expect("no call of it runs");
+    assert!(taken.callback.is_some(), "its callback in hand");
     assert!(
         taken.cut_reply(request_of(get)).is_some(),
         "its deadline ended it"
     );
-    assert!(!taken.more, "the claim's one get");
     assert_eq!(lent_keys(&taken.held), ["k/0", "k/1"]);
-    let own = taken
-        .call
-        .expect("what it held is handed through a call of its own");
-    assert!(!ended(running), "the take's own call still runs");
-    assert!(ended(own), "the last call of the retired get");
-    assert!(tables.release_get(get).is_some());
+    assert_eq!(tables.take_left_gets(), None, "taken once");
     assert_eq!(held(&mut tables), 2, "the rows lent out are not free");
     let other = begin(&mut tables, 2);
     assert_eq!(
