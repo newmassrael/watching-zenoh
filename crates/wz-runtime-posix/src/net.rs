@@ -34,7 +34,9 @@ wz_runtime_coop::with_heap_link_seams! {
 }
 use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::locator_text::NamedHost;
+use wz_runtime_coop::stream_link::WriteWake;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
+use wz_runtime_coop::ClockSource;
 
 // A unicast socket's calls as a group's member, and as a scouting window's.
 mod multicast;
@@ -495,6 +497,47 @@ pub(crate) fn poll_writable(fd: c_int, timeout_us: u64) -> bool {
     }
 }
 
+/// What `poll` tells of a peer that ended its half of a stream while input lies unread before the
+/// end, on the systems whose `poll` tells it.
+const PEER_ENDED: libc::c_short = {
+    #[cfg(target_os = "linux")]
+    {
+        libc::POLLRDHUP
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
+};
+
+/// Wait up to `timeout_us` microseconds for the stream socket `fd` to take more bytes, for its
+/// peer to end its half, or, where `input`, for input (`StreamSocket::wait_to_write`), timed on the
+/// host's monotonic clock. An error or a hang-up is room, which the write that follows reports. A
+/// system that tells of no peer's end tells it as input, which reads as the end.
+pub(crate) fn wait_to_write(fd: c_int, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+    let asked = if input { libc::POLLIN } else { 0 };
+    let started = crate::PosixClock.now_us();
+    let mut took_us = 0;
+    loop {
+        let left_us = timeout_us.saturating_sub(took_us);
+        let timeout_ms = c_int::try_from(left_us.div_ceil(1_000)).unwrap_or(c_int::MAX);
+        let (ready, told) = polled(fd, libc::POLLOUT | PEER_ENDED | asked, timeout_ms);
+        took_us = crate::PosixClock.now_us().saturating_sub(started);
+        let woke = if ready < 0 && errno() == libc::EINTR {
+            continue;
+        } else if ready <= 0 {
+            WriteWake::Spent
+        } else if told & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            WriteWake::Room
+        } else if told & PEER_ENDED != 0 {
+            WriteWake::PeerLeft
+        } else {
+            WriteWake::Input
+        };
+        return (woke, took_us);
+    }
+}
+
 /// Wait up to `timeout_ms` milliseconds for the descriptor `fd` to have input. A failed or
 /// interrupted wait is a quiet descriptor: the read that follows reads and reports the error.
 pub(crate) fn poll_readable(fd: c_int, timeout_ms: c_int) {
@@ -503,15 +546,21 @@ pub(crate) fn poll_readable(fd: c_int, timeout_ms: c_int) {
 
 /// One `poll` of `fd` for `events`, as `poll` answers: 1 once an event, an error or a hang-up is
 /// there, 0 when the time is up first, negative with `errno` set when the wait failed.
-#[inline(never)]
 fn poll_one(fd: c_int, events: libc::c_short, timeout_ms: c_int) -> c_int {
+    polled(fd, events, timeout_ms).0
+}
+
+/// [`poll_one`], with what `poll` told of `fd`.
+#[inline(never)]
+fn polled(fd: c_int, events: libc::c_short, timeout_ms: c_int) -> (c_int, libc::c_short) {
     let mut pfd = libc::pollfd {
         fd,
         events,
         revents: 0,
     };
     // SAFETY: one live `pollfd`; the timeout bounds the wait.
-    unsafe { libc::poll(&mut pfd, 1, timeout_ms) }
+    let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    (ready, pfd.revents)
 }
 
 /// The calling thread's `errno`: bionic's `__errno()`, the same address by another name.

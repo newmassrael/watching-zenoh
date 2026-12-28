@@ -252,6 +252,34 @@ fn mark(member: usize, run: usize) -> Option<u32> {
     Some((run << PLACE_BITS) | place.saturating_add(1))
 }
 
+/// An owner of rows in the one run of its session's read tasks it takes them in: a thread of the
+/// pool or a path's receive task, by its place, and that run. A row is given to this value and let
+/// go of by it ([`Owners::give`], [`Owners::release`]), so one that holds its own lets go of every
+/// row that was given to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowOwner {
+    member: usize,
+    run: usize,
+}
+
+impl RowOwner {
+    /// The owner `member` in the run `run`.
+    pub(crate) const fn new(member: usize, run: usize) -> Self {
+        Self { member, run }
+    }
+
+    /// The run it takes rows in.
+    #[cfg(feature = "link-tasks")]
+    pub(crate) const fn run(self) -> usize {
+        self.run
+    }
+
+    /// What a row of its own holds ([`mark`]).
+    fn mark(self) -> Option<u32> {
+        mark(self.member, self.run)
+    }
+}
+
 /// The place of the owner a row's mark names, `None` for [`NOBODY`]'s.
 fn place(mark: u32) -> Option<usize> {
     let [low, ..] = mark.to_le_bytes();
@@ -494,11 +522,11 @@ impl Owners {
         0..self.reached.load(Ordering::Acquire)
     }
 
-    /// Row `at` is `member`'s of the run `run` from here on. Released before the owner is told
+    /// Row `at` is `owner`'s from here on. Released before the owner is told
     /// (`OwnerPool::tell`), whose share it reads with `Acquire` before the marks, so an owner that
     /// finds its share moved finds the row marked its own, and among the rows it walks.
-    pub(crate) fn give(&self, at: usize, member: usize, run: usize) {
-        if let (Some(row), Some(mark)) = (self.mark_of(at), mark(member, run)) {
+    pub(crate) fn give(&self, at: usize, owner: RowOwner) {
+        if let (Some(row), Some(mark)) = (self.mark_of(at), owner.mark()) {
             self.reached
                 .fetch_max(at.saturating_add(1), Ordering::AcqRel);
             row.store(mark, Ordering::Release);
@@ -522,10 +550,10 @@ impl Owners {
         row.is_some() && row == mark(member, run)
     }
 
-    /// Row `at`, `member`'s of the run `run`, is no longer owned. Whether it was `member`'s so;
-    /// a row of another owner, or of another run, is left to it.
-    pub(crate) fn release(&self, at: usize, member: usize, run: usize) -> bool {
-        let (Some(row), Some(mine)) = (self.mark_of(at), mark(member, run)) else {
+    /// Row `at`, `owner`'s, is no longer owned. Whether it was `owner`'s; a row of another owner,
+    /// or of another run, is left to it.
+    pub(crate) fn release(&self, at: usize, owner: RowOwner) -> bool {
+        let (Some(row), Some(mine)) = (self.mark_of(at), owner.mark()) else {
             return false;
         };
         row.compare_exchange(mine, NOBODY, Ordering::AcqRel, Ordering::Acquire)
@@ -1788,7 +1816,7 @@ impl OwnerPool {
         if !seat_run(&mut state, session, run, reach, owners) {
             return false;
         }
-        owners.give(at, member, run);
+        owners.give(at, RowOwner::new(member, run));
         drop(state);
         self.tell(member);
         true
@@ -2120,7 +2148,7 @@ impl OwnerPool {
                 if let (Some(set), Some(on)) = (set, owned.on) {
                     set.let_go(on);
                 }
-                if placed && owners.release(owned.at, me, run) {
+                if placed && owners.release(owned.at, RowOwner::new(me, run)) {
                     back.lend(owned.at);
                     released = released.saturating_add(1);
                 }
@@ -2333,7 +2361,7 @@ impl OwnerPool {
                 .filter(|held| of(session, held.run))
             {
                 for at in owners.given_rows() {
-                    if owners.release(at, me, held.run) {
+                    if owners.release(at, RowOwner::new(me, held.run)) {
                         back.lend(at);
                     }
                 }
@@ -2651,7 +2679,7 @@ mod tests {
     use super::CallerSpan;
     use super::{
         CallbackWait, CallbackWaitRefused, Entry, HoldSession, LaterMarks, LentSet, MakeSet,
-        OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place, PooledSession, Reach,
+        OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, Place, PooledSession, Reach, RowOwner,
         RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS, STUCK_US,
     };
     use crate::arena::MAX_FACE_SETS;
@@ -3147,7 +3175,7 @@ mod tests {
             0,
             "no other session's"
         );
-        fake.owners.give(2, 0, RUN);
+        fake.owners.give(2, RowOwner::new(0, RUN));
         assert!(reach.hand(2, 0, 1, RUN), "moved by the session's own hand");
         assert_eq!(fake.owners.owner_of(2), Some(1));
         let mut back = LentSet::new();
@@ -3641,7 +3669,7 @@ mod tests {
             HoldSession::new(&reach),
             &other.owners
         ));
-        other.owners.give(0, 0, RUN);
+        other.owners.give(0, RowOwner::new(0, RUN));
         let mut seen = [Seen::default(); MOST_OWNERS];
         let clock = |session: usize| pool.session_now_us(session);
         other.clock_us.store(5_000, Ordering::SeqCst);
@@ -3760,7 +3788,7 @@ mod tests {
             HoldSession::new(&reach),
             &other.owners
         ));
-        other.owners.give(0, 0, RUN);
+        other.owners.give(0, RowOwner::new(0, RUN));
         let mut seen = [Seen::default(); MOST_OWNERS];
         assert!(
             !pool.take_stuck(1, &mut seen, &|_| Some(1_000), &mut []),
@@ -4285,17 +4313,17 @@ mod tests {
         let owners = Owners::new(LaterMarks::for_a_test());
         assert!((0..MAX_FACE_SETS).all(|at| owners.owner_of(at).is_none()));
         assert_eq!(owners.given_rows(), 0..0, "no row was given");
-        owners.give(0, 0, 0);
+        owners.give(0, RowOwner::new(0, 0));
         assert_eq!(owners.owner_of(0), Some(0), "the first owner of run 0");
         assert_eq!(owners.given_rows(), 0..1);
         let last = MAX_FACE_SETS - 1;
-        owners.give(last, 1, RUN);
+        owners.give(last, RowOwner::new(1, RUN));
         assert_eq!(owners.owner_of(last), Some(1));
         assert_eq!(owners.given_rows(), 0..MAX_FACE_SETS);
-        assert!(owners.release(last, 1, RUN));
+        assert!(owners.release(last, RowOwner::new(1, RUN)));
         assert_eq!(owners.owner_of(last), None);
         assert!(owners.owns(0, 0, 0), "CONTROL: the other row is its own");
-        owners.give(MAX_FACE_SETS, 0, RUN);
+        owners.give(MAX_FACE_SETS, RowOwner::new(0, RUN));
         assert_eq!(
             owners.given_rows(),
             0..MAX_FACE_SETS,
@@ -4339,12 +4367,15 @@ mod tests {
     fn a_row_is_its_owners_of_its_run_alone() {
         let owners = Owners::new(LaterMarks::for_a_test());
         assert_eq!(owners.owner_of(2), None);
-        owners.give(2, 0, RUN);
+        owners.give(2, RowOwner::new(0, RUN));
         assert!(owners.owns(2, 0, RUN), "CONTROL: the owner's row");
         assert!(!owners.owns(2, 0, RUN + 1), "not the later run's");
         assert!(!owners.owns(2, 1, RUN), "not another owner's");
         assert!(owners.hand(2, 0, 1, RUN), "moved to the second owner");
-        assert!(!owners.release(2, 0, RUN), "the first releases it no more");
+        assert!(
+            !owners.release(2, RowOwner::new(0, RUN)),
+            "the first releases it no more"
+        );
         assert!(owners.owns(2, 1, RUN));
         assert!(
             !owners.release_run(2, RUN + 1),
@@ -4352,16 +4383,19 @@ mod tests {
         );
         assert!(owners.release_run(2, RUN), "its own run's sweep takes it");
         assert_eq!(owners.owner_of(2), None);
-        owners.give(MAX_FACE_SETS, 0, RUN);
-        owners.give(3, super::MARKED, RUN);
+        owners.give(MAX_FACE_SETS, RowOwner::new(0, RUN));
+        owners.give(3, RowOwner::new(super::MARKED, RUN));
         assert_eq!(owners.owner_of(3), None, "no owner past the bound");
         assert!(
-            !owners.release(MAX_FACE_SETS, 0, RUN),
+            !owners.release(MAX_FACE_SETS, RowOwner::new(0, RUN)),
             "no row past the table"
         );
         let wrapped = RUN + super::RUN_MARKS;
-        owners.give(7, 1, wrapped);
-        assert!(owners.release(7, 1, RUN), "a run past the bits wraps");
+        owners.give(7, RowOwner::new(1, wrapped));
+        assert!(
+            owners.release(7, RowOwner::new(1, RUN)),
+            "a run past the bits wraps"
+        );
     }
 
     /// A run of a session whose mark reads as a placed run's of that session (`RUN_MARKS` runs
@@ -4415,7 +4449,7 @@ mod tests {
             let place = seated(&state).next().map(|(_, seat)| seat.place(0));
             place.expect("the later run's place")
         };
-        session.owners.give(1, 0, later);
+        session.owners.give(1, RowOwner::new(0, later));
         assert!(
             session.owners.owns(1, 0, RUN),
             "CONTROL: the mark alone reads it as the earlier run's"

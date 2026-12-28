@@ -48,6 +48,7 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddr
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Networking::WinSock as winsock;
+use wz_runtime_coop::stream_link::WriteWake;
 use wz_runtime_coop::ClockSource;
 
 use crate::windows_arith;
@@ -440,8 +441,14 @@ pub(crate) fn poll_readable(socket: winsock::SOCKET, timeout_ms: i32) -> bool {
 
 /// Whether one `WSAPoll` of `socket` for `events` found one, or an error, within `timeout_ms`
 /// milliseconds: the one body of the waits for input and for room.
-#[inline(never)]
 fn poll_one(socket: winsock::SOCKET, events: i16, timeout_ms: i32) -> bool {
+    polled(socket, events, timeout_ms) != 0
+}
+
+/// What one `WSAPoll` of `socket` for `events` told within `timeout_ms` milliseconds: nothing where
+/// the time was up first or the poll failed.
+#[inline(never)]
+fn polled(socket: winsock::SOCKET, events: i16, timeout_ms: i32) -> i16 {
     let mut fd = winsock::WSAPOLLFD {
         fd: socket,
         events,
@@ -449,7 +456,11 @@ fn poll_one(socket: winsock::SOCKET, events: i16, timeout_ms: i32) -> bool {
     };
     // SAFETY: one live `WSAPOLLFD`; the timeout bounds the wait.
     let ready = unsafe { winsock::WSAPoll(&mut fd, 1, timeout_ms) };
-    ready > 0 && fd.revents != 0
+    if ready > 0 {
+        fd.revents
+    } else {
+        0
+    }
 }
 
 /// The `WSAPoll`s for input [`poll_readable`] made on this thread, which the tests of a read
@@ -527,6 +538,30 @@ pub(crate) fn wait_for_room(socket: winsock::SOCKET, timeout_us: u64) -> bool {
             i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
         )
     })
+}
+
+/// Wait up to `timeout_us` for room on `socket`, for its peer to end the stream or, where `input`,
+/// for input (`StreamSocket::wait_to_write`). A send left standing on the socket's port is waited
+/// for alone, as [`wait_for_room`] waits for it.
+pub(crate) fn wait_to_write(socket: winsock::SOCKET, timeout_us: u64, input: bool) -> WriteWake {
+    if let Some(room) = Standing::wait_room(socket, timeout_us) {
+        return WriteWake::of_room(room);
+    }
+    let asked = if input { winsock::POLLRDNORM } else { 0 };
+    let told = polled(
+        socket,
+        winsock::POLLWRNORM | asked,
+        i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
+    );
+    if told == 0 {
+        WriteWake::Spent
+    } else if told & (winsock::POLLWRNORM | winsock::POLLERR | winsock::POLLNVAL) != 0 {
+        WriteWake::Room
+    } else if told & winsock::POLLRDNORM != 0 {
+        WriteWake::Input
+    } else {
+        WriteWake::PeerLeft
+    }
 }
 
 /// Whether `socket` takes more bytes (or has failed, which the write that follows reports) within

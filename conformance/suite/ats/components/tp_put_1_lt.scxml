@@ -62,7 +62,6 @@
     <data id="keyexpr" sce:type="string[1024]" expr="'a/b'"/>
     <data id="payload" sce:type="bytes[4096]" expr="'put'"/>
     <data id="attachment" sce:type="bytes[4096]" expr="'beside'"/>
-    <data id="fence_attachment" sce:type="bytes[1024]" expr="'beside'"/>
     <data id="attachment_ext" sce:type="uint8" expr="3"/>
     <data id="pushed" sce:type="bool" expr="false"/>
     <data id="intact" sce:type="bool" expr="false"/>
@@ -139,7 +138,7 @@
     <onentry>
       <assign location="sn" expr="sn + 1"/>
       <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendPushAttached"
-            sce:template-args="sn fence_key payload fence_attachment"/>
+            sce:template-args="sn fence_key payload attachment"/>
       <sce:start-timer timer="t_answer"/>
     </onentry>
     <transition sce:receive="ut" sce:test-template="SampleAttachedOf" sce:template-args="subscriber fence_expr payload attachment"

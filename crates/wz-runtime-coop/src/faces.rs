@@ -1212,13 +1212,9 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::hold_for_placing`] within `wait_ns` of waiting, for the end of the face's link: the
     /// close left to the place is written by its holder as it lets go or by this take, before the
     /// caller lets anything of the link go. `None` once the time ran out: the change left is that
-    /// holder's still, and the link is to stand for it. A call with no time to wait tries the place
-    /// alone, so the calling thread may be inside a hold of it.
+    /// holder's still, and the link is to stand for it.
     #[inline(never)]
     pub fn hold_for_placing_within(&self, wait_ns: u64) -> Option<SitePlacing<'_, K, P>> {
-        if wait_ns == 0 {
-            return self.try_hold_for_placing();
-        }
         Self::check_order();
         let (mut held, left) = self.place.hold_place_noted_for(wait_ns)?;
         if left != 0 {
@@ -3521,46 +3517,20 @@ impl<D> Dial<D> {
         self.begun.pending.as_mut()?.poll()
     }
 
-    /// Begin the dial over `links`, over the stack `over` names, and ask it nothing
-    /// (`crate::dial::begin`): the link made in the call, held as `hold` holds one, none for a dial
-    /// left under way, or the refusal. Each address is begun as an address of the endpoint the dial
-    /// reaches: the one it names apart, or the session's own to dial in `row` of `texts`
-    /// ([`Self::endpoint_text`]).
-    // One place serves every address of the call: a refused one wrote nothing in it.
+    /// Take a step of the dial over `links` (`crate::dial::step`): begun over the stack `begin` names
+    /// and asked nothing, or asked where none is named. The link it made, held as `hold` holds one, the
+    /// refusal, or `None` while it is under way. Each address is begun as an address of the endpoint
+    /// the dial reaches: the one it names apart, or the session's own to dial in `row` of `texts`
+    /// ([`Self::endpoint_text`]). `late` answers whether the address under way is out of its time.
+    // One place serves every address of the step: a refused one wrote nothing in it.
     #[inline(always)]
-    fn begin_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
+    fn step_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
         &mut self,
         links: &L,
         hold: &mut H,
         row: usize,
         texts: &EndpointTexts<Q>,
-        over: DialOver,
-    ) -> Result<Option<H::Made>, Refusal>
-    where
-        L: SessionLinks<N, Dial = D>,
-    {
-        let (peer, begun) = (dial_peer(&self.named, row, texts), &mut self.begun);
-        let (made, answer) = hold
-            .open(&links.link_cells(), |place| {
-                let answer = crate::dial::begin::<N, L>(peer, links, begun, over, place);
-                Ok((answer.is_ok() && begun.pending.is_none(), answer))
-            })
-            .map_err(Refusal::Link)?;
-        answer.map(|()| made)
-    }
-
-    /// Ask the dial over `links` (`crate::dial::ask`): the link it made, held as `hold` holds one,
-    /// the refusal, or `None` while it is under way. An address it passes to is begun as an address
-    /// of its endpoint, as the first was ([`Self::begin_on`]). `late` answers whether the address
-    /// under way is out of its time.
-    // One place serves every address of the ask: a refused one wrote nothing in it.
-    #[inline(always)]
-    fn ask_on<N: CountKind, L, Q: Storage, H: MadeHold<L::Body, N>>(
-        &mut self,
-        links: &L,
-        hold: &mut H,
-        row: usize,
-        texts: &EndpointTexts<Q>,
+        begin: Option<DialOver>,
         late: impl Fn() -> bool,
     ) -> DialAnswer<H::Made, Refusal>
     where
@@ -3568,11 +3538,11 @@ impl<D> Dial<D> {
     {
         let (named, begun) = (&self.named, &mut self.begun);
         let peer = || dial_peer(named, row, texts);
-        let asked = hold.open(&links.link_cells(), |place| {
-            let answer = crate::dial::ask::<N, L>(peer, links, begun, late, place);
+        let stepped = hold.open(&links.link_cells(), |place| {
+            let answer = crate::dial::step::<N, L>(peer, links, begun, begin, late, place);
             Ok((matches!(answer, Some(Ok(()))), answer))
         });
-        match asked {
+        match stepped {
             Ok((Some(made), _)) => Some(Ok(made)),
             Ok((None, answer)) => answer?.err().map(Err),
             Err(why) => Some(Err(Refusal::Link(why))),
@@ -4613,7 +4583,8 @@ impl<
         texts: &EndpointTexts<Q>,
         hold: &mut H,
     ) -> Result<Option<K::MadeBy>, Refusal> {
-        dial.begin_on::<N, L, Q, H>(&self.links, hold, 0, texts, over)
+        dial.step_on::<N, L, Q, H>(&self.links, hold, 0, texts, Some(over), || false)
+            .transpose()
     }
 
     /// Listen on `at`, read from `text`, the port in `row` of the list the session listens on,
@@ -5206,8 +5177,7 @@ impl<
 
     /// Dial the endpoint of the session's own that the life of the face at `at` dials, over the
     /// stack `over` names, in place of the link the face holds: the dial is begun in the face's
-    /// row, and asked there once (`Self::step_dial`) when its begin returned, so nothing the ask
-    /// reads or places lies on the frames the stack's open runs under. The input the face's life
+    /// row, and asked there once when that step returned (`Self::step_dial`). The input the face's life
     /// takes, the dial under way while the network has not answered. `texts` writes the endpoint. A dial for a
     /// face past the table is not begun, and reads as under way. The time the dial is given up at
     /// is its face's life's, read once the ask returned, so a host whose ask blocks (a refused
@@ -5224,14 +5194,11 @@ impl<
         let Some(place) = faces.face_mut(at) else {
             return LinkInput::DialPending;
         };
-        let row = place.life.endpoint_row();
-        let begun = Dial::named(DialNamed::default(), Begun::default());
-        let dial = place.dial.insert(begun);
-        let made = dial.begin_on::<N, L, Q, H>(&self.links, hold, row, texts, over);
-        if let Some(answer) = made.transpose() {
-            return self.place_answer(place, answer);
-        }
-        self.step_dial(place, None, texts, hold)
+        place
+            .dial
+            .insert(Dial::named(DialNamed::default(), Begun::default()));
+        self.step_dial(place, Some(over), None, texts, hold)
+            .or_else(|| self.step_dial(place, None, None, texts, hold))
             .unwrap_or(LinkInput::DialPending)
     }
 
@@ -5318,7 +5285,7 @@ impl<
             let dialled = match place.link {
                 // A dial is asked only while its face's link is that dial, which has no wire
                 // (`Self::put_dial`).
-                Link::Dialing => self.step_dial(place, Some(now_us), texts, hold),
+                Link::Dialing => self.step_dial(place, None, Some(now_us), texts, hold),
                 // A link made as its dial began, held for its handshake while its life still dials
                 // (`Self::put_begun`), is the dial's answer.
                 Link::Made(_) if matches!(phase, LinkPhase::Dialing { .. }) => {
@@ -5475,10 +5442,10 @@ impl<
             .is_some()
     }
 
-    /// Ask the dial in `row` over these links, where it lies (`crate::dial::ask`), and place what the
-    /// network answered in the row (`Self::place_answer`). `now_us` is the time of the read of the
-    /// face that asks, `None` for the ask a dial's beginning makes, whose time the life counts from
-    /// that ask's report. The input the face's life takes, `None` while the network has not
+    /// Take a step of the dial in `row` over these links, where it lies (`crate::dial::step`): begun
+    /// over the stack `begin` names, or asked where none is named. Place what the step came to in the
+    /// row (`Self::place_answer`). `now_us` is the time of the read of the face that asks, `None` for
+    /// the two steps a dial's beginning takes, whose time the life counts from their report. The input the face's life takes, `None` while the network has not
     /// answered, and for a row that holds no dial. `texts` are the session's endpoints, which an
     /// address passed to is begun as an address of. Out of line and cold: a dial just begun and one
     /// under way at a read of its face are asked in this one body, and no read once a link is made
@@ -5488,6 +5455,7 @@ impl<
     fn step_dial<Q: Storage, H: MadeHold<L::Body, N, Made = K::MadeBy>>(
         &mut self,
         row: &mut PeerLocked<K>,
+        begin: Option<DialOver>,
         now_us: Option<u64>,
         texts: &EndpointTexts<Q>,
         hold: &mut H,
@@ -5499,7 +5467,8 @@ impl<
         let left = dial.begun.walk.left();
         let life = &row.life;
         let late = || now_us.is_some_and(|now| life.dial_deadline().is_some_and(|at| now >= at));
-        let answer = dial.ask_on::<N, L, Q, H>(&self.links, hold, endpoint_row, texts, late);
+        let answer =
+            dial.step_on::<N, L, Q, H>(&self.links, hold, endpoint_row, texts, begin, late);
         if let Some(answer) = answer {
             return Some(self.place_answer(row, answer));
         }
@@ -5521,7 +5490,7 @@ impl<
     /// session's own its face's life dials unless the dial names one apart; the dial let go of and
     /// the face holding no link. A dial that made its link lets go of the stack's dial alone, and
     /// what it names stays where it lies until the link is placed. The input the face's life takes.
-    // Out of line: a dial's begin and its ask each place an answer, once a link.
+    // Out of line, so a step's frame, which the stack's open runs under, holds none of it.
     #[cold]
     #[inline(never)]
     fn place_answer(
@@ -7720,9 +7689,14 @@ mod tests {
         dial: &mut Dial<Answer>,
         hosts: &Hosts,
     ) -> DialAnswer<OpenedLink<OwnedHeapLink>, Refusal> {
-        dial.ask_on::<OneTask, Hosts, Lent, InCell>(hosts, &mut InCell, 0, &texts_of(NAMED), || {
-            false
-        })
+        dial.step_on::<OneTask, Hosts, Lent, InCell>(
+            hosts,
+            &mut InCell,
+            0,
+            &texts_of(NAMED),
+            None,
+            || false,
+        )
     }
 
     impl SessionLinks for Hosts {
@@ -7834,7 +7808,7 @@ mod tests {
     /// A dial of a host whose first address is refused once under way passes to the next address
     /// in the order the resolver answered, and is under way again; the address refused at once
     /// is passed over the same way. Turned red by a refused address ending the dial while another
-    /// is left, or by an address dialled out of its order or twice (`crate::dial::ask`).
+    /// is left, or by an address dialled out of its order or twice (`crate::dial::step`).
     #[test]
     fn a_dial_refused_later_passes_to_the_hosts_next_address() {
         let (v6, v4) = loopbacks();
@@ -7952,7 +7926,7 @@ mod tests {
         assert_eq!(texts.write_dial(TLS), Ok(0));
         assert_eq!(texts.write_dial(TLS), Ok(1));
         assert!(dial
-            .ask_on::<OneTask, Hosts, Lent, InCell>(&hosts, &mut InCell, 1, &texts, || false)
+            .step_on::<OneTask, Hosts, Lent, InCell>(&hosts, &mut InCell, 1, &texts, None, || false)
             .is_none());
         assert_eq!(*hosts.dialled.borrow(), vec![v6, v4]);
         assert_eq!(*hosts.peers.borrow(), [TLS, TLS]);
@@ -12973,7 +12947,7 @@ mod tests {
     /// asked nothing until the face's next read; one the network begins no address of, and one no dial reads, is refused in the call, the
     /// refusal kept in the face's place under the endpoint its life dials and the row let go of.
     /// Turned red by a dial not asked as it begins, a refusal at the begin that is not kept or
-    /// leaves the dial in the row, or one that ends in another refusal (`Dial::begin_on`), or by an
+    /// leaves the dial in the row, or one that ends in another refusal (`Dial::step_on`), or by an
     /// address passed to asked in the same call.
     #[test]
     fn a_faces_endpoint_is_begun_and_asked_once_in_its_row() {

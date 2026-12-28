@@ -25,7 +25,8 @@
 //! Every step is a PUT because the only foreign write client this tree
 //! provisions is pico's `z_put`; upstream's DELETE of the same keys takes the
 //! same route in wz (`WzConfig::remove_by_key_with`) and is witnessed below
-//! the wire by `plugins_section_writes_pass_the_validator_then_notify_once`.
+//! the wire by the Rust API's
+//! `a_started_plugin_is_put_each_write_of_its_configuration_through_the_admin_space`.
 //!
 //! ## Positive edges only
 //!

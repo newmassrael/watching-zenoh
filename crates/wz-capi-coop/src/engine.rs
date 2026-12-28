@@ -355,6 +355,16 @@ mod face_stats;
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
+#[cfg(all(
+    test,
+    feature = "listen",
+    feature = "threads",
+    any(
+        all(wz_runtime_link_owes, feature = "push"),
+        all(feature = "connectivity", feature = "query", feature = "queryable")
+    )
+))]
+pub(crate) use direct::HoldersWait;
 // The leave to write on a face's link through the handle its read keeps apart from the place.
 #[cfg(feature = "interest-answer")]
 mod link_writer;
@@ -3385,14 +3395,6 @@ pub struct Session<
     /// of the session's lock, so a session of another kind takes none for it.
     #[cfg(wz_window_waits)]
     waits_written: bool,
-    /// Whether a client's flush or stop whose link's stack failed the write answers the failed
-    /// send (`Self::written_or_wait`, `Self::batch_written`), as its `send-without-link` policy
-    /// answers every write its link failed (`wz_session_core::policy::SendWithoutLink::fails_unsent`):
-    /// under `accept` it is answered written, as a put is; and whether a put whose one write to a
-    /// face finds its link lost is answered so (`Self::write_lane`). Fixed at the open and read with
-    /// no take of the session's lock, as `waits_written` is.
-    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
-    fails_unwritten: bool,
     /// Whether a group of the session is joined (`groups_up`), as the last look at a group's life
     /// left it (`Session::look`): what the session's transport is read by with no take of its lock
     /// (`Self::has_transport`). False until the open's first turn of the groups.
@@ -3442,12 +3444,13 @@ pub struct Session<
     /// off, as upstream's, takes the lock no more often than in a build without the delivery.
     #[cfg(feature = "local-subscriber")]
     local_subscribers: bool,
-    /// Whether a put a link failed is told its failure and handed to none of the session's own
-    /// subscribers, as the `send-without-link` policy it opened under says (`refuse`): read with no
-    /// take of its lock, as a put dropped behind a holder of that lock must not wait for it
-    /// (`Session::hands_on`). In no byte where the build's domain leaves `refuse` out, whose answer
-    /// is then no.
-    #[cfg(all(feature = "push", feature = "local-subscriber"))]
+    /// Whether a write no link took is told its failure (`Self::answers_unsent`), as the
+    /// `send-without-link` policy the session opened under says (`refuse`): a put, which is then
+    /// handed to none of the session's own subscribers (`Session::hands_on`), and a client's flush
+    /// or stop its link's stack failed (`Self::written_or_wait`, `Self::batch_written`). Read with no
+    /// take of the session's lock, as a put dropped behind a holder of that lock must not wait for
+    /// it. In no byte where the build's domain leaves `refuse` out, whose answer is then no.
+    #[cfg(wz_answers_unsent)]
     refuses_unlinked:
         [bool; wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED as usize],
     /// Whether the session's own get asks its own queryables, as the `local-queryable` policy it
@@ -13412,7 +13415,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             face,
             FaceKind::Group,
             (times, LinkRole::Dial, 1),
-            link_sets::group(at),
+            link_sets::group(group::NthGroup::of_config(at)),
         ) {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         }
@@ -13484,7 +13487,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let tables = tables(&self.app);
         let rows = tables.liveliness_subscribers().iter();
         for (handle, _) in
-            rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
+            rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.nth()))
         {
             let ask = tables.declared_as::<replay::Delta<'_>>(
                 DeclaredRow::of(handle),
@@ -13676,7 +13679,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A group whose session ended holds no members to read; its leg notes it once.
             if !group.has_ended() {
-                report.keep_members(at, link_sets::group(at), group);
+                report.keep_members(at, link_sets::group(group.nth()), group);
             }
         }
     }
@@ -14883,9 +14886,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// Whether an operation passes over a face whose link ended under it, before its send or in
     /// it ([`face_took`]), which no read has let go of yet, as over a face that is not up, rather
-    /// than answer the link's refusal: every session but one that answers a write its link failed
-    /// (`wz_session_core::policy::SendWithoutLink::fails_unsent`), a client's under
-    /// `send-without-link = refuse`, whose one link is its session's.
+    /// than answer the link's refusal: every session but one that answers a write no link took
+    /// (`wz_session_core::policy::SendWithoutLink::refuses_unlinked`).
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool;
 
@@ -14930,11 +14932,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
 {
     #[cfg(feature = "query")]
     fn passes_ended_links(&self) -> bool {
-        !self
-            .engine
-            .policy
-            .send_without_link()
-            .fails_unsent(self.engine.config.whatami)
+        !self.engine.policy.send_without_link().refuses_unlinked()
     }
 
     fn end_closed_facts(
@@ -17782,7 +17780,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             EVERY_FACE_ALLOWED as usize];
         #[cfg(feature = "local-subscriber")]
         let local_subscribers = core.engine.policy.local_subscriber();
-        #[cfg(all(feature = "push", feature = "local-subscriber"))]
+        #[cfg(wz_answers_unsent)]
         let refuses_unlinked = [core.engine.policy.send_without_link().refuses_unlinked();
             wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED as usize];
         #[cfg(feature = "local-queryable")]
@@ -17852,12 +17850,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
         #[cfg(wz_send_lock)]
         let send_lock_wait = core.engine.limits.pico_socket_timeout_ms_held();
-        #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
-        let fails_unwritten = core
-            .engine
-            .policy
-            .send_without_link()
-            .fails_unsent(core.engine.config.whatami);
         let arena_bytes = core.holds.arena.bytes();
         // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
         // taken out of its row at its close and first in its drop, before its place is given
@@ -17897,8 +17889,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(wz_window_waits)]
             addr_of_mut!((*at).waits_written).write(waits_written);
-            #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
-            addr_of_mut!((*at).fails_unwritten).write(fails_unwritten);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
             #[cfg(feature = "group")]
@@ -17917,7 +17907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).chain_senders).write(AtomicU64::new(0));
             #[cfg(feature = "local-subscriber")]
             addr_of_mut!((*at).local_subscribers).write(local_subscribers);
-            #[cfg(all(feature = "push", feature = "local-subscriber"))]
+            #[cfg(wz_answers_unsent)]
             addr_of_mut!((*at).refuses_unlinked).write(refuses_unlinked);
             #[cfg(feature = "local-queryable")]
             addr_of_mut!((*at).local_queryables).write(local_queryables);
@@ -18103,8 +18093,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     joins_groups: _,
                 #[cfg(wz_window_waits)]
                     waits_written: _,
-                #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
-                    fails_unwritten: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
                 #[cfg(feature = "group")]
@@ -18139,7 +18127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     chain_senders: _,
                 #[cfg(feature = "local-subscriber")]
                     local_subscribers: _,
-                #[cfg(all(feature = "push", feature = "local-subscriber"))]
+                #[cfg(wz_answers_unsent)]
                     refuses_unlinked: _,
                 #[cfg(feature = "local-queryable")]
                     local_queryables: _,
@@ -18487,10 +18475,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "memory-rows")]
     pub fn waiting_bytes(&self) -> usize {
         #[cfg(wz_rows_late)]
-        if let Some((_, late)) = self.lock_called().0.holds._state.late() {
-            return late.block().waiting();
+        {
+            self.lock_called().0.holds._state.waiting()
         }
-        0
+        #[cfg(not(wz_rows_late))]
+        {
+            0
+        }
+    }
+
+    /// The rows the session's peers hold of the pool of the keys they name by id, where the faces
+    /// keep none themselves.
+    #[cfg(all(test, wz_rows_late, feature = "memory-rows", feature = "push", unix))]
+    pub(crate) fn peer_aliases_held(&self) -> Option<usize> {
+        let keys = self.lock_called().0.keys;
+        wz_session_core::peer_tables::peer_pool_counts(keys).map(|pools| pools.aliases.used)
     }
 
     /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:
@@ -21150,8 +21149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // after the loss is, since its caller cannot tell which came first. A get's answer is
             // not read off its lane.
             #[cfg(wz_lane_finds_lost)]
-            if wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED && self.fails_unwritten
-            {
+            if self.answers_unsent() {
                 *outcome = Err(FanoutError::LinkLost);
             }
             return;
@@ -23865,7 +23863,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 link_report::LinkOutcome::Dropped
                             };
                             reported.note_group_of(
-                                link_sets::group(at),
+                                link_sets::group_at(at),
                                 group.map(|group| group as &dyn link_report::MemberIds),
                                 outcome,
                             );
@@ -24948,7 +24946,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Locality::Any,
                 )
                 .is_some();
-            if !group.has_ended() && announced && link_sets::reaches_group(token.links, group.row())
+            if !group.has_ended() && announced && link_sets::reaches_group(token.links, group.nth())
             {
                 // A group no face holds the place of has no link a set names.
                 let link = core
@@ -26474,7 +26472,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "local_subscribers",
             self.local_subscribers == state.policy.local_subscriber(),
         )]);
-        #[cfg(all(feature = "push", feature = "local-subscriber"))]
+        #[cfg(wz_answers_unsent)]
         let copies = copies.chain([(
             "refuses_unlinked",
             self.refuses_unlinked.contains(&true)
@@ -26522,15 +26520,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let copies = copies.chain([(
             "waits_written",
             self.waits_written == (state.config.whatami == WhatAmI::Client),
-        )]);
-        #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
-        let copies = copies.chain([(
-            "fails_unwritten",
-            self.fails_unwritten
-                == state
-                    .policy
-                    .send_without_link()
-                    .fails_unsent(state.config.whatami),
         )]);
         #[cfg(wz_owes_answers)]
         let copies = copies.chain([(
@@ -27134,7 +27123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). A link whose stack failed the write is not waited
     /// on, and is not written, at once, as zenoh-pico's flush answers its socket's write, where the
-    /// session answers a write its link failed so (`fails_unwritten`), and written otherwise.
+    /// session answers a write its link failed so (`Self::answers_unsent`), and written otherwise.
     #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
     fn written_or_wait(&self, stepped: &WindowStepped, until_us: &mut Option<u64>) -> Option<bool> {
         // Only a client waits for its link's write: a session of another kind reads nothing of its
@@ -27143,7 +27132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some(!self.closed.load(Ordering::Acquire));
         }
         let on = match stepped.owes {
-            Some(WindowOwes { failed: true, .. }) => return Some(!self.fails_unwritten),
+            Some(WindowOwes { failed: true, .. }) => return Some(!self.answers_unsent()),
             Some(WindowOwes {
                 owing: true, on, ..
             }) => on,
@@ -27184,6 +27173,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(true)
     }
 
+    /// Whether a write no link took is answered as the failed send it is
+    /// (`send-without-link = refuse`): never in a build whose domain leaves `refuse` out.
+    #[cfg(wz_answers_unsent)]
+    #[inline(always)]
+    fn answers_unsent(&self) -> bool {
+        self.refuses_unlinked.contains(&true)
+    }
+
     /// Whether a batch door's step that no link or group took was made on a session with no
     /// transport (`transport_under`), read under the session's lock. A start's window is closed
     /// again under that lock: a link is brought up under it and opens the window it reads there
@@ -27220,7 +27217,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`docs/upstream-parity.md` section 7). The wait is the stack's wait for room where it makes
     /// one (`LinkWaits::waits_for_room`), and the session's sleep of a look where it makes none.
     /// A link whose stack failed the write is not waited on, and is not written where the session
-    /// answers a write its link failed so (`fails_unwritten`). A step that wrote each link's debt
+    /// answers a write its link failed so (`Self::answers_unsent`). A step that wrote each link's debt
     /// under the hold it stepped the link under (`WindowStepped::owes`) is answered from what
     /// that hold read, and only a link left owing is waited for.
     #[cfg(all(wz_window_waits, not(any(wz_face_places, wz_send_lock))))]
@@ -27231,7 +27228,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return !self.closed.load(Ordering::Acquire);
         }
         match stepped.owes {
-            Some(WindowOwes { failed: true, .. }) => return !self.fails_unwritten,
+            Some(WindowOwes { failed: true, .. }) => return !self.answers_unsent(),
             Some(WindowOwes { owing: false, .. }) => return stepped.seen || self.has_transport(),
             Some(WindowOwes { owing: true, .. }) | None => {}
         }
@@ -27256,7 +27253,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // zenoh-pico's flush answers its socket's write, though the link stands until the
             // session's read ends it.
             if links.write_owed_now(&core.0.faces).is_err() {
-                return !self.fails_unwritten;
+                return !self.answers_unsent();
             }
             // A client holds one face, so the first link that owes is the one.
             let owed = links.first_owed(&core.0.faces);
@@ -27639,13 +27636,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // waits for the lock its sends hold: the program is answered with the Close handed to the
         // link. A close from inside a call waits for none, which may be its own thread's.
         #[cfg(feature = "threads")]
-        let wait = if waits {
-            self.holders_wait()
+        let wait = &mut if waits {
+            direct::HoldersWait::new()
         } else {
-            direct::HoldersWait::NONE
+            direct::HoldersWait::none()
         };
         #[cfg(not(feature = "threads"))]
-        let wait = direct::HoldersWait::NONE;
+        let wait = &mut direct::HoldersWait::none();
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         self.let_go_link(wait);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -27729,7 +27726,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while self.closed.closes(Ordering::Acquire) {
             sleep_us(direct::READER_LOOK_US);
         }
-        self.let_go_link(self.holders_wait());
+        self.let_go_link(&mut direct::HoldersWait::new());
     }
 
     /// The session's close where it owes the program nothing it asked for
@@ -30167,7 +30164,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // holds handles of the state's cells: it goes first (`direct`).
         #[cfg(feature = "group")]
         self.let_groups_go();
-        let _ = self.let_go_links(direct::HoldersWait::NONE);
+        let _ = self.let_go_links(&mut direct::HoldersWait::none());
         // No port reaches the session by the waker its wake was given (`Session::owners_waker`)
         // once the session's fields go.
         #[cfg(all(wz_owners, feature = "quic"))]
