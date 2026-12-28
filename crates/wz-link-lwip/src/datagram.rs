@@ -146,7 +146,7 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipDatagram<L> {
 /// lwIP's refusals for the rows of the one table of refused datagram sends, and the link's own:
 /// of a datagram longer than its socket sends (`LinkError::TooLong`), and of one lwIP's heap had
 /// no pbuf for (`LinkError::PbufAlloc`).
-const LOSS_ROWS: LossRows<LinkError, 4> = lwip_rows(
+const LOSS_ROWS: LossRows<LinkError, 4, 0> = lwip_rows(
     LinkError::TooLong,
     LinkError::SEND_NO_MEMORY,
     LinkError::SEND_NO_HEADER_ROOM,
@@ -531,8 +531,9 @@ mod tests {
 
     /// A send lwIP refused for want of memory or of room for a header loses that datagram alone,
     /// and so does one lwIP's heap had no pbuf for; a datagram longer than the socket sends is
-    /// refused whole and lost alone as one too long, and one of exactly that length goes; a
-    /// refusal for no route, and an address lwIP never carries, end the writer (the CONTROL).
+    /// refused whole and lost alone as one too long, and one of exactly that length goes; one
+    /// refused for no route is lost alone too, and an address lwIP never carries ends the link (the
+    /// CONTROL).
     /// Turned red by rows in other numbers than lwIP's `err_t`, a refusal not read through them,
     /// or a send that cuts the long datagram instead of refusing it.
     #[test]
@@ -563,8 +564,8 @@ mod tests {
         assert_eq!(lost(LinkError::PbufAlloc), Some(DatagramLoss::NoRoom));
         assert_eq!(
             lost(LinkError::SendFailed(-4)),
-            None,
-            "CONTROL: ERR_RTE, no route"
+            Some(DatagramLoss::Refused),
+            "ERR_RTE, no route"
         );
         assert_eq!(
             LwipDatagram::<Link>::lost_datagram(&LwipDatagramError::Ipv6),
@@ -729,7 +730,7 @@ mod tests {
                     Reliability::Reliable,
                     Priority::DEFAULT
                 ),
-                LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+                LinkSendOutcome::Dropped(LinkDropCause::Refused),
                 "round {round}: a send with no peer is reported"
             );
         }

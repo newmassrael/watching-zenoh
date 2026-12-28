@@ -428,7 +428,8 @@ pub struct SocketFault {
     pub lost: Option<LostCause>,
     /// A datagram socket's send that lost that datagram alone, and why
     /// (`DatagramSocket::lost_datagram`); `None` for a send after which the socket sends no
-    /// more, and for every stream's failure.
+    /// more, whose failure ends the link and names a cause in `lost` ([`datagram_send_fault`]),
+    /// and for every stream's failure.
     pub lost_datagram: Option<DatagramLoss>,
 }
 
@@ -1879,15 +1880,32 @@ fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
     }
 }
 
-/// A datagram socket's failure as the link acts on it: an end of its link only where the socket
-/// says so.
-// Out of line: the send and each receive map their failure, and each inlined carried the reading
-// of the cause and of the datagram lost of its own.
+/// A datagram socket's failure to receive as the link acts on it: an end of its link only where
+/// the socket says so.
+// Out of line: each receive maps its failure, and each inlined carried the reading of the cause of
+// its own.
 #[inline(never)]
 fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: S::lost_cause_of(&error),
-        lost_datagram: S::lost_datagram(&error),
+        lost_datagram: None,
+    }
+}
+
+/// A datagram socket's failure to send as the link acts on it, which is one of the two: the
+/// datagram alone was lost and the link stands, or the socket sends no more and the link ends,
+/// for the cause the socket names or a failure it gave no number of. No link stands that writes
+/// nothing.
+#[cold]
+#[inline(never)]
+fn datagram_send_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
+    let lost_datagram = S::lost_datagram(&error);
+    SocketFault {
+        lost: match lost_datagram {
+            Some(_) => None,
+            None => Some(S::lost_cause_of(&error).unwrap_or(LostCause::OsError(0))),
+        },
+        lost_datagram,
     }
 }
 
@@ -2359,7 +2377,7 @@ unsafe fn datagram_send_to<S: DatagramSocket>(
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
         .send_to(to, bytes)
-        .map_err(datagram_fault::<S>)
+        .map_err(datagram_send_fault::<S>)
 }
 
 unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {

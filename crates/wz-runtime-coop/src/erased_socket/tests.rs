@@ -500,9 +500,10 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
     assert_eq!(
         datagram.send_to(at(1), b""),
         Err(SocketFault {
-            lost: None,
+            lost: Some(LostCause::OsError(0)),
             lost_datagram: None,
-        })
+        }),
+        "a send that lost no datagram alone ends its link"
     );
     journal.borrow_mut().clear();
 

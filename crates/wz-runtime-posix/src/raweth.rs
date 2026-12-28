@@ -44,6 +44,7 @@ impl RawEthDevice for PosixRawEth {
             match errno() {
                 libc::EINTR => continue,
                 libc::EAGAIN | libc::ENOBUFS => return GroupSend::Full,
+                code if crate::datagram_loss::ended_by(code).is_some() => return GroupSend::Lost,
                 _ => return GroupSend::Failed,
             }
         }
