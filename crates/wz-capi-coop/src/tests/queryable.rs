@@ -4072,13 +4072,82 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             assert_eq!(
                 router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
                 (
-                    vec!["reply", "final", "reply", "final"],
-                    vec![43, 43, 44, 44]
+                    vec!["reply", "reply", "final", "final"],
+                    vec![43, 44, 43, 44]
                 ),
-                "the reply the link kept, its late Final, then the next query's reply and Final"
+                "the reply the link kept and the next query's, then the late Final and the next one's"
             );
         });
     }
+}
+
+/// A link that takes what it is owed slowly, a frame at a time and each well inside the wait for room,
+/// is not one that takes nothing: the replies held for it are all sent, and the Final behind them,
+/// however long they take together. The CONTROL is that they take longer than one wait. Turned red by a
+/// wait counted from the first reply held whatever left since (`Session::write_owed`).
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+#[test]
+fn a_link_read_slowly_is_sent_every_reply_held_for_it() {
+    use wz_session_core::session_init_params::TxQueueConf;
+    const WAIT_US: u64 = 50_000;
+    /// Between two frames the link takes.
+    const EACH_MS: u64 = 30;
+    const REPLIES: usize = 6;
+    let blocking = wz_session_core::sample::QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Block,
+        false,
+    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let base = sim.config();
+        let engine = sim.open_ip(
+            base.with(|config| CoopConfig {
+                zid: config_zid(0xf6),
+                tx_queue: TxQueueConf {
+                    sizes: [1; wz_session_core::qos::Priority::NUM],
+                    wait_before_close_us: WAIT_US,
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let into = told.clone();
+        declare(&engine, "demo/slow/**", move |engine, query, row| {
+            for _ in 0..REPLIES {
+                let answer = reply_own(engine, query, row, &[0x5a; 64]);
+                into.lock().unwrap().push(answer.is_ok());
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::QueryOf(47, "demo/slow/a", blocking));
+        sim.steps_until(&engine, 0, "the query's replies to be made", || {
+            told.lock().unwrap().len() == REPLIES
+        });
+        assert_eq!(*told.lock().unwrap(), [true; REPLIES], "CONTROL: each held");
+        let mut waited_ms = 0;
+        while heard_of(&router, 47).2 == 0 && waited_ms < 20 * EACH_MS {
+            let mut passed = 0;
+            sim.steps_with_time(&engine, 5, "the link to take nothing for a while", || {
+                passed += 5;
+                passed > EACH_MS
+            });
+            waited_ms += EACH_MS;
+            super::sim::room_for_one_write(STAND_IN_AT);
+        }
+        assert!(waited_ms * 1000 > WAIT_US, "CONTROL: {waited_ms} ms");
+        assert_eq!(engine.answers_expired(), 0, "no wait is spent");
+        assert_eq!(heard_of(&router, 47), (REPLIES, 0, 1), "seed {seed:#x}");
+    });
 }
 
 /// A reply held above a link that takes no bytes, answered `Ok` as it was held, is let go of once its

@@ -7853,8 +7853,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The face's link owes nothing: its wait for room (`Self::mark_owed`) ends, one under way or
-    /// spent alike, so what it owes next waits its own. One load where none was under way.
+    /// The face's link owes nothing, or took some of what it owes: its wait for room
+    /// (`Self::mark_owed`) ends, one under way or spent alike, so what it owes next waits its own. One load where none was under way.
     #[cfg(wz_owes_answers)]
     #[inline(always)]
     fn end_owed_wait(&self) {
@@ -18274,7 +18274,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 owed::Sent::Took if asked == RoomAsk::Spent => self.answers_owed.count_expired(),
-                owed::Sent::Took => {}
+                // What the link is still owed waits its own wait: one read slowly is not one that
+                // takes nothing.
+                owed::Sent::Took => {
+                    if let Some(face) = self.direct.get(at) {
+                        face.end_owed_wait();
+                    }
+                }
             }
         }
     }
