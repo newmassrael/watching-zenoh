@@ -132,8 +132,9 @@ enum Meet {
     /// The publisher's node dials the subscriber's, which declares its subscriber this many turns
     /// after that node's open, or before it for none.
     Dialled(Option<u32>),
-    /// As `Dialled(None)`, past another publisher's node, which stands linked.
-    Second,
+    /// As `Dialled(None)`, past another publisher's node, which stands linked: each a peer, or each a
+    /// client, which ends no declarations.
+    Second { peers: bool },
 }
 
 /// One order of a publisher's node and a late subscriber's.
@@ -277,13 +278,24 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
             put_on(&publisher, case.puts - turns);
             nodes = vec![writes, hears];
         }
-        Meet::Second => {
+        Meet::Second { peers } => {
+            let dials = || {
+                let mut cfg = config(case.writes);
+                let mode = if peers { c"peer" } else { c"client" };
+                let stated = zp_config_insert(
+                    z_config_loan_mut(&mut cfg),
+                    Z_CONFIG_MODE_KEY,
+                    mode.as_ptr(),
+                );
+                assert_eq!(stated, Z_OK);
+                cfg
+            };
             let hears = streams.open_listening(&world, &mut config(case.hears));
             let joined = joins(&hears);
-            let first = streams.open_dialling(&world, &mut config(case.writes));
+            let first = streams.open_dialling(&world, &mut dials());
             let idle = self::publisher(&first, &key);
             world.for_ms(5_000);
-            let writes = streams.open_dialling(&world, &mut config(case.writes));
+            let writes = streams.open_dialling(&world, &mut dials());
             (held, publisher) = begun(&writes);
             held.extend(joined.0);
             subscriber = joined.1;
@@ -393,5 +405,11 @@ fn a_subscriber_dialled_by_a_late_publisher_is_handed_the_cache_at_any_pace() {
 /// node still declares (`Session::may_declare` answering no).
 #[test]
 fn a_second_late_publishers_cache_is_handed_on_before_what_it_puts() {
-    all_whole(&[(Meet::Second, 0, true), (Meet::Second, 60, true)]);
+    let mut forms = Vec::new();
+    for peers in [false, true] {
+        for puts in [0, 60] {
+            forms.push((Meet::Second { peers }, puts, true));
+        }
+    }
+    all_whole(&forms);
 }
