@@ -1,0 +1,33 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session keeps its limits in 32 bits, and an open writes no empty list
+
+A session kept each of its limits in a word of the machine, eight bytes on a 64-bit host, and copied all of them from the image at its open. No range of a limit passes 32 bits, so each is kept in 32 bits on every target: the image's table, the session's copy and each row that describes a limit take half. A bound a document states past that width is refused as outside its range on a 64-bit host, as it could not be stated on a 32-bit one, and the last value of the width states no bound, as it did there.
+
+An allocator of a memory area kept its free lists beside its blocks and wrote every one of them, empty, when it was laid, though an open cuts its blocks from the area's untouched end and needs none of them. The levels of its bitmaps already say which lists hold a block, so a list is read only where they say so and is written with the first block laid in it. The memory of the lists may hold any bytes.
+
+An ask of where a liveliness token stands mispredicted one branch in about half of the calls on many threads. No answer changes from one ask to the next: two of its branches are always taken, and in some link orders one shares its place in the predictor with a branch of the caller that never is. The rare end of each question is now told apart, so the usual ask goes on without a jump.
+'''
+changes = '''
+- wz-session-core: a snapshot of limits is an array of 32-bit words, and a limit's row keeps its least, its most and its capacity in the same width.
+- wz-session-core: a bound of 4294967295, the last value of the build's menu, is no bound on every target; a larger one is refused where it is stated and never cut.
+- Both C interfaces record the change of meaning for a 64-bit library.
+- wz-heap: laying an allocator writes no byte of its lists or of its area; a second-level bitmap and a list's head are read only where the level above says they stand.
+- wz-heap: a block taken out of its list no longer reads the list's head again to learn that the list is empty.
+- The size register gains the step CL-1, whose design is section 8.23 of the open's placement.
+- wz-capi-coop: a session found closed under its lock, and a group joined, are the rare ends of the ask of a token's state.
+- wz-capi-pico: a refused argument of that door is a rare end too.
+'''
+verification = '''
+- wz-session-core with every feature: 274 tests of the limits, the document and the settings pass; Clippy with warnings denied passes in its default build and with every feature.
+- wz-capi-pico: 145 tests of its config, its limits, its tokens and its pools pass in one build of its stages after the build; the shipped builds of one and of many threads check.
+- The generator's own test passes, and its check finds each generated file current.
+- wz-heap: the 21 tests of the allocator pass, among them one that runs the same takes and gives over memory of three fillings; Clippy with warnings denied passes in its default build and with every feature.
+- Size against the merge base: the four judged images take 48, 48, 64 and 140 bytes less flash and the same RAM.
+- wz-capi-pico: the tests of the token's state pass in a build that carries the door; Clippy with warnings denied passes there and in the default build of wz-capi-coop.
+'''
+carry = '''
+- The lines of data an open no longer reads and writes for its limits are an estimate, about nine; the open's cells were not measured again.
+- The lines of data an open no longer writes are an estimate, about five in the single-thread profile; the open's cells were not measured again.
+- The mispredictions of the ask were not counted again, and the code of the many-thread build was not read.
+'''
