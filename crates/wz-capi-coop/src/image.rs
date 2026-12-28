@@ -69,9 +69,9 @@ struct LateParts {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TailWaits {
     /// The slots that lie up from the span's place, under those of `pools`.
-    pub(crate) apart: Option<SlotSpan>,
+    pub(crate) apart: Option<WaitingSlots>,
     /// The slots that lie down from the span's place.
-    pub(crate) pools: Option<SlotSpan>,
+    pub(crate) pools: Option<WaitingSlots>,
     pub(crate) cache: Option<CacheSpan>,
 }
 
@@ -89,7 +89,7 @@ pub(crate) struct CacheSpan {
 /// them, the first `kept` committed as the block is taken.
 #[cfg(wz_rows_late)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SlotSpan {
+pub(crate) struct WaitingSlots {
     pub(crate) at: usize,
     pub(crate) stride: usize,
     pub(crate) room: usize,
@@ -101,27 +101,17 @@ pub(crate) struct SlotSpan {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct BlockWaits {
     rows_at: usize,
-    apart: Option<SlotSpan>,
-    pools: Option<SlotSpan>,
-    cache: Option<CacheSpan>,
+    tail: TailWaits,
 }
 
 #[cfg(wz_rows_late)]
 impl BlockWaits {
     /// Those of an arena of `bytes`; none where nothing waits.
     fn of(waits: Option<TailWaits>, bytes: usize) -> Option<Self> {
-        waits.map(
-            |TailWaits {
-                 apart,
-                 pools,
-                 cache,
-             }| Self {
-                rows_at: bytes,
-                apart,
-                pools,
-                cache,
-            },
-        )
+        waits.map(|tail| Self {
+            rows_at: bytes,
+            tail,
+        })
     }
 
     /// Commit the block at `base`, whose arena starts `at` bytes into it, up to its rows but for
@@ -135,10 +125,11 @@ impl BlockWaits {
     unsafe fn commit(self, door: CommitDoor, base: NonNull<u8>, at: usize) -> bool {
         let rows_at = at.saturating_add(self.rows_at);
         let cache_at = self
+            .tail
             .cache
             .map_or(rows_at, |cache| at.saturating_add(cache.at));
         // The pages under the lowest slot, which the head's is one of.
-        let lowest = match (&self.apart, &self.pools) {
+        let lowest = match (&self.tail.apart, &self.tail.pools) {
             (Some(slots), _) => Some(slots.at),
             (None, Some(slots)) => {
                 let bytes = slots.stride.saturating_mul(slots.room);
@@ -170,14 +161,14 @@ impl BlockWaits {
             };
             let account = LateRef::new(NonNull::from(&parts.pools));
             let mut walk = OpenCommit::new(base, under, account);
-            if let Some(slots) = self.apart {
+            if let Some(slots) = self.tail.apart {
                 let start = at.saturating_add(slots.at);
                 let Some(column) = walk.column(start, slots.stride, slots.room, slots.kept) else {
                     return false;
                 };
                 parts.apart = column;
             }
-            if let Some(slots) = self.pools {
+            if let Some(slots) = self.tail.pools {
                 let end = at.saturating_add(slots.at);
                 let Some(column) = walk.column_down(end, slots.stride, slots.room, slots.kept)
                 else {
@@ -188,7 +179,7 @@ impl BlockWaits {
             if !walk.finish(cache_at) {
                 return false;
             }
-            let Some(cache) = self.cache else {
+            let Some(cache) = self.tail.cache else {
                 return true;
             };
             let account = LateRef::new(NonNull::from(&parts.cache));
@@ -964,13 +955,13 @@ mod tests {
             true
         }
         assert!(core::mem::size_of::<ImageKept>() <= AT);
-        let up = SlotSpan {
+        let up = WaitingSlots {
             at: PAGE,
             stride: 64,
             room: 3 * PAGE / 64,
             kept: 4,
         };
-        let down = SlotSpan {
+        let down = WaitingSlots {
             at: 10 * PAGE,
             stride: 64,
             room: 5 * PAGE / 64,
@@ -991,9 +982,11 @@ mod tests {
             let base = NonNull::from(&mut block.0).cast::<u8>();
             let waits = BlockWaits {
                 rows_at: 55 * PAGE,
-                apart,
-                pools,
-                cache: Some(cache),
+                tail: TailWaits {
+                    apart,
+                    pools,
+                    cache: Some(cache),
+                },
             };
             // SAFETY: the block is this test's, zero, on a page, as long as the head and the arena, and
             // outlives what is read of its accounts.

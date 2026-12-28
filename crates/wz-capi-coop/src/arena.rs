@@ -2799,7 +2799,7 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
             debug_assert!(at.is_body(), "no pool lies among the rows the open writes");
             let start = (self.head as usize).saturating_add(at.offset());
             let waits = |at, (stride, room, kept)| {
-                (ROWS_BESIDE && SHARES_ROWS && kept < room).then_some(crate::image::SlotSpan {
+                (ROWS_BESIDE && SHARES_ROWS && kept < room).then_some(crate::image::WaitingSlots {
                     at,
                     stride,
                     room,
