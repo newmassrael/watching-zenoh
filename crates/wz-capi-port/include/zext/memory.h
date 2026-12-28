@@ -105,7 +105,12 @@ extern "C" {
  * HELD_ENCODINGS of the owned values, HELD_CONFIGS configs, HELD_HELLOS
  * kept hellos, and an arena of HELD_PAYLOAD_BYTES bytes. A program that
  * states counts of
- * its own reserves them before its first object instead.
+ * its own reserves them before its first object instead. On a host the pages
+ * of those pools are taken as they are written, so the defaults are as many
+ * as a program may fill; in an image, and in memory a program provides for
+ * the pools (zext_memory_provide), which are taken whole, a build at those
+ * defaults reserves 18 samples, 18 replies, 18 queries and the bytes of 256
+ * blocks of 64, 32 of 1,040 and 20 of the largest message instead.
  *
  * GIVING BACK. The build's pools lie in one block of the memory the library
  * reserves its sessions' arenas from: on a POSIX host or Windows the
@@ -178,8 +183,9 @@ typedef struct zext_object_pool_counts_t {
 /* The report of one size class of the pools, written by
  * zext_object_pool_get_class: the bytes of its largest slot, its slots, those
  * in use, the most in use at once, the objects it refused, the bytes its
- * slots take and how many of those are committed. A library with the
- * commit-rows capability commits the slots of a pool past the ones its build
+ * slots take and how many of those are committed. A library for Windows, and
+ * one with the commit-rows capability, commits the slots of a pool past the
+ * ones its build
  * guarantees (HELD_COMMITTED_SLOTS) as they are first taken, and
  * refuses the object whose slot the system has no memory for; in every other
  * library, and for counts a program reserved itself, committed_bytes is
@@ -621,9 +627,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
  * peer of each of its stream links to the end of its stream first: the sockets
  * lie in the block, and one let go of with input unread is reset, which takes
  * from the peer what it had not read. A peer that does not end its stream is
- * waited for as the limit LINK_CLOSE_LINGER_US says (10 seconds by default);
- * one that is another session of the thread that drops this one cannot end it
- * meanwhile, so the drop takes that long.
+ * waited for as the limit LINK_CLOSE_LINGER_US says (at most 10 seconds by
+ * default, whatever it still takes); one that is another session of the thread
+ * that drops this one cannot end it meanwhile, so the drop takes that long.
  *
  * THE MEMORY is one of two. A region, the len bytes at base, on
  * ZEXT_MEMORY_ALIGN: one block lies in it at a time, and a block it has no
@@ -1092,10 +1098,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
 
 /* ================================================ a scout's window in the program's memory
  *
- * A scout's window, its table of the Hellos it is answered with and the
- * buffer it reads each datagram into, lies in memory lent for the call alone:
- * z_scout lays it in its own frame, and zext_scout_in in storage the program
- * lends. The library keeps no window of its own, so no image carries a
+ * A scout's window, the buffer it reads each datagram into, lies in memory
+ * lent for the call alone: z_scout lays it in its own frame, and
+ * zext_scout_in in storage the program lends. Each Hello is handed to the
+ * callback from there before the next datagram is read, so a scout tells of
+ * every node that answers and no count bounds them. The library keeps no window of its own, so no image carries a
  * scout's memory past a scout, and two scouts, on two threads or one asked
  * from inside another's callback, each over memory of its own, wait for
  * nothing. Present only in a build with the scout-storage capability and

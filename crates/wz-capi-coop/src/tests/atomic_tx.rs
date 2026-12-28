@@ -305,8 +305,8 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
         sim.withhold_room(full);
         // Blocking puts, each one frame, until one finds the full link's ring with no room and
         // waits its bound out: the ring is full then. The listener sends each to both faces, and
-        // the first face's link takes it, so that put is answered as sent (`SendWait::answer`)
-        // and only the time it waited tells the ring was full.
+        // the first face's link takes it, so that put is told as taken in part
+        // (`SendWait::answer`).
         let clock = sim.clock();
         let filled = (0..FILLS).find_map(|n| {
             let began_us = clock.now_us();
@@ -322,9 +322,9 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
         });
         assert_eq!(
             filled,
-            Some(Ok(0)),
-            "CONTROL: a put waited its bound for the full link's ring, answered as sent where the \
-             other face's link took it"
+            Some(Err(FanoutError::TookInPart)),
+            "CONTROL: a put waited its bound for the full link's ring, told as taken in part where \
+             the other face's link took it"
         );
         let answer = put_all_or_none(
             &listener,
@@ -651,9 +651,9 @@ fn a_begun_all_or_none_put_outlasts_its_deadline() {
 
 /// An all-or-none put longer than a link's ring whose link takes nothing more after the chain's
 /// first write ends once a whole lease passed with nothing of the put leaving: the link is lost,
-/// as its peer's lease would end it, so the put is answered as sent to the faces left and the link
-/// is closed for congestion. Turned red by a put that waits on past the lease, which the wait's own
-/// end at two leases ends the test on, or by a stalled link that fails the put.
+/// as its peer's lease would end it, so the put is told it was taken in part, by the faces left, and
+/// the link is closed for congestion. Turned red by a put that waits on past the lease, which the wait's own
+/// end at two leases ends the test on, or by a stalled link that ends the put for the others.
 #[test]
 fn a_begun_all_or_none_put_gives_a_link_up_after_a_lease_with_nothing_leaving() {
     each_seed(|seed| {
@@ -673,7 +673,10 @@ fn a_begun_all_or_none_put_gives_a_link_up_after_a_lease_with_nothing_leaving() 
         beside_a_wait_past(sim.clock(), began_us + 2 * lease_us, || {
             panic!("the put waits on past two leases")
         });
-        assert_eq!(put_all_or_none(&listener, "lab/long", &long), Ok(0));
+        assert_eq!(
+            put_all_or_none(&listener, "lab/long", &long),
+            Err(wz_capi_port::FanoutError::TookInPart)
+        );
         assert!(
             clock.now_us() - began_us >= lease_us,
             "CONTROL: the put waited a lease for the link"

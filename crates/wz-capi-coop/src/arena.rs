@@ -121,7 +121,7 @@
 //! # The reservation is the report
 //!
 //! Each row is one span of the arena and every span starts on an [`ARENA_ALIGN`] boundary, so the
-//! arena is the sum of its rows' spans ([`ArenaPlan::reserved_bytes`]), and lending every row
+//! arena is the sum of its rows' spans ([`LaidPlan::reserved_bytes`]), and lending every row
 //! brings its high-water mark to its size and no further. The plan the open reserves by is the one
 //! a report reads.
 //!
@@ -506,7 +506,7 @@ pub enum ArenaPart {
     GroupRows,
     PortRows,
     LinkRooms,
-    /// The waits a session's read makes at once ([`PlanShape::read_waits`]).
+    /// The waits a session's read makes at once (`PlanShape::read_waits`).
     ReadWaits,
     ReassemblyBuffers,
     HandedLegPlaces,
@@ -518,7 +518,7 @@ pub enum ArenaPart {
     PeerRowDirectory,
     KeptRequests,
     /// What a plan leaves past the links' buffers of a session of one face, to say where in a page
-    /// they start ([`ArenaPlan::place_link_buffers`]).
+    /// they start (`ArenaPlan::place_link_buffers`).
     #[cfg(wz_links_lent)]
     LinkBufferRoom,
     GossipNodes,
@@ -541,24 +541,24 @@ pub enum ArenaPart {
     /// The place of the claim of each face a read that leads a pass claims
     /// (`ArenaPlan::lay_claims`).
     FaceClaims,
-    /// The rows of the engine's own tables, which no open writes ([`ArenaPlan::lay_engine_rows`]).
+    /// The rows of the engine's own tables, which no open writes (`ArenaPlan::lay_engine_rows`).
     #[cfg(wz_rows_apart)]
     EngineRows,
-    /// The cell of the session's entropy source ([`ArenaPlan::lay_entropy`]).
+    /// The cell of the session's entropy source (`ArenaPlan::lay_entropy`).
     EntropyCell,
-    /// The rows of the links over a program's transport ([`ArenaPlan::lay_program_rows`]), and
+    /// The rows of the links over a program's transport (`ArenaPlan::lay_program_rows`), and
     /// past them the queues in a build none of whose memories gives a link its own
     /// (`wz_queues_parted` off).
     #[cfg(feature = "app-transport")]
     ProgramLinkRows,
-    /// The queue of the first of those links ([`ArenaPlan::lay_program_queues`]).
+    /// The queue of the first of those links (`ArenaPlan::lay_program_queues`).
     #[cfg(wz_queues_parted)]
     FirstLinkQueue,
     /// The queues of the links past the first, which an open of a memory that gives each its own
-    /// does not reserve ([`ArenaPlan::reserved_over`]).
+    /// does not reserve ([`LaidPlan::reserved_over`]).
     #[cfg(wz_queues_parted)]
     FurtherLinkQueues,
-    /// The one wake the session's links park on ([`ArenaPlan::lay_links_wake`]).
+    /// The one wake the session's links park on (`ArenaPlan::lay_links_wake`).
     #[cfg(feature = "app-transport")]
     LinksWake,
 }
@@ -1823,10 +1823,11 @@ const fn pools_of(pools: &PeerPoolRows<Count>) -> PeerPoolRows {
         remote_decls: pools.remote_decls.get(),
         shared_decls: pools.shared_decls.get(),
         interests: pools.interests.get(),
+        shared_interests: pools.shared_interests.get(),
     }
 }
 
-/// The rows of a session's transport ([`ArenaPlan::transport`]): its links' buffers and the
+/// The rows of a session's transport ([`LaidPlan::transport`]): its links' buffers and the
 /// cells of their drivers, the reassembly buffers its links share, and the
 /// texts of its endpoints. The transport lends its tables from them, each by its own maker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2268,7 +2269,7 @@ impl TransportRows {
     }
 }
 
-/// The rows of a session's state ([`ArenaPlan::session`]): the engine's record of its own
+/// The rows of a session's state ([`LaidPlan::session`]): the engine's record of its own
 /// declarations, the application's tables, its pending gets and what its faces' peers write and
 /// are owed, and the key arena every keyed row keeps its key in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2316,6 +2317,7 @@ impl SessionRows {
             remote_decls: Count::NONE,
             shared_decls: Count::NONE,
             interests: Count::NONE,
+            shared_interests: Count::NONE,
         },
         #[cfg(wz_owes_answers)]
         kept_bytes: Count::NONE,
@@ -2390,7 +2392,7 @@ impl SessionRows {
 }
 
 /// The rows of the places the engine lays out beside the session's tables
-/// ([`ArenaPlan::places`], `ArenaPlan::holding`): the lookup's sockets.
+/// ([`LaidPlan::places`], `ArenaPlan::holding`): the lookup's sockets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlaceRows {
     /// The bytes of the place of the looks ([`HeldPlaces::with_lookup`]), `0` for none.
@@ -2406,6 +2408,10 @@ pub struct PlaceRows {
     /// Where it laid out the ABI's places the open does not write, past every row it does
     /// ([`PlacesPer::with_the_open`]).
     kept_places_at: At,
+    /// Where it laid out the memory of the session's advanced caches, its bytes, and those at its
+    /// start the first cache writes: none for a session that keeps none ([`ArenaPlan::waits`]).
+    #[cfg(wz_rows_late)]
+    cache: (At, Count, Count),
     /// Where it laid the link admission's place out.
     #[cfg(feature = "link-admission")]
     admission_at: At,
@@ -2539,6 +2545,8 @@ impl PlaceRows {
         waits: Count::NONE,
         waits_at: At::START,
         kept_places_at: At::BODY,
+        #[cfg(wz_rows_late)]
+        cache: (At::BODY, Count::NONE, Count::NONE),
         #[cfg(feature = "link-admission")]
         admission_at: At::START,
         #[cfg(feature = "link-admission")]
@@ -2780,26 +2788,52 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// What an open of this plan leaves waiting of the block it takes, where the memory commits its
     /// pages in parts: the rows after the arena, which their owner walks, where `rows` says some
-    /// wait, and the slots the peers share beside those kept for each. `None` where nothing does.
+    /// wait, the slots the peers share past those kept for each, and the memory of the session's
+    /// advanced caches past what the first of them writes. `None` where nothing does.
     #[cfg(wz_rows_late)]
     pub(crate) fn waits(&self, rows: bool) -> Option<crate::image::TailWaits> {
         #[cfg(wz_face_spans)]
-        let pools = {
-            let (stride, room, kept) = pools_of(&self.session.peer_pools).beside_slots();
+        let (apart, pools) = {
+            let rows = pools_of(&self.session.peer_pools);
             let (at, bytes) = self.session.pools_at();
             debug_assert!(at.is_body(), "no pool lies among the rows the open writes");
-            (ROWS_BESIDE && SHARES_ROWS && kept < room).then(|| crate::image::SlotsDown {
-                end: (self.head as usize)
-                    .saturating_add(at.offset())
-                    .saturating_add(bytes),
-                stride,
-                room,
-                kept,
-            })
+            let start = (self.head as usize).saturating_add(at.offset());
+            let waits = |at, (stride, room, kept)| {
+                (ROWS_BESIDE && SHARES_ROWS && kept < room).then_some(crate::image::WaitingSlots {
+                    at,
+                    stride,
+                    room,
+                    kept,
+                })
+            };
+            (
+                waits(start, rows.apart_slots()),
+                waits(start.saturating_add(bytes), rows.beside_slots()),
+            )
         };
         #[cfg(not(wz_face_spans))]
-        let pools = None;
-        (rows || pools.is_some()).then_some(crate::image::TailWaits { pools })
+        let (apart, pools) = (None, None);
+        let (at, bytes, kept) = self.places.cache;
+        let (bytes, kept) = (bytes.get(), kept.get());
+        // A page past those is one that can wait.
+        let cache = (kept.saturating_add(wz_heap::late_commit::PAGE) < bytes).then(|| {
+            debug_assert!(
+                at.is_body(),
+                "the caches' memory lies past the rows the open writes"
+            );
+            crate::image::CacheSpan {
+                at: (self.head as usize).saturating_add(at.offset()),
+                bytes,
+                kept,
+            }
+        });
+        (rows || apart.is_some() || pools.is_some() || cache.is_some()).then_some(
+            crate::image::TailWaits {
+                apart,
+                pools,
+                cache,
+            },
+        )
     }
 
     /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
@@ -3293,6 +3327,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             remote_decls: self.held(pools.remote_decls),
             shared_decls: self.held(pools.shared_decls),
             interests: self.held(pools.interests),
+            shared_interests: self.held(pools.shared_interests),
         };
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a region of the dial role's face alone does.
@@ -3581,7 +3616,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), counted by `kinds`
-    /// ([`CountedRows::kinds`]): for each row one place of its layout for the session, one for the
+    /// (`CountedRows::kinds`): for each row one place of its layout for the session, one for the
     /// bytes the session gives its advanced caches, or a table of a place for each row the session
     /// keeps of its kind. A row of no bytes, of a kind the session keeps no row of, or for the caches of a
     /// session that gives them no byte takes none. Refused as past the address space for more rows
@@ -3654,7 +3689,17 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 if row.per.in_a_table() {
                     self.put_table(part, count, bytes);
                 } else {
+                    #[cfg(not(wz_rows_late))]
                     self.put(part, count, bytes);
+                    #[cfg(wz_rows_late)]
+                    {
+                        let at = self.put(part, count, bytes);
+                        if matches!(row.per, PlacesPer::SessionCache) {
+                            let first = wz_session_core::cache_arena::first_bytes(bytes);
+                            let kept = self.held(row.layout.size().saturating_add(first));
+                            self.laid.places.cache = (at, self.held(bytes), kept);
+                        }
+                    }
                 }
             }
         }
@@ -4662,13 +4707,31 @@ const fn pool_rows(
     ));
     let (remote_decls, shared_decls) = tried!(decl_rows(
         faces,
-        tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
-            DECL_LIMITS.face,
-            limits.max_remote_decls()
-        )),
+        rows_of_a_peer(
+            tried!(limit_rows::<{ caps::MAX_REMOTE_DECLS }>(
+                DECL_LIMITS.face,
+                limits.max_remote_decls()
+            )),
+            caps::INLINE_REMOTE_DECLS,
+        ),
         tried!(limit_rows::<{ caps::SESSION_MAX_REMOTE_DECLS }>(
             DECL_LIMITS.session,
             limits.session_max_remote_decls(),
+        )),
+    ));
+    let (interests, shared_interests) = tried!(kept_and_shared(
+        1,
+        faces,
+        rows_of_a_peer(
+            tried!(limit_rows::<{ caps::MAX_INBOUND_SUB_INTERESTS }>(
+                INTEREST_LIMITS.face,
+                limits.max_inbound_sub_interests(),
+            )),
+            caps::INLINE_SUB_INTERESTS,
+        ),
+        tried!(limit_rows::<{ caps::SESSION_MAX_INBOUND_SUB_INTERESTS }>(
+            INTEREST_LIMITS.session,
+            limits.session_max_inbound_sub_interests(),
         )),
     ));
     Ok(PeerPoolRows {
@@ -4676,17 +4739,8 @@ const fn pool_rows(
         shared_aliases,
         remote_decls,
         shared_decls,
-        interests: tried!(kind_rows(
-            faces,
-            tried!(limit_rows::<{ caps::MAX_INBOUND_SUB_INTERESTS }>(
-                INTEREST_LIMITS.face,
-                limits.max_inbound_sub_interests(),
-            )),
-            tried!(limit_rows::<{ caps::SESSION_MAX_INBOUND_SUB_INTERESTS }>(
-                INTEREST_LIMITS.session,
-                limits.session_max_inbound_sub_interests(),
-            )),
-        )),
+        interests,
+        shared_interests,
     })
 }
 
@@ -4715,12 +4769,12 @@ const ALIAS_LIMITS: PoolLimit = PoolLimit {
 
 /// The aliases the face of a group holds where each member's keyexprs are its own
 /// (`multicast-declarations`, on a group whose session keeps them:
-/// `GroupDeclarations::keeps_members_keyexprs`): `MAX_MEMBER_KEYEXPRS` for each of the
-/// `MAX_GROUP_MEMBERS` members, so the session's pool reserves at its open what every member may
-/// declare and none runs out after. The face of any other group holds one peer's.
+/// `GroupDeclarations::keeps_members_keyexprs`), where one peer's bound is not more:
+/// `KEPT_MEMBER_KEYEXPRS` for each of the [`GROUP_MEMBERS`] members, shared by all of them. The face
+/// of any other group holds one peer's.
 #[cfg(feature = "multicast-declarations")]
 pub(crate) const GROUP_FACE_ALIASES: usize =
-    caps::MAX_GROUP_MEMBERS.saturating_mul(caps::MAX_MEMBER_KEYEXPRS);
+    GROUP_MEMBERS.saturating_mul(caps::KEPT_MEMBER_KEYEXPRS);
 
 /// The aliases `faces` faces hold together at most, `face` each, `groups` of them a group's
 /// `GROUP_FACE_ALIASES` where that is more.
@@ -4739,6 +4793,18 @@ pub(crate) const fn faces_aliases(faces: usize, groups: usize, face: usize) -> u
     {
         let _ = groups;
         face.saturating_mul(faces)
+    }
+}
+
+/// The rows of one kind a session's block lays out by the bound of one peer, `face` as the open
+/// resolved it: all of them where the block is the host's pages, of which an untouched row is an
+/// address, and no more than the `inline` a table that lies in its face holds where each byte of the
+/// block is memory from the open on (a static block, a heap's).
+const fn rows_of_a_peer(face: (ArenaLimit, usize), inline: usize) -> (ArenaLimit, usize) {
+    if cfg!(feature = "host-pages") {
+        face
+    } else {
+        (face.0, fewer(face.1, inline))
     }
 }
 
@@ -4770,26 +4836,37 @@ pub(crate) const fn kind_rows(
 /// How many faces' bounds of one kind the faces of a session share at most past the rows kept for
 /// each: a session of many faces reserves no more past the kept rows than one of a few, and one
 /// that raises a face's bound raises what its faces share with it.
-const SHARED_DECL_FACES: usize = 4;
+const SHARED_FACES: usize = 4;
 
-/// The rows of what the peers of a session of `faces` faces declare: those kept of each kind,
-/// [`OWN_ROWS`] a face or the bound of one where that is less, and those any face takes past them,
-/// first come first served. A face alone may then hold its bound of a kind, and the faces of a
-/// session of any number [`SHARED_DECL_FACES`] such bounds past what each was kept, which no other
-/// takes; no kind holds more than the session's limit, nor the pool more rows than it names.
-/// Refused as [`kind_rows`] is, and past the rows the one pool of the three kinds holds.
+/// The rows of what the peers of a session of `faces` faces declare, the three kinds of them in one
+/// pool ([`kept_and_shared`]).
 pub(crate) const fn decl_rows(
     faces: usize,
     face: (ArenaLimit, usize),
     session: (ArenaLimit, usize),
 ) -> Result<(usize, usize), ArenaRefused> {
-    let own = if face.1 < OWN_ROWS { face.1 } else { OWN_ROWS };
-    let kept = tried!(kind_rows(faces, (face.0, own), session));
-    let every_kind = PeerPoolRows {
-        remote_decls: kept,
+    let of_one = PeerPoolRows {
+        remote_decls: 1,
         ..NO_POOL_ROWS
-    }
-    .decl_rows();
+    };
+    kept_and_shared(of_one.decl_rows(), faces, face, session)
+}
+
+/// The rows of a pool of `kinds` kinds of what the peers of a session of `faces` faces write: those
+/// kept of each kind, [`OWN_ROWS`] a face or the bound of one where that is less, and those any face
+/// takes past them, first come first served. A face alone may then hold its bound of a kind, and
+/// the faces of a session of any number [`SHARED_FACES`] such bounds past what each was kept, which
+/// no other takes; no kind holds more than the session's limit, nor the pool more rows than it
+/// names. Refused as [`kind_rows`] is, and past the rows the one pool of the kinds holds.
+pub(crate) const fn kept_and_shared(
+    kinds: usize,
+    faces: usize,
+    face: (ArenaLimit, usize),
+    session: (ArenaLimit, usize),
+) -> Result<(usize, usize), ArenaRefused> {
+    let own = fewer(face.1, OWN_ROWS);
+    let kept = tried!(kind_rows(faces, (face.0, own), session));
+    let every_kind = kept.saturating_mul(kinds);
     tried!(rows_within(
         every_kind,
         faces,
@@ -4797,7 +4874,7 @@ pub(crate) const fn decl_rows(
         (session.0, usize::MAX)
     ));
     let past = face.1.saturating_sub(own).saturating_mul(faces);
-    let bounds = face.1.saturating_mul(SHARED_DECL_FACES);
+    let bounds = face.1.saturating_mul(SHARED_FACES);
     let under_session = session.1.saturating_sub(kept);
     let in_pool = MAX_POOL_ROWS.saturating_sub(every_kind);
     Ok((
@@ -5013,6 +5090,27 @@ pub(crate) type HandedTable = wz_session_core::handed::HandedLegs<FACE_SLOT_WORD
 /// One publish a session keeps for its other faces, in a row its arena lends.
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS, LinkCellFlag>;
+
+/// The members each group of a session holds, a row of its member table each: all of
+/// `MAX_GROUP_MEMBERS` where the rows lie in the host's pages, of which an untouched row is an address,
+/// and what a table that is memory from the open on holds elsewhere
+/// (`caps::INLINE_GROUP_MEMBERS`).
+#[cfg(any(feature = "group", feature = "link-settings"))]
+pub(crate) const GROUP_MEMBERS: usize = MADE_MEMBERS
+    .saturating_add(<crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::SPARE);
+
+/// The rows of a group's member table made with it: none where each is made as a member takes it.
+#[cfg(any(feature = "group", feature = "link-settings"))]
+pub(crate) const MADE_MEMBERS: usize =
+    if <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::SPARE != 0 {
+        0
+    } else {
+        caps::INLINE_GROUP_MEMBERS
+    };
+
+// A group of no row would turn every node away.
+#[cfg(any(feature = "group", feature = "link-settings"))]
+const _: () = assert!(GROUP_MEMBERS > 0, "MAX_GROUP_MEMBERS is at least 1");
 
 /// The groups a session's plan counts at most: none in a build that joins no group; one, the
 /// session's transport, in a build whose session holds one group or its links, as zenoh-pico's
@@ -5634,6 +5732,7 @@ const NO_POOL_ROWS: PeerPoolRows = PeerPoolRows {
     remote_decls: 0,
     shared_decls: 0,
     interests: 0,
+    shared_interests: 0,
 };
 
 /// Where a session's arena is reserved from.

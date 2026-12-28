@@ -1265,7 +1265,7 @@ unsafe fn start(record: NonNull<ThreadRecord>) -> Option<Thread> {
 ///
 /// # Safety
 /// As [`start`].
-#[cfg(all(any(unix, windows), feature = "thread-attributes"))]
+#[cfg(all(any(unix, windows), feature = "thread-stacks"))]
 unsafe fn start_sized(record: NonNull<ThreadRecord>, stack_bytes: usize) -> Option<Thread> {
     sys::spawn_sized(record.as_ptr().cast::<c_void>(), stack_bytes).map(|(handle, id)| Thread {
         handle,
@@ -1632,7 +1632,7 @@ pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Result<Thread, ThreadR
 /// [`spawn_fn`] on a stack of `stack_bytes`, the host's default for 0, named by `role` where one
 /// is given and `thread-names` is on: what a thread with attributes is made by
 /// ([`attributes::spawn_attributed`]).
-#[cfg(all(any(unix, windows), feature = "thread-attributes"))]
+#[cfg(all(any(unix, windows), feature = "thread-stacks"))]
 fn spawn_sized<F: FnOnce() + Send + 'static>(
     role: Option<&'static ThreadRole>,
     stack_bytes: usize,
@@ -1656,6 +1656,17 @@ fn spawn_sized<F: FnOnce() + Send + 'static>(
     #[cfg(not(feature = "thread-names"))]
     let _ = role;
     spawn_in_heap(body, start)
+}
+
+/// [`spawn_as`] on a stack of `stack_bytes`, the host's default for 0. The host reserves them and
+/// takes a page as the thread first touches it; none is given where the host refuses the size.
+#[cfg(all(any(unix, windows), feature = "thread-stacks"))]
+pub fn spawn_sized_as<F: FnOnce() + Send + 'static>(
+    role: &'static ThreadRole,
+    stack_bytes: usize,
+    body: F,
+) -> Result<Thread, ThreadRefused> {
+    spawn_sized(Some(role), stack_bytes, body)
 }
 
 /// [`spawn_fn`] through `start`, the record laid in a block of the heap.

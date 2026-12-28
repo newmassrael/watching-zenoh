@@ -808,7 +808,9 @@ def selftest() -> int:
     hooks = Path(__file__).resolve().parents[2] / ".githooks"
     called = {name: re.findall(r"^[^#\n]*validate_once\.py(.*)$", (hooks / name).read_text(encoding="utf-8"), re.M)
               for name in ("pre-commit", "pre-push")}
-    check("a commit's hook alone asks for a commit", called == {"pre-commit": [" --commit"], "pre-push": ["; then"]})
+    # A landing's hook names the judgement twice: started beside the others, and judged where its gate stands.
+    check("a commit's hook alone asks for a commit",
+          called == {"pre-commit": [" --commit"], "pre-push": ["", "; then"]})
     def entry(mode: str, path: str) -> bytes:
         return f"{mode} {'0' * 40} 0\t{path}\0".encode()
 

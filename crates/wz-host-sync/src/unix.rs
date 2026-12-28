@@ -346,7 +346,7 @@ pub(crate) unsafe fn spawn(arg: *mut c_void) -> Option<(Thread, usize)> {
 ///
 /// # Safety
 /// As [`spawn`].
-#[cfg(feature = "thread-attributes")]
+#[cfg(feature = "thread-stacks")]
 pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option<(Thread, usize)> {
     if stack_bytes == 0 {
         return spawn(arg);

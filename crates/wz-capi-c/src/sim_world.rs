@@ -240,6 +240,8 @@ struct State {
     tap: Option<(usize, Vec<u8>)>,
     /// The transport whose writes go nowhere ([`World::silence`]).
     silent: Option<usize>,
+    /// The transport whose program reads nothing sent to it ([`World::stop_reading`]).
+    unread: Option<usize>,
     /// What was written to each listener that is no session's, by its link, since the test last read
     /// it ([`World::stranger_listens`]).
     heard: BTreeMap<wz_capi_c_link_t, Vec<u8>>,
@@ -602,8 +604,9 @@ impl World {
             .map_or_else(Vec::new, |asked| asked.at_ms.clone())
     }
 
-    /// A stream dialled to the world's `n`th locator by no session: its far end says nothing and
-    /// reads nothing, and the listener's session takes it as it takes any other.
+    /// A stream dialled to the world's `n`th locator by no session, which the listener's session takes
+    /// as it takes any other: its far end takes what it is written, which the test reads
+    /// ([`Self::heard`]), and says what the test has it say ([`Self::says`]).
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
     pub(crate) fn stranger_dials(&self, n: u16) -> Stranger {
@@ -612,6 +615,7 @@ impl World {
             link: wz_capi_c_link_t::from(self.state().accepted) + 1,
         };
         let locator = CString::new(Self::locator(n)).expect("a locator");
+        self.state().heard.insert(end.link, Vec::new());
         assert_eq!(self.dial(end, &locator), WZ_CAPI_C_LINK_OK);
         Stranger(end)
     }
@@ -633,13 +637,13 @@ impl World {
         Stranger(end)
     }
 
-    /// What was written to `stranger`, a listener, since it was last asked.
+    /// What was written to `stranger` since it was last asked.
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
     pub(crate) fn heard(&self, stranger: Stranger) -> Vec<u8> {
         let mut state = self.state();
         let heard = state.heard.get_mut(&stranger.0.link);
-        core::mem::take(heard.expect("a stranger that listens"))
+        core::mem::take(heard.expect("a stranger of this world"))
     }
 
     /// Have `stranger` write `batch` to the session at the other end of its stream, under its length
@@ -676,6 +680,13 @@ impl World {
         self.state().silent = Some(node.transport);
     }
 
+    /// Have `node`'s program read nothing sent to it from here on: every write to it would block.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn stop_reading(&self, node: &Node) {
+        self.state().unread = Some(node.transport);
+    }
+
     /// Read on its way what `node` writes to its links from here on ([`Self::tapped`]).
     // As `Self::refuse_listens`.
     #[allow(dead_code)]
@@ -706,6 +717,9 @@ impl World {
         let (to, wide, behind, lost) = {
             let state = self.state();
             let to = state.peer_of(from)?;
+            if state.unread == Some(to.transport) {
+                return Some(WZ_CAPI_C_LINK_WOULD_BLOCK);
+            }
             let behind = state.in_flight.iter().any(|(end, _)| *end == to);
             let lost = state.silent == Some(from.transport);
             (to, state.wide, behind, lost)
@@ -1251,13 +1265,15 @@ mod tests {
     }
 
     /// A stream that holds what the end it is sent to has no room for takes a send past that end's
-    /// queue whole, and hands it on in order behind what it holds as the end is read down; what is
-    /// read on its way is what was sent, and the world does not rest before. CONTROL: a stream of
-    /// a world that holds nothing refuses the same send. Turned red by bytes handed on out of
-    /// their order, a rest with bytes in flight, or a send read twice.
+    /// queue whole, and hands it on as that end is read down, in the order it was sent: a send that
+    /// would fit waits for the one before it that does not. The world does not rest with one of
+    /// them on its way. What a value sent so arrives as is `tests::fragmentation`'s. CONTROL: a
+    /// stream of a world that holds nothing refuses the same send. Turned red by a send handed on
+    /// past one before it, or a rest with bytes in flight.
     #[cfg(feature = "peer")]
     #[test]
     fn a_stream_that_holds_what_is_sent_hands_it_on_in_order() {
+        const HELD: [usize; 2] = [4, 2];
         let world = World::new();
         let listening = world.opened(
             &[
@@ -1267,32 +1283,43 @@ mod tests {
             "the listener opens",
         );
         world.turns_to_rest();
-        let Stranger(dialling) = world.stranger_dials(0);
+        let stranger = world.stranger_dials(0);
+        let Stranger(dialling) = stranger;
         let queue = wz_session_core::caps::APP_LINK_QUEUE_BYTES;
-        // Batches of no bytes, which a session reads past.
+        // Batches of no message: the listener refuses the first, and reads on two bytes at a time
+        // until its close is over, which the world's time standing still keeps from coming.
         let sent = vec![0; queue - queue % 2];
         assert_eq!(world.carry(dialling, &sent), Some(WZ_CAPI_C_LINK_OK));
         assert_eq!(
-            world.carry(dialling, &[0; 4]),
+            world.carry(dialling, &[0; HELD[0]]),
             Some(WZ_CAPI_C_LINK_WOULD_BLOCK),
             "CONTROL: the queue is full"
         );
         world.carries_all();
-        for bytes in [&[0; 4][..], &[0; 2][..]] {
-            assert_eq!(world.carry(dialling, bytes), Some(WZ_CAPI_C_LINK_OK));
+        for len in HELD {
+            assert_eq!(
+                world.carry(dialling, &vec![0; len]),
+                Some(WZ_CAPI_C_LINK_OK)
+            );
         }
-        let held: Vec<usize> = world
-            .state()
-            .in_flight
-            .iter()
-            .map(|(_, bytes)| bytes.len())
-            .collect();
-        assert_eq!(held, [4, 2]);
+        let holds = || -> Vec<usize> {
+            let state = world.state();
+            state
+                .in_flight
+                .iter()
+                .map(|(_, bytes)| bytes.len())
+                .collect()
+        };
         world.hand_on();
-        assert_eq!(world.state().in_flight.len(), 2, "the queue is full yet");
-        assert!(!world.rests());
-        world.turns_to_rest();
-        assert_eq!(world.state().in_flight.len(), 0);
+        assert_eq!(holds(), HELD, "the queue is full yet");
+        world.turns_until("the stream hands on what it holds", || {
+            let held = holds();
+            assert!(HELD.ends_with(&held), "handed on past one before: {held:?}");
+            assert!(held.is_empty() || !world.rests(), "a rest with {held:?}");
+            held.is_empty()
+        });
+        #[cfg(feature = "time-base")]
+        assert!(world.is_up(stranger), "taken by the end it was sent to");
         world.end([listening]);
     }
 

@@ -10,9 +10,17 @@
 //! would have waited for its answers. The bookkeeping tells the machines, and not the thread the
 //! get left on: that thread may stand inside a walk of another column, and two that waited for each
 //! other's turn there would never end.
+//!
+//! A machine whose get has no node to ask is told the same way once the session reaches one
+//! (`Session::awaits_node`), however long that takes.
 
 /// When the session's columns are next told of room for a get.
-pub(super) struct GetRoom(u64);
+pub(super) struct GetRoom {
+    /// The instant they are told by, or one of the two words that are none.
+    due_us: u64,
+    /// Whether a column waits for a node to ask.
+    awaits_node: bool,
+}
 
 impl GetRoom {
     /// No column waits.
@@ -21,7 +29,24 @@ impl GetRoom {
     const CAME: u64 = 0;
 
     pub(super) const fn new() -> Self {
-        Self(Self::NONE)
+        Self {
+            due_us: Self::NONE,
+            awaits_node: false,
+        }
+    }
+
+    /// A column has no node to ask: it is told once there is one.
+    pub(super) fn awaits_node(&mut self) {
+        self.awaits_node = true;
+    }
+
+    /// The session reaches a node: whether a column waits for that.
+    pub(super) fn node_came(&mut self) -> bool {
+        let waits = core::mem::take(&mut self.awaits_node);
+        if waits {
+            self.due_us = Self::CAME;
+        }
+        waits
     }
 
     /// A column's get was refused, which would have ended by `due_us` when it had a deadline: the
@@ -32,7 +57,7 @@ impl GetRoom {
         let due_us = due_us
             .unwrap_or(Self::NONE)
             .clamp(Self::CAME + 1, Self::NONE - 1);
-        self.0 = match self.0 {
+        self.due_us = match self.due_us {
             Self::NONE => due_us,
             Self::CAME => Self::CAME,
             stands => stands.max(due_us),
@@ -41,9 +66,9 @@ impl GetRoom {
 
     /// A get left the table: whether a column waits for that.
     pub(super) fn left(&mut self) -> bool {
-        let waits = self.0 != Self::NONE;
+        let waits = self.due_us != Self::NONE;
         if waits {
-            self.0 = Self::CAME;
+            self.due_us = Self::CAME;
         }
         waits
     }
@@ -51,16 +76,16 @@ impl GetRoom {
     /// The instant the columns are told by, in microseconds of the session's clock; `None` when
     /// none waits.
     pub(super) fn due_us(&self) -> Option<u64> {
-        (self.0 != Self::NONE).then_some(self.0)
+        (self.due_us != Self::NONE).then_some(self.due_us)
     }
 
     /// What the columns are to be told at `now_us`, none waiting after: `false` when a get left
     /// the table, `true` when none did and the wait is over; `None` when there is nothing to tell.
     pub(super) fn take(&mut self, now_us: u64) -> Option<bool> {
-        if self.0 == Self::NONE || self.0 > now_us {
+        if self.due_us == Self::NONE || self.due_us > now_us {
             return None;
         }
-        Some(core::mem::replace(&mut self.0, Self::NONE) != Self::CAME)
+        Some(core::mem::replace(&mut self.due_us, Self::NONE) != Self::CAME)
     }
 }
 
@@ -109,5 +134,23 @@ mod tests {
         room.refused(None);
         assert_eq!(room.take(u64::MAX - 2), None);
         assert!(room.left());
+    }
+
+    /// A column that waits for a node is told at once and once as one comes, whatever a refused
+    /// get's deadline ended before; a node that comes while none waits owes nothing. Turned red by a
+    /// wait for a node a deadline ends, or by a node's coming that tells nobody.
+    #[test]
+    fn a_node_that_comes_is_told_to_who_waited_for_it() {
+        let mut room = GetRoom::new();
+        assert!(!room.node_came(), "CONTROL: nobody waits");
+        assert_eq!(room.due_us(), None);
+        room.awaits_node();
+        assert_eq!(room.take(u64::MAX), None, "no node came");
+        room.refused(Some(5_000));
+        assert_eq!(room.take(5_000), Some(true));
+        assert!(room.node_came());
+        assert_eq!(room.take(0), Some(false));
+        assert!(!room.node_came(), "told once");
+        assert_eq!(room.due_us(), None);
     }
 }

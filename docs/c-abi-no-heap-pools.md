@@ -209,9 +209,10 @@ payload, attachment), its Final owed until the hold is dropped; the replies a qu
 - Lifetime: a get from `z_get` to its last reply's drop or its deadline; a held query from its
   dispatch to the drop of the program's hold.
 - Exhausted: `z_get` answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` having sent nothing; a query that
-  finds no held-query row is answered with its Final at once and counted (the request is not left
-  without an end); a reply past `MAX_PENDING_REPLIES` is refused to the replier, as the session
-  core does today.
+  finds no held-query row is answered with an Err that says why and its Final at once, counted and
+  told in the log (the request is not left without an end); a reply past `MAX_PENDING_REPLIES`, or one the key
+  arena has no room for, is handed on as it comes instead of held for the latest of its key, and
+  told in the log.
 
 ### 4.5 Peer-written tables
 
@@ -445,28 +446,24 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   above), `INSTANCE_KEY_FIELDS`,
   `INSTANCES_PER_MESSAGE`; a schema text read into the process block pool; past them, refused at
   the door.
-- **Scouting**: NEW MAX_SCOUT_HELLOS per window and each Hello's locators at most
-  `MAX_ADMIN_LOCATORS`; a Hello is handed to the callback from a buffer of the window and not kept.
-  The ABI's half is done: the hello the callback reads lends the scouted Hello's own strings
-  through a table of `MAX_ADMIN_LOCATORS` views on the delivering frame (`lend_hello`,
-  `StringArrayState::lent`), so a delivery copies nothing, and the scout reads its config's keys
-  in place; a Hello with more locators than the table is handed through copies, and
-  `z_hello_clone` owns copies. The window's half: a cooperative window records its Hellos in a
-  table (`HelloTable` in `crates/wz-session-core/src/scouting_host/hello_table.rs`) over bytes
-  its host lends, at most `MAX_SCOUT_HELLOS` of them: its marks (where each Hello ends, what it
-  counted) lie at the head of the bytes, and it reads each datagram into the free bytes after its
-  Hellos, and a Hello it takes stays there as it arrived, so no read buffer lies beside the table,
-  no Hello is copied and zeroing the bytes is all a table of none needs. It keeps the marks in 16
-  bits, so `SCOUT_RECORD_BYTES` and `MAX_SCOUT_HELLOS` are held to 65,535 by Kconfig and by the
-  build. A datagram longer than the bytes left is read cut short; a Hello
-  cut so, or past the count, is counted (`HelloTable::refused`), and the Hellos are lent to the
-  callback newest first (`deliver_in_upstream_order`). The pico C ABI lends the table
-  `SCOUT_RECORD_BYTES`, by default the build's `PICO_MULTICAST_BATCH_BYTES`, the batch zenoh-pico
-  reads a scout into, in storage lent for the scout's call alone (`window::storage` in
+- **Scouting**: no count of Hellos or of a Hello's locators bounds a scout. A cooperative window
+  reads each datagram into one buffer and hands the Hello it carries to the callback before the
+  next is read over it (`scout_once` in `crates/wz-capi-coop/src/scout_port.rs`), so a scout tells
+  of every node that answers, in the order they do. The hello the callback reads lends the
+  locators from the bytes they arrived in, through views laid in the buffer past the Hello
+  (`lend_hello`, `StringArrayState::lent`), so a delivery copies nothing and takes nothing of the
+  frame for them; a Hello so long that not all its views fit is handed over in parts, the same
+  node with its next locators. `z_hello_clone` owns copies, in a slot whose size
+  `SCOUT_HELLO_LOCATORS` and `MAX_LOCATOR_LEN` state, and refuses only a hello that takes more
+  bytes. A Hello longer than the buffer is read cut short, handed to nobody and said in the log.
+  The pico C ABI's buffer is `SCOUT_RECORD_BYTES`, by default the build's
+  `PICO_UNICAST_BATCH_BYTES`, the batch zenoh-pico reads a scout into, and two views' room, in
+  storage lent for the scout's call alone (`window::storage` in
   `crates/wz-capi-pico/src/scout.rs`): `z_scout`'s own frame, or memory the program lends
-  `zext_scout_in`, whose size `zext_scout_storage_size` answers. The library keeps no table of its own, so no image carries a
-  scout's memory past a scout, and two scouts, on two threads or one asked from inside another's
-  callback, run over two storages and wait for nothing (`docs/design/zext-session-edges.md`,
+  `zext_scout_in`, whose size `zext_scout_storage_size` answers. The library keeps no buffer of
+  its own, so no image carries a scout's memory past a scout, and two scouts, on two threads or one
+  asked from inside another's callback, run over two storages and wait for nothing
+  (`docs/design/zext-session-edges.md`,
   2). Reading in place took `z_scout`'s frame from 39,096 bytes to about 4,000 (x86-64, the
   default limits), where it had held a read buffer of the largest datagram and a row of every Hello, for
   15 bytes more of `pico-api-coop-nostd` and none of the other judged images: the window's read
@@ -647,7 +644,8 @@ suites (C1co, Layer Z) unchanged.
     as zenoh-pico allocates only for a schema, and a kept sample, reply or query copies its schema
     into the payloads' area with its other bytes.
     The bytes of payloads, strings and slices are blocks of one arena beside them, of
-    `HELD_PAYLOAD_BYTES` bytes, its allocator's control among them (a TLSF allocator, each payload a
+    `HELD_PAYLOAD_BYTES` bytes (at the default, which a host's pages alone hold, memory taken whole
+    reserves the bytes of a full channel instead), its allocator's control among them (a TLSF allocator, each payload a
     block of its own bytes, refused only when no free block holds it; `bytes.rs` `Block` with its
     count in its head in place of `Arc<Backing>`; docs/size/steps/payload-arena.md); every constructor and copy is fallible and answers
     `_Z_ERR_SYSTEM_OUT_OF_MEMORY` with its output null, an alias's release run at once. A reply's and
@@ -744,14 +742,17 @@ suites (C1co, Layer Z) unchanged.
       follows those units; a liveliness get copies its key twice (`ke.to_owned()` and the gate's
       `clone`), once of which goes with U8's gate.
     - History and replay: done for the answer. The program's storage, sized by
-      `zext_replay_publisher_storage_size`, holds past the rings an answer area (`AnswerArea`:
-      the order of the cells, each frame's length, a copy of every frame and one frame's room for
-      the release), aligned wherever the storage starts; one answer at a time copies into it under
-      the cache's lock and replies after it, so an answer allocates nothing. zenoh-pico answers
-      its cache the same way (one outbox held for the whole answer, the cache's lock only for the
-      copy); zenoh-ext replies under a read lock of its cache, so its answers run side by side and
-      a send waits for them. A query asked of the cache from inside a callback of its own answer,
-      on the answering thread, would wait on that answer. The `replay` row's rounds put and do not answer, so the row does not move with it.
+      `zext_replay_publisher_storage_size`, holds past the rings the frames they gave up before an
+      answer sent them and two frames' room, one an answer's frame is copied into under the cache's
+      lock and sent from after it, one for the release, so an answer allocates nothing. Each frame
+      carries a bit for each of the 32 answers that still needs it, so answers of several links go
+      on side by side with no copy of the rings each. zenoh-pico answers its cache one query at a
+      time (one outbox held for the whole answer); zenoh-ext replies under a read lock of its cache,
+      so its answers run side by side and a send waits for them. A send here goes at once to every
+      link but those that are answered, each of which is owed it behind its own answer by a bit of
+      the same rows, and the session passes such a link over by the number of the answer it began
+      with, so a value goes to a link once and a peer that stops reading holds up its own link alone. The `replay` row's rounds put and
+      do not answer, so the row does not move with it.
     - End-to-end and catalogs: the supervision's streams and the catalogs' entries are lent under
       the process's rows already (`ProcessRows`). In this crate their doors allocate the state's
       `Box<Mutex<..>>` when it is made (U9) and a refusal's text (`format!` and `to_string`
@@ -887,7 +888,7 @@ its own either way, and the build still refuses a document that raises a value (
 | `MAX_DECLARED_KEYEXPRS` | 80 | 14 | a key for each entity the preset admits, as the default is |
 | `MAX_PENDING_QUERIES` | 24 | 2 | a get and a querier's get pending at once, in pico's cancellation test |
 | `MAX_PENDING_REPLIES` | 8 | 2 | two queries replied to, in pico's queryable API test |
-| `MAX_PENDING_FINALS` | 8 | 2 | two queries held, in the same test |
+| `MAX_PENDING_FINALS` | 1,024 | 2 | two queries held, in the same test |
 | `DELIVERY_LANE_BYTES` | 65,536 | 4,380 | the least lane the build accepts (`holds_a_read`), below |
 | `MAX_FACES` | 1,000 | 10 | zenoh-pico's `Z_LISTEN_MAX_CONNECTION_NB`, a constant no switch sets (section 9.6) |
 | `MAX_ACCEPT_PENDING` | 100 | 1 | zenoh-pico's accept task, which handshakes one link at a time |
@@ -900,7 +901,7 @@ The limits zenoh-pico has a constant for already default to it (`PICO_UNICAST_BA
 `MAX_KEYEXPR_BYTES` keeps 256: zenoh-pico bounds no key, and a shorter bound would refuse keys a
 router declares and samples it delivers that zenoh-pico takes. The limits of what the peer writes
 (`MAX_INBOUND_SUB_INTERESTS`, `MAX_REMOTE_DECLS`, `MAX_PEER_KEYEXPR_ALIASES`, and
-`MAX_MEMBER_KEYEXPRS`, one group member's own keyexprs, whose default is one peer's 16) keep theirs too: the
+`MAX_MEMBER_KEYEXPRS`, one group member's own keyexprs, whose default is one peer's) keep theirs too: the
 peer, not the program, decides how many it sends, and zenoh-pico allocates each as it comes with no
 bound, so a lower preset would refuse declarations zenoh-pico accepts. Their memory is cut by the
 form of their rows instead: one pool of each kind the faces share, bounded by what the session's
@@ -1196,7 +1197,7 @@ its row `peer tables` and its row `pending gets`:
 
 | part | where | sized by | build's defaults | pico preset |
 |------|-------|----------|-----------------:|------------:|
-| the `Final`s owed to the peer's queries | arena | `MAX_PENDING_FINALS` | 8 rows | 2 |
+| the `Final`s owed to the peer's queries | arena | `MAX_PENDING_FINALS` | 1,024 rows | 2 |
 | the face's pending gets | arena | `MAX_PENDING_QUERIES` | 24 rows | 2 |
 | the heads of the peer's aliases, subscribers, queryables, tokens, the two repeats and interests | registry | none: the rows lie in the pools or the face's spans | 7 heads, 44 bytes on every target | the same |
 
@@ -1345,7 +1346,7 @@ that hold it, read against the features each image turns on in `wz-capi-coop`
 | none of the four | 456 |
 
 None of the four turns on `std`, `router`, `open-plan`, `admin-space`, `transport-shm`,
-`gossip`, `read-team`, `lease-beside-read`, `driven-reader`, `interceptors`, `link-tasks`
+`gossip`, `read-team`, `paced-window`, `driven-reader`, `interceptors`, `link-tasks`
 or `tls-rustls`; `wz_owners` (`build.rs`) needs `read-team` and is off in all four.
 
 ### 10.2 The classes

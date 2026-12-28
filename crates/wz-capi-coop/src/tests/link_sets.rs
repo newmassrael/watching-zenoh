@@ -868,8 +868,8 @@ fn a_publish_on_one_connect_rows_slot_reaches_that_endpoint_alone() {
 
 /// A session that dials both of its connect rows and declares a publisher on the slot of row `row`,
 /// whose bare put goes the plain way: the session and the publisher's write filter. `opener`, the
-/// node behind the other row, declares the subscriber that opens the filter, so it stays open
-/// whatever becomes of the set's own link; the filter counts every face, whatever the set. A lost
+/// node whose link the test leaves up, declares the subscriber that opens the filter, so it stays
+/// open whatever becomes of the other link; the filter counts every face, whatever the set. A lost
 /// link is dialled again soon.
 #[cfg(all(feature = "push", feature = "link-sets", feature = "listen"))]
 fn publisher_on_a_row(
@@ -910,7 +910,9 @@ fn publisher_on_a_row_under(
         .expect("a connect row of the build")
         .get();
     let filter = plain_publisher_on_set(&engine, "demo/pub/p", slots([slot]));
-    opener.send(super::Command::DeclareSubscriber(7, "demo/pub/**"));
+    // On the filter's own key, as a router answers an aggregated Interest: of a node that answers
+    // Interests a wider key opens no filter that asked so (`aggregate-filter-match = equals`).
+    opener.send(super::Command::DeclareSubscriber(7, "demo/pub/p"));
     sim.reads_until(
         &engine,
         "the opener's subscriber to open the filter",
@@ -2432,10 +2434,7 @@ fn a_liveliness_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_name
                     ..wz_capi_port::GetOrder::plain(
                         "demo/sets/**",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::tokens(
-                            0,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
-                        ),
+                        wz_capi_port::GetOf::tokens(0),
                     )
                 },
                 None,
@@ -2520,10 +2519,7 @@ fn a_limited_liveliness_get_is_refused_by_name() {
                     ..wz_capi_port::GetOrder::plain(
                         "demo/links/**",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::tokens(
-                            0,
-                            wz_session_core::reply_sink::DeadlineTold::Reply
-                        ),
+                        wz_capi_port::GetOf::tokens(0),
                     )
                 },
                 None,

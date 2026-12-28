@@ -71,7 +71,7 @@ engine-coop = [
     "wz-capi-coop/declare",
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
-    "wz-capi-coop/lease-beside-read",
+    "wz-capi-coop/paced-window",
     "wz-capi-coop/driven-reader",
     "dep:wz-driver-tokio",
     "wz-capi-coop/listen",

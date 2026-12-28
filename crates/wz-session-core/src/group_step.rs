@@ -1005,13 +1005,16 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
 
     /// One read of the step the walk began, against `params`: the next datagram the socket holds
     /// walked into `events`, from where an earlier walk of it stopped, or kept where the walk stops
-    /// inside it before a record `events` takes no other, each counted in the walk.
+    /// inside it before a record `events` takes no other, each counted in the walk. One read behind
+    /// another of the step is stamped by a reading of `clock` made as it is read, where the step
+    /// has one: the callbacks of the one before may have run for long.
     pub fn read_one<L, H, Q, R, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         params: &MulticastParams,
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
         events: &mut E,
         stats: &R,
+        clock: Option<&StepClock<'_>>,
     ) -> ReadOne
     where
         L: GroupLink + ?Sized,
@@ -1025,9 +1028,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         let link = &mut *parts.link;
         let chains = &mut *parts.chains;
         let resume = &mut self.resume;
-        let (now_ms, may_stop) = (self.walk.now_ms, self.walk.may_stop);
+        let (mut now_ms, may_stop) = (self.walk.now_ms, self.walk.may_stop);
+        let behind = clock.filter(|_| self.walk.read != 0);
         let mut stopped = None;
         let took = link.recv_with(&mut |bytes, src| {
+            if let Some(clock) = behind {
+                now_ms = clock.call(ClockAsk::MsAt(clock.call(ClockAsk::NowUs)));
+                events.goes_on(Some(now_ms));
+            }
             let walked_from = resume.take();
             // A kept datagram walked on from where it stopped was counted at its first walk.
             if walked_from.is_none() {
@@ -1261,9 +1269,13 @@ where
     // receive.
     #[inline(never)]
     fn read<F: EventSink>(&mut self, sink: &mut F) -> bool {
-        self.step
-            .read_one(self.params, self.parts, sink, self.stats)
-            != ReadOne::Empty
+        self.step.read_one(
+            self.params,
+            self.parts,
+            sink,
+            self.stats,
+            self.clock.as_ref(),
+        ) != ReadOne::Empty
     }
 
     /// The next datagram the run's reads take into `sink` after a wait, waited for where the
@@ -1427,9 +1439,12 @@ mod tests {
 
     /// An in-memory socket: what it was handed to read, what a wait in its receive keeps next,
     /// one a wait, what it sent, and the datagram it lent last, which it keeps for the next read
-    /// where it keeps one its reader stopped inside.
+    /// where it keeps one its reader stopped inside. It does not open where it `refuses`, and has
+    /// no carrier where that is `gone`.
     #[derive(Default)]
     struct Wire {
+        refuses: bool,
+        gone: bool,
         inbound: VecDeque<(Vec<u8>, SocketAddr)>,
         waiting: VecDeque<(Vec<u8>, SocketAddr)>,
         waits: Vec<(u64, u64)>,
@@ -1440,14 +1455,14 @@ mod tests {
 
     impl GroupLink for Wire {
         fn open(&mut self) -> bool {
-            true
+            !self.refuses
         }
         fn close(&mut self) {
             self.closes += 1;
         }
         fn service(&self) {}
         fn carrier_up(&self) -> bool {
-            true
+            !self.gone
         }
         fn send_to_group(&mut self, datagram: &[u8]) {
             self.sent.push(datagram.to_vec());
@@ -1587,6 +1602,78 @@ mod tests {
             events,
             &(),
         )
+    }
+
+    /// A group whose link does not open is a lost link, answered by its first step: no beacon
+    /// leaves on it, the JOIN it holds is not read, and it is let go of once. The CONTROL is the
+    /// same group on a link that opens. Turned red by a step that runs a session whose link did
+    /// not open (`GroupStep::lost_at_open` unread), or by one that keeps the link.
+    #[test]
+    fn a_group_whose_link_does_not_open_sends_no_beacon_and_ends_lost() {
+        for refuses in [false, true] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire {
+                refuses,
+                ..Wire::default()
+            };
+            wire.inbound
+                .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
+            let mut step = GroupStep::opened(&mut dispatcher, &mut wire, None);
+            let mut events = |_: IterationEvent<'_, '_>| {};
+            let ended = step_at(&mut dispatcher, &mut wire, &mut step, 0, 1, &mut events);
+            let ran = usize::from(!refuses);
+            assert_eq!(
+                matches!(ended, Some(MulticastOutcome::LinkLost(_))),
+                refuses,
+                "{ended:?}"
+            );
+            assert_eq!(dispatcher.is_running(), !refuses);
+            assert_eq!(wire.sent.len(), ran, "the beacon, where the link opened");
+            assert_eq!(
+                wire.inbound.len(),
+                1 - ran,
+                "the JOIN, read where it opened"
+            );
+            assert_eq!(dispatcher.active_peers(), ran);
+            assert_eq!(
+                wire.closes,
+                1 - ran,
+                "a link that did not open is let go of"
+            );
+        }
+    }
+
+    /// A group whose carrier went ends as a lost link at its next step: its members go with it,
+    /// its link is let go of, and nothing is sent over a link that carries nothing, a beacon that
+    /// is due included. The CONTROL is the step before, which admits the member and beacons.
+    /// Turned red by a step that beacons before it asks for the carrier, or by an end that keeps
+    /// the members or the link.
+    #[test]
+    fn a_group_whose_carrier_went_ends_lost_with_its_members_and_its_link() {
+        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+        let mut wire = Wire::default();
+        let mut step = GroupStep::opened(&mut dispatcher, &mut wire, None);
+        wire.inbound
+            .push_back((join_of([0x11, 0x22, 0x33, 0x44]), at(7447)));
+        let mut events = |_: IterationEvent<'_, '_>| {};
+        assert!(step_at(&mut dispatcher, &mut wire, &mut step, 0, 1, &mut events).is_none());
+        assert_eq!(
+            (dispatcher.active_peers(), wire.sent.len(), wire.closes),
+            (1, 1, 0),
+            "CONTROL: a member, a beacon, and the link held"
+        );
+        wire.gone = true;
+        let ended = step_at(&mut dispatcher, &mut wire, &mut step, 2_000, 1, &mut events);
+        assert!(
+            matches!(ended, Some(MulticastOutcome::LinkLost(_))),
+            "{ended:?}"
+        );
+        assert!(!dispatcher.is_running());
+        assert_eq!(
+            (dispatcher.active_peers(), wire.sent.len(), wire.closes),
+            (0, 1, 1),
+            "no member, no second beacon, and the link let go of"
+        );
     }
 
     /// A member's JOIN that the group's `end-transport` meets ends the session in the read that
@@ -2083,37 +2170,64 @@ mod tests {
     }
 
     /// A run with no time to wait, the step of a read that does not wait in the socket's receive,
-    /// reads once at the step's reading what the socket holds, up to the bound: it waits for
-    /// nothing, tells its hand of no wait and reads no clock. Turned red by a run that waits where
-    /// it has no time to (`GroupStep::waits_until`), that reads a clock of its own, or that reads
-    /// past its bound.
+    /// reads once what the socket holds, up to the bound: it waits for nothing and tells its hand of
+    /// no wait. Its first datagram is stamped with the step's reading and reads no clock, and the one
+    /// behind it with a reading made as it is read, so the member it names keeps its lease from
+    /// there. Turned red by a run that waits where it has no time to (`GroupStep::waits_until`), that
+    /// reads past its bound, that reads a clock for a step of one datagram, or that stamps every
+    /// datagram with the step's reading (`GroupStep::read_one` without its `behind`).
     #[cfg(feature = "session-unicast")]
     #[test]
     fn a_run_with_no_time_to_wait_reads_what_is_held_once_and_waits_for_nothing() {
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut wire = Wire::default();
-        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
-            GroupStep::opened(&mut dispatcher, &mut wire, None);
-        let member = (join_of([0x11, 0x22, 0x33, 0x44]), at(7447));
-        wire.inbound = core::iter::repeat_n(member.clone(), 3).collect();
-        wire.waiting.push_back(member);
-        let two = NonZeroUsize::new(2).expect("two");
-        let mut hand = RunHand::default();
-        let read = run_at(
-            &mut dispatcher,
-            &mut wire,
-            &mut step,
-            two,
-            0,
-            0,
-            &Readings::of(&[]),
-            &mut hand,
-        );
-        assert_eq!(read, 2, "one walk, up to the bound");
-        assert_eq!(wire.inbound.len(), 1, "what lies past the bound is left");
-        assert!(step.read_to_bound(), "and the step says so");
-        assert!(wire.waits.is_empty() && hand.waits.is_empty(), "no wait");
-        assert_eq!(wire.waiting.len(), 1, "CONTROL: a wait had one to keep");
+        let first = (join_of([0x11, 0x22, 0x33, 0x44]), at(7447));
+        let second = (join_of([0x55, 0x66, 0x77, 0x88]), at(7448));
+        let one: (&[u64], &[SocketAddr]) = (&[], &[]);
+        let two: (&[u64], &[SocketAddr]) = (&[3_000_000], &[at(7448)]);
+        for (most, (readings, left)) in [(1, one), (2, two)] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            wire.inbound = [first.clone(), second.clone(), first.clone()]
+                .into_iter()
+                .collect();
+            wire.waiting.push_back(first.clone());
+            let clock = Readings::of(readings);
+            let mut hand = RunHand::default();
+            let read = run_at(
+                &mut dispatcher,
+                &mut wire,
+                &mut step,
+                NonZeroUsize::new(most).expect("a bound of one or more"),
+                0,
+                0,
+                &clock,
+                &mut hand,
+            );
+            assert_eq!(read, most, "one walk, up to the bound");
+            assert_eq!(
+                wire.inbound.len(),
+                3 - most,
+                "what lies past the bound is left"
+            );
+            assert!(step.read_to_bound(), "and the step says so");
+            assert!(wire.waits.is_empty() && hand.waits.is_empty(), "no wait");
+            assert_eq!(wire.waiting.len(), 1, "CONTROL: a wait had one to keep");
+            assert!(
+                clock.0.borrow().is_empty(),
+                "a reading for each datagram behind the first: {most}"
+            );
+            assert_eq!(dispatcher.active_peers(), most);
+
+            wire.inbound.clear();
+            let mut quiet = |_: IterationEvent<'_, '_>| {};
+            assert!(step_at(&mut dispatcher, &mut wire, &mut step, 5_050, 1, &mut quiet).is_none());
+            let stay: Vec<SocketAddr> = dispatcher.members().map(|m| m.addr).collect();
+            assert_eq!(
+                stay, left,
+                "at 5,050 the member heard at 0 is gone, the one heard at 3,000 is not"
+            );
+        }
     }
 
     /// A run ends at its deadline, where its hand owes the session a turn, and at a hand that

@@ -3138,6 +3138,217 @@ deferred_overwritten and periodic_replaced say so. A library of the additional f
 asks this of the core by adding ZEXT_AFTER_ANSWER_PUTS to the awaits of zext_after_answer_t.
 '''
 
+[[revision]]
+revision = 169
+major = 1
+records = ["limit-width"]
+summary = '''
+A bound among the limits a config document states (zext/limits) is a whole number up to 4294967294
+or "unbounded", in a library of any word size: a larger number is refused as outside the limit's
+range, and 4294967295, which the header gives a bound the build leaves open, states "unbounded". A
+64-bit library took any number up to its own word before; a 32-bit one answers as it did.
+A change of meaning, approved by the owner's delegate, 2026-12-28: A session keeps each limit in 32 bits, the width the build's own ranges already end at, so a number
+past it is refused where it is stated and never cut.
+'''
+
+[[revision]]
+revision = 170
+major = 1
+records = ["an-endpoint-is-refused-for-a-key-nothing-reads"]
+summary = '''
+An endpoint's config is read past a key its link does not read. Until now, as in zenoh-pico, the reading
+ended at that key, and every key written after it was lost unsaid. On an endpoint
+whose link is encrypted (tls/, dtls/, quic/), to dial or to listen on, such a key now refuses the open:
+z_open answers _Z_ERR_CONFIG_LOCATOR_INVALID (-91), and the log names the key. On any other link it is
+passed over and named in the log. A word of the config with no `=` now refuses the endpoint wherever it
+stands.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a check of the peer that stood after such a key, or was misspelt, was left out and the link opened unchecked.
+'''
+
+[[revision]]
+revision = 171
+major = 1
+records = ["cut-answer"]
+summary = '''
+A replay publisher whose answer was cut, its link taking nothing for as long as a send waits for
+room, tells whoever asked an error and then the final once the link has room, for as long as the link
+lives, and counts each answer that went short in the new last field answers_short of
+zext_replay_publisher_counts_t, which a program built against a shorter struct is not written. A
+library of the additional features built apart reads it as ZEXT_AFTER_ANSWER_CUT in the awaits of
+zext_after_answer_t. A replay subscriber whose query was answered with an error ends its round
+abandoned, and counts it so, rather than live.
+'''
+
+[[revision]]
+revision = 172
+major = 1
+records = ["get-tells-cut-short"]
+summary = '''
+A get, a liveliness get too, that ends before every peer it was asked of ended its answer calls its
+reply closure once more, after its last reply and before the drop, with an error reply:
+`Timeout` where its deadline passed, `Link lost` where a link it was asked on ended or the peer
+closed it. Before, the closure was dropped alone, as after a whole answer. A `z_close` made after
+the get ended changes nothing of it, and a get its program ended itself is still dropped alone. The
+session policy `get-tells-cut-short`, which a program can state `off`, gives back the drop alone.
+`z_liveliness_get` answers -100, as `z_get` does, where its link has no room for it to the end of
+the send's wait; before, it answered 0 and dropped its closure, handed nothing.
+A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-24, is that a defect of zenoh-pico is not to be followed; that a get cut short in silence is such a defect is the judgment of the owner's delegate, not of the owner: its program reads a part of an answer as the whole, and zenoh tells the deadline by an error reply. The approval is of what a session does where its program states no value, and of nothing else.
+'''
+
+[[revision]]
+revision = 173
+major = 1
+records = ["filtered-write-before-told"]
+summary = '''
+A put of a publisher and a get of a querier made before a peer of the session has told what it
+declared are sent to that peer, and held back only once it has told and declared none that matches.
+Before, as in zenoh-pico, they were sent to nobody and answered Z_OK: the put was lost, and the get
+dropped its closure in the call, as one no queryable answers. A put of a publisher whose session has
+no link up is answered the error of one no link took, where it was answered Z_OK as held back.
+A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-26, is that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note; that this answer is one of those is the judgment of the owner's delegate, not of the owner: a write its peers had not yet been heard on is not one that nobody wants.
+'''
+
+[[revision]]
+revision = 174
+major = 1
+records = ["refused-reply-told"]
+summary = '''
+Whoever asked a query one of whose replies z_query_reply, z_query_reply_del or z_query_reply_err
+answered with -100 for want of room is told an error reply, "the answer was cut short", before the
+final. Before, it heard the replies that went and the final, as after a whole answer. It is so for a
+reply refused at once in the queryable's callback and for one refused elsewhere once its wait was
+spent, on a link and on a group alike, and stays so though the program makes the same reply again and
+it goes. What the program that answers is told is as before. A reply too large or that cannot be
+written is refused with nothing said to whoever asked, as before.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rules: an existing public contract is put right (2026-12-26 12:02, «배포 안내 없이 항상 올바르게 개선해»), and no defect of the reference is copied (2026-12-24). The delegate's judgement: a get that ends by its final is one answered whole, and a part of an answer ended so was not that.
+'''
+
+[[revision]]
+revision = 175
+major = 1
+records = ["get-tells-link-full"]
+summary = '''
+A get, a querier's and a liveliness get too, that asks some of its peers and leaves one out, whose link
+has no room for the request to the end of the send's wait or refuses it, calls its reply closure once
+more, after its last reply and before the drop, with an error reply: `Link full`, of the form of
+`Timeout` and `Link lost`. Before, the closure was dropped alone, as after a whole answer. Of more
+than one cause one is told: the deadline's where it ended the get, else the first. A get no link took is as it was: its call answers -100 and
+its closure is told nothing. The session policy `get-tells-cut-short` stated `off` tells none.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rules: no defect of the reference is copied (2026-12-24), and an existing public contract is put right (2026-12-26). The delegate's judgement: get-tells-cut-short tells a get that a peer's answer is not whole, and a peer a full link kept from being asked is the same silence.
+'''
+
+[[revision]]
+revision = 176
+major = 1
+records = ["blocking-miss-told"]
+summary = '''
+A put, a publisher's put and a delete that may not be dropped answer -100
+(`_Z_ERR_TRANSPORT_TX_FAILED`) where a link that stands had not taken them as their wait ended,
+though another link did, and their report says `ZEXT_SEND_PARTIAL`; before, they answered 0 and
+reported sent. The peers of the links that took the message have it, and so have the session's own
+subscribers: not to send it to them again is the caller's part. A link with no room for a message
+counts it once in `messages_lost_this_life`, whatever the call that sent it answered; before, one
+whose sender was told was left out. What a message that may be dropped answers, what one answers
+whose other link was lost under it, and the length of the wait are as before.
+A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-24, is that a defect of zenoh-pico is not to be followed; that a success answered of a message that may not be dropped and that a chosen peer never reads is such a defect is the judgment of the owner's delegate, not of the owner: neither end is told of the loss.
+'''
+
+[[revision]]
+revision = 177
+major = 1
+records = ["get-calls-in-turn"]
+summary = '''
+A get, a querier's and a liveliness get too, whose reply closure one thread runs while another thread takes a further reply
+of it: that reply waits whole, in the order the replies came, and the thread the running call is of hands
+it once the call returned, so the closure is called for one reply of a get at a time and its end follows
+the last. Before, a session whose policy lets its links be read at once called the closure for both at
+once. A reply the session has no room to keep that long is let go of, and the closure is called once more,
+before the drop, with an error reply: `Reply lost`, of the form of `Timeout`, `Link lost` and
+`Link full`. Of more than one cause one is told: the deadline's where it ended the get, else the first.
+The session policy `get-tells-cut-short` stated `off` tells none.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: the calls of one get come one at a time, and a reply let go of for want of room is told as every other cut answer is.
+'''
+
+[[revision]]
+revision = 178
+major = 1
+records = ["lease-beside-read"]
+summary = '''
+A session whose policy `lease-beside-read` is `on` runs a lease task of its own: one thread, however
+many links it has, that sends the keep-alives of every link while the read is inside a callback of the
+program or waits for room in a full channel, so its peers do not end the link for a callback that runs
+longer than the lease. The policy is `off` where a program states none, and the read sends the
+keep-alives as before. Where it is `on` the thread starts with the read task, zp_start_lease_task and
+zp_stop_lease_task start and end it alone, zp_lease_task_is_running answers whether it runs,
+zext_session_get_task_count counts it and zext_session_get_task_name names it `lease`. A session the
+application drives, and a build of one thread, have none.
+'''
+
+[[revision]]
+revision = 179
+major = 1
+records = ["pieces-go-on"]
+summary = '''
+`zext_segment_sender_put`, `zext_transfer_sender_put` and, for a frame it puts at once in pieces,
+`zext_replay_publisher_put` go on past a piece that one peer took and another missed
+(`ZEXT_SEND_PARTIAL`): every piece is put, and the code of the first such piece is answered once, at
+the end, with `result->sent` every piece. Since revision 176 they stopped there and answered its
+code, and before that revision they went on and answered 0. A piece no link took stops the message
+as before. Each piece is a network message, so `messages_lost_this_life` of the link that missed
+some rises by one for each. A library with `segment-sender`, `transfer-sender` or `replay-cache`
+has `publication-options` too, whose report they read.
+A change of meaning, approved by the owner's delegate, 2026-12-28: A peer that took a piece joins the message only from all of them, so stopping at the first piece
+another peer missed cut the message for the peer that reads.
+'''
+
+[[revision]]
+revision = 180
+major = 1
+records = ["get-holds-peers-back"]
+summary = '''
+A reply of a get that a link brings while the get's reply closure runs for another reply, and that the
+session has no room to keep till that call returns, is no longer let go of. The link is read no further
+till the room is there, its peer is held back meanwhile by the link's own transport, and every reply is
+handed, each peer's in the order it sent them. Whatever else that link carries waits behind the reply;
+the session's other links are read on. The get's deadline, its cancellation, its querier's undeclaration
+and `z_close` have the link read on at once. `Reply lost` is told only of a reply no link's read could
+stop before: one of the session's own queryables or tokens, of a member of a group, or passed on by the
+session as a router. A closure that itself waits for something such a link is yet to bring waits till the
+get's deadline.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: a closure slower than the links of several peers holds those peers back, as it does the peer of one link, and loses none of their replies.
+'''
+
+[[revision]]
+revision = 181
+major = 1
+records = ["link-node"]
+summary = '''
+A library of the additional features built apart may have the puts of one publisher pass a link over
+while it answers a query that link brought, and put to that link alone behind the answer:
+ZEXT_AFTER_ANSWER_LINK in the awaits of zext_after_answer_t, as the first field of the new struct
+zext_after_answer_link_t, and ZEXT_AFTER_ANSWER_ENDED, which tells its run that the answer is over.
+The struct says from which number of answer on the link is passed over (passes_from) and how many
+values are given up as it is let go of (gives_up). One more run of it is asked for by a second struct
+with ZEXT_AFTER_ANSWER_AGAIN in its awaits; the struct itself, named with no query, is let go of. A run
+is refused one put past its sixteenth and comes again. Extension interface 1.15. No function of a program changes.
+'''
+
+[[revision]]
+revision = 182
+major = 1
+records = ["waits-ended"]
+summary = '''
+A put, a publisher's put and a delete that waited for a link answer -100
+(`_Z_ERR_TRANSPORT_TX_FAILED`) where that link was lost, or the session closed, before it took them,
+though another link did, and their report says `ZEXT_SEND_PARTIAL`; before, they answered 0 and
+reported sent. So does one that may be dropped, and one with a retry whose link is lost between two
+of its passes. A put to a set of nodes, and one sent to all or to none, whose link is lost while the
+put waits for it answers so too, once the others have it whole; before, its code did not count that
+link. The report's entry of a link that was lost reads `ZEXT_SEND_NO_ROUTE` or `ZEXT_SEND_DROPPED`. A link lost with a short write still in its stack is not told, and what a write answers that no
+link took is as before.
+A change of meaning, approved by the owner's delegate, 2026-12-29: the owner's principle, of 2026-12-26, is that an existing public contract is put right without asking; that a write that waited answers 0 only where every link it was for took it, so that a success answered of a value that never left is a defect, is the judgment of the owner's delegate, not of the owner.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3976,6 +4187,29 @@ reason = '''
 the owner, 2026-12-04: no core name in the product; a package's release notes read these words
 '''
 approved_by = "the owner's delegate, 2026-12-15"
+
+[[correction]]
+revision = 176
+records = ["correct-rev-176-send-again"]
+summary = '''
+A put, a publisher's put and a delete that may not be dropped answer -100
+(`_Z_ERR_TRANSPORT_TX_FAILED`) where a link that stands had not taken them as their wait ended,
+though another link did, and their report says `ZEXT_SEND_PARTIAL`; before, they answered 0 and
+reported sent. The peers of the links that took the message have it, and so have the session's own
+subscribers: one who sends it again to all sends it to them twice. `link_report` names the node at
+the end of each link that did not take it (an entry that reads `ZEXT_SEND_DROPPED`), and a put or
+a delete with those nodes as `targets` goes to them alone, under the session's targeted-publication
+policy, off by default. A link with no room for a message counts it once in
+`messages_lost_this_life`, whatever the call that sent it answered; before, one whose sender was
+told was left out. What a message that may be dropped answers, what one answers whose other link
+was lost under it, and the length of the wait are as before.
+A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-24, is that a defect of zenoh-pico is not to be followed; that a success answered of a message that may not be dropped and that a chosen peer never reads is such a defect is the judgment of the owner's delegate, not of the owner: neither end is told of the loss.
+'''
+reason = '''
+Its words left sending the message again to the caller and did not say how: the report names the
+nodes that missed it, and a write to those nodes reaches them alone.
+'''
+approved_by = "the owner's delegate, 2026-12-28"
 
 [[capability]]
 id = 1
@@ -4837,3 +5071,8 @@ since = 133
 id = 191
 name = "app-transport-lend"
 since = 138
+
+[[capability]]
+id = 192
+name = "lease-beside-read"
+since = 178

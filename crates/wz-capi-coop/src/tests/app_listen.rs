@@ -1274,10 +1274,15 @@ mod under_way {
             ),
         ];
         for (endpoint, policy, mut config) in tried {
-            // Stated for the text the config writes, of which the program is handed what the link
-            // reads.
+            // Stated for the text the config writes, a key no link reads in it. The program is handed
+            // a group's text as it is written, and a port's locator alone.
             let tail = if endpoint.contains('#') { ';' } else { '#' };
             let written = format!("{endpoint}{tail}unheard=1");
+            let handed = if config.groups.is_empty() {
+                &endpoint
+            } else {
+                &written
+            };
             for join in &mut config.groups {
                 join.endpoint.clone_from(&written);
             }
@@ -1297,15 +1302,15 @@ mod under_way {
             let engine = open_stating(&sim, &transport, config, statements, policy);
             for (wait_ms, opens) in [(20, 2), (30, 3), (30, 4)] {
                 transport
-                    .event(asked.port(&endpoint), ProgramEvent::Closed)
+                    .event(asked.port(handed), ProgramEvent::Closed)
                     .unwrap();
                 assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
                 sim.advance_ms(wait_ms - 1);
                 assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-                assert_eq!(asked.opens(&endpoint), opens - 1, "CONTROL: {endpoint}");
+                assert_eq!(asked.opens(handed), opens - 1, "CONTROL: {handed}");
                 sim.advance_ms(1);
                 assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-                assert_eq!(asked.opens(&endpoint), opens, "{endpoint}: {wait_ms} ms");
+                assert_eq!(asked.opens(handed), opens, "{handed}: {wait_ms} ms");
             }
             drop(engine);
             transport.release_drive(word);

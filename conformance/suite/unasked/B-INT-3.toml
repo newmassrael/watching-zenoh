@@ -1,8 +1,0 @@
-[[unasked]]
-text = "and sends a peer none."
-because = "waits"
-why = '''
-It waits for a configuration in which a peer is told of a declaration for its Interest alone, as one
-in a region behind the implementation is. Beside it, zenoh tells a peer each declaration and its end
-with no Interest, so the end shows nothing of the Interest that ended.
-'''

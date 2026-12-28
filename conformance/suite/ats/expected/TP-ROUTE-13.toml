@@ -1,0 +1,30 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "excluded"
+wz-pico = "excluded"
+zenoh = "pass"
+wz-zenoh = "fail"
+zenoh-c = "pass"
+wz-zenoh-c = "fail"
+
+[[why]]
+libraries = ["wz-zenoh", "wz-zenoh-c"]
+text = '''
+zenoh's router holds nothing more of what it told a peer for an Interest once that has ended, so it
+sends no undeclaration. wz's holds it for a peer as it does for a client, and sends one.
+'''
+sources = [
+    '`zenoh/src/net/routing/hat/peer/interests.rs` @ `.remove_simple_resource_interest(msg.id);`',
+]
+
+[faults]
+NamesWhole = "pass"
+KeepsInterest = "fail"
+UndeclaresToPeer = "fail"
+TellsNothingLater = "inconc"
+SendsNothing = "inconc"
+AnswersNoInterest = "inconc"
+Silent = "inconc"
+NoUpperTester = "inconc"

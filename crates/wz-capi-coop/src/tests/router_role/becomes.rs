@@ -422,16 +422,11 @@ fn what_a_peer_was_told_before_the_first_client_is_told_it_once() {
     });
 }
 
-/// The hub on [`becoming_config`] or on [`hub_config`], as `becomes` says, which tells a client the
-/// subscribers it asked for alone (its policy `interest-answer` on), and its address.
+/// The hub on [`hub_config`], which tells a client the subscribers it asked for alone (its policy
+/// `interest-answer` on), and its address.
 #[cfg(feature = "interest-answer")]
-fn telling_as_asked(sim: &Sim, becomes: bool) -> (HandedSession, SocketAddr) {
-    let config = if becomes {
-        becoming_config()
-    } else {
-        hub_config()
-    };
-    answering_hub(sim, config)
+fn telling_as_asked(sim: &Sim) -> (HandedSession, SocketAddr) {
+    answering_hub(sim, hub_config())
 }
 
 /// A node answers a reply whose own bytes cannot be written as its session's `unwritable-reply`
@@ -810,25 +805,43 @@ fn a_nodes_replies_leave_with_their_final_as_its_policy_says() {
     }
 }
 
-/// The client that has the hub become a node asked for no subscriber, so it is told of none and
-/// of the end of none: a peer that reads the end of one it never held closes its session
-/// (`vendor/zenoh-pico/src/session/interest.c` @ `if (prev_decl == NULL) {`). The CONTROL is A, a peer, told it once by the session and
-/// not told it went. Turned red by a client's unasked subscribers handed to the router as told
-/// (`EngineState::held_by_peer`).
+/// The client that has the hub become a node asked for no subscriber. Where its link is sent no end
+/// of a push it is told of none and of the end of none; where it is, it is told the subscriber
+/// ahead of that end and once, and that it went when it goes: a peer that reads the end of one it
+/// never held closes its session (`vendor/zenoh-pico/src/session/interest.c` @
+/// `if (prev_decl == NULL) {`). The CONTROL is A, a peer, told it once by the session and told it
+/// went as it goes. Turned red by a client's subscribers handed to the router as told where they
+/// were not, or left out where they were (`EngineState::held_by_peer`).
 #[cfg(feature = "interest-answer")]
 #[test]
-fn a_client_that_asked_nothing_is_told_the_end_of_nothing() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (hub, at) = telling_as_asked(&sim, true);
-        let _ = hearing(&hub, "demo/heard");
-        let a = peer_beside(&sim, &hub, at);
-        let c = client_beside(&sim, at);
-        sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
-        sim.turns_to_rest();
-        assert_eq!(held_subscribers(&a).len(), 1, "CONTROL: A holds it");
-        assert_eq!(held_subscribers(&c), Vec::<u64>::new());
-    });
+fn a_client_that_asked_nothing_is_told_the_end_of_what_it_was_told_alone() {
+    for (initial_final, pushed) in [
+        (crate::InitialFinal::NO_LINK, 0),
+        (crate::InitialFinal::EVERY_PEER_LINK, 1),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let config = becoming_config().with(|config| CoopConfig {
+                initial_final,
+                ..config
+            });
+            let (hub, at) = answering_hub(&sim, config);
+            let (_, heard) = hearing_from(&hub, "demo/heard", Locality::Any);
+            let a = peer_beside(&sim, &hub, at);
+            let c = client_beside(&sim, at);
+            sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
+            sim.turns_to_rest();
+            assert_eq!(held_subscribers(&a).len(), 1, "CONTROL: A holds it");
+            assert_eq!(held_subscribers(&c).len(), pushed);
+            assert_eq!(
+                hub.undeclare_entity(heard),
+                wz_capi_port::Retraction::Retracted
+            );
+            sim.turns_to_rest();
+            assert_eq!(held_subscribers(&a), Vec::<u64>::new(), "CONTROL");
+            assert_eq!(held_subscribers(&c), Vec::<u64>::new());
+        });
+    }
 }
 
 /// A client that asked for the hub's subscribers before the hub routed is told the end of what the
@@ -844,7 +857,7 @@ fn a_client_is_told_the_end_of_what_it_asked_for_alone() {
     for aggregate in [false, true] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let (hub, at) = telling_as_asked(&sim, false);
+            let (hub, at) = telling_as_asked(&sim);
             let (_, asked) = hearing_from(&hub, "demo/asked", Locality::Any);
             let _ = hearing(&hub, "demo/beside");
             let c = client_beside(&sim, at);
@@ -976,7 +989,6 @@ fn a_query_out_as_the_first_client_comes_is_answered_and_ends() {
 #[cfg(all(feature = "query", feature = "liveliness-get"))]
 #[test]
 fn a_liveliness_get_out_as_the_first_client_comes_is_answered_and_ends() {
-    use wz_session_core::reply_sink::DeadlineTold;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (hub, at) = becoming_hub(&sim);
@@ -984,11 +996,7 @@ fn a_liveliness_get_out_as_the_first_client_comes_is_answered_and_ends() {
         a.send(Command::HoldToken(7, "demo/alive/a"));
         sim.turns_to_rest();
         a.freeze();
-        let get = asking(
-            &hub,
-            "demo/alive/**",
-            wz_capi_port::GetOf::tokens(60_000, DeadlineTold::Reply),
-        );
+        let get = asking(&hub, "demo/alive/**", wz_capi_port::GetOf::tokens(60_000));
         let _c = client_beside(&sim, at);
         sim.turns_until("the hub to be a node", || hub.links_routed() == 2);
         assert_eq!(*get.lock().unwrap(), (vec![], false), "CONTROL: not yet");

@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A get of two peers, one of which is not asked: its link has no room for the request to the end
+//! of its wait, or ends as the request is sent. The other answers whole, and the get's callback is
+//! told once, behind that answer, that a peer was not asked. The session listens and both peers
+//! dial it, in the simulated world, under each seed of its list.
+
+use std::cell::Cell;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use wz_capi_port::{GetOf, GetOrder, GetsOwner, Refusal, ReplyCallback, WireKey};
+#[cfg(feature = "app-transport")]
+use wz_runtime_coop::ClockSource;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::WhatAmI;
+
+use super::get::{errors_after, remote_get, telling_no_cut};
+use super::sim::{
+    each_seed, leave_stream_beside, room_again, IpEngine, Leaves, Sim, StandIn, SESSION_HOST,
+};
+use super::{client_config, config_zid, Command};
+use crate::{CoopConfig, EngineHold, OpenKeyIds};
+
+/// The key each get asks, which the other peer answers.
+const KEY: &str = "demo/unasked/a";
+
+/// The wait of a message for its link's room, in microseconds: well inside the session's lease.
+const WAIT_US: u64 = 50_000;
+
+/// More puts than a link's buffers hold before one waits.
+const FILLS: usize = 4_096;
+
+/// What asks.
+#[derive(Clone, Copy, Debug)]
+enum Asks {
+    Get,
+    Querier,
+    #[cfg(all(feature = "liveliness", feature = "liveliness-get"))]
+    Tokens,
+}
+
+const EACH: &[Asks] = &[
+    Asks::Get,
+    Asks::Querier,
+    #[cfg(all(feature = "liveliness", feature = "liveliness-get"))]
+    Asks::Tokens,
+];
+
+/// What a get's callback was handed, and whether it ended.
+#[derive(Default)]
+struct Told {
+    ended: bool,
+    replies: Vec<(ReplyKind, String, Vec<u8>)>,
+}
+
+/// The end of the callback that holds it.
+struct Ends(Arc<Mutex<Told>>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().ended = true;
+    }
+}
+
+impl Asks {
+    fn ask(self, engine: &IpEngine) -> (Result<usize, Refusal>, Arc<Mutex<Told>>) {
+        let told: Arc<Mutex<Told>> = Arc::default();
+        let ends = Ends(Arc::clone(&told));
+        let callback = ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+            ends.0.lock().unwrap().replies.push((
+                reply.kind,
+                reply.keyexpr.to_owned(),
+                reply.payload.to_vec(),
+            ));
+        });
+        let options = remote_get();
+        let mut query = options.ask();
+        let of = match self {
+            Self::Get => GetOf::Query(query),
+            Self::Querier => {
+                query.owner = Some(GetsOwner::of_querier(core::ptr::from_ref(engine)));
+                GetOf::Query(query)
+            }
+            #[cfg(all(feature = "liveliness", feature = "liveliness-get"))]
+            Self::Tokens => GetOf::tokens(0),
+        };
+        let issued = engine.issue_get(
+            &GetOrder::plain(KEY, &WireKey::literal(), of),
+            None,
+            callback,
+        );
+        (issued, told)
+    }
+}
+
+/// A session that listens, the peer that is not asked and the one that answers each get, each with
+/// the address its stream is read at.
+struct World {
+    sim: Sim,
+    engine: EngineHold<IpEngine>,
+    peers: [(StandIn, SocketAddr); 2],
+}
+
+impl World {
+    fn new(seed: u64, tells: bool) -> Self {
+        let sim = Sim::new(seed);
+        let to = SocketAddr::new(SESSION_HOST, 7447);
+        let config = client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                max_faces: 2,
+                tx_queue: TxQueueConf {
+                    wait_before_close_us: WAIT_US,
+                    wait_before_drop_us: WAIT_US,
+                    no_progress_us: None,
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .listen(vec![format!("tcp/{to}")]);
+        let policy = if tells {
+            crate::engine::resolve_policy(&config)
+        } else {
+            telling_no_cut(&config)
+        };
+        let engine = sim
+            .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
+            .expect("the session opens");
+        let host = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+        let peers = [(3, 0xc1), (4, 0xc2)].map(|(last, zid)| {
+            let peer = sim.tcp_stand_in_dialling(host(last), to, zid, WhatAmI::Peer);
+            let faces = engine.faces_up();
+            sim.steps_until(&engine, 0, "the peer's face", || {
+                engine.faces_up() == faces + 1
+            });
+            peer.send(Command::Answer("demo/unasked/**", b"whole"));
+            #[cfg(all(feature = "liveliness", feature = "liveliness-get"))]
+            peer.send(Command::HoldToken(9, KEY));
+            let at = sim.dialled_from(host(last), to).expect("the peer dialled");
+            (peer, at)
+        });
+        sim.rest(&engine);
+        Self { sim, engine, peers }
+    }
+
+    /// Take the room of the links of `stalled`, and fill what each holds of its own.
+    fn stall(&self, stalled: &[usize]) {
+        for &n in stalled {
+            self.sim.withhold_room(self.peers[n].1);
+        }
+        let waited = Rc::new(Cell::new(false));
+        let full = Rc::clone(&waited);
+        self.sim.beside_withheld_room(move || full.set(true));
+        let filled = (0..FILLS).any(|_| {
+            let put = self.engine.publish_on_wire_all(
+                "demo/fill",
+                &WireKey::literal(),
+                &[b'f'; 512],
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            waited.get() && (put.is_err() || stalled.len() < self.peers.len())
+        });
+        assert!(filled, "CONTROL: a put finds each of them full");
+        assert_eq!(self.engine.faces_up(), 2, "CONTROL: their links stand");
+    }
+
+    /// What the get that answered `told` came to: how many replies, and each error after them.
+    fn end(&self, told: &Mutex<Told>) -> (usize, Vec<Vec<u8>>) {
+        self.sim.steps_until(&self.engine, 0, "the get to end", || {
+            told.lock().unwrap().ended
+        });
+        let told = told.lock().unwrap();
+        let (replies, errors) = errors_after(&told.replies);
+        assert_eq!(
+            told.replies.len(),
+            replies + errors.len(),
+            "no reply behind the error"
+        );
+        (replies, errors.into_iter().map(<[u8]>::to_vec).collect())
+    }
+}
+
+/// A get one of whose peers' links has no room to the end of the request's wait is asked of the
+/// other alone, and told so once behind the other's answer; in a session that tells no cut, by its
+/// end alone. One whose link has room again within the wait is asked of both and told nothing, as
+/// is one asked before the link filled, which are the CONTROLs. Turned red by an issue that takes
+/// the leg back and leaves the get answered (`GetSend::cut_by`).
+#[test]
+fn a_get_that_left_out_a_peer_whose_link_is_full_is_told_so_once() {
+    each_seed(|seed| {
+        for (&asks, tells) in EACH.iter().flat_map(|asks| [(asks, true), (asks, false)]) {
+            let case = format!("seed {seed:#x}, {asks:?}, tells {tells}");
+            let world = World::new(seed, tells);
+            let (issued, told) = asks.ask(&world.engine);
+            assert_eq!(issued, Ok(2), "CONTROL: {case}: both have room");
+            assert_eq!(world.end(&told).1, Vec::<Vec<u8>>::new(), "CONTROL: {case}");
+
+            let slow = world.peers[0].1;
+            // A send that ends in its call waits for a link no send spent a wait on, and one that
+            // does not once what the link holds of its own is full.
+            if cfg!(wz_in_place) {
+                world.sim.withhold_room(slow);
+            } else {
+                world.stall(&[0]);
+            }
+            let waited = Rc::new(Cell::new(false));
+            let gives = Rc::clone(&waited);
+            world.sim.beside_withheld_room(move || {
+                gives.set(true);
+                room_again(slow);
+            });
+            let (issued, told) = asks.ask(&world.engine);
+            assert!(waited.get(), "CONTROL: {case}: it waits for the full link");
+            assert_eq!(issued, Ok(2), "CONTROL: {case}: room within the wait");
+            assert_eq!(world.end(&told).1, Vec::<Vec<u8>>::new(), "CONTROL: {case}");
+
+            world.stall(&[0]);
+            let (issued, told) = asks.ask(&world.engine);
+            assert_eq!(issued, Ok(1), "{case}: the peer with room alone");
+            let expected = if tells {
+                vec![b"Link full".to_vec()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(world.end(&told), (1, expected), "{case}");
+        }
+    });
+}
+
+/// A get of a session its program drives, whose sends wait for no link's room, is asked of the peer
+/// whose link has some and told once, behind that peer's answer, of the one whose link is full; it is
+/// told nothing where both have room, which is the CONTROL, and refused by its call alone where
+/// neither has. Turned red by an issue that takes a leg back whose send gave it up with no wait and
+/// leaves the get answered (`GetSend::cut_by`).
+#[cfg(feature = "app-transport")]
+#[test]
+fn a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full() {
+    each_seed(|seed| {
+        for (&asks, tells) in EACH.iter().flat_map(|asks| [(asks, true), (asks, false)]) {
+            for stalled in [&[][..], &[0], &[0, 1]] {
+                let case = format!("seed {seed:#x}, {asks:?}, tells {tells}, full {stalled:?}");
+                let world = World::new(seed, tells);
+                if !stalled.is_empty() {
+                    world.stall(stalled);
+                }
+                world.engine.driven_by_program();
+                let from_us = world.sim.clock().now_us();
+                let (issued, told) = asks.ask(&world.engine);
+                #[cfg(not(wz_in_place))]
+                assert_eq!(
+                    world.sim.clock().now_us(),
+                    from_us,
+                    "CONTROL: {case}: no wait"
+                );
+                #[cfg(wz_in_place)]
+                let _ = from_us;
+                match stalled.len() {
+                    0 => assert_eq!(issued, Ok(2), "CONTROL: {case}"),
+                    1 => assert_eq!(issued, Ok(1), "{case}: the peer with room alone"),
+                    _ => assert_eq!(issued, Err(Refusal::Unavailable), "{case}"),
+                }
+                let cut = tells && stalled.len() == 1;
+                let errors = cut.then(|| b"Link full".to_vec());
+                let (replies, told) = world.end(&told);
+                assert_eq!(told, errors.into_iter().collect::<Vec<_>>(), "{case}");
+                match stalled.len() {
+                    0 => assert_ne!(replies, 0, "CONTROL: {case}"),
+                    full => assert_eq!(replies, 2 - full, "{case}: the peer asked alone"),
+                }
+            }
+        }
+    });
+}
+
+/// A droppable put is one loss of each full link, of the transport's drops and of the link's lost
+/// messages, whether it waited for room or, made in a callback, waited for none. The CONTROL is the
+/// put of a session its program drives, which drops nothing for room: refused, its caller's still,
+/// it is lost on no link. Turned red by a send that waits for no room and counts its drop once for
+/// the put, on no link, or both ways.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "link-facts",
+    feature = "transport-stats"
+))]
+#[test]
+fn a_droppable_put_is_a_loss_of_each_full_link_whether_it_waited_or_not() {
+    let put = |engine: &IpEngine| {
+        engine.publish_on_wire_all(
+            "demo/fill",
+            &WireKey::literal(),
+            b"dropped",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop),
+        )
+    };
+    let counts = |engine: &IpEngine| {
+        let lost = wz_capi_port::SessionApi::session_link_counts(engine).messages_lost_this_life;
+        (lost, engine.transport_stats().tx.n_dropped)
+    };
+    each_seed(|seed| {
+        for stalled in [&[0][..], &[0, 1]] {
+            let case = format!("seed {seed:#x}, full {stalled:?}");
+            let full = (stalled.len() as u64, stalled.len());
+            let world = World::new(seed, true);
+            type Made = (Result<usize, wz_capi_port::FanoutError>, (u64, usize));
+            let inner: Arc<Mutex<Option<Made>>> = Arc::default();
+            let (into, at) = (
+                Arc::clone(&inner),
+                core::ptr::from_ref::<IpEngine>(&world.engine) as usize,
+            );
+            let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let mut into = into.lock().unwrap();
+                if into.is_none() {
+                    // SAFETY: the session outlives its callbacks, and is stepped by this test alone.
+                    let engine = unsafe { &*(at as *const IpEngine) };
+                    let before = counts(engine);
+                    let answer = put(engine);
+                    let after = counts(engine);
+                    *into = Some((answer, (after.0 - before.0, after.1 - before.1)));
+                }
+            });
+            let asked = world.engine.issue_get(
+                &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(remote_get().ask())),
+                None,
+                callback,
+            );
+            assert_eq!(
+                asked,
+                Ok(2),
+                "CONTROL: {case}: asked before the links filled"
+            );
+            world.stall(stalled);
+
+            let before = counts(&world.engine);
+            let waited = put(&world.engine);
+            let after = counts(&world.engine);
+            let by_wait = (after.0 - before.0, after.1 - before.1);
+            assert_eq!(by_wait, full, "{case}: waited, answered {waited:?}");
+
+            world
+                .sim
+                .steps_until(&world.engine, 0, "the callback's put", || {
+                    inner.lock().unwrap().is_some()
+                });
+            let (answer, by_callback) = inner.lock().unwrap().take().expect("put in the callback");
+            assert_eq!(by_callback, full, "{case}: in a callback");
+            assert_eq!(answer, waited, "{case}: answered as the one that waited");
+
+            world.engine.driven_by_program();
+            let before = counts(&world.engine);
+            let refused = put(&world.engine);
+            assert!(refused.is_err(), "CONTROL: {case}: refused to its caller");
+            assert_eq!(counts(&world.engine).0, before.0, "CONTROL: {case}: driven");
+        }
+    });
+}
+
+/// A get made inside a reply callback, on the session's reader, which waits for no link's room
+/// either, is told of the peer whose link is full as any other. Turned red as
+/// [`a_get_of_a_driven_session_is_told_of_a_peer_whose_link_is_full`] is.
+#[test]
+fn a_get_made_in_a_callback_is_told_of_a_peer_whose_link_is_full() {
+    type Made = (Result<usize, Refusal>, Arc<Mutex<Told>>);
+    each_seed(|seed| {
+        for &asks in EACH {
+            let case = format!("seed {seed:#x}, {asks:?}");
+            let world = World::new(seed, true);
+            let inner: Arc<Mutex<Option<Made>>> = Arc::default();
+            let (into, engine) = (
+                Arc::clone(&inner),
+                core::ptr::from_ref::<IpEngine>(&world.engine) as usize,
+            );
+            let callback = ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                let mut into = into.lock().unwrap();
+                if into.is_none() {
+                    // SAFETY: the session outlives its callbacks, and is stepped by this test alone.
+                    let engine = unsafe { &*(engine as *const IpEngine) };
+                    *into = Some(asks.ask(engine));
+                }
+            });
+            let outer = world.engine.issue_get(
+                &GetOrder::plain(KEY, &WireKey::literal(), GetOf::Query(remote_get().ask())),
+                None,
+                callback,
+            );
+            assert_eq!(
+                outer,
+                Ok(2),
+                "CONTROL: {case}: asked before the link filled"
+            );
+            // Filled by the one wait a link is spared for: a build that counts them
+            // (`tx-expiry-run`) closes a link at a run of spent waits.
+            world.stall(&[0]);
+            world
+                .sim
+                .steps_until(&world.engine, 0, "the callback's get", || {
+                    inner.lock().unwrap().is_some()
+                });
+            assert_eq!(
+                world.engine.faces_up(),
+                2,
+                "CONTROL: {case}: the full link stands"
+            );
+            let (issued, told) = inner.lock().unwrap().take().expect("made in the callback");
+            assert_eq!(issued, Ok(1), "{case}: the peer with room alone");
+            let expected = (1, vec![b"Link full".to_vec()]);
+            assert_eq!(world.end(&told), expected, "{case}");
+        }
+    });
+}
+
+/// A get no link took is refused by its call, and its callback is told nothing beside: it ends
+/// before the call returns. Turned red by a refused get handed the word of a full link as well.
+#[test]
+fn a_get_no_peer_was_asked_is_told_by_its_call_alone() {
+    each_seed(|seed| {
+        for asks in EACH {
+            let case = format!("seed {seed:#x}, {asks:?}");
+            let world = World::new(seed, true);
+            world.stall(&[0, 1]);
+            let (issued, told) = asks.ask(&world.engine);
+            assert_eq!(issued, Err(Refusal::Unavailable), "{case}");
+            let told = told.lock().unwrap();
+            assert!(told.ended, "{case}");
+            assert!(told.replies.is_empty(), "{case}: {:?}", told.replies);
+        }
+    });
+}
+
+/// A get one of whose peers' links ends as the request is sent, the end not read yet, is told that
+/// the link was lost and not that it was full, once, behind the other's answer; one whose link
+/// ended behind a full one was cut by the full one first, and is told that. Turned red by an ended
+/// link read as a refusal, or by the later of two cuts told.
+#[test]
+fn a_get_whose_link_ends_under_its_request_is_told_of_the_first_cut_alone() {
+    each_seed(|seed| {
+        for &asks in EACH {
+            for leaves in [Leaves::End, Leaves::Reset] {
+                let case = format!("seed {seed:#x}, {asks:?}, {leaves:?}");
+                let world = World::new(seed, true);
+                leave_stream_beside(world.peers[0].1, leaves);
+                let (issued, told) = asks.ask(&world.engine);
+                assert!(matches!(issued, Ok(1 | 2)), "{case}: {issued:?}");
+                assert_eq!(world.end(&told), (1, vec![b"Link lost".to_vec()]), "{case}");
+
+                let world = World::new(seed, true);
+                world.peers[1].0.send(Command::Silence);
+                #[cfg(all(feature = "liveliness", feature = "liveliness-get"))]
+                world.peers[1].0.send(Command::MuteInterests);
+                world.sim.rest(&world.engine);
+                world.stall(&[0]);
+                let (issued, told) = asks.ask(&world.engine);
+                assert_eq!(issued, Ok(1), "CONTROL: {case}: one full");
+                leave_stream_beside(world.peers[1].1, leaves);
+                assert_eq!(
+                    world.end(&told),
+                    (0, vec![b"Link full".to_vec()]),
+                    "{case}: lost behind the full one"
+                );
+            }
+        }
+    });
+}

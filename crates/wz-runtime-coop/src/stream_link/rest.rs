@@ -201,6 +201,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     }
                 }
             });
+            if took {
+                tx.note_took();
+            }
             // A record no write can leave ends the link as a write the stream failed does.
             if written.is_err() {
                 failed = Some(SocketFault::RING_BROKEN);
@@ -311,6 +314,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // nothing.
     pub(crate) fn owes_write(&self) -> bool {
         self.owes_its_end() || (!self.framing().opening() && self.owes())
+    }
+
+    pub(crate) fn took_owed(&self) -> bool {
+        self.tx.take_took()
+    }
+
+    // A datagram socket's stack counts nothing of its peer.
+    pub(crate) fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.stream()?;
+        self.stream_socket().peer_counts()
     }
 
     // A send half another holder has is that holder's to tell of as it lets go. One that is free

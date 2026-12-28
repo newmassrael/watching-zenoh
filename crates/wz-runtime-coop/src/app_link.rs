@@ -911,12 +911,9 @@ const UNNAMED: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0
 
 /// The socket address a locator names, or [`UNNAMED`] when it names none.
 fn socket_of(locator: &str) -> SocketAddr {
-    let address = locator
-        .split_once('#')
-        .map_or(locator, |(address, _)| address);
-    let address = address
-        .split_once('/')
-        .map_or(address, |(_, address)| address);
+    use wz_session_core::locator_grammar::split_once_byte;
+    let address = split_once_byte(locator, b'#').map_or(locator, |(address, _)| address);
+    let address = split_once_byte(address, b'/').map_or(address, |(_, address)| address);
     wz_session_core::address_text::read_socket_addr(address.as_bytes()).unwrap_or(UNNAMED)
 }
 
@@ -4278,6 +4275,25 @@ mod tests {
             listener.accepted(),
             Err(LinkOpenError::Unsupported)
         ));
+    }
+
+    /// The remote end a locator names, read past its protocol and before its config, whose value
+    /// may hold a `/` of its own; one that names no address is [`UNNAMED`]. Turned red by a cut at
+    /// the config's `/` or by a text with neither part refused.
+    #[test]
+    fn a_locators_address_lies_between_its_protocol_and_its_config() {
+        let at = SocketAddr::from(([198, 51, 100, 3], 7447));
+        for text in [
+            "tcp/198.51.100.3:7447",
+            "udp/198.51.100.3:7447#iface=a/b",
+            "198.51.100.3:7447#iface=a/b",
+            "198.51.100.3:7447",
+        ] {
+            assert_eq!(socket_of(text), at, "{text}");
+        }
+        for text in ["", "tcp/", "tcp/host:7447", "#198.51.100.3:7447"] {
+            assert_eq!(socket_of(text), UNNAMED, "{text}");
+        }
     }
 
     /// A listener of the program's, of either kind, is asked for a link once a wait found the

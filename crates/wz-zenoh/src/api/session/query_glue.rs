@@ -405,12 +405,12 @@ fn write_answer(
     match answer {
         Answer::Err { payload, encoding } => {
             let hint = encoding_hint_of(encoding);
-            let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
+            out.send_err(wz_session_core::query_sink::ErrParts::new(
                 hint.as_ref().map(|hint| hint.packed_id >> 1),
                 hint.as_ref().and_then(|hint| hint.schema.as_deref()),
                 &payload.to_bytes(),
-            ));
-            Ok(())
+            ))
+            .map_err(|refusal| zerror!(refusal => "the error reply was refused: {refusal}").into())
         }
         Answer::Sample(sample) => {
             let hint = encoding_hint_of(&sample.encoding);
@@ -983,6 +983,78 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
             Some(zenoh_protocol::core::EntityGlobalIdProto { zid, eid })
         }),
     })
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use wz_session_core::query_sink::{AnswerParts, ErrParts, ReplyError as Refused};
+
+    use super::*;
+    use crate::api::builders::sample::SampleBuilder;
+
+    /// A responder that answers every answer it is handed with `told`.
+    struct Telling {
+        told: Result<(), Refused>,
+        handed: usize,
+    }
+
+    impl ReplyOut for Telling {
+        fn send(&mut self, _: AnswerParts<'_>) -> Result<(), Refused> {
+            self.handed += 1;
+            self.told
+        }
+
+        fn send_err(&mut self, _: ErrParts<'_>) -> Result<(), Refused> {
+            self.handed += 1;
+            self.told
+        }
+
+        fn with_responder(&mut self, _: &[u8], _: Id) {}
+
+        fn clear_responder(&mut self) {}
+
+        fn responder(&self) -> Option<(&[u8], Id)> {
+            None
+        }
+    }
+
+    /// What the maker of `answer` is told where the engine answers `told`.
+    fn answered(answer: &Answer, told: Result<(), Refused>) -> ZResult<()> {
+        let mut out = Telling { told, handed: 0 };
+        let went = write_answer(
+            &mut out,
+            answer,
+            ZenohId::default(),
+            1,
+            #[cfg(feature = "unstable")]
+            None,
+            #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
+            None,
+        );
+        assert_eq!(out.handed, 1, "the engine was handed the answer");
+        went
+    }
+
+    /// An answer of either kind the engine refuses is an error to the one who made it, the refusal
+    /// its source: a queryable whose error reply never left knows its requester was not told.
+    /// CONTROL: the same answers taken. Turned red by an error reply whose refusal is dropped.
+    #[test]
+    fn an_answer_the_engine_refuses_is_an_error_to_its_maker() {
+        let sample = SampleBuilder::put(KeyExpr::try_from("demo/a").expect("a key"), "body");
+        let answers = [
+            Answer::Sample(sample.into()),
+            Answer::Err {
+                payload: ZBytes::from("why"),
+                encoding: Encoding::default(),
+            },
+        ];
+        for answer in &answers {
+            assert!(answered(answer, Ok(())).is_ok(), "CONTROL");
+            let refused = answered(answer, Err(Refused::NoRoom)).expect_err("refused");
+            let source = refused.source().map(ToString::to_string);
+            assert_eq!(source, Some(Refused::NoRoom.to_string()));
+        }
+    }
 }
 
 #[cfg(test)]

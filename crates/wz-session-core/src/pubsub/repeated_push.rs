@@ -281,7 +281,7 @@ impl<const ROOM: usize, const BESIDE: usize> RepeatedPush<ROOM, BESIDE> {
     }
 
     /// The sample of the Push kept, which says nothing yet of what each that repeats it says of its
-    /// own ([`Self::first`]).
+    /// own ([`Self::reads`]).
     #[inline(always)]
     pub fn sample(&self) -> SampleRef<'_> {
         let reliability = Reliability::from_reliable_bool(self.reliable);

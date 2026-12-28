@@ -487,7 +487,7 @@ mod searches {
 
     use super::super::super::app_links;
     use super::super::super::group_stack::{member_config, Engine, GROUP};
-    use super::super::super::sim::drawn_schedules;
+    use super::super::super::sim::drawn_schedules_of_the_host;
     use super::super::{all_or_none, atomic_policy};
     use super::*;
 
@@ -571,8 +571,11 @@ mod searches {
     /// A member that puts under the all-or-none form, over a group's socket behind `room`, whose link
     /// keeps a datagram the socket refuses where `keeps`; and its transport.
     fn narrow_member(room: &Arc<Room>, keeps: bool) -> (EngineHold<Engine>, TransportHold) {
-        let transport =
-            AppTransport::over_port(AppLinkTable::new(), Narrow(Arc::clone(room)), None);
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            Narrow(Arc::clone(room)),
+            Some(crate::calling_thread),
+        );
         let mut config: crate::tests::Stated = member_config(1, GROUP);
         config.tx_queue.batching = false;
         let mut policy = atomic_policy();
@@ -614,7 +617,7 @@ mod searches {
         for &keeps in KEEPS {
             let seen = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
             let told = Arc::clone(&seen);
-            drawn_schedules(move |_| {
+            drawn_schedules_of_the_host(move || {
                 let room = Arc::new(Room::default());
                 let (member, transport) = narrow_member(&room, keeps);
                 let fragments = || room.now.lock().fragments.clone();
