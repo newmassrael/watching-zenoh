@@ -1279,7 +1279,7 @@ impl KeyexprSpaces {
     }
 
     /// The key a FIXED id names, with `suffix` appended as
-    /// [`Self::resolve_parts`] appends it; `None` when no declaration fixed
+    /// `Self::resolve_parts` appends it; `None` when no declaration fixed
     /// `id`. Asked by a reader only after the wire's tables did not answer.
     pub fn fixed_binding(&self, id: u64, suffix: Option<&str>) -> Option<String> {
         let base = self.fixed.get(&id)?;

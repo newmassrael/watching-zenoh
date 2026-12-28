@@ -681,6 +681,16 @@ pub const MAX_RAWETH_ENDPOINT_LEN: usize = generated::MAX_RAWETH_ENDPOINT_LEN;
 /// A JOIN from one more is not admitted while every row is held.
 pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 
+/// The members of a group whose table is memory from the session's open on (a static block, a heap's):
+/// [`MAX_GROUP_MEMBERS`], but 32 where a host's build bounds a group by more than 256, as
+/// [`INLINE_KEY_ALIASES`] is held.
+pub const INLINE_GROUP_MEMBERS: usize =
+    if MAX_GROUP_MEMBERS > 256 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        32
+    } else {
+        MAX_GROUP_MEMBERS
+    };
+
 /// The multicast groups a session joins at once, the one its listen key names among them; an
 /// open of more is refused. A session joins at most one a group slot of a set of links names.
 pub const MAX_SESSION_GROUPS: usize = generated::MAX_SESSION_GROUPS;
