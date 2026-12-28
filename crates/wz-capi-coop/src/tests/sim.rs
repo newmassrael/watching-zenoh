@@ -8136,7 +8136,7 @@ fn opened_stating(
         open_timeout_ms: 300,
         ..config
     });
-    // Stated for the text the config writes, of which the session's row keeps what its link reads.
+    // Stated for the text the config writes, a key no link reads in it.
     let written = format!("{}#unheard=1", config.dials()[0]);
     config.set_dial([written]);
     let mut statements = wz_session_core::link_settings::LinkStatements::new();
