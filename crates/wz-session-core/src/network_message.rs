@@ -6132,6 +6132,7 @@ mod record_walk_tests {
         /// answers nothing one by one, one cut before its id, and a Response whose id is wider than a
         /// request's, answer none. Turned red by a token pushed to a subscriber read as an answer, by a
         /// panic at a cut head, or by an id cut to a request's width.
+        #[cfg(all(feature = "codec-push", feature = "codec-response"))]
         #[test]
         fn a_message_says_what_it_answers_in_its_first_bytes() {
             use wire_const::{FLAG_N_DECLARE_I, N_MID_DECLARE, N_MID_PUSH, N_MID_RESPONSE};
