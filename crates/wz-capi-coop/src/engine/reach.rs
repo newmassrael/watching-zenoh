@@ -415,6 +415,46 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
         })
     }
 
+    /// Whether `ask` answers `true` of an engine in the table, each asked under a count of it taken
+    /// for the ask, with no lock held. The rows are walked by their place, the lock taken anew for
+    /// each: a table that grows meanwhile puts its new rows before those walked, so the walk may ask
+    /// an engine twice and misses none that was in the table as it began.
+    ///
+    /// # Safety
+    /// Every engine put in the table is an `E`.
+    #[cfg(all(
+        feature = "query",
+        any(feature = "threads", all(test, feature = "std"))
+    ))]
+    unsafe fn any<E>(&'static self, ask: impl Fn(&E) -> bool) -> bool {
+        let mut from: usize = 0;
+        loop {
+            let found = ROWS_LOCK.with(|locked| {
+                let locked: &Locked = locked;
+                self.rows(locked)
+                    .enumerate()
+                    .skip(from)
+                    .find_map(|(at, row)| {
+                        let engine = row.engine.get(locked)?;
+                        // SAFETY: the row holds an engine a fill put there, an `E` by the caller's
+                        // contract, whose place stands while the row holds it
+                        // (`RowClaim::fill`); the count is taken under the lock the clear takes
+                        // it out under.
+                        let held = unsafe { Shared::retain_live(engine.cast::<E>()) }?;
+                        Some((at, held))
+                    })
+            });
+            let Some((at, held)) = found else {
+                return false;
+            };
+            // The count is let go of with the lock free: the last holder's drop takes it.
+            if ask(&held) {
+                return true;
+            }
+            from = at.saturating_add(1);
+        }
+    }
+
     /// Let go of the count the table is held to: every row may be taken again and, on the heap
     /// policy, the table takes rows of the heap again. `false`, the count kept, while a session
     /// holds a row.
@@ -460,6 +500,18 @@ impl RowSource for Static {
 
 /// The process's table of engines, of the build's storage policy.
 static ENGINES: <Profile as RowSource>::Rows = EngineRows::new();
+
+/// Whether `ask` answers `true` of a session's engine the process has open ([`EngineRows::any`]).
+///
+/// # Safety
+/// Every session the process opens is an `E`.
+// Out of line: asked where a wait is about to be made, and nowhere else.
+#[cfg(all(feature = "query", feature = "threads"))]
+#[inline(never)]
+pub(super) unsafe fn any_open<E>(ask: impl Fn(&E) -> bool) -> bool {
+    // SAFETY: the caller's.
+    unsafe { ENGINES.any(ask) }
+}
 
 /// A reach of an engine of type `E` through its row: where the row lies and the generation it was
 /// at, copied freely, keeping nothing of the engine standing.
@@ -1331,6 +1383,49 @@ mod tests {
             1,
             "a closed engine is not reached"
         );
+    }
+
+    /// The table's one question is put to each engine it holds and to none it holds no more: past a
+    /// vacant row to the last engine, up to the first that answers yes, each count taken for it given
+    /// back. The CONTROL is the table before any engine is in it. Turned red by a walk that ends at a
+    /// vacant row, that asks an engine past its close, or that keeps the count it took.
+    #[cfg(feature = "query")]
+    #[test]
+    fn the_table_asks_each_engine_it_holds_and_no_other() {
+        static TABLE: EngineRows<1, true> = EngineRows::new();
+        let asks = |wanted: u32| {
+            let asked = core::cell::RefCell::new(Vec::new());
+            // SAFETY: every engine put in this table is a `u32`.
+            let found = unsafe {
+                TABLE.any(|engine: &u32| {
+                    asked.borrow_mut().push(*engine);
+                    *engine == wanted
+                })
+            };
+            let mut asked = asked.into_inner();
+            asked.sort_unstable();
+            (found, asked)
+        };
+        assert_eq!(asks(1), (false, Vec::new()), "CONTROL: an empty table");
+        let engines: Vec<Shared<u32>> = (1..=3)
+            .map(|number| Shared::try_boxed(number).expect("the heap has room for the engine"))
+            .collect();
+        let reaches: Vec<ReachEngine<u32>> = engines
+            .iter()
+            .map(|held| put(&TABLE, held).expect("a row of the heap"))
+            .collect();
+        assert_eq!(asks(0), (false, vec![1, 2, 3]));
+        for number in 1..=3 {
+            assert!(asks(number).0, "engine {number}");
+        }
+        reaches[1].clear();
+        assert_eq!(asks(2), (false, vec![1, 3]), "the closed one is not asked");
+        for held in &engines {
+            assert_eq!(Shared::holders(held), 1, "each count was given back");
+        }
+        for reach in &reaches {
+            reach.clear();
+        }
     }
 
     /// A row whose close reaches its last generation is retired: no open takes it again, so its
