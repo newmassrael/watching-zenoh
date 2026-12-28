@@ -12886,6 +12886,26 @@
         "the mutation run of the C library's doors is not repeated: what its list named is held by tests, by constants the build checks, or is gone",
         "the bytes of the check of the Open's size are the step OSC-1's to take back"
       ]
+    },
+    "Round 8392": {
+      "decision_summary": "The replay cache's doors are tested in the library of one thread",
+      "changes_bullets": [
+        "replay_cache_doors.rs was built with multi-thread alone, so none of its tests ran in the single-threaded library, which sends by another path of the engine. It builds in both now; the one test whose subject is a second thread stays with multi-thread.",
+        "The harness of the pico tests admits one program at a time over a library of one thread, whose locks keep no other thread out.",
+        "A held frame is tested on a link full for 6 s, past the five seconds an answer waits for room.",
+        "One leg of the non-default tests gate runs the file with single-thread."
+      ],
+      "verification_bullets": [
+        "On 299b6a68410: files::replay_cache_doors:: in the single-threaded form, 16 of 16, four of them the held puts. land_preflight.py --tip: rc 0.",
+        "With the held frames released by ordinary puts instead (a branch that never lands), the four fail in the single-threaded form, each in the set-up they share, before its own assertion.",
+        "Not run: the same file with multi-thread since the new case was added, any other leg over single-thread since the harness changed, clippy, the size of any image. No product code changes here."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The engine's in-place, one-lock, dial-alone and face-send-places forms of the held puts are compiled by no run of this lane yet."
+      ]
     }
   },
   "inventory_entries": {
