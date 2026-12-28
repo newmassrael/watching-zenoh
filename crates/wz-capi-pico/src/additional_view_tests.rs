@@ -945,11 +945,13 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
             view_ext::ZEXT_AFTER_ANSWER_OVER,
             view_ext::ZEXT_AFTER_ANSWER_ROOM,
             view_ext::ZEXT_AFTER_ANSWER_OVER_SHORT,
+            view_ext::ZEXT_AFTER_ANSWER_PUTS,
         ],
         [
             core_ext::ZEXT_AFTER_ANSWER_OVER,
             core_ext::ZEXT_AFTER_ANSWER_ROOM,
             core_ext::ZEXT_AFTER_ANSWER_OVER_SHORT,
+            core_ext::ZEXT_AFTER_ANSWER_PUTS,
         ]
     );
     assert_eq!(view::zid::Z_ID_SIZE, crate::zid::Z_ID_SIZE);

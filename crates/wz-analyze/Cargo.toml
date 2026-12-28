@@ -24,6 +24,9 @@ publish = false
 name = "wz-analyze"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 # R311y856 — `dissect` selected here too, because the payload DECODE core moved
 # into `wz-capture` beside the map it consults (`payload_decode`), and that
