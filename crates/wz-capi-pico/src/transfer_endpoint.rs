@@ -272,18 +272,14 @@ mod port {
     /// the key goes on each, and a link past these is counted alone.
     const LINKS_NAMED: usize = 4;
 
-    /// What a put reported `outcome` came to, `no_room` where a link it was made for was up and had
-    /// no room for it: one the session took is sent, whether or not the network then loses it,
-    /// which the protocol's answers and times recover; one that found no room is put later; any
-    /// other the session refused, or found no link for, is unreachable. The code of a refused put
-    /// tells no lack of room from no link, which the reports of its links do.
+    /// What a put reported `outcome` came to ([`Outcome::of_put`]), `no_room` where a link it was
+    /// made for was up and had no room for it: the code of a refused put tells no lack of room from
+    /// no link, which the reports of its links do.
     pub(super) const fn came_of(outcome: zext_send_outcome_t, no_room: bool) -> Outcome {
-        match outcome {
-            ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK => Outcome::Sent,
-            ZEXT_SEND_DROPPED => Outcome::Later,
-            _ if no_room => Outcome::Later,
-            _ => Outcome::Unreachable,
-        }
+        Outcome::of_put(
+            matches!(outcome, ZEXT_SEND_SENT | ZEXT_SEND_HELD_BACK),
+            no_room || outcome == ZEXT_SEND_DROPPED,
+        )
     }
 
     /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it

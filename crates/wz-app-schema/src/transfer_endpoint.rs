@@ -197,6 +197,22 @@ pub enum Outcome {
     Later,
 }
 
+impl Outcome {
+    /// What a put a session answered came to: one it took is sent, whether or not the network then
+    /// loses it, which the protocol's answers and times recover; one refused where a link that is
+    /// up had no room for it (`no_room`) is put later; any other is unreachable, nothing being
+    /// there to take it or a later put meeting the same refusal. Each session's binding reads its
+    /// own codes into the two facts and its puts by this.
+    #[must_use]
+    pub const fn of_put(took: bool, no_room: bool) -> Self {
+        match (took, no_room) {
+            (true, _) => Self::Sent,
+            (false, true) => Self::Later,
+            (false, false) => Self::Unreachable,
+        }
+    }
+}
+
 /// A transfer a sender offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offer {

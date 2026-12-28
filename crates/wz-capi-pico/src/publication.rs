@@ -1472,7 +1472,10 @@ impl WriteStatements {
         self.outcome.set(Some(match sent {
             // No link was there to take it, and no subscriber of the session's own did.
             #[cfg(feature = "publication-fallback")]
-            Ok(0) if (self.link_report.as_ref()).is_some_and(|report| report.reached_none()) => {
+            Ok(own)
+                if (self.link_report.as_ref())
+                    .is_some_and(|report| report.reached_nothing(*own)) =>
+            {
                 ZEXT_SEND_NO_ROUTE
             }
             Ok(_) => ZEXT_SEND_SENT,
