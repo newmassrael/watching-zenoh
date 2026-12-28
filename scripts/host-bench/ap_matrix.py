@@ -2677,8 +2677,8 @@ def cmd_selftest() -> int:
            and complete(5, {"shortfall_at_most": 5}).outcome == "PASS")
     tests_tsv = ("# a comment\na\tpass\t3\tyes\tall pass\nb\tempty\t0\tno\tignored upstream\n"
                  "c\tfail\t2\tyes\tone test waits\nd\tunmeasured\t0\tno\tnot measured yet\n")
-    examples_tsv = ("pubsub\tsub:stand=z_sub -l {ep} ; put:run:5=z_put -e {ep}\tsub >=1 Received\tsame\tyes\t"
-                    "shown\nquery\tq:stand=z_queryable -l {ep} ; g:run:5=z_get -e {ep}\tg >=1 Received\t"
+    examples_tsv = ("pubsub\tsub:stand=z_sub -l {ep} ; sub:says=Press ; put:run=z_put -e {ep}\tsub >=1 Received\tsame\tyes\t"
+                    "shown\nquery\tq:stand=z_queryable -l {ep} ; q:says=Press ; g:run=z_get -e {ep}\tg >=1 Received\t"
                     "differs\tno\tdiffers\n")
     figures = completeness_figures(tests_tsv, examples_tsv, ["a/b", "c"])
     expect("the shortfall of upstream's tests counts every file that neither passes nor is empty upstream",

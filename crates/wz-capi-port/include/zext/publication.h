@@ -282,11 +282,15 @@ typedef uint8_t zext_send_outcome_t;
 /* Its publisher's write filter held it back, nothing matching it; Z_OK. */
 #define ZEXT_SEND_HELD_BACK ((zext_send_outcome_t)1)
 /* Addressed to a node, or to a set of nodes one of which, no established link
- * reached when the write was made; nothing sent, Z_OK. */
+ * reached when the write was made; or a write that hands a link_report, made
+ * with no link up and no subscriber of the session's own to take it; nothing
+ * sent, Z_OK. */
 #define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
 /* Dropped for congestion, as the code says. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
-/* Refused, as the code says; nothing sent. */
+/* Refused, as the code says; nothing sent. Where the code says the links took
+ * none, link_report tells a lack of room (an entry reads ZEXT_SEND_DROPPED)
+ * from no link (no entry). */
 #define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
 /* Of a write to the nodes of a list that are reached (ZEXT_TARGETS_REACHED):
  * some of the links it was made for took it, or the session's own subscribers

@@ -1,0 +1,14 @@
+title = "the growth of a get's legs kept by face paid back"
+design = "docs/design/query-area-one-structure.md"
+section = "4"
+status = "not-started"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-legs-1227"
+# The debt of d9bd848ef4b, a defect fix: a get ends with the last face that owes it, so its row names
+# the faces and no build counts the Finals alone. Measured against c9f8848a74f: nostd 0, pdef +496,
+# api +560, ship +724, RAM 0. By symbol, settle_leg +452 in each. An answered get of the library with
+# threads runs 130 instructions more, 89 of them the walk of every group a session may join.
+# LEG-face-1 takes that walk away and makes a Final and a loss one body; what it leaves is this row's.
+estimate = [500, 700]
+after = ["LEG-face-1"]

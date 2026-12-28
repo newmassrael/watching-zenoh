@@ -3218,6 +3218,12 @@ pub enum LossAnswer {
     /// The loss of its link, in a session that answers a write its link failed
     /// ([`crate::policy::SendWithoutLink::refuses_unlinked`]).
     ByPolicy,
+    /// [`Self::ByPolicy`] in a client's session, and nothing in any other: what a peer asks,
+    /// answers or declares is not failed by one link's loss, as zenoh-pico's peer answers what it
+    /// sends whatever each socket's write came to
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`).
+    ToClient,
     /// Either, whatever the session says of its other writes: a queryable's reply, which a get
     /// waits for and which its program is told went nowhere.
     Always,
@@ -3234,10 +3240,10 @@ pub struct OutboundMessage<'a> {
     pub outbound: Outbound,
     /// What the counters take of it once it is pushed.
     pub count: TxCount,
-    /// What its sender is told where its link did not take it: a publication's, a query's, a
-    /// relayed reply's, a declaration's or its retraction's, and an interest's as the session's
-    /// policy says, and always a queryable's own reply's. No other message has a caller that waits
-    /// for the answer.
+    /// What its sender is told where its link did not take it: a publication's as the session's
+    /// policy says; a query's, a relayed reply's, a declaration's or its retraction's, and an
+    /// interest's so in a client's session alone; and always a queryable's own reply's. No other
+    /// message has a caller that waits for the answer.
     pub told: LossAnswer,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
@@ -3298,7 +3304,7 @@ impl<'a> OutboundMessage<'a> {
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         let outbound = Outbound::own_band(qos, reliable, size);
-        Self::made(outbound, class, LossAnswer::ByPolicy, body)
+        Self::made(outbound, class, LossAnswer::ToClient, body)
     }
 
     /// A reply to a query, on the band its own QoS names: one relayed, or held for its link after
@@ -3311,7 +3317,7 @@ impl<'a> OutboundMessage<'a> {
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         let outbound = Outbound::own_band(qos, reliable, size);
-        Self::made(outbound, class, LossAnswer::ByPolicy, body)
+        Self::made(outbound, class, LossAnswer::ToClient, body)
     }
 
     /// [`Self::reply`] a queryable makes now, which is always told where its link did not take it.
@@ -3352,7 +3358,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
-            LossAnswer::ByPolicy,
+            LossAnswer::ToClient,
             body,
         )
     }
@@ -3367,7 +3373,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-            LossAnswer::ByPolicy,
+            LossAnswer::ToClient,
             body,
         )
     }
@@ -4629,6 +4635,23 @@ impl<R: SessionRuntime> TxConduits<R> {
             let _ = sender;
             false
         }
+    }
+
+    /// Have the chain any conduit's place keeps for `sender` be no one's (`SendPlace::disown_chain`),
+    /// a conduit another holds now waited for.
+    #[cfg(all(
+        feature = "replay-cache",
+        feature = "tx-kept-chain",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
+    pub(crate) fn disown_chain(&self, sender: u64) {
+        #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
+        for conduit in self.conduits.iter() {
+            hold_conduit::<R, _>(conduit, |batch| batch.place.disown_chain(sender));
+        }
+        #[cfg(not(all(feature = "transport-fragmentation", wz_data_send)))]
+        let _ = sender;
     }
 
     /// Whether the conduit `priority` rides owes its link's next room to what its place keeps

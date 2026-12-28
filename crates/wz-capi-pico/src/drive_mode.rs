@@ -21,6 +21,8 @@
 //! multi-threaded arm, held for the drive thread's next step.
 
 #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+use core::hint::cold_path;
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "app-transport")]
@@ -142,9 +144,11 @@ impl DriveThread {
         // Read once for the step: the drive thread's word and the transport's are of one reader.
         let word = wz_platform::os::current_word();
         if word != self.word {
+            cold_path();
             return Some(ZEXT_ERR_NOT_DRIVE_THREAD);
         }
         if self.stepping.load(Ordering::Acquire) {
+            cold_path();
             return Some(ZEXT_ERR_STEP_REENTERED);
         }
         #[cfg(feature = "app-transport")]
@@ -153,9 +157,18 @@ impl DriveThread {
             .as_ref()
             .is_some_and(|transport| transport.in_program_call(word))
         {
+            cold_path();
             return Some(ZEXT_ERR_STEP_REENTERED);
         }
         None
+    }
+
+    /// The drive thread's word, for a step this thread was not refused ([`Self::refuses_step`]): the
+    /// calling thread's own then, which the engine need not read again.
+    #[cfg(feature = "session-step")]
+    #[inline(always)]
+    pub(crate) fn thread_word(&self) -> Option<core::num::NonZeroUsize> {
+        core::num::NonZeroUsize::new(self.word)
     }
 
     /// The datagrams not sent since the last take, made off the drive thread over the program's

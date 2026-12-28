@@ -13,6 +13,7 @@
 //!
 //! What a name stands on is its holder's to ask, as it is of `KeptNames`.
 
+use core::borrow::{Borrow, BorrowMut};
 use core::marker::PhantomData;
 
 #[cfg(feature = "shared-key-ids")]
@@ -24,8 +25,12 @@ use crate::wire_id::ExprId;
 /// How many names are kept, each id in one place, by its low bits.
 const NAMES: usize = 16;
 
+/// The bytes of their places, two each, and those of all that is kept of them, a byte more each.
+const PLACES: usize = 2 * NAMES;
+pub const PLACED_NAMES_BYTES: usize = PLACES + NAMES;
+
 /// No name: no entry of a list lies there, its ids being 65,535, and a declared id that is this one is
-/// kept no name of.
+/// kept no name of. A place is kept as what it is short of this, so none is zeros.
 const NONE: u16 = u16::MAX;
 
 /// Of the byte a name's row is told by: that the name is of an id its peer declared.
@@ -90,52 +95,81 @@ impl<'a> KeyLists<'a> {
     }
 }
 
-/// The names a link's read keeps.
-pub struct PlacedNames {
-    /// The place in its list of each name, or the id itself of one its peer declared.
-    places: [u16; NAMES],
+/// What is kept of one key named by an id alone.
+#[derive(Clone, Copy)]
+pub struct PlacedName {
+    id: ExprId,
+    /// The place in its list of the name, or the id itself of one its peer declared.
+    at: u16,
     /// The place of its row in the table of the rows, and which of the two its place is ([`DECLARED`]).
-    rows: [u8; NAMES],
+    row: u8,
 }
 
-impl Default for PlacedNames {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PlacedNames {
-    /// None kept.
+impl PlacedName {
+    /// Of `id`, one its peer declared, whose key the row alone at `row` hears. `None` of a place past
+    /// those a name tells.
     #[inline(always)]
-    pub const fn new() -> Self {
-        Self {
-            places: [NONE; NAMES],
-            rows: [0; NAMES],
+    pub fn declared(id: ExprId, row: usize) -> Option<Self> {
+        Self::of(id, id, row, DECLARED)
+    }
+
+    /// Of `id`, which names `key`, heard by the row alone at `row`: as an entry of `lists`, or, where
+    /// none of them names `key` so and the id is the peer's own (`senders`), as one its peer declared.
+    /// `None` of any other id, and of a place past those a name tells.
+    pub fn listed(
+        lists: KeyLists<'_>,
+        (id, senders): (ExprId, bool),
+        key: &str,
+        row: usize,
+    ) -> Option<Self> {
+        match lists.place_of(id, key) {
+            Some(at) => Self::of(id, at, row, 0),
+            None if senders => Self::declared(id, row),
+            None => None,
         }
     }
 
-    /// Forget every name.
-    #[inline]
-    pub fn forget(&mut self) {
-        self.places = [NONE; NAMES];
+    #[inline(always)]
+    fn of(id: ExprId, at: u16, row: usize, declared: u8) -> Option<Self> {
+        let row = u8::try_from(row).ok().filter(|row| row & DECLARED == 0)?;
+        Some(Self {
+            id,
+            at,
+            row: row | declared,
+        })
+    }
+}
+
+/// The names a link's read keeps, in the bytes `R` lends: none in zeros. The places lie first, each beside
+/// that of the next id, and the rows behind them.
+pub struct PlacedNames<R>(pub R);
+
+impl<R: Borrow<[u8; PLACED_NAMES_BYTES]>> PlacedNames<R> {
+    /// What is kept in the place of `id`: the name's own place, or [`NONE`], and the byte of its row.
+    #[inline(always)]
+    fn at(&self, id: ExprId) -> Option<(u16, u8)> {
+        let kept: &[u8; PLACED_NAMES_BYTES] = self.0.borrow();
+        let (places, rows) = kept.split_first_chunk::<PLACES>()?;
+        let place = usize::from(id) % NAMES;
+        let at = places.get(place.wrapping_mul(2)..)?.first_chunk()?;
+        Some((!u16::from_ne_bytes(*at), *rows.get(place)?))
     }
 
     /// Whether any name is kept, told in one pass with no branch: a link whose peer spells its keys out
     /// keeps none.
     #[inline(always)]
     pub fn any(&self) -> bool {
-        self.places.iter().fold(NONE, |all, at| all & at) != NONE
+        let kept: &[u8; PLACED_NAMES_BYTES] = self.0.borrow();
+        let places = kept.first_chunk::<PLACES>();
+        places.is_some_and(|places| places.iter().fold(0, |any, byte| any | byte) != 0)
     }
 
     /// Whether a name is kept where one of `id` would be: a place of a list may be another's, which
     /// [`Self::of`] tells with the lists at hand.
     #[inline(always)]
     pub fn may_hold(&self, id: ExprId) -> bool {
-        let place = usize::from(id) % NAMES;
-        match (self.places.get(place), self.rows.get(place)) {
-            (Some(at), Some(row)) => *at != NONE && (row & DECLARED == 0 || *at == id),
-            _ => false,
-        }
+        self.at(id)
+            .is_some_and(|(at, row)| at != NONE && (row & DECLARED == 0 || at == id))
     }
 
     /// The key `id` names and the place of its row, where that is kept: the key as `lists` have it or, for a
@@ -147,8 +181,7 @@ impl PlacedNames {
         id: ExprId,
         declared: impl FnOnce() -> Option<&'a str>,
     ) -> Option<(&'a str, usize)> {
-        let place = usize::from(id) % NAMES;
-        let (at, row) = (*self.places.get(place)?, *self.rows.get(place)?);
+        let (at, row) = self.at(id)?;
         let key = if row & DECLARED == 0 {
             lists.key_at(at, id)?
         } else if at == id && at != NONE {
@@ -158,45 +191,29 @@ impl PlacedNames {
         };
         Some((key, usize::from(row & !DECLARED)))
     }
+}
 
-    /// Keep the row at `row`, where a byte's lower bits tell the place, for the name `at`, in the place of
-    /// the name whose id has the low bits of `id`.
+impl<R: BorrowMut<[u8; PLACED_NAMES_BYTES]>> PlacedNames<R> {
+    /// Forget every name.
+    #[inline]
+    pub fn forget(&mut self) {
+        let kept: &mut [u8; PLACED_NAMES_BYTES] = self.0.borrow_mut();
+        kept.fill(0);
+    }
+
+    /// Keep `name`, in the place of the one whose id has the same low bits.
     #[inline(always)]
-    fn put(&mut self, id: ExprId, at: u16, row: usize, declared: u8) {
-        let Some(row) = u8::try_from(row).ok().filter(|row| row & DECLARED == 0) else {
+    pub fn keep(&mut self, name: PlacedName) {
+        let kept: &mut [u8; PLACED_NAMES_BYTES] = self.0.borrow_mut();
+        let Some((places, rows)) = kept.split_first_chunk_mut::<PLACES>() else {
             return;
         };
-        let place = usize::from(id) % NAMES;
-        if let (Some(kept), Some(of)) = (self.places.get_mut(place), self.rows.get_mut(place)) {
-            (*kept, *of) = (at, row | declared);
-        }
-    }
-
-    /// Keep that the key its peer declared as `id` is heard by the row alone at `row`. Nothing is kept of a
-    /// place past those a name tells.
-    #[inline(always)]
-    pub fn keep_declared(&mut self, id: ExprId, row: usize) {
-        self.put(id, id, row, DECLARED);
-    }
-
-    /// Keep that `id` names `key`, heard by the row alone whose place `row` answers, in the place of the
-    /// name whose id has the same low bits: as an entry of `lists`, or, where none of them names `key` so
-    /// and the id is the peer's own (`senders`), as one its peer declared. Nothing is kept, and `row` is
-    /// not asked, of any other id; nor is a place past those a name tells.
-    pub fn keep(
-        &mut self,
-        lists: KeyLists<'_>,
-        (id, senders): (ExprId, bool),
-        key: &str,
-        row: impl FnOnce() -> Option<usize>,
-    ) {
-        let (at, declared) = match lists.place_of(id, key) {
-            Some(at) => (at, 0),
-            None if senders => (id, DECLARED),
-            None => return,
-        };
-        if let Some(row) = row() {
-            self.put(id, at, row, declared);
+        let place = usize::from(name.id) % NAMES;
+        let at = places
+            .get_mut(place.wrapping_mul(2)..)
+            .and_then(<[u8]>::first_chunk_mut);
+        if let (Some(at), Some(row)) = (at, rows.get_mut(place)) {
+            (*at, *row) = ((!name.at).to_ne_bytes(), name.row);
         }
     }
 }
@@ -208,8 +225,30 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
+    /// Names in bytes of their own.
+    type Names = PlacedNames<[u8; PLACED_NAMES_BYTES]>;
+
+    /// None kept.
+    const NO_NAMES: Names = PlacedNames([0; PLACED_NAMES_BYTES]);
+
+    impl Names {
+        /// Keep `id`, one its peer declared.
+        fn keep_declared(&mut self, id: ExprId, row: usize) {
+            if let Some(name) = PlacedName::declared(id, row) {
+                self.keep(name);
+            }
+        }
+
+        /// Keep `id`, whether or not its peer's, which names `key`.
+        fn keep_listed(&mut self, lists: KeyLists<'_>, id: (ExprId, bool), key: &str, row: usize) {
+            if let Some(name) = PlacedName::listed(lists, id, key, row) {
+                self.keep(name);
+            }
+        }
+    }
+
     /// The name of `id`, of a list alone.
-    fn of<'a>(names: &PlacedNames, lists: KeyLists<'a>, id: ExprId) -> Option<(&'a str, usize)> {
+    fn of<'a>(names: &Names, lists: KeyLists<'a>, id: ExprId) -> Option<(&'a str, usize)> {
         names.of(lists, id, || unreachable!("no declared id is kept"))
     }
 
@@ -224,8 +263,8 @@ mod tests {
     /// read as an id, and on an id told once the names are forgotten.
     #[test]
     fn a_declared_ids_name_is_its_own_until_one_takes_its_place() {
-        let mut names = PlacedNames::new();
-        let read = |names: &PlacedNames, id| names.of(none(), id, || Some("demo/a"));
+        let mut names = NO_NAMES;
+        let read = |names: &Names, id| names.of(none(), id, || Some("demo/a"));
         names.keep_declared(3, 5);
         assert!(names.any());
         assert_eq!(read(&names, 3), Some(("demo/a", 5)));
@@ -248,16 +287,14 @@ mod tests {
     }
 
     /// An id its peer declared is kept though no list names it, and read off the peer's row of it; our own
-    /// id of a key, which the peer's rows do not hold, is not kept, and its row is not asked for. Red on a
-    /// declared id kept by a list alone, and on one kept whoever's it is.
+    /// id of a key, which the peer's rows do not hold, is not kept. Red on a declared id kept by a list alone,
+    /// and on one kept whoever's it is.
     #[test]
     fn a_declared_id_on_no_list_is_kept_by_its_id() {
-        let mut names = PlacedNames::new();
-        names.keep(none(), (3, false), "demo/a", || {
-            unreachable!("no row is asked")
-        });
+        let mut names = NO_NAMES;
+        names.keep_listed(none(), (3, false), "demo/a", 4);
         assert!(!names.any());
-        names.keep(none(), (3, true), "demo/a", || Some(5));
+        names.keep_listed(none(), (3, true), "demo/a", 5);
         let read = |key| names.of(none(), 3, || key);
         assert_eq!(read(Some("demo/a")), Some(("demo/a", 5)));
         assert_eq!(read(None), None, "its row has no key");
@@ -271,14 +308,14 @@ mod tests {
         ids: &[(ExprId, &str)],
         (other, other_key): (ExprId, &str),
     ) {
-        let mut names = PlacedNames::new();
+        let mut names = NO_NAMES;
         assert_eq!(ids.len(), NAMES, "CONTROL: a name for each place");
         assert_eq!(of(&names, lists, 0), None);
         assert!(!names.any());
         for (row, (id, key)) in ids.iter().enumerate() {
             assert_eq!(of(&names, lists, *id), None);
             assert!(!names.may_hold(*id));
-            names.keep(lists, (*id, false), key, || Some(row));
+            names.keep_listed(lists, (*id, false), key, row);
             assert!(names.may_hold(*id));
             assert!(names.any());
         }
@@ -288,7 +325,7 @@ mod tests {
         let (first, second) = (ids[0], ids[1]);
         assert_eq!(usize::from(other) % NAMES, usize::from(first.0) % NAMES);
         assert_eq!(of(&names, lists, other), None);
-        names.keep(lists, (other, false), other_key, || Some(100));
+        names.keep_listed(lists, (other, false), other_key, 100);
         assert_eq!(of(&names, lists, other), Some((other_key, 100)));
         assert_eq!(of(&names, lists, first.0), None, "its place was taken");
         assert_eq!(of(&names, lists, second.0), Some((second.1, 1)));
@@ -298,30 +335,24 @@ mod tests {
         assert!(!names.any());
         // Whichever place it lies in, the first or the last.
         for (id, key) in ids {
-            names.keep(lists, (*id, false), key, || Some(1));
+            names.keep_listed(lists, (*id, false), key, 1);
             assert!(names.any());
             names.forget();
         }
     }
 
-    /// An id of ours on no list is not kept, nor one of ours that names another key than the list's, and
-    /// the row of neither is asked for; nor is a row past the places a name tells, or none. The name kept
-    /// stands. Red on a key kept by its id alone, and on a place cut to those.
+    /// An id of ours on no list is not kept, nor one of ours that names another key than the list's, nor
+    /// a row past the places a name tells. The name kept stands. Red on a key kept by its id alone, and on a place cut to those.
     fn what_no_list_names_is_not_kept(
         lists: KeyLists<'_>,
         (id, key): (ExprId, &str),
         unlisted: ExprId,
     ) {
-        let mut names = PlacedNames::new();
-        names.keep(lists, (id, false), key, || Some(127));
-        names.keep(lists, (unlisted, false), "demo/a", || {
-            unreachable!("no row is asked")
-        });
-        names.keep(lists, (id, false), "demo/a", || {
-            unreachable!("no row is asked")
-        });
-        names.keep(lists, (id, false), key, || Some(128));
-        names.keep(lists, (id, false), key, || None);
+        let mut names = NO_NAMES;
+        names.keep_listed(lists, (id, false), key, 127);
+        names.keep_listed(lists, (unlisted, false), "demo/a", 1);
+        names.keep_listed(lists, (id, false), "demo/a", 1);
+        names.keep_listed(lists, (id, false), key, 128);
         assert_eq!(of(&names, lists, unlisted), None);
         assert_eq!(of(&names, lists, id), Some((key, 127)));
     }
@@ -349,8 +380,8 @@ mod tests {
         let lists = none();
         let (ids, other, unlisted) = built();
         // A place of the list may be an id its peer declared: the name says which it is.
-        let mut names = PlacedNames::new();
-        names.keep(lists, (ids[0].0, false), ids[0].1, || Some(2));
+        let mut names = NO_NAMES;
+        names.keep_listed(lists, (ids[0].0, false), ids[0].1, 2);
         assert_eq!(of(&names, lists, ids[0].0), Some((ids[0].1, 2)));
         names.keep_declared(ids[0].0, 3);
         let declared = names.of(lists, ids[0].0, || Some("demo/a"));
@@ -377,17 +408,11 @@ mod tests {
         #[cfg(feature = "static-key-ids")]
         {
             let (built, _, _) = built();
-            let mut names = PlacedNames::new();
+            let mut names = NO_NAMES;
             for (row, (id, key)) in built.iter().enumerate() {
-                names.keep(lists, (*id, false), key, || Some(row));
+                names.keep_listed(lists, (*id, false), key, row);
                 assert_eq!(of(&names, lists, *id), Some((*key, row)));
             }
         }
-    }
-
-    /// A name is its place in the list and its row's: 3 B. Red on a text or an id kept beside them.
-    #[test]
-    fn a_name_takes_three_bytes() {
-        assert_eq!(core::mem::size_of::<PlacedNames>(), 3 * NAMES);
     }
 }

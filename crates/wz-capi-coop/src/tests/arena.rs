@@ -1849,10 +1849,21 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     assert_eq!(link_places(&dialling), 1 + 3 + handshakes);
     assert_eq!((only.peers().tables, dialling.peers().tables), (3, 1 + 3));
     assert!(dialling.peers().dial && !only.peers().dial);
-    // The bytes are the arena's, which lays a face's tables out only where it lends them.
+    // The bytes are the arena's, which lays a face's tables out only where it lends them. The
+    // peers' pools are counted by their rows: those of few enough rows may lie with their slots
+    // beside one another (`ROWS_BESIDE`), whose places past the shorter pool's rows are reserved
+    // and never written, so a session of fewer faces may span more there.
+    let of_rows = |plan: &crate::arena::ArenaPlan| {
+        let pools = plan.peers().pools;
+        let laid = pools.laid_bytes(crate::arena::ROWS_BESIDE)?;
+        plan.reserved_bytes()?
+            .checked_sub(laid)?
+            .checked_add(pools.laid_bytes(false)?)
+    };
+    let (only_bytes, dialling_bytes) = (of_rows(&only), of_rows(&dialling));
     assert!(
-        only.reserved_bytes() < dialling.reserved_bytes(),
-        "the listener that dials nothing reserves less"
+        only_bytes.is_some() && only_bytes < dialling_bytes,
+        "the listener that dials nothing holds fewer: {only_bytes:?}, not {dialling_bytes:?}"
     );
     let nothing = client_config().with(|config| CoopConfig {
         max_faces: 0,
@@ -2116,7 +2127,8 @@ fn the_aliases_pool_shares_what_no_face_was_kept() {
 
 /// Whatever faces a session may take besides the dial's, its peer declares more liveliness tokens
 /// than were kept for a face, up to a peer's bound, and a liveliness subscriber hears each: a
-/// session of twenty-two faces and one of the build's own count. The CONTROL is that no
+/// session of twenty-two faces, or the build's own count where that is less, and one of the
+/// build's own count. The CONTROL is that no
 /// declaration was refused. Turned red by the rows kept for each face taken out of those the faces
 /// share, which leaves a session of many faces none.
 #[cfg(all(feature = "liveliness", feature = "query"))]
@@ -2134,7 +2146,8 @@ fn a_peer_declares_past_its_kept_rows_in_a_session_of_many_faces() {
     let keys: Vec<&'static str> = (0..TOKENS)
         .map(|at| &*Box::leak(format!("demo/t/{at:02}").into_boxed_str()))
         .collect();
-    for max_faces in [21, caps::MAX_FACES] {
+    // A build of fewer faces, or of none besides the dial's, is asked for those it admits.
+    for max_faces in [caps::MAX_FACES.min(21), caps::MAX_FACES] {
         super::warnings::keep();
         let sim = Sim::new(0x5eed_dec1);
         let router = sim.stand_in(CatchAll::None);

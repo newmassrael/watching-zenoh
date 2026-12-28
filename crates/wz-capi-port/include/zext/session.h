@@ -363,7 +363,13 @@ zext_session_get_task_name(const z_loaned_session_t *session, size_t index,
 /* Arm task index for a thread the program makes. Z_OK; ZEXT_ERR_APP_DRIVEN
  * for a session the application drives; ZEXT_ERR_READ_TASK_RUNS while the
  * library's read task runs or the task is armed already;
- * ZEXT_ERR_SESSION_CLOSED for a closed session. */
+ * ZEXT_ERR_SESSION_CLOSED for a closed session.
+ * Called while another thread stops the library's read task, it answers Z_OK
+ * and waits for nothing, as that stop may be waiting for the thread that arms:
+ * a callback of the task being stopped may still be running when the armed run
+ * begins. A program that means them never to run at once arms once the stop has
+ * returned. A build with task-deadlines answers ZEXT_ERR_READ_TASK_RUNS until
+ * the stop has. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_arm(const z_loaned_session_t *session, size_t index);
 
@@ -446,7 +452,18 @@ typedef struct zext_task_attributes_t {
  * session is started on from its next start (zp_start_read_task, an open that
  * starts the task): every thread of the read task, or the thread of a path's
  * task. A task the program runs on a thread of its own (zext_session_task_arm)
- * is the program's to place, so this reaches none. What the host does not take
+ * is the program's to place, so this reaches none.
+ * A session whose read task has any of these attributes stated (the deadlines
+ * are none) reads with threads of its own, two where its concurrent-reads
+ * policy is on and one where it is off: they read its links and run the
+ * callbacks of what arrives, but for a path's own tasks. One with none stated
+ * shares the process's receiving threads with the other such sessions under
+ * that policy. So two sessions may state each otherwise, and neither refuses
+ * nor changes the other. A read task that runs keeps what it was started with:
+ * zp_stop_read_task, this and zp_start_read_task give its threads what was
+ * stated last, and with all zeros the shared threads again. The host may give
+ * a thread a larger stack than stated, never a smaller one.
+ * What the host does not take
  * is refused, never left unset: here where it can be judged before a thread is
  * made, and by the start otherwise, the task then not running
  * (ZEXT_ERR_UNSUPPORTED for an attribute the host has no form of, Z_EINVAL for

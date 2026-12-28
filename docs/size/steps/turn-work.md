@@ -818,8 +818,8 @@ from the next on.
 RAM, a link of one thread on 64 bits: what is kept of its Pushes was 120 B and is 160 (**M**): the names are 48, and the length of the
 kept Push's room, told by where its front ends, is 8 less, in every build that hands runs. A list laid in one block is to take 72 B
 less a list (**E**, another step's), and sessions opened with one list share it: it repays the first link alone, and nothing where the
-list lies in an arena of the build's own size. The query plane's address is to go from each link's records, 8 B. So 32 a link are owed
-that no step repays yet. The count of the rows' moves stays a word: it tells whether the row pointed at still stands, and a narrower one would come round.
+list lies in an arena of the build's own size. The query plane's address is gone from each link's records, 8 B. So 32 a link are owed,
+which section 9.12 repays. The count of the rows' moves stays a word: it tells whether the row pointed at still stands, and a narrower one would come round.
 
 ### 9.10 One thread: a declared id kept as a listed one is (ST-RX3-17c)
 
@@ -861,6 +861,90 @@ subscription's and a shared machine's, and cut after its first. RAM: none.
 | L1 misses, the read | -2 |
 | L1 misses, the hand-out | -2 |
 | instructions | 0 to +16: the count is asked of the first too |
+
+### 9.12 One thread: the names lie in the room of the Push kept (ST-RX3-17h, made)
+
+What holds the 32 B a link still owed (section 9.9) is one field, `PushRepeats::names`: 48 B of names, less the 8 of the room's length and
+the 8 of the query plane's address, both gone on main. Kept once a session the names would cost 16 a link less and 48 to 56 a session
+more, so a session of one link would owe as before. They are laid in bytes the link holds and seldom reads instead: the room of the Push
+kept is 88 B for its key and its front, and a key named by an id has a front of 2 to 6 B.
+
+**The layout.** The room is 104 B, and its last 48 are the names' for as long as the key and the front end by its first 56:
+
+| line | bytes | what |
+|---|---:|---|
+| 1 | 8 | what is said of the Push kept: where its front lies, the lengths, the channel, the priority, the QoS |
+| 1 | 56 | its key and its front |
+| 2 | 48 | the names, or the rest of a longer key and front |
+| 2 | 16 | the row reached and the count it was reached at |
+
+**Why 56.** A record is compared with what is said, the key and the front alone. With the 8 of the first they fill one line of 64, and what
+finds another key's row fills the next. The bound is the line's, taken from no scene's keys. The two lines are two only where the struct
+begins on one: nothing aligns it, as an alignment would pad each link's row, and what that costs is to be measured.
+
+| a link of one thread, 64 bits | B |
+|---|---:|
+| before 17b, with the plane's address | 120 + 8 |
+| main | 160 |
+| here **E** | 128 |
+
+So the debt is repaid whole, by the first link and by each after it, and nothing is kept once a session.
+
+**A longer key is slower and never wrong.** No flag says whose the last 48 are: where the front ends does (`front_at + front_len`), which
+the room's length was dropped for already. One body moves that end, `RepeatedPush::rename`, so the rule stands in one place:
+
+| the end was | the end becomes | what `rename` does with the 48 |
+|---|---|---|
+| at most 56 | at most 56 | nothing: the names stand |
+| at most 56 | past 56 | writes over them; none is kept or read while the end lies there |
+| past 56 | at most 56 | says none of each, so that no byte of a text is read as a name |
+| any | past 104 | nothing, as now: the Push kept stands, and its names with it |
+
+A key past the bound is read by its plan, or for a listed id matched against the subscriptions, at each message on another key: what every
+key cost before 17b. A stretch on one long key asks for no name and costs what it does now. A key of 89 B or more, which no room held, is kept
+up to 104. What is lost is the names of keys of about 51 to 82 B, which 17b and 17c gave them; no scene measured holds one.
+
+**The bodies.**
+
+- `RepeatedPush` is told the size of its room and of what may lie at its end: 104 and 48 where the names are placed, 88 and none in every
+  other build, whose code and bytes stay as they are. It lends the 48 where the end lets it (`beside`, `beside_mut`) and knows nothing of names.
+- `PlacedNames` is a view of those 48 bytes in place of a struct that owns them, places first and rows behind, each place two bytes read
+  without an alignment. A place is kept as what it is short of 65,535, so none is zeros: a link's record is made of zeros as before, and
+  `rename` says none with no knowledge of a name.
+- `PushRepeats::forget` puts out the names only where the end lets it: past it they are none, and the bytes are the front's, which stands.
+- A name is what was found of it in the hold (`PlacedName`), written by `reached_alone` once the key is borrowed out of the room no more.
+  `PlacedNames::keep` and `keep_declared` become one that writes it, and `PushRepeats::names` goes.
+
+**One body finds the row alone.** A key with a plan of one row was begun by `begin_alone`, and every other by `hand_named`, which laid the
+room of eight calls, walked every row, and learned after it that one alone was reached. The place of that row was then found by a second
+walk of the rows, `learn_name` in one thread and `keep_name`, under a second reading of the lists, where a read team's threads read them.
+
+| what | how |
+|---|---|
+| the row alone, with no plan | `PinnedFanOut::alone`: a walk that ends at the second row reached, over the tables' rows and over those told to a read team alike |
+| its place | what that walk answers; the lists find a row by its place in the table (`Reading::row_of`), so no place of a list is kept |
+| several rows, or none | `hand_named`, which walks from the first of them on, or no row again where the first walk passed them all |
+| deleted | `learn_name`, `keep_name`, the arm of `hand_named` for a row alone, the count `pin_told` answered for it |
+
+A key several rows hear walks the rows between the first and the second twice. A name of a read team's is of a row in the first 256 places
+of the table, where it was of the first 256 subscribers.
+
+**What it costs.** Two compares of an end with 56 at each key told, 32 to 48 instructions a turn of sixteen keys that take turns **E**, and
+one at each frame that asks for a name. Data lines are one less a turn where the struct begins on a line **E**.
+
+**Its tests**, each with the change that turns it red:
+
+| what is asked | red on |
+|---|---|
+| a key and front of 56 keeps its names, one of 57 keeps none: the same Pushes, rows and order from both, by the engine | the bound moved by one either way |
+| from a key past the bound back to a short one, no name is read, with a text whose bytes would be a name of an id the peer then sends | the 48 left as the text wrote them |
+| a record that is no Push behind a key past the bound: the front stands and the Push is known again | names put out over the front |
+| a key past the room leaves the Push kept and every name | the end moved, or the 48 written, before the room is known to hold the key |
+| long and short keys taking turns are each heard on their own key and row | a name read while the end lies past the bound |
+| what a link keeps is 128 B with the names and as now without | a field beside the room |
+
+`keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock` has four keys of 80 B that keep their names today: with this step they are
+told at each turn, and its counts for one thread say so. The time of a key just within the bound and of one just past it is to be measured apart.
 
 ## 10. A token received that none can hear (TK-1)
 
@@ -946,3 +1030,4 @@ same and left: the first has more than a comparison to it, the second is in its 
 
 Estimated at 8 L1 lines less for a message received in the build of one thread. The images may move by a call's bytes at
 each caller, either way. The step itself is not measured.
+||||||| parent of 280e6aa979b (docs(size): Design a link's names in the room of its kept Push)

@@ -239,11 +239,18 @@ pub enum DriverLoopOutcome {
     /// the message is dropped as under `ignore`, and this names that the replay did not happen.
     HandshakeStrayNotReplayed,
     /// An Init carried this node's own zid, so the link would join the node to itself: the
-    /// dispatcher has injected `FramingError`, and the session closes with `CloseReason::Invalid`
-    /// before it answers the Init. Either side refuses it, whatever `handshake-stray-message` says:
+    /// dispatcher has injected `AdmissionToSelf`, and the session closes with
+    /// `CloseReason::ConnectionToSelf` before it answers the Init, upstream's reason for it
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @ `close::reason::CONNECTION_TO_SELF,`). Either side refuses it, whatever `handshake-stray-message` says:
     /// the peer is the node itself, so no later message of it would be another.
     #[cfg(feature = "codec-init-body")]
     InitOfOwnZid,
+    /// An Init stated a batch size this session's Open does not fit in: the dispatcher has injected
+    /// `FramingError`, and the session closes with `CloseReason::Invalid` before it answers the
+    /// Init, on the wire only where that batch holds the Close. Either side refuses it, as an
+    /// InitAck past the sizes offered is refused ([`Self::InitAckCapsRejected`]).
+    #[cfg(feature = "codec-init-body")]
+    InitBatchTooSmall,
     /// An InitSyn announced a protocol version other than
     /// [`wz_codecs::wire_const::PROTOCOL_VERSION`], carried here.
     ///
@@ -3484,6 +3491,7 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
     let (dispatched, ended) = (records.dispatched, records.ended);
     // Nothing was handed, so nothing is owed and no frame is told.
     if !walk.lends {
+        core::hint::cold_path();
         return walked;
     }
     // What the host put off for the records it was handed is owed whatever the walk answers.

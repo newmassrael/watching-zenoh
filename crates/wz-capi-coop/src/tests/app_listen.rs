@@ -1273,7 +1273,17 @@ mod under_way {
                 ),
             ),
         ];
-        for (endpoint, policy, config) in tried {
+        for (endpoint, policy, mut config) in tried {
+            // Stated for the text the config writes, of which the program is handed what the link
+            // reads.
+            let tail = if endpoint.contains('#') { ';' } else { '#' };
+            let written = format!("{endpoint}{tail}unheard=1");
+            for join in &mut config.groups {
+                join.endpoint.clone_from(&written);
+            }
+            if !config.listens().is_empty() {
+                config.set_listen([written.clone()]);
+            }
             let sim = Sim::new(SEED);
             let (transport, asked, word) = bound_transport();
             let mut statements = LinkStatements::new();
@@ -1282,7 +1292,7 @@ mod under_way {
                 most_ms: 30,
             }));
             statements
-                .state(&endpoint, retry)
+                .state(&written, retry)
                 .expect("waits of at least a millisecond");
             let engine = open_stating(&sim, &transport, config, statements, policy);
             for (wait_ms, opens) in [(20, 2), (30, 3), (30, 4)] {

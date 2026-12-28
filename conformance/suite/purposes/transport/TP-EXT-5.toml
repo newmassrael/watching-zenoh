@@ -1,0 +1,12 @@
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-RESP-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-RESP-2", words = ["header flag Z", "and the extensions when Z is set."] },
+    { of = "B-REPLY-1", words = ["and Z", "the extensions when Z is set"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established, and the UT has got a/b."
+when = "The LT answers the Request it reads with a Response in which the Response, the Reply and the Put each carry an extension of an id the base does not define, M clear, a unit, a byte sequence and a 64-bit integer, and with a ResponseFinal carrying one, a 64-bit integer."
+then = "The UT indicates the reply, then the end of the get."

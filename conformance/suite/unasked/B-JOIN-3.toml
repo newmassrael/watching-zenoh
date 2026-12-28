@@ -1,0 +1,15 @@
+[[unasked]]
+text = "in order"
+because = "waits"
+why = '''
+An implementation states the pairs only where its group has priorities, which the pinned one leaves
+off unless its configuration turns them on. The upper tester cannot be asked for such a session.
+'''
+
+[[unasked]]
+text = "shared memory id 0x2 byte sequence with M = 1"
+because = "waits"
+why = '''
+The definition gives the bytes no meaning, and no item of the PICS says whether an implementation
+states shared memory to a group. The pinned one never does.
+'''

@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-CLOSE-2", words = ["expired 0x05"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease of 2000 milliseconds."
+when = "The LT sends nothing more."
+then = "A Close the implementation sends once the lease has passed is of the reason expired (0x05). An implementation that ends the link with no Close gets no verdict."

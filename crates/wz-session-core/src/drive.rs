@@ -217,80 +217,6 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         }
         _ => (None, None),
     };
-    // R311kc — initiator InitAck params validation (zenoh-pico
-    // unicast/transport.c:123-140): an InitAck whose size
-    // parameters exceed our InitSyn advertisement REJECTS the
-    // session (the batch size only under the pico rule the ABI
-    // states, `WiderInitAckBatch::Refuse`; zenoh adopts the
-    // smaller batch) — `framing.error` drives Closing with
-    // `CloseReason::Invalid`, which `establishment-failure` says
-    // whether the peer reads, and the typed outcome surfaces the
-    // reason to the open loop.
-    // Unlike the silent-drop admissions below, the reject must
-    // advance the FSM: hanging until the handshake timeout
-    // would mislabel a non-conforming peer as a silent one.
-    // A refused InitAck has recorded nothing: an Init's facts are
-    // recorded only once it is admitted
-    // (`SessionLinkActions::admit_init`), below.
-    //
-    // Only the InitAck the initiator awaits comes this far (`crate::link_step`), where pico
-    // validates it in its open sequence: an enlarging one aimed at an acceptor mid-handshake is
-    // judged out of its step above and never by these sizes.
-    //
-    // R311y817 — the PATCH extension is the FOURTH member of
-    // that same pico rule block and was the one wz did not
-    // enforce, because it rides the ext chain and
-    // `init_ack_caps_acceptable` reads only the body. pico
-    // checks it immediately after the three sizes
-    // (`transport.c:141-149`, under Z_FEATURE_FRAGMENTATION)
-    // and lets the same `ret` abort before the OpenSyn;
-    // zenoh `bail!`s the equivalent out of
-    // `PatchFsm::recv_init_ack`. Ordered after the size
-    // check for the same reason pico orders it there, and
-    // BEFORE the `negotiate_patch_against_peer` min() below,
-    // which must never see a level the session is refusing
-    // (zenoh's `state.patch = other_ext` likewise sits after
-    // its bail).
-    #[cfg(feature = "codec-init-body")]
-    if let crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
-        is_ack: true, s, ..
-    }) = facts
-    {
-        if !read_for
-            .actions
-            .init_ack_caps_acceptable(s.map(|s| (s.sn_res, s.batch_size)))
-        {
-            return refuse_awaited(
-                E::FramingError,
-                DriverLoopOutcome::InitAckCapsRejected,
-                to_engine,
-                read_for.actions,
-            );
-        }
-        // R311y823 — the PATCH reject leaves through
-        // `establishment.ext_rejected`, not `framing.error`,
-        // because the reason byte differs on the wire. zenoh
-        // reserves INVALID for the two BODY resolutions
-        // checked immediately above (`open.rs:288,304`; it
-        // adopts a larger batch rather than refusing it) and
-        // closes GENERIC for every EXTENSION handler failure
-        // (`open.rs:321-364`) -- and `link.close` puts that
-        // byte in a Close the peer reads
-        // (`unicast/link.rs:103-114`). The patch is an
-        // extension, so it takes the extension's reason even
-        // though it is the fourth member of pico's rule block.
-        if !read_for
-            .actions
-            .init_ack_patch_acceptable(peer_patch.unwrap_or_default())
-        {
-            return refuse_awaited(
-                E::EstablishmentExtRejected,
-                DriverLoopOutcome::InitAckPatchRejected,
-                to_engine,
-                read_for.actions,
-            );
-        }
-    }
     // R311il — §2.7 dispatcher admission pre-classify. The
     // accept-side caps (half-open + token bucket on
     // init_syn; cookie HMAC on open_syn) depend on HOST
@@ -334,6 +260,16 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         }
         return DriverLoopOutcome::SideEffectOnly;
     }
+    // Refused before anything of it is recorded (`SessionLinkActions::admit_init_with`, below), so
+    // the patch `min()` there never sees a level the session refuses. After the admission gate, as
+    // an InitSyn that gate turns away is dropped with no word.
+    #[cfg(feature = "codec-init-body")]
+    if let crate::inbound::ControlFacts::Init(init) = facts {
+        let refused = refused_init(init, peer_patch.unwrap_or_default(), read_for.actions);
+        if let Some((event, outcome)) = refused {
+            return refuse_awaited(event, outcome, to_engine, read_for.actions);
+        }
+    }
     // An InitSyn of another protocol version is refused before any
     // of its fields is negotiated, as upstream refuses it before
     // reading the resolution (`DriverLoopOutcome::InitSynVersionRejected`).
@@ -364,7 +300,7 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
     }) = facts
     {
         if *zid == read_for.actions.params.zid {
-            *to_engine = Some(E::FramingError);
+            *to_engine = Some(E::AdmissionToSelf);
             return DriverLoopOutcome::InitOfOwnZid;
         }
     }
@@ -902,6 +838,52 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
     DriverLoopOutcome::AdvancedFsm
 }
 
+/// Why the Init a step awaits is refused for what it says: the event that ends the attempt on it
+/// and the outcome that names it, or `None` for one the session takes.
+///
+/// An InitAck may take no more than the InitSyn offered, in its patch level and in its sizes (the
+/// batch size only under the rule the ABI states, `WiderInitAckBatch::Refuse`; zenoh adopts the
+/// smaller batch), and the patch is judged first: zenoh-pico judges it last and answers its open by
+/// the last it refused (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `if (iam._body._init._patch <= ism._body._init._patch) {`). An Init of either side is then
+/// refused whose stated batch this session's Open does not fit in, which zenoh-pico would find as
+/// it sends that Open, past those checks.
+///
+/// The sizes end the attempt with INVALID and the patch with GENERIC, the reasons zenoh gives a
+/// resolution (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+/// `"Invalid FrameSN resolution on {}: {:?} > {:?}",`) and an extension.
+/// A peer whose stated batch holds no Close is told by the link's end alone, no message going out
+/// past the size its reader stated.
+#[cfg(all(wz_frame_admission, feature = "codec-init-body"))]
+fn refused_init<R: SessionRuntime, T: TimeSource>(
+    init: &crate::inbound::InitFacts<'_>,
+    peer_patch: u8,
+    actions: &SessionLinkActions<R, T>,
+) -> Option<(
+    crate::session_fsm_unicast::SessionFsmUnicastEvent,
+    DriverLoopOutcome,
+)> {
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    let (told, outcome) = if init.is_ack && !actions.init_ack_patch_acceptable(peer_patch) {
+        (
+            E::EstablishmentExtRejected,
+            DriverLoopOutcome::InitAckPatchRejected,
+        )
+    } else if init.is_ack
+        && !actions.init_ack_caps_acceptable(init.s.map(|s| (s.sn_res, s.batch_size)))
+    {
+        (E::FramingError, DriverLoopOutcome::InitAckCapsRejected)
+    } else if !actions.peer_takes_open(init) {
+        (E::FramingError, DriverLoopOutcome::InitBatchTooSmall)
+    } else {
+        return None;
+    };
+    let takes_close = init
+        .s
+        .is_none_or(|s| usize::from(s.batch_size) >= crate::close_reason::CLOSE_BYTES);
+    Some((if takes_close { told } else { E::LinkLost }, outcome))
+}
+
 /// Refuse the message the link's step awaits for what it carries ([`crate::link_step::judge_refused`]):
 /// `event` for the engine and `outcome` under `fail`, and over a link that brings each message
 /// once whatever the policy; elsewhere the message dropped with nothing of it recorded, the step
@@ -942,7 +924,9 @@ fn note_refused<R: SessionRuntime, T: TimeSource>(
     use crate::transport_refusal::HandshakeLoss;
     let how = match outcome {
         #[cfg(feature = "codec-init-body")]
-        DriverLoopOutcome::InitAckCapsRejected => HandshakeLoss::SizesRefused,
+        DriverLoopOutcome::InitAckCapsRejected | DriverLoopOutcome::InitBatchTooSmall => {
+            HandshakeLoss::SizesRefused
+        }
         #[cfg(feature = "codec-init-body")]
         DriverLoopOutcome::InitAckPatchRejected => HandshakeLoss::PatchRefused,
         DriverLoopOutcome::HandshakeStrayRejected => HandshakeLoss::MessageRefused,
@@ -1021,9 +1005,10 @@ fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeadAdmission {
-    /// The head passed both gates of [`admit_head_in_place`]: its payload is read. `follows` is
-    /// whether the SN gate found it the next on its channel.
-    Admitted { follows: bool },
+    /// The head passed both gates of [`admit_head_in_place`]: its payload is read. `missing` is
+    /// how many numbers the SN gate found missing between it and the last it admitted on its
+    /// channel: none for the next there, and for the first the gate saw.
+    Admitted { missing: u32 },
     /// The SN gate dropped it: what follows its payload in the batch is read on.
     Dropped,
     /// Its link ended: nothing more of the unit is read.
@@ -1057,9 +1042,9 @@ enum HeadOf {
 /// then the two gates it passes before its payload is read. A priority other than the default on a
 /// session that negotiated no QoS is link-fatal ([`crate::link::LostCause::UnknownPriority`]), and
 /// its channel's gate is not asked; the per-(priority, reliable) conduit SN gate then judges it
-/// (pico `_z_sn_precedes`). `follows` of one admitted is whether the gate found it the next on its
-/// channel, one past the last `Frame` or `Fragment` it admitted there or the first it saw, rather
-/// than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
+/// (pico `_z_sn_precedes`). `missing` of one admitted is none where the gate found it the next on
+/// its channel, one past the last `Frame` or `Fragment` it admitted there or the first it saw,
+/// rather than past a gap: zenoh-pico's `consecutive`, which a fragment is read under.
 // Inlined in the read of a `Frame`, the traffic's path, where the next frame on its channel is
 // answered; every other verdict is [`refuse_frame`]'s.
 #[cfg(feature = "codec-frame")]
@@ -1087,7 +1072,7 @@ fn admit_head_in_place<
     let known = read_for.actions.negotiated_qos() || head.priority == crate::qos::Priority::DEFAULT;
     let verdict = known.then(|| read_for.actions.admit_rx_head(read_for.peer, head));
     if verdict == Some(crate::sn::RxAdmit::Accept) {
-        return HeadAdmission::Admitted { follows: true };
+        return HeadAdmission::Admitted { missing: 0 };
     }
     refuse_frame(read_for, engine, head, unit, verdict, on_event)
 }
@@ -1130,7 +1115,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
     use crate::policy::ReliableGapReconnect as Mode;
     use crate::sn::RxAdmit;
     let cause = match verdict {
-        Some(RxAdmit::Accept) => return HeadAdmission::Admitted { follows: true },
+        Some(RxAdmit::Accept) => return HeadAdmission::Admitted { missing: 0 },
         Some(RxAdmit::Stale) => {
             on_event.event(crate::driver_loop::IterationEvent::Poll(
                 &DriverLoopOutcome::RxSnRejected {
@@ -1157,7 +1142,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 || matches!(mode, Mode::Off)
                 || !crate::sn::reacts_to_gap(mode, read_for.actions.peer_declarations_settled())
             {
-                return HeadAdmission::Admitted { follows: false };
+                return HeadAdmission::Admitted { missing };
             }
             let excused = match unit {
                 HeadOf::Frame => {
@@ -1172,7 +1157,7 @@ fn refuse_frame<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
                 HeadOf::BareFragment => missing == 1,
             };
             if excused {
-                return HeadAdmission::Admitted { follows: false };
+                return HeadAdmission::Admitted { missing };
             }
             crate::link::LostCause::ReliableGap
         }
@@ -1957,8 +1942,8 @@ where
 /// An admissible `Fragment` read into its face's buffer for its
 /// reliability, and its priority where the build carries a conduit for each, from where it lies (`FaceRejoin`), in zenoh-pico's order: the
 /// channel's gates first, a fragment they drop leaving the channel's buffer as it was; then the buffer's own
-/// checks (`FaceRejoin::fragment`), the first of which reads the SN gate's verdict of whether the
-/// fragment is the next on its channel, a `Frame` before it counted as zenoh-pico counts one; and
+/// checks (`FaceRejoin::fragment`), which read the SN gate's verdict of whether the fragment is the
+/// next on its channel and what number it admitted there before it; and
 /// the message a last fragment completes walked where the buffer holds it. A first fragment that
 /// finds no buffer free closes the session, as zenoh-pico drops a peer whose buffer it cannot
 /// allocate, rather than reading on past a lost message.
@@ -2015,9 +2000,9 @@ where
         return (DatagramPath::FragmentInPlace, 0, true);
     }
     let carried = unit.len().saturating_sub(payload_at);
-    let follows = match admit_fragment(read_for, engine, &head, carried, step.received_ms, on_event)
+    let missing = match admit_fragment(read_for, engine, &head, carried, step.received_ms, on_event)
     {
-        HeadAdmission::Admitted { follows } => follows,
+        HeadAdmission::Admitted { missing } => missing,
         HeadAdmission::Dropped | HeadAdmission::Ended => {
             return (DatagramPath::FragmentInPlace, unit.len(), false)
         }
@@ -2027,9 +2012,13 @@ where
     ));
     // What the handshake settled, read off the receive state the admitted Open wrote it in: the
     // markers rule; and the session's configured message bound.
+    let ring = read_for.peer.gates().ring();
+    let number = crate::sn::from_wire(sn) & ring;
     let fragment = FaceFragment {
         reliable,
-        follows,
+        follows: missing == 0,
+        sn: number,
+        after: crate::sn::last_before(ring, number, missing),
         more,
         priority,
         markers: read_for.peer.honours_fragment_markers().then_some(markers),
@@ -3630,7 +3619,7 @@ pub(crate) fn lease_deadlines<R: SessionRuntime, T: TimeSource>(
 
 /// R311kx — absolute next keepalive TX deadline (ms): the end of the link's
 /// keepalive tick, `max(established_at, keepalive_tick_at) + keepalive_interval_ms`,
-/// the establishment itself while no tick has ended, or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
+/// the establishment itself while no tick of a dialled link has ended, or `None` pre-Established. The TX-side wake twin of [`lease_wake_deadline`]:
 /// the lease deadline watches the PEER's silence, this one watches OURS —
 /// zenoh-pico's keep-alive task wakes every
 /// `_lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR` and emits when nothing was
@@ -3722,7 +3711,9 @@ pub(crate) fn keepalive_deadlines<R: SessionRuntime, T: TimeSource>(
     // Under `tick` the first tick ends at the establishment, as zenoh-pico's keep-alive task first
     // turns as the transport starts (`vendor/zenoh-pico/src/net/session.c` @
     // `tasks[_Z_TRANSPORT_TASK_KEEP_ALIVE] = _zp_unicast_keep_alive_task_fn;`), and then after
-    // each interval: its ticks end at 0, i, 2i. Under `after-last-send` the first due is an
+    // each interval: its ticks end at 0, i, 2i. A link this node accepted has none that ends at the
+    // establishment: its answer to the OPEN began its first tick (`begin_tick_at_open_answer`),
+    // which ends at i. Under `after-last-send` the first due is an
     // interval after the establishment, as zenoh's tracker first sleeps a whole one
     // (`io/zenoh-transport/src/unicast/universal/link.rs` @
     // `tokio::time::sleep_until((latest_reset + timeout).into()).await;`).
@@ -4021,7 +4012,7 @@ fn end_cause_of(
     use crate::transport_refusal::HandshakeLoss;
     let (kind, how) = match event {
         E::PeerClose => (LinkCauseKind::ClosedByPeer, HandshakeLoss::ClosedByPeer),
-        E::FramingError => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
+        E::FramingError | E::AdmissionToSelf => (LinkCauseKind::Other, HandshakeLoss::LinkLost),
         E::InitAckTimeout | E::OpenAckTimeout => {
             (LinkCauseKind::Timeout, HandshakeLoss::Unanswered)
         }
@@ -4774,13 +4765,16 @@ mod end_cause_tests {
                 HandshakeLoss::ClosedByPeer
             ))
         );
-        assert_eq!(
-            end_cause_of(E::FramingError),
-            Some((
-                LinkCause::new(LinkCauseKind::Other, 0),
-                HandshakeLoss::LinkLost
-            ))
-        );
+        for refused in [E::FramingError, E::AdmissionToSelf] {
+            assert_eq!(
+                end_cause_of(refused),
+                Some((
+                    LinkCause::new(LinkCauseKind::Other, 0),
+                    HandshakeLoss::LinkLost
+                )),
+                "{refused:?}"
+            );
+        }
         for deadline in [E::InitAckTimeout, E::OpenAckTimeout] {
             assert_eq!(
                 end_cause_of(deadline),

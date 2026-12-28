@@ -479,8 +479,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// `_z_write_filter_active`): every filter of a closed session, which reaches no peer.
     fn write_filter_active(&self, id: FilterId) -> bool;
 
-    /// Whether filter `id` holds a write back on this session: it says nothing matches and the
-    /// session has no group a write must reach regardless.
+    /// Whether filter `id` holds a write back on this session: it says nothing matches, no peer is
+    /// still to say it told all it holds, and the session has no group a write must reach regardless.
     fn write_filter_holds_back(&self, id: FilterId) -> bool;
 
     /// Drop write filter `id`.
@@ -710,7 +710,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// answer once a reply of it was refused for want of it, or for the end of an answer it leaves
     /// short, which is sent no Final ([`Awaited`](crate::Awaited)): one told
     /// [`AfterRefused::Over`](crate::AfterRefused::Over) of the first is told of no room any more: the
-    /// answer is over, or its link's wait for room is spent. Refused, it runs nothing for that query
+    /// answer is over, or its link's wait for room is spent. A node that puts what its program held
+    /// back for the answer ([`AfterAnswer::putting`](crate::AfterAnswer::putting)) runs again for a put
+    /// a link had no room for, once it has. Refused, it runs nothing for that query
     /// ([`AfterRefused`](crate::AfterRefused)); an engine that keeps no such table answers each as
     /// over, the provided answer.
     ///

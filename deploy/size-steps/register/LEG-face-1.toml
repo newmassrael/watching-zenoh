@@ -1,0 +1,11 @@
+title = "a get's leg ended by one body, the groups' counts walked no further than those that owe"
+design = "docs/design/query-area-one-structure.md"
+section = "4"
+status = "branch"
+branch = "get-legs-small-1227"
+change = "I186821e1d8306827c53f3d4a437e29c167b14781"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-legs-1227"
+estimate = [100, 300]
+deletes = ["OwedLegs::answer", "OwedLegs::take", "OwedLegs::clear"]

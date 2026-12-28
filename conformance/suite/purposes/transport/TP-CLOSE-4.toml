@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-CLOSE-5", words = ["A node that reads a Close ends the link it came on", "The reason changes nothing of this."] },
+    { of = "B-CLOSE-1", words = ["S (bit 5, ... clear, only the link)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session of one link is established."
+when = "The LT sends a Close of reason generic (0x00) with S clear, and keeps its end of the link open."
+then = "The implementation ends the link. It may send a Close of its own before, and nothing after that one; what else comes before the end may have crossed the Close."

@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-NET-5", words = ["The timestamp extension ... M = 0.", "Its bytes are ... that many bytes."] },
+    { of = "B-PUSH-1", words = ["timestamp 0x2,", "timestamp stack 0x7 a byte sequence with M = 0"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Push on a/b that has the extensions QoS, timestamp and timestamp stack."
+then = "The UT indicates the sample of the Push."

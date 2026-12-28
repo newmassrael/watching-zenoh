@@ -152,7 +152,7 @@ pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.
 #[cfg(feature = "replay-cache")]
-pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun, Awaited};
+pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun, Awaited, PUTS};
 pub use wz_session_core::callbacks::EngineDeliveries;
 // Why a declaration was refused is the core's, whose tables refuse it.
 pub use wz_session_core::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
@@ -1183,7 +1183,10 @@ pub enum FanoutError {
     /// would have been sent on, or the link had no room for it within its wait, and the session's
     /// queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
     /// zenoh-pico's put fails. That face's peer is handed nothing of it. Under zenoh's profile a
-    /// congestion drop is the publish's success, and this is never answered.
+    /// congestion drop is the publish's success, and this is never answered of one. Answered too
+    /// of a publish, whether or not it may be dropped, whose datagram the stack of a link that
+    /// still stands refused, where the session answers a write its link failed
+    /// (`send-without-link = refuse`).
     HeldConduit,
     /// The publish may not be dropped, a face's link took nothing of it within its deadline
     /// (`wait_before_close`, or the `tx-no-progress-deadline` window), and the session's
@@ -1223,6 +1226,12 @@ pub enum FanoutError {
     /// is joined again, so a caller told it sent is told what is not so. Where another face or
     /// group took the publish it is answered as sent, as a held conduit's drop is.
     LinkLost,
+    /// The publish was made by a run that puts what waited for an answer
+    /// (`AfterAnswer::putting`, of `replay-cache` builds), and a link had no room for it, or for the
+    /// one the run made before it: the run comes again once that link has, and makes the publish
+    /// again then, which goes to the links that did not take it. Nothing of it was handed to a
+    /// subscriber of the session.
+    ComesBack,
 }
 
 impl From<StatementNotHonoured> for FanoutError {

@@ -3,9 +3,9 @@
   "schema": "wz-policy-fold-ratchet/1",
   "kept": {
     "crates/wz-capi-coop/src/host_group.rs::host_loopback::MulticastLoopback": "a group's own loopback (zext_group_options_t), which a program states beside the session's multicast-loopback and no domain bounds; the session's own value reaches it through the snapshot's accessor",
-    "crates/wz-capi-pico/src/replay_publisher.rs::answer::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
     "crates/wz-capi-pico/src/replay_publisher.rs::can_send::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
     "crates/wz-capi-pico/src/replay_publisher.rs::put::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
+    "crates/wz-capi-pico/src/replay_publisher.rs::send_frame::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
     "crates/wz-capi-pico/src/replay_publisher.rs::zext_replay_publisher_serve::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
     "crates/wz-capi-pico/src/replay_subscriber.rs::zext_replay_subscriber_new::ReplayLiveBeforeAnswer": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",
     "crates/wz-capi-pico/src/replay_subscriber.rs::zext_replay_subscriber_new::ReplayReplyShape": "a fact the core reports through zext_session_facts_t: its domain is the core's build, which need not be this one",

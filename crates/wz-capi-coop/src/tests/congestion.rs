@@ -2705,9 +2705,14 @@ mod stalled_link {
         }
     }
 
+    /// The build whose links keep a block-first publish that found no room: elsewhere its caller
+    /// waits, as a blocking one's does.
+    #[cfg(all(wz_link_pipeline, not(feature = "tx-lend-only")))]
+    const _: () = assert!(wz_session_core::session_actions::KEEPS_FIRSTS);
+
     /// A block-first publish of `payload` at `priority` on the stalled link's key: its answer, and
     /// the session's clock it took.
-    #[cfg(wz_link_pipeline)]
+    #[cfg(all(wz_link_pipeline, not(feature = "tx-lend-only")))]
     fn block_first(
         sim: &Sim,
         publisher: &EngineHold<IpEngine>,
@@ -2732,7 +2737,7 @@ mod stalled_link {
     /// Once the link has room the two that waited are heard, each once, and the dropped one is
     /// not. The time is the session's clock, the world's. Turned red by a block-first publish sent
     /// as a blocking one, by a place all priorities share, and by a second one that is kept.
-    #[cfg(wz_link_pipeline)]
+    #[cfg(all(wz_link_pipeline, not(feature = "tx-lend-only")))]
     #[test]
     fn one_block_first_publish_a_priority_waits_and_the_next_is_dropped() {
         use wz_session_core::qos::Priority;
@@ -2787,7 +2792,7 @@ mod stalled_link {
     /// one that finds no room for `wait_before_close` closes the session, as zenoh's background
     /// push does, and no sooner. Turned red by one dropped when its wait is spent, and by one that
     /// waits for ever.
-    #[cfg(wz_link_pipeline)]
+    #[cfg(all(wz_link_pipeline, not(feature = "tx-lend-only")))]
     #[test]
     fn a_block_first_publish_that_waits_out_its_wait_closes_the_session() {
         use wz_session_core::qos::Priority;
@@ -4700,7 +4705,9 @@ mod stalled_link {
                 open.free
             );
             assert_dropped_at_once(&open);
-            let held_back = bare_put_on(seed, "quiet/dropped", |_, publisher, _, filter| {
+            let held_back = bare_put_on(seed, "quiet/dropped", |sim, publisher, _, filter| {
+                // The peer ended its answer to the filter's Interest.
+                sim.rest(publisher);
                 assert!(
                     publisher.write_filter_active(filter),
                     "CONTROL: no peer declared the key, so the filter holds back"

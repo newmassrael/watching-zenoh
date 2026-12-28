@@ -26,12 +26,18 @@ pub fn send(link: &mut TcpStream, message: &[u8]) {
     link.write_all(&framed).expect("the message is written");
 }
 
-/// Read one message of a stream link and answer it with `reply`.
-pub fn answer(link: &mut TcpStream, reply: &[u8]) {
+/// Read one message of a stream link.
+pub fn read_message(link: &mut TcpStream) -> Vec<u8> {
     let mut len = [0; 2];
     link.read_exact(&mut len).expect("the length of a message");
     let mut message = vec![0; usize::from(u16::from_le_bytes(len))];
     link.read_exact(&mut message).expect("the message");
+    message
+}
+
+/// Read one message of a stream link and answer it with `reply`.
+pub fn answer(link: &mut TcpStream, reply: &[u8]) {
+    read_message(link);
     send(link, reply);
 }
 

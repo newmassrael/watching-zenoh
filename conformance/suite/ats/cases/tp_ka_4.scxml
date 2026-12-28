@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-KA-4 (purposes/transport.toml): a node that sends on one link keeps the others it holds, too.
+  TP-KA-4 (purposes/transport): a node that sends on one link keeps the others it holds, too.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

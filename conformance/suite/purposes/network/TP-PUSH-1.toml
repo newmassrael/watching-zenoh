@@ -1,0 +1,14 @@
+asks = [
+    { of = "B-PUSH-1", words = ["Push: header flags N (bit 5)", "Then the wire expression (B-NET-2)", "and the body."] },
+    { of = "B-NET-2", words = ["A wire expression ... <u8;z16>", "A scope of 0 ... is the key expression."] },
+    { of = "B-KE-2", words = ["A key expression on the wire is in canon form"] },
+    { of = "B-NET-1", words = ["The network message ids are", "Push 0x1d", "A network message starts ... its low five bits the id"] },
+    { of = "B-ENC-3", words = ["A byte sequence ... fits in N bits."] },
+    { of = "B-BODY-1", words = ["The body of a Push is one Put (id 0x01)", "A body starts ... its low five bits the id"] },
+    { of = "B-PUT-1", words = ["Put: header flags", "and the payload as <u8;z32>."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = 'The UT puts the payload "put" on a/b with congestion control block.'
+then = "The LT reads a Push whose wire expression stands for a/b, in canon form, carrying the payload."

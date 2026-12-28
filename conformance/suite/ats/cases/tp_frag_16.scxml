@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-16 (purposes/transport.toml): the Fragments of two sessions that come by turns are the
+  TP-FRAG-16 (purposes/transport): the Fragments of two sessions that come by turns are the
   messages of each.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

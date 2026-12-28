@@ -139,12 +139,9 @@ pub fn read(dir: &Path) -> Result<Vec<(String, Expected)>, Vec<String>> {
     let one = |why: String| vec![why];
     let structure = Structure::committed().map_err(one)?;
     let ats = AtsFile::committed().map_err(one)?;
-    let purposes = structure.purposes.iter().flat_map(|(_, file)| {
-        let realised = |id: &&str| ats.realises(&file.part, id);
-        let ids = file.purposes.iter().map(|purpose| purpose.id.as_str());
-        ids.filter(realised).collect::<Vec<_>>()
-    });
-    read_of(dir, &purposes.collect::<Vec<_>>())
+    let ids = structure.purposes.iter().map(|purpose| purpose.id.as_str());
+    let realised = ids.filter(|id| ats.realises(id));
+    read_of(dir, &realised.collect::<Vec<_>>())
 }
 
 /// [`read`], of the test cases `ids`.
