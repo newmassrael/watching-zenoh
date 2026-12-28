@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A close that waits for a send which holds its place, and the end-to-end judges of a session, read the clock the program gave the session and not the host's
+'''
+changes = '''
+- A close that found a send place held slept on the lock with a deadline read from the host's clock, once for each place. It now leaves the place a request to wake the session and sleeps on that one wake for what is left of the close's time, counted by the session's clock. The holder rings the wake as it lets go, and so does a program that says its clock moved.
+- Where the program's clock stands, each sleep counts the time it ran out, and a wake before its end counts one tick, so a close ends whatever the program does with its clock.
+- The system's timed wait on a condition variable is handed its interval, where Linux and Apple's systems take one, in place of a deadline read from the clock. The timed take of a lock that leaves a note is deleted: nothing takes it.
+- A session of end-to-end protection judged silences, and its supervisor deadlines, by the host's clock even where the config holds a time base of the program's. Both read the time base now.
+- Two walks of closes asleep on the one wake may take each other's ring; the one that lost it waits out its bound, which is the time the close was given.
+- The simulated world of the engine's tests waits for a wake with no clock at all, and a test says where none comes. The gate that counts timed waits on the host knows the interval waits by name, and passes over those a modelled search or a lower bound holds.
+- C1bnl wz-capi-c.b5fbabede6fb: the count of a taken endpoint's attempts follows the rule that a stated schedule asks nothing at the end of its time.
+'''
+verification = '''
+- The close's tests pass in the form listen, model, query, queryable and time-base, and with every feature together with those of a held send place (14 passed).
+- The whole of the engine's tests in that first form: 1331 passed, 2 failed. The two are the filtered write held back and the hold that moved nothing, which main holds a repair of and this branch does not touch.
+- The end-to-end config tests pass (9), the gate's own tests pass (4), the interval waits' tests of the host's locks pass in the model and on the system.
+- The listener set's tests pass in the unit's form (7).
+- The compiler's lints pass on the engine in its default form and with every feature, on the host's locks with every feature, on the pico library with its end-to-end supervision over a program's clock, on the zenoh-c library in the unit's form, and on the gate.
+- The landing preflight of the tip answers 0, with four gates left to the item's turn.
+- No size was measured.
+'''
+carry = '''
+- None.
+'''
