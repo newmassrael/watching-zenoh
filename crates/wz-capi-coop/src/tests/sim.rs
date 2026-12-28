@@ -532,6 +532,9 @@ struct NetState {
     #[cfg(feature = "session-close-ingress")]
     proven: BTreeMap<IpAddr, [u8; 16]>,
     withheld: BTreeSet<SocketAddr>,
+    /// The peer whose stack is full and read at a pace of its own (`Sim::fill_stack_of`).
+    #[cfg(wz_owes_answers)]
+    full_stack: Option<FullStack>,
     /// The peers the datagram ends have no room to send to (`Sim::withhold_datagram_room`).
     withheld_datagrams: BTreeSet<SocketAddr>,
     /// The hosts whose sockets refuse their next datagram longer than a length, each with that
@@ -709,7 +712,81 @@ pub(super) struct StreamTap {
     pub(super) from: Vec<u8>,
 }
 
+/// The stack between the streams to one peer and the peer's reads, as a host's holds what the peer
+/// has not read (`Sim::fill_stack_of`): it takes bytes until it holds as many as it may, and then
+/// none until the peer has read a part of them, so its room comes in lumps, however evenly the
+/// peer reads.
+#[cfg(wz_owes_answers)]
+struct FullStack {
+    at: SocketAddr,
+    /// What it holds, the oldest first.
+    held: VecDeque<u8>,
+    /// How long the peer takes to read a byte; `None` for one that reads nothing.
+    us_a_byte: Option<u64>,
+    /// When the peer began on the oldest byte held.
+    read_to_us: u64,
+    /// Whether it filled and the peer has not read [`Self::ROOM_AGAIN`] of it since.
+    full: bool,
+}
+
+#[cfg(wz_owes_answers)]
+impl FullStack {
+    /// The most bytes it holds, and how many of them are read before it has room again once it is
+    /// full: a host's send and receive buffers together, and the third of them such a host waits for
+    /// before it tells a writer of room.
+    const HOLDS: usize = 262_144;
+    const ROOM_AGAIN: usize = 87_381;
+    /// A KeepAlive as a stream carries it, behind its length: what the stack is filled with, so its
+    /// peer hears of the session for as long as it reads.
+    const KEEP_ALIVE: [u8; 3] = [1, 0, wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+
+    /// Take what it has room for of `bytes`: how many.
+    fn take(&mut self, bytes: &[u8], now_us: u64) -> usize {
+        if self.full {
+            return 0;
+        }
+        if self.held.is_empty() {
+            self.read_to_us = now_us;
+        }
+        let took = bytes.len().min(Self::HOLDS - self.held.len());
+        self.held.extend(&bytes[..took]);
+        self.full = self.held.len() == Self::HOLDS;
+        took
+    }
+
+    /// The bytes the peer has read by `now_us` since it was last asked.
+    fn read_by(&mut self, now_us: u64) -> Vec<u8> {
+        let Some(us_a_byte) = self.us_a_byte else {
+            return Vec::new();
+        };
+        let due = now_us.saturating_sub(self.read_to_us) / us_a_byte;
+        let read = usize::try_from(due).map_or(self.held.len(), |due| due.min(self.held.len()));
+        self.read_to_us += us_a_byte * read as u64;
+        let bytes = self.held.drain(..read).collect();
+        self.full &= self.held.len() > Self::HOLDS - Self::ROOM_AGAIN;
+        bytes
+    }
+}
+
 impl NetState {
+    /// Hand the peer whose stack is full (`Sim::fill_stack_of`) what it read of it by now.
+    #[cfg(wz_owes_answers)]
+    fn read_full_stack(&mut self) {
+        let now_us = self.clock.now_us();
+        let Some(stack) = self.full_stack.as_mut() else {
+            return;
+        };
+        let read = stack.read_by(now_us);
+        if read.is_empty() {
+            return;
+        }
+        let at = stack.at;
+        if let Some(end) = self.streams.values_mut().find(|end| end.local == at) {
+            end.inbox.extend(read);
+            self.moves += 1;
+        }
+    }
+
     /// Whether a wait on `wait` finds it ready: room where the end has it ([`Self::has_room`]),
     /// and, where the wait asks for input, a datagram waiting at the end the handle names.
     fn finds_ready(&self, wait: &LinkWait) -> bool {
@@ -823,6 +900,12 @@ impl NetState {
         }
         if self.opening.contains(&id) {
             return false;
+        }
+        #[cfg(wz_owes_answers)]
+        if let (Some(stack), Some(end)) = (&self.full_stack, self.streams.get(&id)) {
+            if stack.at == end.peer {
+                return !stack.full;
+            }
         }
         self.streams.get(&id).is_none_or(|end| {
             self.failed_writes.contains(&end.local)
@@ -1127,6 +1210,13 @@ impl NetState {
             return Ok(bytes.len());
         }
         let peer = self.streams.get(&id).map(|end| end.peer);
+        #[cfg(wz_owes_answers)]
+        if let Some(stack) = &mut self.full_stack {
+            if Some(stack.at) == peer {
+                self.moves += 1;
+                return Ok(stack.take(bytes, self.clock.now_us()));
+            }
+        }
         if let Some(peer) = peer {
             self.one_write.remove(&peer);
         }
@@ -4150,6 +4240,10 @@ fn turn_world() -> bool {
     turned.rotate_left(usize::try_from(first).unwrap_or(0));
     let was_turning = WORLD.with(|world| world.turning.replace(true));
     let mut moved = net.as_ref().is_some_and(|net| net.state().answer_opening());
+    #[cfg(wz_owes_answers)]
+    if let Some(net) = &net {
+        uncounted(|| net.state().read_full_stack());
+    }
     for one in &turned {
         moved |= match one {
             Turned::StandIn(stand_in) => stand_in.turn(),
@@ -5487,6 +5581,24 @@ impl Sim {
     ))]
     pub(super) fn prove(&self, host: IpAddr, zid: [u8; 16]) {
         self.net.state().proven.insert(host, zid);
+    }
+
+    /// Fill the stack between the streams to `peer` and its reads with KeepAlives it was sent before
+    /// ([`FullStack`]), which it reads from now on at a byte in `us_a_byte`, or not at all: the
+    /// stream has no room until a part of it is read, and what is written then reaches the peer
+    /// behind the rest.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn fill_stack_of(&self, peer: SocketAddr, us_a_byte: Option<u64>) {
+        let mut state = self.net.state();
+        state.full_stack = Some(FullStack {
+            at: peer,
+            held: FullStack::KEEP_ALIVE
+                .repeat(FullStack::HOLDS / FullStack::KEEP_ALIVE.len())
+                .into(),
+            us_a_byte,
+            read_to_us: state.clock.now_us(),
+            full: true,
+        });
     }
 
     /// From now on every stream to `peer` takes no more bytes: a wait for its room spends its

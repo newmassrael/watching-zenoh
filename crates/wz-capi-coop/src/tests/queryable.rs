@@ -4224,6 +4224,123 @@ fn a_link_read_slowly_is_sent_every_reply_held_for_it() {
     });
 }
 
+/// A session whose lease and its peer's are a second, asked a query by a peer whose stack is full
+/// ([`Sim::fill_stack_of`]) and read at `us_a_byte`, whose [`HELD_FOR_A_FULL_STACK`] replies its
+/// link holds for the peer's room: the world, the peer and the session.
+#[cfg(wz_owes_answers)]
+fn owing_a_full_stack(
+    seed: u64,
+    us_a_byte: Option<u64>,
+) -> (Sim, super::sim::StandIn, EngineHold<super::sim::IpEngine>) {
+    use wz_session_core::session_init_params::TxQueueConf;
+    let blocking = wz_session_core::sample::QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Block,
+        false,
+    );
+    let sim = Sim::new(seed);
+    let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+    let engine = sim.open_ip(
+        sim.config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xf7),
+                lease_ms: 1_000,
+                tx_queue: TxQueueConf {
+                    sizes: [1; wz_session_core::qos::Priority::NUM],
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+    );
+    let made: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let into = made.clone();
+    declare(&engine, "demo/full/**", move |engine, query, row| {
+        for _ in 0..HELD_FOR_A_FULL_STACK {
+            let answer = reply_own(engine, query, row, &[0x5a; 64]);
+            into.lock().unwrap().push(answer.is_ok());
+        }
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    sim.rest(&engine);
+    sim.fill_stack_of(STAND_IN_AT, us_a_byte);
+    router.send(Command::QueryOf(48, "demo/full/a", blocking));
+    sim.steps_until(&engine, 0, "the query's replies to be made", || {
+        made.lock().unwrap().len() == HELD_FOR_A_FULL_STACK
+    });
+    assert_eq!(
+        *made.lock().unwrap(),
+        [true; HELD_FOR_A_FULL_STACK],
+        "CONTROL: each held"
+    );
+    (sim, router, engine)
+}
+
+/// How many replies [`owing_a_full_stack`] leaves the link owing.
+#[cfg(wz_owes_answers)]
+const HELD_FOR_A_FULL_STACK: usize = 6;
+
+/// A stack that filled has room again only once its peer read a part of it, however evenly the peer
+/// reads: a link owed an answer meanwhile takes no byte, and is not one whose peer reads nothing. Its
+/// answer waits for as long as what the stack holds goes down, and is sent whole. The CONTROLS are the
+/// gaps, one past what a KeepAlive leaves of the session's lease and one past the whole wait. Turned
+/// red by an answer's wait bounded by the lease, as a send that waits in its call is
+/// (`Session::owed_wait_on`), and by one counted from the last byte the stack took alone
+/// (`Session::owed_until`).
+#[cfg(wz_owes_answers)]
+#[test]
+fn an_answer_waits_for_as_long_as_its_peer_reads_a_full_stack() {
+    let wait_us = super::client_config().tx_queue.wait_before_close_us;
+    // 100,000 and 10,000 bytes a second.
+    for (us_a_byte, gap_us) in [(10, 873_810), (100, 8_738_100)] {
+        assert!(
+            gap_us > if us_a_byte == 10 { 500_000 } else { wait_us },
+            "CONTROL"
+        );
+        each_seed(|seed| {
+            let (sim, router, engine) = owing_a_full_stack(seed, Some(us_a_byte));
+            let from_us = sim.clock().now_us();
+            sim.steps_with_time(&engine, 10, "the answer's end", || {
+                heard_of(&router, 48).2 > 0
+            });
+            let took_us = sim.clock().now_us() - from_us;
+            assert!(took_us > gap_us, "CONTROL: behind the stack, {took_us} us");
+            assert_eq!(engine.answers_expired(), 0, "no wait is spent");
+            assert_eq!(
+                heard_of(&router, 48),
+                (HELD_FOR_A_FULL_STACK, 0, 1),
+                "seed {seed:#x}"
+            );
+        });
+    }
+}
+
+/// An answer owed to a peer that reads nothing has one wait, the session's `wait_before_close`, and is
+/// then settled: nothing of what the stack holds went, so nothing begins the wait again. Turned red by
+/// a wait begun again though the peer took nothing (`Session::owed_until`), or by one the session's
+/// lease ends.
+#[cfg(wz_owes_answers)]
+#[test]
+fn an_answer_owed_to_a_peer_that_reads_nothing_has_one_wait() {
+    const STEP_MS: u32 = 10;
+    let wait_us = super::client_config().tx_queue.wait_before_close_us;
+    each_seed(|seed| {
+        let (sim, _router, engine) = owing_a_full_stack(seed, None);
+        let from_us = sim.clock().now_us();
+        sim.steps_with_time(&engine, STEP_MS, "the wait to be spent", || {
+            engine.answers_expired() > 0
+        });
+        let waited_us = sim.clock().now_us() - from_us;
+        assert!(
+            (wait_us..=wait_us + 4 * u64::from(STEP_MS) * 1_000).contains(&waited_us),
+            "{waited_us} us of {wait_us} (seed {seed:#x})"
+        );
+    });
+}
+
 /// A reply held above a link that takes no bytes, answered `Ok` as it was held, is let go of once its
 /// wait for room is spent under the policy that keeps the session: its query is then short of a reply
 /// its program was told went, so an Err says so before its Final once the link takes bytes again, for
