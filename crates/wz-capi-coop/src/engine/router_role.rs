@@ -2300,13 +2300,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read, not taken: the ring is taken by the turn's carrying out (`Self::carry_router`), so
         // a bookkeeping whose caller carries nothing of the router leaves it for the next turn.
         let woken = role.owed.woken.load(Ordering::Acquire);
+        // A turn of the declarations a face is told in turns was given its time since the last tick,
+        // with a ring (`FaceRouter::replay_due_us`).
+        if let Some(due) = role.router.replay_due_us() {
+            *tick_us = due.min(*tick_us);
+        }
         let ticks = now_us >= *tick_us;
         if ticks {
             let next = wz_session_core::dues::next_due(*tick_us, now_us, role.period_us);
             // Trees due before the next period ends are computed when they are due, and those due
-            // now by the tick this one carries out.
-            let trees = role.router.trees_due_us().filter(|&due| due > now_us);
-            *tick_us = trees.map_or(next, |due| next.min(due));
+            // now by the tick this one carries out; the declarations told in turns alike.
+            let dues = [role.router.trees_due_us(), role.router.replay_due_us()];
+            let later = dues.into_iter().flatten().filter(|&due| due > now_us);
+            *tick_us = later.fold(next, u64::min);
         }
         RouterTurn {
             woken,

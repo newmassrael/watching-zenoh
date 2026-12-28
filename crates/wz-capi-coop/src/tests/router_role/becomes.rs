@@ -73,7 +73,6 @@ fn times(node: &StandIn, payload: &[u8]) -> usize {
 
 /// The ids of the subscribers `node` holds of the hub, each it was told and not told the end of,
 /// each told once: an id told twice fails here, and the end of one it was not told.
-#[cfg(any(feature = "liveliness", feature = "interest-answer"))]
 fn held_subscribers(node: &StandIn) -> Vec<u64> {
     node.seen(|seen| {
         let mut held = seen.subscribers.clone();
@@ -87,6 +86,54 @@ fn held_subscribers(node: &StandIn) -> Vec<u64> {
         }
         held
     })
+}
+
+/// A session that paces its declarations becomes a node, which tells a peer that comes what the
+/// session declared, one an interval, and the end of it with the last; one that paces none tells it all
+/// at once (the CONTROL). Turned red by a peer the policy keeps from a node
+/// (`SessionPolicy::kept_from_node`), by a node that tells everything at once
+/// (`OnTables::begin_replay` of wz-router-core), or by turns the engine's own due does not come for
+/// (`Session::router_turn`: the second waits for a tick).
+#[test]
+fn a_node_tells_a_peer_what_it_holds_in_turns() {
+    use super::super::declaration_pace::{snapshots, INTERVAL_MS};
+    use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
+    const HELD: [&str; 3] = ["pace/1", "pace/2", "pace/3"];
+    for value in [DeclarationSyncPacing::Off, DeclarationSyncPacing::On] {
+        let (_, limits) = snapshots(value, DeclarationSyncFinalInBurst::Off);
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, at) = hub_stating(&sim, becoming_config().under(limits), |policy| {
+                policy
+                    .select_declaration_sync_pacing(value)
+                    .expect("a test build keeps each value of the pacing");
+            });
+            let _held = HELD.map(|key| hearing(&hub, key));
+            let c = client_beside(&sim, at);
+            sim.turns_until("C to be up on the hub", || {
+                hub.faces_up() == 1 && c.established()
+            });
+            sim.turns_to_rest();
+            assert!(hub.router_made(), "{value:?}: the hub routes");
+            let b = sim.tcp_stand_in_dialling(host(5), at, 0xd4, WhatAmI::Peer);
+            sim.turns_until("B to be up on the hub", || {
+                hub.faces_up() == 2 && b.established()
+            });
+            sim.turns_to_rest();
+            let mut told = Vec::new();
+            for _ in 0..=HELD.len() {
+                let ends = b.seen(|seen| seen.initial_finals.len());
+                told.push((held_subscribers(&b).len(), ends));
+                sim.advance_ms(INTERVAL_MS);
+                sim.turns_to_rest();
+            }
+            let turns = match value {
+                DeclarationSyncPacing::Off => [(3, 1); 4],
+                DeclarationSyncPacing::On => [(1, 0), (2, 0), (3, 1), (3, 1)],
+            };
+            assert_eq!(told, turns, "{value:?}: seed {seed:#x}");
+        });
+    }
 }
 
 /// What a client sends a peer is sent on to the others from the first client on, its first put

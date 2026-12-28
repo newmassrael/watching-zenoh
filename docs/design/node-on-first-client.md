@@ -388,10 +388,13 @@ peer reaches that peer alone, as before.
 
 **What a node does by the session's policies**, each read by its router from the policy the session
 opened under: an Interest whose id it answered already in the frame, a query's replies held for their
-Final, the name of a declaration it takes back, whom its own writes go to, which Interests it answers
-and which keys it takes messages on. Under `interest-answer` off a peer node ends no question, so it
+Final, the name of a declaration it takes back, whom its own writes go to, which Interests it answers,
+which keys it takes messages on, and the turns a face is told its declarations in. Under `interest-answer` off a peer node ends no question, so it
 tells a client unasked what it would have answered, and still answers a liveliness get, which nothing
-told unasked ends. A node of the router's own role answers whatever the policy says.
+told unasked ends. A node of the router's own role answers whatever the policy says. Under
+`declaration-sync-pacing` a face that comes up, one taken over among them, and a node its tree gains
+are told a burst an interval (`router_forward/replay_turns.rs` of `wz-router-core`); what the node says
+of its declarations meanwhile goes behind them, so a face reads them in the order they were said.
 
 **What is not passed on.** The nodes the session heard of by its peers' gossip: the router hears them
 as the peers tell their lists again.
