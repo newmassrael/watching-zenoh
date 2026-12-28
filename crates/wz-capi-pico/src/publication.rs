@@ -133,8 +133,9 @@ pub const ZEXT_SEND_SENT: zext_send_outcome_t = 0;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_HELD_BACK: zext_send_outcome_t = 1;
-/// Addressed to a node no established link reached when the write was made: nothing was sent, and
-/// the door answers `Z_OK`.
+/// Addressed to a node no established link reached when the write was made, or, of a write that asks
+/// for its links' report, made with no link up and no subscriber of the session's own to take it:
+/// nothing was sent, and the door answers `Z_OK`.
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
@@ -1470,6 +1471,11 @@ impl WriteStatements {
         }
         #[cfg(feature = "publication-options")]
         self.outcome.set(Some(match sent {
+            // No link was there to take it, and no subscriber of the session's own did.
+            #[cfg(feature = "publication-fallback")]
+            Ok(0) if (self.link_report.as_ref()).is_some_and(|report| report.reached_none()) => {
+                ZEXT_SEND_NO_ROUTE
+            }
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
             // Its retry ended with no link having had room for it.
@@ -3259,6 +3265,59 @@ mod tests {
             ..listed(twice.as_ptr(), 1)
         };
         assert_eq!(answer(&reserved, policy), ZEXT_ERR_UNSUPPORTED);
+    }
+
+    /// A write with a report of its links reads no route where no link was there to take it, none
+    /// noted or each gone before it took it, and no subscriber of the session's own did. The
+    /// CONTROLS: a link that took it, one with no room, the session's own subscriber, and a write
+    /// that hands no report of its links. Turned red by such a write read as sent.
+    #[cfg(feature = "publication-fallback")]
+    #[test]
+    fn a_write_no_link_was_there_for_reads_no_route() {
+        use crate::link_report::{zext_link_outcome_t, zext_link_report_t};
+        use wz_session_core::link_report::LinkOutcome;
+        let outcome = |reported: bool, noted: &[LinkOutcome], sent: Result<usize, FanoutError>| {
+            let mut entries =
+                [const { core::mem::MaybeUninit::<zext_link_outcome_t>::uninit() }; 2];
+            // SAFETY: a plain C struct whose zeroed form is a valid one of no entry.
+            let mut links: zext_link_report_t = unsafe { core::mem::zeroed() };
+            links.struct_size = core::mem::size_of::<zext_link_report_t>();
+            links.entries = entries.as_mut_ptr().cast();
+            links.capacity = entries.len();
+            let mut report = zext_send_report_t {
+                struct_size: core::mem::size_of::<zext_send_report_t>(),
+                outcome: 0xee,
+                reserved: [0; 7],
+            };
+            let options = zext_put_options_t {
+                report: &mut report,
+                link_report: match reported {
+                    true => &mut links,
+                    false => core::ptr::null_mut(),
+                },
+                ..zext_put_options_t::default()
+            };
+            // SAFETY: a live struct of its size, its reports live.
+            let stated = unsafe { WriteStatements::of(core::ptr::from_ref(&options)) };
+            let mut opts = PublishOptions::default();
+            stated.apply(&mut opts);
+            for link in noted {
+                // Noted and settled, as the engine notes a write's links.
+                let of = opts.link_report.expect("the report handed");
+                let entry = of.note(None, None, LinkOutcome::Dropped);
+                of.settle(entry.expect("an entry to settle"), *link);
+            }
+            stated.sent(&sent);
+            assert_eq!(stated.finish(Z_OK), Z_OK);
+            report.outcome
+        };
+        use LinkOutcome::{Dropped, NoRoute, Sent};
+        assert_eq!(outcome(true, &[], Ok(0)), ZEXT_SEND_NO_ROUTE);
+        assert_eq!(outcome(true, &[NoRoute], Ok(0)), ZEXT_SEND_NO_ROUTE);
+        assert_eq!(outcome(true, &[NoRoute, Sent], Ok(0)), ZEXT_SEND_SENT);
+        assert_eq!(outcome(true, &[Dropped], Ok(0)), ZEXT_SEND_SENT);
+        assert_eq!(outcome(true, &[], Ok(1)), ZEXT_SEND_SENT, "its own took it");
+        assert_eq!(outcome(false, &[], Ok(0)), ZEXT_SEND_SENT, "no report");
     }
 
     /// A write to a list reads by what each of its links made of it: every link's send taken is

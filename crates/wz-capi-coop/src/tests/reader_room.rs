@@ -1003,14 +1003,13 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
     });
 }
 
-/// A peer's Interest read while its link has no room for a declaration the peer is owed, and room
-/// still for the short answer, is answered after that declaration and those owed behind it, with
-/// no turns told: an entity declared last, which the Interest asks for, and gone before the link has
-/// room, is named to the peer by nothing its end does not follow. Of each kind an Interest asks
-/// for. CONTROL: every subscriber is told and the Interest answered to its end once the link has
-/// room. Turned red by an answer written where the face owes
-/// declarations still (`Session::step_link_answer`): its peer keeps what the answer named for as
-/// long as the link stands, as the tables hold it told to nobody.
+/// A link whose replay is not paced, full while the session declares, gets room in the middle of
+/// a read: the peer's Interest that read comes to next is answered after every declaration the peer
+/// is owed, so the entity declared last, which the Interest asks for and a callback of the same read
+/// takes back, has its end told. Of each kind an Interest asks for. CONTROL: the peer is told that
+/// entity, the subscribers declared before it and the end of the answer. Turned red by an answer
+/// written while the face is owed declarations (`DirectSink::tell_before_answer`): the tables hold
+/// the entity told to nobody, so the peer keeps it for as long as the link stands.
 #[cfg(all(
     feature = "listen",
     feature = "interest-answer",
@@ -1020,11 +1019,11 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
 #[test]
 fn a_short_answer_passes_no_declaration_its_link_had_no_room_for() {
     use super::link_interest::AskedKind;
-    /// The Interest asked on the full link.
+    /// The Interest read once the link has room again.
     const ASKED: u64 = 71;
     /// Subscribers on long keys: their declarations are past what the link keeps.
     const SUBSCRIBERS: usize = 24;
-    let asked_when_full = |seed: u64, kind: AskedKind| {
+    let asked_as_room_comes = |seed: u64, kind: AskedKind| {
         let sim = Sim::new(seed);
         let peer = sim.tcp_stand_in_announcing(
             STAND_IN_AT,
@@ -1053,6 +1052,34 @@ fn a_short_answer_passes_no_declaration_its_link_had_no_room_for() {
                 crate::OpenKeyIds::none(),
             )
             .expect("the session opens");
+        // What the callback takes back at the second sample it hears; at the first the link gets
+        // its room.
+        let held: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
+        let into_held = held.clone();
+        let heard = Arc::new(Mutex::new(0u8));
+        let into_heard = heard.clone();
+        let weak = EngineHold::downgrade(&session);
+        session
+            .declare_entity_on_wire(
+                "demo/step",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let mut heard = into_heard.lock().unwrap();
+                        *heard += 1;
+                        if *heard == 1 {
+                            super::sim::room_again(STAND_IN_AT);
+                        } else if let (Some(engine), Some(row)) =
+                            (weak.upgrade(), into_held.lock().unwrap().take())
+                        {
+                            let _ = engine.undeclare_entity(row);
+                        }
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
         sim.rest(&session);
         sim.withhold_room(STAND_IN_AT);
         let long = "k".repeat(200);
@@ -1061,14 +1088,13 @@ fn a_short_answer_passes_no_declaration_its_link_had_no_room_for() {
         }
         let last = kind.declare(&session, "live/a");
         let last_id = u64::from(session.entity_id_of(last).expect("the row stands"));
+        *held.lock().unwrap() = Some(last);
+        peer.send(Command::Push("demo/step", b"room"));
         peer.send(Command::Ask(ASKED, kind.ask(), "live/*"));
-        let mut steps = 0;
-        sim.steps_until(&session, 0, "steps with the link taking no bytes", || {
-            steps += 1;
-            steps > 20
+        peer.send(Command::Push("demo/step", b"take back"));
+        sim.reads_until(&session, "both samples heard", || {
+            *heard.lock().unwrap() == 2
         });
-        let _ = session.undeclare_entity(last);
-        sim.give_room(STAND_IN_AT);
         sim.rest(&session);
         let owed = AskedKind::Subscriber
             .told(&peer)
@@ -1080,19 +1106,23 @@ fn a_short_answer_passes_no_declaration_its_link_had_no_room_for() {
                 owed,
                 peer.seen(|seen| seen.interest_finals.contains(&ASKED))
             ),
-            (SUBSCRIBERS, true),
+            (SUBSCRIBERS + 1, true),
             "CONTROL: the declarations and the answer's end reach the peer (seed {seed:#x})"
         );
-        assert_eq!(
+        assert!(
             kind.told(&peer).iter().any(|(_, id)| *id == last_id),
-            kind.gone(&peer).contains(&last_id),
+            "CONTROL: the {kind:?} declared last is named to the peer (seed {seed:#x})"
+        );
+        assert_eq!(
+            kind.gone(&peer),
+            [last_id],
             "the peer hears the end of a {kind:?} it was told of (seed {seed:#x})"
         );
         assert!(!SessionDrive::is_closed(&*session), "the session is kept");
     };
     each_seed(|seed| {
         for kind in AskedKind::EACH {
-            asked_when_full(seed, kind);
+            asked_as_room_comes(seed, kind);
         }
     });
 }

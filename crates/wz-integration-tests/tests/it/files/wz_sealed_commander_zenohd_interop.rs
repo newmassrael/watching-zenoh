@@ -63,6 +63,7 @@ use wz_integration_tests::common::{
 use wz_session_core::credential_identity::zid_from_spki_der;
 use zenoh::{Config, Wait};
 
+use super::router_events::until_queryable;
 use super::wz_declared_commander_zenohd_interop::{
     config_id, dialling_router, package, Node, Party, BUDGET, CLOSE_ZID, DECLARATION, LISTENER,
     LISTENING, STATUS_REFUSED, STATUS_ZID, VERIFIED,
@@ -236,20 +237,19 @@ impl Way {
             })
     }
 
-    /// Ask the router's own `status` until the node's queryable is routed to: the reply, which is
-    /// the router's, since the query carries no sealed command.
-    fn routed(&self) -> String {
-        let deadline = Instant::now() + BUDGET;
-        loop {
-            if let [one] = self.replies("status", None).as_slice() {
-                return plain(one);
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the router routed no lifecycle query to the node within {BUDGET:?}"
-            );
-            std::thread::sleep(Duration::from_millis(250));
-        }
+    /// Wait until the router routes a `status` to the node: the node's own word that it hosts the
+    /// queryable comes before the router knows. `of` are the processes that event comes from.
+    fn until_routed(&self, of: &mut [&mut ChildGuard]) {
+        until_queryable(
+            &format!("tcp/127.0.0.1:{}", self.port),
+            &self.key("status"),
+            of,
+        );
+    }
+
+    /// The reply to a `status` that carries no sealed command, which is the router's own query.
+    fn own_status(&self) -> String {
+        plain(&self.ask("status", None))
     }
 
     /// `commander`'s `verb` under `counter` with no echo, which a node that holds no counter for it
@@ -438,7 +438,7 @@ impl FixedRun {
         );
         let files = tempfile::tempdir().expect("a directory for the router");
         let pinned = std::fs::read_to_string(&node.certificate).expect("the node's certificate");
-        let (router_child, mut router_out, port) =
+        let (mut router_child, mut router_out, port) =
             dialling_router(files.path(), LISTENER, router, &pinned);
         if !says(|| node.console(), VERIFIED) {
             panic!(
@@ -454,6 +454,7 @@ impl FixedRun {
             whatami: "client",
             sealed_replies: true,
         };
+        way.until_routed(&mut [&mut router_child]);
         Self {
             router: router_child,
             router_out,
@@ -529,7 +530,7 @@ fn zenohd_lane_fixed_a_listed_commanders_sealed_status_and_close_are_permitted_t
     let mut run = FixedRun::start(&router);
 
     // CONTROL: the router's own query is the router's, and no grant names it.
-    let own = run.way.routed();
+    let own = run.way.own_status();
     assert!(
         own.contains(STATUS_REFUSED),
         "the router's own status was not refused: {own}\n{}",
@@ -579,7 +580,6 @@ fn zenohd_lane_fixed_a_listed_commanders_sealed_status_and_close_are_permitted_t
 fn zenohd_lane_fixed_a_sealed_command_sent_again_is_refused_as_a_replay() {
     let built = sealed_node();
     let mut run = FixedRun::start(&Party::new());
-    run.way.routed();
 
     let (status, repeat, _) = run.way.after_the_echo(&built.commander, Verb::Status, 1);
     assert!(
@@ -608,7 +608,6 @@ fn zenohd_lane_fixed_a_sealed_command_sent_again_is_refused_as_a_replay() {
 fn zenohd_lane_fixed_a_sealed_command_of_an_unlisted_key_is_refused_by_the_lists() {
     let built = sealed_node();
     let mut run = FixedRun::start(&Party::new());
-    run.way.routed();
 
     // The object verifies, and the node keeps no counter for its key, so it asks no echo: the
     // lists refuse it, and the refusal takes no counter, so the same object again is refused by
@@ -643,7 +642,6 @@ fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_the_new
     let built = sealed_node();
     let router = Party::new();
     let mut run = FixedRun::start(&router);
-    run.way.routed();
     let (status, _, before) = run.way.after_the_echo(&built.commander, Verb::Status, 1);
     assert!(
         status.starts_with("{\"verdict\":\"status\""),
@@ -655,7 +653,6 @@ fn zenohd_lane_fixed_after_a_restart_a_sealed_command_is_taken_only_with_the_new
     drop(run);
 
     let mut run = FixedRun::start(&router);
-    run.way.routed();
     let first = run
         .way
         .command(&built.commander, "status", &sealed_before, 3);
@@ -751,7 +748,7 @@ impl HeapRun {
         let tls = format!("tls/127.0.0.1:{}", ports.next_port());
         let tcp = format!("127.0.0.1:{}", ports.port());
         let mut log = tempfile::tempfile().expect("a capture for the node");
-        let node = ChildGuard::wrap(
+        let mut node = ChildGuard::wrap(
             "wz-ap-demo peer (--session-lifecycle, sealed commands)",
             Command::new(&demo)
                 .arg("--peer")
@@ -788,7 +785,7 @@ impl HeapRun {
             );
         }
         drop(ports);
-        let (router_child, router_out, port) =
+        let (mut router_child, router_out, port) =
             dialling_router(files.path(), &tls, router, &identity.cert_pem);
         // The commander dials the router's tcp listener, which a router started a moment ago may
         // not hold yet: a refused dial is the router's start, not the node's answer.
@@ -802,6 +799,7 @@ impl HeapRun {
             whatami: "peer",
             sealed_replies: true,
         };
+        way.until_routed(&mut [&mut router_child, &mut node]);
         Self {
             router: router_child,
             router_out,
@@ -845,7 +843,7 @@ fn zenohd_lane_heap_a_listed_commanders_sealed_status_and_close_are_permitted_th
 ) {
     let (commander, router) = (Commander::new(), Party::new());
     let mut run = HeapRun::start(&commander, &router);
-    let own = run.way.routed();
+    let own = run.way.own_status();
     assert!(
         own.contains(STATUS_REFUSED),
         "the router's own status was not refused: {own}\n{}",
@@ -891,7 +889,6 @@ fn zenohd_lane_heap_a_listed_commanders_sealed_status_and_close_are_permitted_th
 fn zenohd_lane_heap_a_sealed_command_sent_again_is_refused_as_a_replay() {
     let commander = Commander::new();
     let mut run = HeapRun::start(&commander, &Party::new());
-    run.way.routed();
 
     let (status, repeat, _) = run.way.after_the_echo(&commander, Verb::Status, 1);
     assert!(
@@ -922,7 +919,6 @@ fn zenohd_lane_heap_a_sealed_command_sent_again_is_refused_as_a_replay() {
 fn zenohd_lane_heap_a_sealed_command_of_an_unlisted_key_is_refused_by_the_grants() {
     let (commander, stranger) = (Commander::new(), Commander::new());
     let mut run = HeapRun::start(&commander, &Party::new());
-    run.way.routed();
 
     let (refused, again) = run.way.refused_twice(&stranger, Verb::Status, 1);
     assert!(

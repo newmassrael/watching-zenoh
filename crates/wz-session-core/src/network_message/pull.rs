@@ -41,6 +41,7 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
         let at = read(&cursor);
         let (follows, request) = (at != 0, is_request(mid));
         if (follows || request) && !each.takes(follows, request) {
+            core::hint::cold_path();
             return Ok((at, true));
         }
         let mut alone = false;
@@ -69,6 +70,7 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             return Ok((read(&cursor), true));
         }
         if alone {
+            core::hint::cold_path();
             each.read_alone(payload.get(at..read(&cursor)).unwrap_or_default());
         }
     }
@@ -235,6 +237,8 @@ fn lend_view<'f, V: LentView<'f>, E: EachRecord<'f>>(
             feature = "storage-profile"
         ))]
         if let Some(sender) = each.sender() {
+            // A group's record alone has one.
+            core::hint::cold_path();
             view.scope(sender);
         }
         hand_over(

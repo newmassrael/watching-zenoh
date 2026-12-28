@@ -973,17 +973,18 @@ fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came()
     };
 
     const ASKED: u64 = 7;
-    const KEYS: [&str; 4] = ["live/a", "live/b", "live/c", "live/d"];
+    const KEYS: [&str; 8] = [
+        "live/a", "live/b", "live/c", "live/d", "live/e", "live/f", "live/g", "live/h",
+    ];
+    const LAST: usize = KEYS.len() - 1;
     if !wz_session_core::replay_pacing::ReplayPacing::REACHABLE {
         // Everything is told as the link comes up.
         return;
     }
-    let told_and_ended = |seed: u64, kind: AskedKind| {
+    let told_and_ended = |seed: u64, kind: AskedKind, final_in_burst| {
         let sim = Sim::new(seed);
-        let (mut policy, limits) = super::declaration_pace::snapshots(
-            DeclarationSyncPacing::On,
-            DeclarationSyncFinalInBurst::Off,
-        );
+        let (mut policy, limits) =
+            super::declaration_pace::snapshots(DeclarationSyncPacing::On, final_in_burst);
         policy
             .select_interest_answer(InterestAnswer::On)
             .expect("a build carrying interest-answer admits it on");
@@ -1015,7 +1016,7 @@ fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came()
         );
         peer.send(Command::Ask(ASKED, kind.ask(), "live/*"));
         sim.turns_to_rest();
-        for gone in [rows[0], rows[3]] {
+        for gone in [rows[0], rows[LAST]] {
             listener.undeclare_entity(gone);
         }
         for _ in 0..2 * KEYS.len() {
@@ -1033,7 +1034,7 @@ fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came()
         );
         for (id, key) in ids.into_iter().zip(KEYS) {
             let first = told.iter().find(|(_, told)| *told == id);
-            let stands = key != KEYS[0] && key != KEYS[3];
+            let stands = key != KEYS[0] && key != KEYS[LAST];
             assert!(
                 first.is_some() || !stands,
                 "{kind:?} {key} stands, and its peer is told of it"
@@ -1052,7 +1053,12 @@ fn an_entity_an_interests_answer_named_is_retracted_though_its_turn_never_came()
     };
     each_seed(|seed| {
         for kind in AskedKind::EACH {
-            told_and_ended(seed, kind);
+            for final_in_burst in [
+                DeclarationSyncFinalInBurst::Off,
+                DeclarationSyncFinalInBurst::On,
+            ] {
+                told_and_ended(seed, kind, final_in_burst);
+            }
         }
     });
 }
