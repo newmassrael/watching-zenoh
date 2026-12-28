@@ -1083,7 +1083,7 @@ fn waited_put(
 /// other, whose peer reads again later and is sent it. With the first link's wait the shorter by
 /// its statement, the put ends once the second took it, before the session's whole wait; with the
 /// second's the longer by its statement, the second takes it after the session's whole wait was
-/// spent on the first. The caller is answered as sent, as the second link took the put
+/// spent on the first. The caller is told that a link was owed the put and missed it
 /// (`SendWait::answer`). Turned red by one wait for every link, by a wait that ends every link
 /// at the first one's, or by a last pass that asks a link whose wait is not spent as one whose
 /// wait is.
@@ -1107,7 +1107,11 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
             sim.withhold_room(SECOND_AT);
             sim.room_again_at(SECOND_AT, sim.clock().now_us() + reads_at_us);
             let (answer, took_us, payload) = waited_put(&sim, &publisher);
-            assert_eq!(answer, Ok(()), "the second link took it");
+            assert_eq!(
+                answer,
+                Err(FanoutError::TookInPart),
+                "the second link took it, and the first is owed it"
+            );
             assert!(
                 (reads_at_us..most_us).contains(&took_us),
                 "links stated {first:?} and {second:?}: the put ended after {took_us} us"

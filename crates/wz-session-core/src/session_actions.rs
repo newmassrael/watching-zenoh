@@ -6112,8 +6112,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.frame_lend_counts()
     }
 
-    /// A send of the session that no frame carried, its `messages` counted lost on the link its
-    /// conduit routes to
+    /// A send the session answered as sent that no frame carried, its `messages` counted lost on
+    /// the link its conduit routes to
     /// ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
     fn count_lost(

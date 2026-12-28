@@ -854,7 +854,7 @@ pub struct LinkTx<R: SessionRuntime> {
     /// transport's: an aggregate's links lose apart, and a program asks of one link.
     #[cfg(feature = "link-loss-count")]
     lost: R::Word,
-    /// The network messages the session was to send on this link that did not reach the wire in
+    /// The network messages the session accepted for this link that did not reach the wire in
     /// the link's current life ([`Self::messages_lost_this_life`]).
     #[cfg(feature = "link-loss-count")]
     lost_messages: R::Word,

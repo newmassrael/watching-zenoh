@@ -593,7 +593,7 @@ fn told_dropped(client: &HandedSession, priority: wz_session_core::qos::Priority
 
 /// Each row of a face two links carry says what its own link lost: the puts the second link had no
 /// room for are its row's alone, and those the first had none for are the first's. The queue is
-/// zenoh's, which answers such a put as sent. The CONTROL is both rows before a
+/// zenoh's, which answers such a put as sent and so accepted it. The CONTROL is both rows before a
 /// link was full, which lost nothing. The session counts both links and the sum
 /// of their losses (`SessionApi::session_link_counts`). Turned red by a row that reads the face's
 /// own link whichever link it is of (`EngineState::face_link_facts_at`), where the second's loss is
@@ -692,11 +692,11 @@ fn a_put_told_dropped_is_lost_by_the_row_of_its_link_alone() {
             for (row, priority) in [(1, Priority::Background), (0, Priority::Data)] {
                 sim.withhold_room(ports[row]);
                 let dropped = told_dropped(&client, priority);
+                lost[row] = u64::try_from(dropped).ok();
                 assert!(
                     dropped > 0,
                     "CONTROL: {held_drop:?}, seed {seed:#x}: puts at {priority:?} are told dropped"
                 );
-                lost[row] = u64::try_from(dropped).ok();
                 assert_eq!(
                     lost_by_row(&client),
                     lost,
