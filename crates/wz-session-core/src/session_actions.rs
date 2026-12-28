@@ -13355,7 +13355,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// failed ([`Self::fails_unsent`]), as zenoh-pico's client answers one
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
-    #[cfg(any(wz_data_send, feature = "transport-batching"))]
+    // Its callers are the drains of what a window or an express message left open.
+    #[cfg(feature = "transport-batching")]
     fn answer_loss(&self, lost: bool) -> Result<(), SendWireError> {
         if lost {
             self.owe_link_end();
@@ -13375,7 +13376,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// What [`Self::answer_loss`] answers.
+    /// What `Self::answer_loss` answers.
     #[cfg(any(wz_data_send, feature = "transport-batching"))]
     fn loss_answer(&self, lost: bool) -> Result<(), SendWireError> {
         #[cfg(wz_data_send)]
@@ -13387,7 +13388,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         Ok(())
     }
 
-    /// [`Self::answer_loss`], to a sender told of it as `told` says.
+    /// `Self::answer_loss`, to a sender told of it as `told` says.
     #[cfg(wz_data_send)]
     fn answer_loss_as(
         &self,
