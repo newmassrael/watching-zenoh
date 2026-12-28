@@ -6471,19 +6471,32 @@ pub unsafe extern "C" fn z_publisher_put(
 
 /// [`z_publisher_put`] with no options of the put of the number `number` left to the nodes that stand
 /// for links of the publisher (`ZEXT_AFTER_ANSWER_LEFT`), which passes over the links they keep it for:
-/// told as that one is of every other link. The number zero passes none over.
+/// told as that one is of every other link, in `report` too unless that is null. The number zero passes
+/// none over.
 ///
 /// # Safety
-/// As [`z_publisher_put`]'s.
+/// As [`z_publisher_put`]'s; `report` null or as `zext_publisher_put` takes one.
 #[cfg(feature = "replay-cache")]
 pub(crate) unsafe fn publisher_put_left(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
     number: u32,
+    report: *mut crate::publication::zext_send_report_t,
 ) -> ZResult {
-    let left = WriteStatements::left_to_nodes(wz_capi_port::LeftPut::of(publisher.cast(), number));
+    let mut left =
+        WriteStatements::left_to_nodes(wz_capi_port::LeftPut::of(publisher.cast(), number));
+    if let Err(code) = left.reports_to(report) {
+        crate::bytes::z_bytes_drop(payload);
+        return code;
+    }
     let write = WriteOf::publisher_put(core::ptr::null());
-    publisher_door(publisher, payload, write, DoorRetry::NONE, Some(&left))
+    left.finish(publisher_door(
+        publisher,
+        payload,
+        write,
+        DoorRetry::NONE,
+        Some(&left),
+    ))
 }
 
 crate::abi::retire_doors! {

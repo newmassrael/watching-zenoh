@@ -484,7 +484,7 @@ pub struct zext_after_answer_link_t {
     pub link: u64,
     /// Zero, then the library's.
     pub reserved_words: [u32; 4],
-    /// Zero, then the library's.
+    /// Zero, then the library's. Of a put, the first is null or its `zext_send_report_t`.
     pub reserved: [*mut c_void; 2],
     /// The number of the first put that passes the link over, zero for none: the caller's alone, written
     /// by an atomic store.
@@ -651,7 +651,8 @@ pub unsafe extern "C" fn zext_interface_after_answer(
 /// where the call names a query (`asked`) or its number is past 32 bits.
 ///
 /// # Safety
-/// `put.after.context` is null or a moved payload, `put.publisher` null or a live loan.
+/// `put.after.context` is null or a moved payload, `put.publisher` null or a live loan, the first word
+/// reserved null or a report as `zext_publisher_put` takes one.
 #[cfg(feature = "replay-cache")]
 unsafe fn put_left(asked: bool, put: &zext_after_answer_link_t) -> ZResult {
     let payload = put.after.context.cast::<crate::abi::z_moved_bytes_t>();
@@ -661,8 +662,9 @@ unsafe fn put_left(asked: bool, put: &zext_after_answer_link_t) -> ZResult {
         unsafe { crate::bytes::z_bytes_drop(payload) };
         return Z_EINVAL;
     };
+    let report = put.reserved[0].cast::<crate::publication::zext_send_report_t>();
     // SAFETY: the caller's.
-    unsafe { crate::pubsub::publisher_put_left(put.publisher, payload, number) }
+    unsafe { crate::pubsub::publisher_put_left(put.publisher, payload, number, report) }
 }
 
 /// [`zext_interface_after_answer`] of the first field of a `zext_after_answer_link_t`, whose `run` is set.
@@ -976,7 +978,9 @@ mod tests {
     #[cfg(feature = "replay-cache")]
     #[test]
     fn a_put_left_to_the_structs_is_refused_with_its_payload_spent() {
-        let refused = |query: *const crate::query::z_loaned_query_t, number: u64| {
+        let of = |query: *const crate::query::z_loaned_query_t,
+                  number: u64,
+                  report: *mut crate::publication::zext_send_report_t| {
             // SAFETY: an owned payload of this frame, moved into the call, and no publisher.
             unsafe {
                 let mut payload: crate::abi::z_owned_bytes_t = core::mem::zeroed();
@@ -996,7 +1000,7 @@ mod tests {
                     publisher: core::ptr::null(),
                     link: number,
                     reserved_words: [0; 4],
-                    reserved: [core::ptr::null_mut(); 2],
+                    reserved: [report.cast(), core::ptr::null_mut()],
                     passes_from: 0,
                     reserved_tail: 0,
                 };
@@ -1005,6 +1009,14 @@ mod tests {
                 code
             }
         };
+        let refused = |query, number| of(query, number, core::ptr::null_mut());
+        let mut report = crate::publication::zext_send_report_t {
+            struct_size: 0,
+            outcome: 0xA5,
+            reserved: [0; 7],
+        };
+        assert_eq!(of(core::ptr::null(), 1, &mut report), Z_EINVAL, "too short");
+        assert_eq!(report.outcome, 0xA5, "nothing is written past its size");
         assert_eq!(refused(core::ptr::null(), 0), Z_ERR_NULL);
         assert_eq!(refused(core::ptr::null(), u32::MAX.into()), Z_ERR_NULL);
         let past = u64::from(u32::MAX) + 1;

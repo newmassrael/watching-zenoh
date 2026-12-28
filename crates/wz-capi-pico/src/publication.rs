@@ -952,6 +952,23 @@ impl WriteStatements {
         stated
     }
 
+    /// Have what becomes of the write told in `report`, unless that is null; the code of one that is
+    /// too short.
+    ///
+    /// # Safety
+    /// `report` is null or as [`Out::of`] requires.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) unsafe fn reports_to(
+        &mut self,
+        report: *mut zext_send_report_t,
+    ) -> Result<(), ZResult> {
+        if !report.is_null() {
+            // SAFETY: the caller's.
+            self.report = Some(unsafe { Out::of(report) }?);
+        }
+        Ok(())
+    }
+
     /// Nothing stated: a twin's NULL options.
     #[cfg(any(
         feature = "publication-options",
@@ -1546,7 +1563,7 @@ impl WriteStatements {
         feature = "publish-retry",
         feature = "switch-doors"
     ))]
-    fn finish(&self, code: ZResult) -> ZResult {
+    pub(crate) fn finish(&self, code: ZResult) -> ZResult {
         #[cfg(feature = "publication-options")]
         if let Some(report) = &self.report {
             let outcome = self.outcome.get().unwrap_or(if code == Z_OK {

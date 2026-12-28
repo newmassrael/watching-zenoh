@@ -198,7 +198,9 @@ typedef struct zext_after_answer_link_t {
                                    no other link of the session ever has. Of a
                                    put, its number, the caller's */
     uint32_t reserved_words[4]; /* zero, then the library's */
-    void *reserved[2];          /* zero, then the library's */
+    void *reserved[2];          /* zero, then the library's. Of a put, the first
+                                   is NULL or its zext_send_report_t, set as
+                                   for zext_publisher_put */
     uint32_t passes_from;       /* the number of the first put that passes the
                                    link over, zero for none: the caller's */
     uint32_t reserved_tail;     /* zero */

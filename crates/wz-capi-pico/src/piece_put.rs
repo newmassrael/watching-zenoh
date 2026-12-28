@@ -45,17 +45,27 @@ impl PiecePuts {
         payload: *mut z_moved_bytes_t,
         options: *const z_publisher_put_options_t,
     ) -> Result<(), ZResult> {
+        self.put_by(|report| {
+            let stated = zext_publisher_put_options_t {
+                report,
+                ..zext_publisher_put_options_t::default()
+            };
+            // SAFETY: the caller's; the options are of this frame and the report outlives the put.
+            unsafe { zext_publisher_put(publisher, payload, options, &stated) }
+        })
+    }
+
+    /// Put a piece by `put`, which has the put write its report where it is handed: as [`Self::put`].
+    pub(crate) fn put_by(
+        &self,
+        put: impl FnOnce(*mut zext_send_report_t) -> ZResult,
+    ) -> Result<(), ZResult> {
         let mut report = zext_send_report_t {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: ZEXT_SEND_SENT,
             reserved: [0; 7],
         };
-        let stated = zext_publisher_put_options_t {
-            report: &mut report,
-            ..zext_publisher_put_options_t::default()
-        };
-        // SAFETY: the caller's; the options and the report are of this frame.
-        let code = unsafe { zext_publisher_put(publisher, payload, options, &stated) };
+        let code = put(&mut report);
         self.came_to(code, report.outcome == ZEXT_SEND_PARTIAL)
     }
 

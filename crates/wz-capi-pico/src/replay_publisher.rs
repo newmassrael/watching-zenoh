@@ -108,6 +108,7 @@ use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
+use crate::publication::zext_send_report_t;
 use crate::pubsub::z_loaned_publisher_t;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
@@ -710,6 +711,7 @@ unsafe fn put_left(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
     as_of: u32,
+    report: *mut zext_send_report_t,
 ) -> ZResult {
     let mut put = zext_after_answer_link_t {
         after: zext_after_answer_t {
@@ -722,7 +724,7 @@ unsafe fn put_left(
         publisher,
         link: as_of.into(),
         reserved_words: [0; 4],
-        reserved: [core::ptr::null_mut(); 2],
+        reserved: [report.cast(), core::ptr::null_mut()],
         passes_from: 0,
         reserved_tail: 0,
     };
@@ -785,10 +787,7 @@ impl Shared {
             // doc), and the put consumes the payload on every path.
             let copied = unsafe {
                 with_payload(bytes, |payload| {
-                    put = match put_left(&self.publisher, payload, as_of) {
-                        Z_OK => Ok(()),
-                        code => Err(code),
-                    };
+                    put = pieces.put_by(|report| put_left(&self.publisher, payload, as_of, report));
                     Z_OK
                 })
             };
@@ -1773,7 +1772,9 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
             cache.send_went(&sent);
         }
         shared.ask_due();
-        put.map_or_else(|(code, _)| code, |()| Z_OK)
+        match put {
+            Ok(code) | Err((code, _)) => code,
+        }
     })
 }
 
