@@ -360,7 +360,7 @@ pub type DeclinedPublications = crate::session_tables::Absent;
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 struct BodyParts<'m> {
     timestamp: Option<&'m crate::sample::TimestampHint>,
-    /// A Put's alone: a Del has no encoding.
+    /// A Put's alone: a Del has no encoding. None for the default one, which no message carries.
     encoding: Option<crate::sample::EncodingRef<'m>>,
     source_info: Option<&'m crate::sample::SourceInfo>,
     /// The extension's id, which a Put and a Del number apart, and the bytes.
@@ -412,7 +412,7 @@ impl<'m> BodyParts<'m> {
             #[cfg(not(feature = "pubsub-timestamp"))]
             timestamp: None,
             #[cfg(feature = "pubsub-encoding")]
-            encoding: encoding.filter(|_| put),
+            encoding: encoding.filter(|encoding| put && !encoding.is_default()),
             #[cfg(not(feature = "pubsub-encoding"))]
             encoding: None,
             #[cfg(feature = "pubsub-source-info")]
@@ -697,7 +697,7 @@ pub fn lay_put_fields(
     let parts = BodyParts::of_write(body);
     if body.timestamp.is_some()
         || parts.refused(true, &crate::byte_run::RunRef::EMPTY)
-        || parts.encoding.is_some() != body.encoding.is_some()
+        || parts.encoding.is_some() != body.encoding.is_some_and(|encoding| !encoding.is_default())
         || parts.attachment.is_some() != body.attachment.is_some()
     {
         return None;

@@ -235,8 +235,11 @@ impl<'a> ResponseWriter<'a> {
                         .timestamp()
                         .filter(|_| cfg!(feature = "pubsub-timestamp")),
                     // An encoding is a Put's only: a Del has no slot for it.
-                    encoding: encoding
-                        .filter(|_| cfg!(feature = "pubsub-encoding") && payload.is_some()),
+                    encoding: encoding.filter(|encoding| {
+                        cfg!(feature = "pubsub-encoding")
+                            && payload.is_some()
+                            && !encoding.is_default()
+                    }),
                     source_info: source_info.filter(|_| cfg!(feature = "reply-source-info")),
                     attachment: attachment.filter(|_| cfg!(feature = "pubsub-attachment")),
                 }
@@ -249,10 +252,12 @@ impl<'a> ResponseWriter<'a> {
                 payload: Some(ReplyRun::of(payload)),
                 timestamp: None,
                 // Its id packed with the schema bit as `ResponseErrBuilder::encoding` packs it.
-                encoding: encoding.map(|(id, schema)| crate::reply_stage::ReplyEncoding {
-                    packed_id: id.wrapping_shl(1),
-                    schema: schema.map(ReplyRun::of),
-                }),
+                encoding: encoding
+                    .map(|(id, schema)| crate::reply_stage::ReplyEncoding {
+                        packed_id: id.wrapping_shl(1),
+                        schema: schema.map(ReplyRun::of),
+                    })
+                    .filter(|encoding| !encoding.is_default()),
                 source_info: None,
                 attachment: None,
             },
