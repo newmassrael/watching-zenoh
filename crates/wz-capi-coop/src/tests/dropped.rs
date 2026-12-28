@@ -164,6 +164,64 @@ fn a_declaration_past_the_rows_is_told_with_its_kind() {
     });
 }
 
+/// A key declared by an id past the rows of the pool the session's peers share is told as a warning
+/// that names the limits, and those the pool holds are told of nowhere: the peer is refused no
+/// sooner than past the rows kept for it. A repeat is told at each doubling, and the link reads on.
+/// Turned red by a refusal of the aliases counted and handed on to nobody
+/// (`SlotObserverOf::dispatch_declare_record`), or by one told of a key that was kept.
+#[cfg(feature = "push")]
+#[test]
+fn a_key_past_the_shared_rows_is_told_with_its_limits() {
+    use wz_session_core::limit_binding::Quota;
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::row_pool::OWN_ROWS;
+    const KEYS: [&str; 4] = ["demo/id/a", "demo/id/b", "demo/id/c", "demo/id/d"];
+    // Two rows past those kept for one peer.
+    const MOST: usize = OWN_ROWS + 2;
+    let state = |limits: &mut SessionLimits| {
+        limits.select_session_max_peer_keyexpr_aliases(Quota::at_most(MOST))
+    };
+    if wz_session_core::caps::MAX_PEER_KEYEXPR_ALIASES <= MOST
+        || state(&mut SessionLimits::defaults()).is_err()
+    {
+        // The peer's own bound refuses first, or a build whose domain is one value states no lower
+        // quota.
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_with(&sim, |config| {
+            state(&mut config.limits).expect("the quota the test began by asking for");
+        });
+        let declares = |id: usize| {
+            let key = KEYS[id % KEYS.len()];
+            let id = id.try_into().expect("an id of the wire");
+            settle(&sim, &router, &engine, Command::DeclareKeyexpr(id, key));
+            warnings::take()
+        };
+        let (past, warned) = (1..=MOST + 1)
+            .map(|id| (id, declares(id)))
+            .find(|(_, warned)| !warned.is_empty())
+            .expect("a key past every row is told");
+        assert!(past > OWN_ROWS, "key {past} is refused a row kept for it");
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        for named in [
+            "kept no row of a key the peer declared by an id",
+            "(SESSION_MAX_PEER_KEYEXPR_ALIASES)",
+        ] {
+            assert!(warned[0].contains(named), "{warned:?}");
+        }
+        let again = declares(past + 1);
+        assert!(
+            again.len() == 1 && again[0].ends_with("; 2 so far"),
+            "{again:?}"
+        );
+        assert_eq!(declares(past + 2), [""; 0], "between two doublings");
+        assert_eq!(warnings::take_errors(), [""; 0]);
+        answers_on(&sim, &engine);
+    });
+}
+
 /// A peer that repeats one is told of at the first and at each doubling of their count. Turned red
 /// by a count read anew for each message (`DroppedLog::count`, the face's row).
 #[test]

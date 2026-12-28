@@ -355,6 +355,16 @@ mod face_stats;
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
+#[cfg(all(
+    test,
+    feature = "listen",
+    feature = "threads",
+    any(
+        all(wz_runtime_link_owes, feature = "push"),
+        all(feature = "connectivity", feature = "query", feature = "queryable")
+    )
+))]
+pub(crate) use direct::HoldersWait;
 // The leave to write on a face's link through the handle its read keeps apart from the place.
 #[cfg(feature = "interest-answer")]
 mod link_writer;
@@ -18471,10 +18481,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "memory-rows")]
     pub fn waiting_bytes(&self) -> usize {
         #[cfg(wz_rows_late)]
-        if let Some((_, late)) = self.lock_called().0.holds._state.late() {
-            return late.block().waiting();
+        {
+            self.lock_called().0.holds._state.waiting()
         }
-        0
+        #[cfg(not(wz_rows_late))]
+        {
+            0
+        }
+    }
+
+    /// The rows the session's peers hold of the pool of the keys they name by id, where the faces
+    /// keep none themselves.
+    #[cfg(all(test, wz_rows_late, feature = "memory-rows", feature = "push", unix))]
+    pub(crate) fn peer_aliases_held(&self) -> Option<usize> {
+        let keys = self.lock_called().0.keys;
+        wz_session_core::peer_tables::peer_pool_counts(keys).map(|pools| pools.aliases.used)
     }
 
     /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:
@@ -27621,13 +27642,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // waits for the lock its sends hold: the program is answered with the Close handed to the
         // link. A close from inside a call waits for none, which may be its own thread's.
         #[cfg(feature = "threads")]
-        let wait = if waits {
-            self.holders_wait()
+        let wait = &mut if waits {
+            direct::HoldersWait::new()
         } else {
-            direct::HoldersWait::NONE
+            direct::HoldersWait::none()
         };
         #[cfg(not(feature = "threads"))]
-        let wait = direct::HoldersWait::NONE;
+        let wait = &mut direct::HoldersWait::none();
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         self.let_go_link(wait);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -27711,7 +27732,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while self.closed.closes(Ordering::Acquire) {
             sleep_us(direct::READER_LOOK_US);
         }
-        self.let_go_link(self.holders_wait());
+        self.let_go_link(&mut direct::HoldersWait::new());
     }
 
     /// The session's close where it owes the program nothing it asked for
@@ -30149,7 +30170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // holds handles of the state's cells: it goes first (`direct`).
         #[cfg(feature = "group")]
         self.let_groups_go();
-        let _ = self.let_go_links(direct::HoldersWait::NONE);
+        let _ = self.let_go_links(&mut direct::HoldersWait::none());
         // No port reaches the session by the waker its wake was given (`Session::owners_waker`)
         // once the session's fields go.
         #[cfg(all(wz_owners, feature = "quic"))]

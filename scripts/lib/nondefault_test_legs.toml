@@ -3297,6 +3297,16 @@
 "wz-capi-coop:tests::key_told_by_link:::707ab829 queryable" = ""
 "wz-capi-coop:tests::key_told_by_link:::707ab829 shared-key-ids" = ""
 
+# The rows committed as they are first used where a session's block is the host's pages
+# (`host-pages`), as the C library's is: only there do the rows the peers share wait, past those
+# kept for each peer, and a peer that declares past them reaches pages the open left.
+"wz-capi-coop:tests::late_rows:::64f22dc4" = "wz-capi-coop|hook|tests::late_rows::|"
+"wz-capi-coop:tests::late_rows:::64f22dc4 commit-rows" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 host-pages" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 listen" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 memory-rows" = ""
+"wz-capi-coop:tests::late_rows:::64f22dc4 push" = ""
+
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
 # `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
 # a turn with no read sends each silent tick's KeepAlive, a callback that blocks past the lease
@@ -3900,6 +3910,15 @@
 "wz-capi-coop:tests::owned_faces:::1e8d5006 read-team" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 ticker" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
+
+# What the checker searches of a path's receive task beside the stop that ends its run.
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6" = "wz-capi-coop|hook|tests::owned_faces::searches::|"
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 driven-reader" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 link-tasks" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 listen" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 model" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 query" = ""
+"wz-capi-coop:tests::owned_faces::searches:::7f9edce6 queryable" = ""
 
 # A path's lease task (`tests::path_lease::`): its turn sends the keep-alives of its path's link
 # alone, in the form whose threads own faces and in `link-tasks` alone, whose do not; the second
