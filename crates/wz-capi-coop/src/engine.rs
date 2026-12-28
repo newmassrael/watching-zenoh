@@ -25235,7 +25235,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the start's deadline the program stated (`ReaderBody::start_by`, which `spawn` hands the
     /// system), a start past it refused with the threads made joined; and while a stop is under
     /// way, or one gave up at its deadline and no stop has seen the rest of the task end, a start
-    /// is refused (`Stopping`). A closed session starts none and answers so (`Closed`).
+    /// is refused (`Stopping`); without it a start waits for the end of a stop under way. A closed
+    /// session starts none and answers so (`Closed`).
     #[cfg(feature = "threads")]
     pub(crate) fn start_reader(
         &self,
@@ -25255,6 +25256,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<(), ReadTaskStartRefused> {
         #[cfg(feature = "task-deadlines")]
         let start_by = os::Deadline::after_ms(lock(&self.read_timing).start_ms);
+        // A task made while another is being stopped would run beside a callback that one is in.
+        #[cfg(not(feature = "task-deadlines"))]
+        let mut reader = self
+            .past_a_stop()
+            .map_err(|_| ReadTaskStartRefused::CalledFromReadTask)?;
+        #[cfg(feature = "task-deadlines")]
         let mut reader = lock(&self.reader);
         // Read before the task's own state: a session its links ended keeps its task until its
         // close, though the task reads nothing more.
@@ -25511,6 +25518,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.delivers_here() || self.seat.sits_here()
     }
 
+    /// The reader's lock, taken once no stop of the read task is under way: waited for, with
+    /// `task-deadlines` until `by`, but where the task being stopped may wait for this thread, which
+    /// is refused.
+    #[cfg(feature = "threads")]
+    fn past_a_stop(
+        &self,
+        #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
+    ) -> Result<MutexGuard<'_, Option<ReadTask>>, ReadTaskStopRefused> {
+        let mut reader = lock(&self.reader);
+        while self.reader_run.load(Ordering::Acquire) & STOPS != 0 {
+            if self.task_may_wait_here() {
+                return Err(ReadTaskStopRefused::CalledFromReadTask);
+            }
+            #[cfg(not(feature = "task-deadlines"))]
+            {
+                reader = self.reader_ended.wait(reader);
+            }
+            #[cfg(feature = "task-deadlines")]
+            {
+                if by.is_some_and(|by| by.passed()) {
+                    return Err(ReadTaskStopRefused::TimedOut);
+                }
+                reader = wait_by(&self.reader_ended, reader, by);
+            }
+        }
+        Ok(reader)
+    }
+
     /// Stop the read task, from a thread that is not it: the library's thread is joined, and a
     /// task of the program's is waited for until its run returns or it is withdrawn. One stop is
     /// made at a time: a second waits for the end of the one under way, as the task it was asked to
@@ -25527,23 +25562,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "read-team")]
         let mut team: Team = [const { None }; TEAM_PLACES];
         let (own, stopped) = {
-            let mut reader = lock(&self.reader);
-            while self.reader_run.load(Ordering::Acquire) & STOPS != 0 {
-                if self.task_may_wait_here() {
-                    return Err(ReadTaskStopRefused::CalledFromReadTask);
-                }
-                #[cfg(not(feature = "task-deadlines"))]
-                {
-                    reader = self.reader_ended.wait(reader);
-                }
-                #[cfg(feature = "task-deadlines")]
-                {
-                    if by.is_some_and(|by| by.passed()) {
-                        return Err(ReadTaskStopRefused::TimedOut);
-                    }
-                    reader = wait_by(&self.reader_ended, reader, by);
-                }
-            }
+            #[cfg(not(feature = "task-deadlines"))]
+            let mut reader = self.past_a_stop()?;
+            #[cfg(feature = "task-deadlines")]
+            let mut reader = self.past_a_stop(by)?;
             // The run a stop that gave up ended, whose threads this one waits for.
             #[cfg(feature = "task-deadlines")]
             let left = match *lock(&self.stop_state) {
