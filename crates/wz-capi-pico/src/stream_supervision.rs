@@ -39,8 +39,8 @@
 //! One supervisor may be called from several threads: each door runs under its lock. The time
 //! base and the loss closure run inside that lock, on the thread that polls (the task's, when one
 //! runs), so neither may call a door of its own supervisor, but for
-//! `zext_stream_supervisor_stop_task`, which is refused there while the task runs; the payload a
-//! loss hands back is valid only during the call.
+//! `zext_stream_supervisor_start_task` and `zext_stream_supervisor_stop_task`, which wait for
+//! nothing there (`task_slot`); the payload a loss hands back is valid only during the call.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -769,8 +769,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
 /// `zext_stream_supervisor_stop_task` or the drop.
 ///
 /// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period of 0
-/// or when a task already polls this supervisor; `Z_ERR_GENERIC` when the host gave no thread;
-/// `Z_OK` otherwise.
+/// or when a task already polls this supervisor; `Z_ERR_GENERIC` when the host gave no thread, or
+/// from the callback or the time base while another thread starts or stops the task, which is not
+/// waited for there; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
@@ -787,7 +788,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
         if period_ms == 0 {
             return Z_EINVAL;
         }
-        let mut task = locked(&handle.task);
+        let Some(mut task) = task_slot(handle) else {
+            return Z_ERR_GENERIC;
+        };
         if task.is_some() {
             return Z_EINVAL;
         }
@@ -811,10 +814,11 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
     })
 }
 
-/// Stop the task that polls, and wait for it: no poll of it runs after this returns. Returns
+/// Stop the task that polls: `Z_OK` says the task has ended, and no poll of it runs after, to each
+/// thread that stops it, however many do at once, and also when none runs. Returns
 /// `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_GENERIC` when a task runs and the
 /// call comes from the callback or the time base, whichever thread they run on: the task may be that
-/// thread, or be waiting for it; `Z_OK` otherwise, also when no task runs.
+/// thread, or be waiting for it. The refusal stops nothing.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
@@ -831,22 +835,34 @@ pub unsafe extern "C" fn zext_stream_supervisor_stop_task(
     })
 }
 
-/// Stop and join the task of `handle`, when one runs.
+/// The task's slot of `handle`, which a stop holds until the task has ended. `None` inside the time
+/// base or the closure while another thread holds it: that thread may wait for a task which is this
+/// thread or waits for it, so nothing is waited for there.
+#[cfg(feature = "multi-thread")]
+fn task_slot(handle: &Handle) -> Option<ThreadsMutexGuard<'_, Option<Task>>> {
+    if handle.state.held_here() {
+        handle.task.try_lock()
+    } else {
+        Some(locked(&handle.task))
+    }
+}
+
+/// Stop and join the task of `handle`, when one runs. The task's slot is held until the task has
+/// ended, so a second thread's stop waits there for the same end, and its release is the wake.
 #[cfg(feature = "multi-thread")]
 fn stop_task(handle: &Handle) -> ZResult {
-    let mut slot = locked(&handle.task);
-    // The task runs the program's code only while it polls, holding the state.
+    let Some(mut slot) = task_slot(handle) else {
+        return Z_ERR_GENERIC;
+    };
     if slot.is_some() && handle.state.held_here() {
         return Z_ERR_GENERIC;
     }
-    let Some(task) = slot.take() else {
-        return Z_OK;
-    };
-    drop(slot);
-    let (stopped, wake) = &*task.stop;
-    *locked(stopped) = true;
-    wake.notify_all();
-    join_task(task.thread);
+    if let Some(task) = slot.take() {
+        let (stopped, wake) = &*task.stop;
+        *locked(stopped) = true;
+        wake.notify_all();
+        join_task(task.thread);
+    }
     Z_OK
 }
 

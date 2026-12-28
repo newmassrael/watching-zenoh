@@ -36,7 +36,7 @@ pub(super) enum LetGoLater<Abi: EngineCallbacks> {
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    DeclWatch(wz_capi_port::DeclWatchId),
+    DeclWatch(wz_session_core::decl_watch::DeclWatchId),
     /// A watcher of the faces.
     #[cfg(feature = "connectivity")]
     Faces(u64),

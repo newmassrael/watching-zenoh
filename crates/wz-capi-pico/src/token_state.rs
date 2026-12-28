@@ -146,7 +146,7 @@ unsafe fn token_state(
         Some(Ok(state)) => out.put_in_line(|| token_state_of(state)),
         Some(Err(Some(code))) => return code,
         // A session gone is one closed before it.
-        Some(Err(true)) | None => out.put(&zext_liveliness_token_state_t {
+        Some(Err(None)) | None => out.put(&zext_liveliness_token_state_t {
             phase: ZEXT_TOKEN_CLOSED,
             ..UNTOLD
         }),

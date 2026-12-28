@@ -405,6 +405,7 @@ fn lent_peers(each: usize) -> PeerTables<Lent> {
     let rows = PeerRows { finals: each };
     let pool_rows = PeerPoolRows {
         aliases: each,
+        shared_aliases: 0,
         remote_decls: each,
         shared_decls: 0,
         interests: each,

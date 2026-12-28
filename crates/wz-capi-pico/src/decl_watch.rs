@@ -59,7 +59,7 @@ pub use crate::entity_kind::{
 };
 use crate::ffi::{guarded, CClosure, InCallback};
 use crate::refusal::{refusal_code, Door};
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
 
 /// What a declaration event says.
