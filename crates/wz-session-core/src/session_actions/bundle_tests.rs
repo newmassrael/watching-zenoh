@@ -12188,6 +12188,54 @@ mod link_stamps {
         super::assert_own_door(&link, 2);
     }
 
+    /// The first tick of a link this node accepted begins with its answer to the peer's OPEN and
+    /// ends an interval after the establishment, as zenoh-pico's listener is not turned by a peer
+    /// it accepts: no KeepAlive follows the answer, one goes an interval later if the line was
+    /// silent, and its ticks go on from there. CONTROL: the answer was sent by the machine's own
+    /// duty. Turned red by an answer that begins no tick
+    /// (`SessionActionsBinding::send_open_ack` without `LinkState::begin_tick_at_open_answer`), and
+    /// by an arming that begins the first tick over it.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "codec-open-body",
+        feature = "session-unicast-accept"
+    ))]
+    #[test]
+    fn an_accepted_links_first_keepalive_tick_begins_with_its_open_answer() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use crate::session_actions::SessionActionsBinding;
+        use crate::session_fsm_unicast::SessionFsmUnicastActions;
+        let (actions, link) = bundle();
+        super::lend_for_own_messages(&link);
+        let mut binding = SessionActionsBinding::<PlainRuntime, StillClock>::new(
+            std::sync::Arc::clone(&actions),
+            NoEntropy,
+        );
+        binding.send_open_ack();
+        assert_eq!(actions.trace_snapshot().send_open_ack, 1, "CONTROL");
+        binding.record_established_at();
+        binding.start_keepalive_worker();
+        let interval = actions.keepalive_interval_ms();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let before = written();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(interval),
+            "the first tick ends an interval after the establishment"
+        );
+        assert_eq!(check(0), K::WithinInterval, "none at the establishment");
+        assert_eq!(check(interval - 1), K::WithinInterval, "nor in the tick");
+        assert_eq!(written(), before, "nothing was sent for it");
+        assert_eq!(check(interval), K::Emitted, "the line was silent in it");
+        assert_eq!(written(), before + 1, "one keepalive for it");
+        assert_eq!(
+            crate::drive::keepalive_wake_deadline(&*actions),
+            Some(2 * interval),
+            "the next tick ends an interval later"
+        );
+    }
+
     /// The ticks end at whole intervals from the establishment however late each is judged, as the
     /// peer's lease ends at whole windows from it: judged a millisecond late every time, the ticks
     /// of two lease windows still end inside them. A judge a whole tick late begins the next where

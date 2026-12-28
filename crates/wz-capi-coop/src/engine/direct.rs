@@ -20138,8 +20138,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A link the session dialled came up or ended in its handshake: have each link taken off a
     /// port that waited for one ([`wz_session_core::link_admission::LinkAdmission::waits`]) ask the
-    /// session again, in the turn of its own face. The one place such a wait ends but by the
-    /// waiting link's own end.
+    /// session again, in the turn of its own face, which alone knows whether it waited: another
+    /// thread may be turning it. The one place such a wait ends but by the waiting link's own end.
     // Out of line: no look but the last of a dial's handshake runs it.
     #[cfg(feature = "link-admission")]
     #[cold]
