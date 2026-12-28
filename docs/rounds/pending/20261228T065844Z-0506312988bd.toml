@@ -1,0 +1,34 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The wait of a read's pass read the session's face rows by two walks: a look, which says whether the entries of the
+wait before still stand, and a walk that puts them anew, which read again all the look had read. One walk does both
+now (Session::walk_faces): handed nothing it looks, handed the wait's rows it puts each row's entry there too. It runs
+once more only where the look found that a row tells another entry.
+'''
+changes = '''
+- engine/direct.rs: Session::walk_faces takes the place of Session::look_rows and Session::face_entries
+- faces/wait.rs: gather_faces makes that walk from one call; FacesPut puts the entries, for the rows and for the one face
+- faces/wait.rs: held_input_ends_a_gather_whichever_walk_finds_it holds what each walk leaves where a face holds input
+- one-read-5i6 registered with its size; one-read-5i4 states its ship image at its last commit
+'''
+verification = '''
+- At fc55fc9b663, by name; what follows it is one test's loop and the register's row:
+- wz-capi-coop, one thread: 83 pass
+- wz-capi-coop, one lock (WZ_COOP_VALUE_LOCKS=off): 173 pass
+- wz-capi-coop, threads, groups, get and connectivity: 482 pass, 3 fail, 1 left out
+- The 3 are of tests::listen_host, each at its open: Unreachable, HandshakeEnded(LinkLost), tests.rs:3473. Not this step's
+- Their cause is main's, found by its owner: a listener judges a taken link's 1 s bound before it reads the input that lies there,
+- in the first pass of a reader that did not run for over 1 s. The wait of the step is not in it
+- Left out: a_run_begun_as_another_ends_sits_once_that_run_is_over, which did not end in 1,890 s; main's 19edec0fa617, as read
+- wz-runtime-coop faces, over its model: 197 pass
+- At 0506312988b: wz-runtime-coop faces, alloc,group,model,session-unicast: 143 pass
+- clippy -D warnings, rc 0: wz-capi-coop default and group-host,std; wz-runtime-coop all features, and two printed forms at 0506312988b
+- clippy of wz-capi-coop with all features refuses one type of tests/held_puts.rs, main's
+- 14 static gates, 4 gates of wz-verify and the landing preflight at the tip: rc 0
+- Images of the step at f8403c00845: nostd -16, pdef -400, api -400, ship -176; RAM 0
+- Not measured: instructions
+'''
+carry = '''
+- 2,000 of the 2,400 bytes of pdef that 5i, 5i3 and 5i4 added are still owed; steps designed so far give about 500 of them
+- the instructions of a wait nothing moved, whose look has one branch more a face, on the measurement host
+'''
