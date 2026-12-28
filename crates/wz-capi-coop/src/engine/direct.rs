@@ -19350,8 +19350,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut port = 0;
         loop {
             // A hold keeps connections on their port, not the refusal of a port's open from its
-            // judgement: a held port answers `Idle` and the walk goes on to the next one.
-            core.hold_ports_while_handshaking();
+            // judgement: a held port answers `Idle` and the walk goes on to the next one. With no
+            // open to answer for (`LinkSupervisor::ports_to_ask`), held ports have nothing to give.
+            if core.hold_ports_while_handshaking() && !core.engine.transport.links.ports_to_ask() {
+                *found = PortsFound::NONE;
+                return Ok(());
+            }
             // The face's row is made at its place's first face, before the place takes it.
             let given = if core.handshakes_full() {
                 Err(faces_added::Untaken::Handshaking)
@@ -19426,6 +19430,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         found: &mut PortsFound,
         untaken: faces_added::Untaken,
     ) -> Option<Result<(), TransportRefusal>> {
+        #[cfg(test)]
+        self.takes.unplaced_walks.fetch_add(1, Ordering::Relaxed);
         let mut frame = MaybeUninit::<L::Body>::uninit();
         // SAFETY: the place is this frame's, written by nothing else, and the link the accept
         // writes in it goes before the frame does, at the end of this call.

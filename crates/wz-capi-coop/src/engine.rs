@@ -4473,6 +4473,9 @@ pub(crate) struct Takes {
     /// last link's parts, which a send on another thread held (`direct`).
     #[cfg(all(wz_place_waits, feature = "listen"))]
     pub(crate) rows_passed_over: core::sync::atomic::AtomicUsize,
+    /// The walks of the ports made with no face to give what they took (`Session::refuse_unplaced`).
+    #[cfg(feature = "listen")]
+    pub(crate) unplaced_walks: core::sync::atomic::AtomicUsize,
     /// The looks that found under the session's lock a row whose link may leave a face whose send
     /// place their reading before the lock did not ask, and let go of the lock to take that place
     /// first (`Session::lock_parting`).

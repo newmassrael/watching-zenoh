@@ -815,6 +815,11 @@ pub fn endpoint_buffers(
 /// build whose links read it is asked of (`stream-socket-buffers`, `link-socket-place`), as the
 /// reader of any other refuses the text.
 pub fn refuse_stated_options(endpoint: &str) -> Result<(), LinkOpenError> {
+    // Each option is a key of the config: an endpoint with none states none, and is not read again.
+    #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
+    if wz_session_core::locator_grammar::endpoint_config(endpoint).is_empty() {
+        return Ok(());
+    }
     #[cfg(feature = "stream-socket-buffers")]
     if endpoint_buffers(endpoint)? != wz_session_core::locator_grammar::StreamBuffers::NONE {
         return Err(LinkOpenError::Unsupported);
