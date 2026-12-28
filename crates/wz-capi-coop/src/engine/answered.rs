@@ -814,4 +814,99 @@ mod tests {
         drop(table);
         assert_eq!(ran.get(), 2, "the drop ran what waited");
     }
+
+    /// A call that runs the nodes of links comes back though each run finds another due, as the puts of
+    /// the program's threads and the looks of another reader make them: what is left goes on by the look
+    /// it asks for at one's link, with no run under way that would keep whoever looks from it, and a node
+    /// whose link is gone has its last run in the call. Turned red by a call that goes on while a node is
+    /// due, whose thread reads its own link no more, or by one that asks before its run is over.
+    #[cfg(wz_owes_answers)]
+    #[test]
+    fn a_call_that_runs_nodes_leaves_those_that_stay_due() {
+        const ENOUGH: u32 = 500;
+        struct Program {
+            table: *const Answered<PortCallbacks>,
+            nodes: Cell<[*const AfterLink; 2]>,
+            ran: Cell<u32>,
+        }
+        unsafe extern "C" fn asks_for_both(context: *mut core::ffi::c_void) {
+            // SAFETY: the program below, which outlives the table, as its nodes do.
+            let program = unsafe { &*context.cast::<Program>() };
+            program.ran.set(program.ran.get() + 1);
+            if program.ran.get() < ENOUGH {
+                for node in program.nodes.get() {
+                    let node = NonNull::new(node.cast_mut()).expect("a node");
+                    // Refused in the last run of one.
+                    // SAFETY: the table stands while a run of its is under way.
+                    let _ = unsafe { &*program.table }.run_again(node);
+                }
+            }
+        }
+        let place = Box::into_raw(Box::new(
+            core::mem::MaybeUninit::<Answered<PortCallbacks>>::uninit(),
+        ));
+        let place = place.cast::<Answered<PortCallbacks>>();
+        // SAFETY: the box's memory is a table's, and stays where it is until the box is dropped.
+        let table = unsafe {
+            Answered::init_at(NonNull::new_unchecked(place), UnmadeRows::for_a_test(0xa5));
+            Box::from_raw(place)
+        };
+        let program = Program {
+            table: core::ptr::from_ref(&*table),
+            nodes: Cell::new([core::ptr::null(); 2]),
+            ran: Cell::new(0),
+        };
+        let nodes = [(); 2].map(|()| {
+            let context = core::ptr::from_ref(&program).cast_mut().cast();
+            let node = AfterLink::new(asks_for_both, context, wz_capi_port::Awaited::Over);
+            node.pass_from(1);
+            node
+        });
+        program
+            .nodes
+            .set([&nodes[0], &nodes[1]].map(core::ptr::from_ref));
+        for (node, place) in nodes.iter().zip(3_u32..) {
+            let of = LinkOf {
+                generation: 1,
+                rid: place.into(),
+                place,
+                filter: 9,
+            };
+            // SAFETY: the nodes outlive the table, and run on this thread alone.
+            let kept = unsafe { table.keep_link(NonNull::from(node), of, || true) };
+            assert_eq!(kept, Ok(()));
+        }
+        let asked = Cell::new(0);
+        let run = |gone: bool| {
+            table.run(
+                &|_, _| false,
+                &PortCallbacks::run_after,
+                &|_| true,
+                &|_, at_once| {
+                    assert!(at_once, "no put waits for room");
+                    assert!(!table.nodes.lock().puts_now(), "the run is over");
+                    asked.set(asked.get() + 1);
+                },
+                &|_, _| unreachable!("no link keeps a put"),
+                &LinkAsk {
+                    over: &|_, _| false,
+                    stands: &|_, _| !gone,
+                    asks: &|_| false,
+                    lost: &|_, _, _| {},
+                },
+            );
+        };
+        run(false);
+        assert_eq!((program.ran.get(), asked.get()), (0, 0), "CONTROL");
+        assert_eq!(table.run_again(NonNull::from(&nodes[0])), Ok(()));
+        let most = wz_session_core::after_answer::MOST_PUTS;
+        for calls in 1..=3 {
+            run(false);
+            assert_eq!((program.ran.get(), asked.get()), (calls * most, calls));
+        }
+        run(true);
+        assert_eq!(program.ran.get(), 3 * most + 2, "each its last run");
+        assert_eq!(asked.get(), 3);
+        assert!(!table.waits.load(Ordering::SeqCst));
+    }
 }
