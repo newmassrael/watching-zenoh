@@ -181,6 +181,8 @@ use super::link_writer::LinkWriter;
 #[cfg(feature = "group")]
 use super::room_wait::GroupsSent;
 
+#[cfg(wz_leaves_answers)]
+mod left;
 mod row_site;
 
 /// What a put sent under its faces' promises sends on one face under the hold of its send place,
@@ -700,6 +702,9 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     /// own, made anew with it.
     #[cfg(feature = "interest-answer")]
     pub(super) owed_answer: super::replay::OwedAnswers,
+    /// What the step under way does of the answers its link brings (`left`).
+    #[cfg(wz_leaves_answers)]
+    answers: left::StepAnswers<Abi>,
 }
 
 impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
@@ -717,6 +722,8 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             repeats: super::push::repeats::PushRepeats::new(),
             #[cfg(feature = "interest-answer")]
             owed_answer: Default::default(),
+            #[cfg(wz_leaves_answers)]
+            answers: left::StepAnswers::NONE,
         }
     }
 }
@@ -783,6 +790,8 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             repeats,
             #[cfg(feature = "interest-answer")]
             owed_answer,
+            #[cfg(wz_leaves_answers)]
+            answers,
         } = self;
         RecordsLent {
             face: *face,
@@ -799,6 +808,8 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             left_unsent: core::cell::Cell::new(false),
             #[cfg(feature = "interest-answer")]
             owed_answer,
+            #[cfg(wz_leaves_answers)]
+            answers,
             lent: core::marker::PhantomData,
         }
     }
@@ -831,6 +842,9 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     /// What the read owes its peer's Interests (`FaceRecords::owed_answer`).
     #[cfg(feature = "interest-answer")]
     owed_answer: &'a mut super::replay::OwedAnswers,
+    /// What the step does of the answers it reads (`FaceRecords::answers`).
+    #[cfg(wz_leaves_answers)]
+    answers: &'a mut left::StepAnswers<Abi>,
     /// The step's lend of the face's records and the read's answer type, which a build that
     /// answers no record and lends no query plane holds nothing else of.
     lent: core::marker::PhantomData<RecordsLend<'a, X, Abi>>,
@@ -1046,7 +1060,10 @@ struct DirectSink<
     row: &'a DirectFace<L, C, Abi>,
     /// The row the step turns, whose records keep the answer its link's read owes, where it may be
     /// another than `row` or the build keeps no `row` (`Self::turned_row`).
-    #[cfg(all(feature = "interest-answer", any(wz_face_joins, not(wz_owes_answers))))]
+    #[cfg(all(
+        any(feature = "interest-answer", wz_leaves_answers),
+        any(wz_face_joins, not(wz_owes_answers))
+    ))]
     turned: &'a DirectFace<L, C, Abi>,
     /// A group's: what each of its events is noted against before it is handed out. A link's
     /// records have none.
@@ -1113,7 +1130,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// holding `held`, the session's lock the step is made under where it holds one.
     fn link(
         engine: &'a Session<L, C, Abi>,
-        #[cfg(any(feature = "queryable", feature = "interest-answer", wz_place_waits))]
+        #[cfg(any(
+            feature = "queryable",
+            feature = "interest-answer",
+            wz_place_waits,
+            wz_leaves_answers
+        ))]
         face: &'a DirectFace<L, C, Abi>,
         records: &'a mut LinkRecords<C, SinkOf<L>, Abi>,
         #[cfg(feature = "query")] read_us: u64,
@@ -1139,7 +1161,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             records,
             #[cfg(any(wz_owes_answers, wz_place_waits))]
             row,
-            #[cfg(all(feature = "interest-answer", any(wz_face_joins, not(wz_owes_answers))))]
+            #[cfg(all(
+                any(feature = "interest-answer", wz_leaves_answers),
+                any(wz_face_joins, not(wz_owes_answers))
+            ))]
             turned: face,
             #[cfg(feature = "group")]
             group: None,
@@ -1160,7 +1185,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The row the step turns, whose records keep what its link's read owes its peer's Interests:
     /// `Self::row` where no link joins another row's face.
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", wz_leaves_answers))]
     #[inline(always)]
     fn turned_row(&self) -> &'a DirectFace<L, C, Abi> {
         #[cfg(any(wz_face_joins, not(wz_owes_answers)))]
@@ -1223,7 +1248,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             engine,
             #[cfg(any(wz_owes_answers, wz_place_waits))]
             row: Self::row_of(engine, face, records.face),
-            #[cfg(all(feature = "interest-answer", any(wz_face_joins, not(wz_owes_answers))))]
+            #[cfg(all(
+                any(feature = "interest-answer", wz_leaves_answers),
+                any(wz_face_joins, not(wz_owes_answers))
+            ))]
             turned: face,
             group: Some(GroupHold {
                 notes: super::group::GroupNotes::of(records.actions),
@@ -2014,6 +2042,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if let Some(held) = taken {
             self.end_declare(held, quiet && !moved);
         }
+        #[cfg(wz_leaves_answers)]
+        self.answer_handed();
         true
     }
 
@@ -2189,8 +2219,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         sender,
                         #[cfg(feature = "group")]
                         names,
+                        #[cfg(wz_leaves_answers)]
+                        &mut self.records.answers.taken,
                         record,
                     );
+                    #[cfg(wz_leaves_answers)]
+                    self.answer_handed();
                     self.engine.end_gets(ended);
                 } else {
                     held.0.hand().dispatch_reply(
@@ -2828,7 +2862,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "liveliness-get")]
             TokenLent::Token { interest_id, get } => {
                 let key = room.news.sample().keyexpr;
-                self.engine.hand_token(held, face, (interest_id, get), key);
+                self.engine.hand_token(
+                    held,
+                    face,
+                    (interest_id, get),
+                    #[cfg(wz_leaves_answers)]
+                    &mut self.records.answers.taken,
+                    key,
+                );
             }
             TokenLent::News {
                 #[cfg(feature = "advanced")]
@@ -3156,9 +3197,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // stops either face's walk at the next record. A build of links alone that keeps no Final in
     // its rows asks nothing: its walk then has no stop at all, the records after a close refused
     // one by one (`Session::live`) and the datagram let go with the closed session's link.
-    #[cfg(any(feature = "group", feature = "queryable", feature = "interest-answer"))]
+    #[cfg(any(
+        feature = "group",
+        feature = "queryable",
+        feature = "interest-answer",
+        wz_leaves_answers
+    ))]
     fn takes_another(&mut self) -> bool {
         if self.engine.shut().is_some() {
+            cold_path();
+            return false;
+        }
+        // What a call of a get is over for goes before what the link brings after it.
+        #[cfg(wz_leaves_answers)]
+        if self.records.answers.ends_step {
             cold_path();
             return false;
         }
@@ -3251,6 +3303,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leaves
     }
 
+    // An answer that may have to wait for the running call of its get, with no room to: left where
+    // its link holds it (`left`).
+    #[cfg(wz_leaves_answers)]
+    #[inline(always)]
+    fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        self.leaves_behind(head, wire)
+    }
+
     // Handed to the session's queryables as its read would have handed it, and to nothing else of
     // a record's arm: its key's note, its judging and its keeping were done as it was first read.
     #[cfg(wz_owes_answers)]
@@ -3313,6 +3373,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // there could not be kept owed where the rows of the peer's side are full.
         #[cfg(feature = "interest-answer")]
         if self.records.owed_answer.stops() {
+            cold_path();
+            return false;
+        }
+        // An answer left stays the first of the link's input until it is told to be read on.
+        #[cfg(wz_leaves_answers)]
+        if self.records.answers.ends_step || self.turned_row().words.owes.word().behind() {
             cold_path();
             return false;
         }
@@ -6982,6 +7048,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             if left.waits_end && !left.waits_room {
                 told.waits_for_buffer = true;
             }
+            #[cfg(wz_leaves_answers)]
+            if left.behind && !left.waits_room {
+                told.waits_for_buffer = true;
+            }
         }
         let step = facts.step(told);
         if step.is_change() {
@@ -8250,6 +8320,10 @@ struct DebtsLeft {
     waits_holder: bool,
     /// Its read stops for that room, the input it holds left unread.
     stopped: bool,
+    /// Its read stops behind the running call of a get (`owed::Debts::behind`), which the end of the
+    /// call or of the get has read on: it waits on nothing of the link.
+    #[cfg(wz_leaves_answers)]
+    behind: bool,
     /// Its link owes its peer the end of the declarations, which the Requests kept wait for and not
     /// for the link's room: a read stopped by them waits on nothing of the link.
     #[cfg(wz_holds_chains)]
@@ -8265,6 +8339,8 @@ impl DebtsLeft {
         #[cfg(wz_place_waits)]
         waits_holder: false,
         stopped: false,
+        #[cfg(wz_leaves_answers)]
+        behind: false,
         #[cfg(wz_holds_chains)]
         waits_end: false,
         due_us: u64::MAX,
@@ -11677,6 +11753,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 ControlFlow::Break(read) => (read, false),
             };
+            #[cfg(wz_leaves_answers)]
+            self.hand_waited();
             // Made once the read stood up and gave its claims back, so the next read leads while a
             // callback runs: a connection is taken whatever a callback does, as upstream's
             // acceptor runs beside the runtimes that make the calls.
@@ -12201,7 +12279,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let read = face.site.facts().read();
-        read.established && !read.reads_stopped && !face.words.owes.word().link_over()
+        let owes = face.words.owes.word();
+        // One stopped for the program's own call alone stays its owner's, which is told to read on:
+        // read by the seat, its replies would be handed there.
+        #[cfg(wz_leaves_answers)]
+        let stopped = read.reads_stopped && !(owes.behind() && read.waits_for_buffer);
+        #[cfg(not(wz_leaves_answers))]
+        let stopped = read.reads_stopped;
+        read.established && !stopped && !owes.link_over()
     }
 
     /// Have the owner's `set` wait for what the link of `face`, just turned, is waited on for, held
@@ -12223,6 +12308,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if read.waits_for_buffer {
             set.let_go(on);
             (owned.on, owned.room) = (None, false);
+            // One behind a get's call is told to read on (`Self::read_left_links`): it is turned
+            // meanwhile only for the rest of a write its stack had no room for.
+            #[cfg(wz_leaves_answers)]
+            if face.words.owes.word().behind() {
+                #[cfg(wz_runtime_link_owes)]
+                return facts.owes_write();
+                #[cfg(not(wz_runtime_link_owes))]
+                return false;
+            }
             return true;
         }
         #[cfg(wz_runtime_link_owes)]
@@ -12724,6 +12818,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 drop(held);
+                #[cfg(wz_leaves_answers)]
+                self.hand_waited();
                 if turned.is_err() {
                     return super::owners::Pass {
                         gone,
@@ -12807,6 +12903,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // The slot is let go of before a row goes back, so the seat finds it free.
             claims.clear();
+            #[cfg(wz_leaves_answers)]
+            self.hand_waited();
             // Closed in the turn, or beside it, the face's slot was found held here.
             if self.shut().is_some() {
                 #[cfg(feature = "driven-reader")]
@@ -12873,6 +12971,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return 0;
             }
             until_us = until_us.min(self.row_due_us(face));
+            // Another owner is in the call one behind waits for: its other faces are taken once that
+            // call is seen to stand (`OwnerPool::take_stuck`).
+            #[cfg(wz_leaves_answers)]
+            if face.words.owes.word().behind() {
+                let look_us = u64::from(super::owners::STALL_MS) * 1_000;
+                until_us = until_us.min(now_us.saturating_add(look_us));
+            }
             // A link that owes its stack a write is waited on for its room, and turned at every
             // wait's end: its input waits for that.
             #[cfg(all(feature = "quic", wz_runtime_link_owes))]
@@ -14196,6 +14301,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// all (`Self::owe_calls`), so a callback that blocks holds up no accept of the seat's.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn make_seat_calls(&self, calls: SeatCalls) -> Option<u64> {
+        // Before the ends are left to an owner, which may be in the very call one of them is left to:
+        // the end of any other time leaves a link where its answer waits still.
+        #[cfg(all(wz_leaves_answers, wz_owners))]
+        if calls.gets_ended {
+            self.read_left_links();
+        }
         #[cfg(wz_owners)]
         let calls = self.owe_calls(calls);
         #[cfg(feature = "liveliness")]
@@ -14204,6 +14315,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_owners))]
         self.end_gets(calls.gets_ended);
+        // What waited for a call the seat's step ended goes with the ends (`Self::hand_waited`).
+        #[cfg(all(wz_leaves_answers, wz_owners))]
+        if calls.gets_ended && self.waits_owed.swap(false, Ordering::AcqRel) {
+            self.hand_what_waited();
+        }
         #[cfg(wz_owners)]
         if calls.gets_ended {
             self.end_left_gets();
@@ -16897,7 +17013,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_face_joins,
         all(wz_owes_answers, feature = "replay-cache"),
         feature = "session-close-ingress",
-        feature = "link-admission"
+        feature = "link-admission",
+        wz_leaves_answers
     ))]
     #[inline(always)]
     fn arm_pump_earlier(&self, face: &DirectFace<L, C, Abi>, at_us: u64) {
@@ -17414,7 +17531,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(any(
                             feature = "queryable",
                             feature = "interest-answer",
-                            wz_place_waits
+                            wz_place_waits,
+                            wz_leaves_answers
                         ))]
                         face,
                         records,
@@ -17561,7 +17679,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn hand_of<'a>(
         &'a self,
-        #[cfg(any(feature = "queryable", feature = "interest-answer", wz_place_waits))]
+        #[cfg(any(
+            feature = "queryable",
+            feature = "interest-answer",
+            wz_place_waits,
+            wz_leaves_answers
+        ))]
         face: &'a DirectFace<L, C, Abi>,
         records: &'a mut RowRecords<L, C, Abi>,
         #[cfg(feature = "query")] read_us: u64,
@@ -17579,7 +17702,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match records {
             RowRecords::Link(records) => Some(DirectSink::link(
                 self,
-                #[cfg(any(feature = "queryable", feature = "interest-answer", wz_place_waits))]
+                #[cfg(any(
+                    feature = "queryable",
+                    feature = "interest-answer",
+                    wz_place_waits,
+                    wz_leaves_answers
+                ))]
                 face,
                 records,
                 #[cfg(feature = "query")]
@@ -17695,6 +17823,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // now, nothing of the session held, before the link's facts are told whether it still owes.
         #[cfg(wz_owes_answers)]
         self.send_answers_owed();
+        #[cfg(wz_leaves_answers)]
+        let left_answer = self.answers_ended(read);
         // What the face owes after its input, and whether its link's session was asked to end, read
         // once: what is told or asked past this stands in the word for the read's next step.
         let debts = face.words.owes.word();
@@ -17836,6 +17966,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.answered.asks() {
             self.puts_come_again(face, debts);
         }
+        #[cfg(wz_leaves_answers)]
+        if left_answer {
+            self.left_meanwhile(face);
+        }
         Some(ended || told.moves_link() || debts.link_over() || Self::placing_left(face))
     }
 
@@ -17917,9 +18051,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 pump.hear_unread(pass.now_ms());
             }
         }
+        // Nor is one whose read left an answer behind a call of the program's: it waits for the
+        // program and not for its peer, whose bytes that wait here unread were heard above.
+        #[cfg(wz_leaves_answers)]
+        let stopped = served.stopped || debts.behind();
+        #[cfg(not(wz_leaves_answers))]
+        let stopped = served.stopped;
         // A served link reads nothing, so a stack that learns its room only as it is polled (lwIP's)
         // is polled by the link's own wait for room alone (`StreamFlow::service_within`).
-        let input = match (gated, served.stopped, input) {
+        let input = match (gated, stopped, input) {
             (false, false, input) => ThroughInput::Walk(input),
             (true, _, ReadInput::Due) | (false, true, _) => {
                 cold_path();
@@ -18066,6 +18206,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_place_waits)]
             waits_holder: false,
             stopped: self.reads_stop_for_room(debts),
+            #[cfg(wz_leaves_answers)]
+            behind: false,
             #[cfg(wz_holds_chains)]
             waits_end,
             due_us: if owes {
@@ -18094,6 +18236,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         } else {
             left
+        };
+        #[cfg(wz_leaves_answers)]
+        let left = DebtsLeft {
+            stopped: left.stopped || debts.behind(),
+            behind: debts.behind(),
+            ..left
         };
         #[cfg(wz_place_waits)]
         let left = DebtsLeft {
@@ -21374,7 +21522,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wz_request_places,
         all(wz_owes_answers, any(feature = "replay-cache", wz_holds_chains)),
         feature = "session-close-ingress",
-        feature = "link-admission"
+        feature = "link-admission",
+        wz_leaves_answers
     ))]
     fn wake_face(&self, face: &DirectFace<L, C, Abi>) {
         self.arm_pump_earlier(face, 0);

@@ -1849,8 +1849,8 @@ mod models {
         });
     }
 
-    /// As above, the pinging session a client with the receive buffers of the library built at
-    /// zenoh-pico's own bounds: an answer left unread for want of a buffer, or a put that waits for
+    /// As above, the pinging session a client with the receive buffers of a library built for no
+    /// operating system: an answer left unread for want of a buffer, or a put that waits for
     /// one its answer's delivery holds, ends the round trips.
     #[test]
     fn a_round_trip_over_pools_of_two_comes_back_without_the_clock() {

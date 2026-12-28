@@ -7661,7 +7661,9 @@ kconfig = "WZ_LIMIT_RX_POOL_BUFFERS"
 kind = "parameter"
 range = [1, 4294967295]
 on_heap = "quota"
-default = 4
+# The default is that of MAX_FACES: a buffer for each link, as the pool is held to the links. A host
+# commits a buffer's memory where a link first reads into it.
+default = 1000
 storage = "both"
 scope = "session"
 binding_heap = "open"
@@ -7675,19 +7677,26 @@ How many receive buffers, each of the batch a session advertises, the links of a
 session share when the library lends their buffers from the session's memory
 at open. A link holds one only while it holds part of a batch the stream has not
 finished, or a batch or datagram it was asked to keep; it reads into a free one
-otherwise. A link that finds none free reads nothing until one is: what its peer
-sent waits in the network stack, and nothing is lost. A pool larger than the
-links a session may hold is held to them. At least 1; a session may lower it and
-never raise it.
+otherwise. A link stopped behind a get's callback that runs keeps its own. A
+link that finds none free reads nothing until one is: what its peer sent waits
+in the network stack, late and not lost. So where the pool is smaller than the
+links, as on a microcontroller by default, a peer's values may wait for the
+callback of a get that other peers answer. A pool larger than the links a
+session may hold is held to them, which is a buffer for each: the default of a
+build for a host. At least 1; a session may lower it and never raise it.
 '''
 
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: a zenoh transport reads each link into buffers of its own, and the count of wz's shared receive buffers is wz's own."
 
-[limit.pico_preset]
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico reads every peer of a transport into one buffer and keeps a stream peer's partial batch in one of that peer's, counted by no constant."
+
+[limit.no_os]
 value = 2
-reason = "zenoh-pico reads every peer of a unicast transport into the transport's one receive buffer and keeps a stream peer's batch that arrived in part in a buffer of that peer's (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`, `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_handle_remaining_data(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,`): one buffer read into and one part held."
+reason = "A microcontroller's image holds each buffer's memory whether a link reads into it or not. zenoh-pico reads every peer of a unicast transport into the transport's one receive buffer and keeps a stream peer's batch that arrived in part in a buffer of that peer's (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`, `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_handle_remaining_data(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,`): one buffer read into and one part held."
 
 [[limit]]
 id = "REASSEMBLY_CHAINS"
@@ -13209,7 +13218,9 @@ the deadline ended it, as zenoh does, "Link lost" where a link it was asked on
 ended, by the peer's close or by a failure, still owing the end of its answer, and
 "Link full" where others were asked and one was not, its link having no room for
 the request to the end of its wait, or refusing it, and "Reply lost" where a reply
-that came while the callback ran for another had no room to wait. One is told: the
+that came while the callback ran for another had no room to be kept, and came by
+no link whose read could stop before it: of the session's own queryables or
+tokens, of a member of a group, or passed on by a router. One is told: the
 deadline's where it ended the get, else the first of the other three that came.
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a

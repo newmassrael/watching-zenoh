@@ -3221,7 +3221,7 @@ fn pico_value(id: &str) -> usize {
 #[test]
 fn the_pico_presets_arena_lends_the_presets_rows() {
     let presets = pico_preset();
-    for id in ["MAX_FACES", "MAX_ACCEPT_PENDING", "RX_POOL_BUFFERS"] {
+    for id in ["MAX_FACES", "MAX_ACCEPT_PENDING"] {
         assert!(
             preset_of(&presets, id).is_some(),
             "the generated Kconfig states the pico preset of {id}"
@@ -3269,12 +3269,6 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
                 .then(|| pico_value(row.basis()))
         });
         if let Some(value) = value {
-            // A pool the links share holds no more than the links: the client's one.
-            let value = if row.basis() == "RX_POOL_BUFFERS" {
-                value.min(1)
-            } else {
-                value
-            };
             assert_eq!(row.count, value, "{} at the pico preset", row.part());
             held += 1;
         }
@@ -3506,8 +3500,8 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     );
     assert_eq!(
         row(&peer, "link receive buffers").count,
-        pooled(preset("RX_POOL_BUFFERS"), faces + handshakes),
-        "the peer's links share the preset's pool"
+        pooled(caps::RX_POOL_BUFFERS, faces + handshakes),
+        "a receive buffer for each of the peer's links"
     );
 
     // The pools hold the fewer of the session's limit, the build's, and what the faces could hold,
@@ -3602,9 +3596,9 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             theirs.part()
         );
         // The peer listens and dials nothing: no link and no face of the dial role's. Its links
-        // share the preset's pool of receive buffers, of which the client's one link takes one.
+        // have a receive buffer each of the pool they share, of which the client's one link takes one.
         let count = if RX_PARTS.contains(&theirs.part()) {
-            pooled(preset("RX_POOL_BUFFERS"), faces + handshakes)
+            pooled(caps::RX_POOL_BUFFERS, faces + handshakes)
         } else if LINK_PARTS.contains(&theirs.part()) {
             ours.count * (faces + handshakes)
         } else if theirs.part() == "reassembly buffers" {

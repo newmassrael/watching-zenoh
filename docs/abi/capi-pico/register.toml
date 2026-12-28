@@ -3301,6 +3301,23 @@ A change of meaning, approved by the owner's delegate, 2026-12-28: A peer that t
 another peer missed cut the message for the peer that reads.
 '''
 
+[[revision]]
+revision = 180
+major = 1
+records = ["get-holds-peers-back"]
+summary = '''
+A reply of a get that a link brings while the get's reply closure runs for another reply, and that the
+session has no room to keep till that call returns, is no longer let go of. The link is read no further
+till the room is there, its peer is held back meanwhile by the link's own transport, and every reply is
+handed, each peer's in the order it sent them. Whatever else that link carries waits behind the reply;
+the session's other links are read on. The get's deadline, its cancellation, its querier's undeclaration
+and `z_close` have the link read on at once. `Reply lost` is told only of a reply no link's read could
+stop before: one of the session's own queryables or tokens, of a member of a group, or passed on by the
+session as a router. A closure that itself waits for something such a link is yet to bring waits till the
+get's deadline.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: a closure slower than the links of several peers holds those peers back, as it does the peer of one link, and loses none of their replies.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

@@ -15194,6 +15194,31 @@
         "A one-thread wait for room does not end at a peer's half-close",
         "The peer that ends its sends alone and reads nothing costs the bound"
       ]
+    },
+    "Round 8495": {
+      "decision_summary": "- a peer's answer that a get can neither take now nor keep waiting is left on its link: the read of that link stops at the answer, its thread goes on to the other links, and the end of the call that stood in the way has the link read on from it; no reply is dropped for want of room and no thread waits\n- the reason a read stops is named apart from the one it had: a link stopped behind the program's callback counts the input that lies unread on it as heard from its peer, for as long as the callback runs; one stopped because the peer takes nothing still needs new bytes; where both hold, the stricter one decides\n- the links left behind are read on one at a time, in turn from the last one woken, and one that is over passes its turn on\n- what waited for a call is handed as soon as that call is over, before the next record of its link; a step also ends after a call that took ten milliseconds or more, so a link waits for one call of each link that answers, one round, whatever the frames hold\n- a session of a host has a receive buffer for each link by default, so a link stopped with a part of a batch leaves one to every other; a build for no operating system keeps two, as zenoh-pico's one read into and one part held\n- a group's read is never stopped, nor a reply of the session's own queryable or one a router passes on: with no room those end the get as cut short and say so, as before\n- the values, declarations and other gets' answers of a stopped link wait with it; the wait is bounded by the callback, and the peer's own sends may be refused after its time limit\n- what is taken for an answer before it is read, the call of its get or a place to wait in, is given back as soon as that record is over, whatever the record was, and before another is taken; a peer's last answer hands nothing and gives it back unused",
+      "changes_bullets": [
+        "A get that several nodes answer lost replies when its callback was slower than the links: past the room for waiting replies they were dropped. A first repair that made the reading threads wait kept a third node's values back for as long as the rest of the answers took. Now the link that brought the answer is left unread until there is room, and the other links are read meanwhile. A liveliness get could also never end, not even at its time limit: the call set aside for a peer's last answer, which hands nothing, was written over by the one for the next answer in the same read, and the get waited for its end."
+      ],
+      "verification_bullets": [
+        "408 tests of wz-session-core on its tables, reply hold, consolidation and answers, with query-reply",
+        "the tests of wz-capi-coop on host listeners, with a read team, liveliness, query, queryable and the replay cache: a third node's value within three calls of two flooding nodes, with one reading thread and with several while the room for replies is full; a callback longer than the lease; two gets; the latest of more keys than are held; a cancel, a close and a link's end inside the call; each reply once and in order",
+        "the value a slow subscriber takes behind an answer does not hold back what waited for the call: red before, green after",
+        "the third node's value where one thread reads was red before the step was the unit of the ten milliseconds, late by up to seventy calls",
+        "the model checker's searches of wz-capi-coop were still running when this was written",
+        "wz-capi-pico in both forms the library ships in, by the words get, reply, replies and answer; the form of one thread with one test thread, as its locks take no second",
+        "cargo clippy -D warnings --all-targets of wz-capi-coop, wz-session-core, wz-capi-pico, wz-capi-port and zenoh in their default forms",
+        "not run when this was written: the sizes of the images, clippy of the other forms, a build for Windows, a node on a microcontroller",
+        "two liveliness gets whose answers share a frame, of one node and of two, the links read by one thread and by the pool's owners; and in the order the defect was found in; the one-thread two were red on the engine before",
+        "the consumer scenes of the whole library in both of its forms, 308 and 286 of them, on the engine of this item before main was merged in again"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "while the room for waiting replies is full, a third node's value is late by the calls that the room is short of: 7.0 s measured with two nodes that answer 1,200 replies each to a callback of 20 ms, the policy of concurrent reads on",
+        "on Windows an open commits a receive buffer for each link the session may hold: committed as it is first read into is the next item"
+      ]
     }
   },
   "inventory_entries": {

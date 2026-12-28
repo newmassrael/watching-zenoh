@@ -294,7 +294,7 @@ pub(super) const ROUTER_MAX_TOKENS: usize = limit(option_env!("WZ_LIMIT_ROUTER_M
 pub(super) const ROUTER_MAX_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_ROUTER_MAX_INTERESTS"), 64);
 pub(super) const RX_POOL_BUFFERS: usize =
-    limit(option_env!("WZ_LIMIT_RX_POOL_BUFFERS"), pico_or(2, 4));
+    limit(option_env!("WZ_LIMIT_RX_POOL_BUFFERS"), no_os_or(2, 1000));
 pub(super) const REASSEMBLY_CHAINS: usize = limit(option_env!("WZ_LIMIT_REASSEMBLY_CHAINS"), 3);
 pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES"),
