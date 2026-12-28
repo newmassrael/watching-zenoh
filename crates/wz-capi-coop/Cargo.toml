@@ -269,7 +269,11 @@ paced-window = ["threads", "wz-session-core/paced-window"]
 # back: the gets end and the peers' leases are judged in the read. An ABI that hands those and its
 # senders' windows to a thread of its own names `paced-window` instead. Off, as zenoh-pico's one
 # executor, the read sends the keep-alives.
-lease-beside-read = ["threads", "wz-session-core/carries-lease-beside-read"]
+lease-beside-read = [
+    "threads",
+    "wz-platform/thread-stacks",
+    "wz-session-core/carries-lease-beside-read",
+]
 # `driven-reader`: the session's read made turn by turn by a driver of the program's executor
 # (`Session::arm_driven_reader`, `wz_capi_port::DrivenSession`): each turn steps the session
 # with no wait and hands the driver the handles the read would wait on next, so the program's async

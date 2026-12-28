@@ -801,7 +801,7 @@ fn main() {
     // A walk of every face that is up (`EngineState::up_wires_at`): a write's under one send place,
     // and the duties that read every face's link.
     let walks_up_wires = !(face_places || send_lock)
-        || set("CARGO_FEATURE_LEASE_BESIDE_READ")
+        || set("CARGO_FEATURE_PACED_WINDOW")
         || set("CARGO_FEATURE_KEY_WIRE_FORMS")
         || set("CARGO_FEATURE_STATIC_KEY_IDS");
     if walks_up_wires {

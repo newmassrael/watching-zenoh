@@ -226,6 +226,7 @@ pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
     feature = "model",
     any(
         feature = "router",
+        all(feature = "push", feature = "listen", feature = "lease-beside-read"),
         all(
             wz_atomic_tx,
             feature = "group",

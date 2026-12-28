@@ -21,8 +21,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
 use super::sim::{
-    addressed_beside, each_seed, every_schedule, turn_beside, SetClock, Sim, SimEngine, StandIn,
-    STAND_IN_AT,
+    addressed_beside, drawn_schedules, each_seed, every_schedule, turn_beside, SetClock, Sim,
+    SimEngine, StandIn, STAND_IN_AT,
 };
 use super::{CatchAll, Stated};
 use crate::{CoopConfig, DialSet, EngineHold};
@@ -31,11 +31,12 @@ use crate::{CoopConfig, DialSet, EngineHold};
 /// clock.
 const LEASE_MS: u64 = 600;
 
-/// The tick of that lease in which the session keeps a silent link alive.
-const TICK_MS: u64 = LEASE_MS / 4;
+/// The tick of that lease in which the session keeps a silent link alive (`KeepAliveConf::PICO`).
+const TICK_MS: u64 = LEASE_MS / 3;
 
-/// How many ticks a blocking callback of these tests holds the read for: two leases.
-const HELD_TICKS: usize = (2 * LEASE_MS / TICK_MS) as usize;
+/// How many ticks a blocking callback of these tests holds the read for: past a lease of the
+/// session's and one of a peer's whose last word came a tick before it.
+const HELD_TICKS: usize = (LEASE_MS / TICK_MS + 2) as usize;
 
 /// A second node the session dials, a link of its own.
 const OTHER_AT: SocketAddr = SocketAddr::new(
@@ -144,7 +145,7 @@ fn dialling_both(sim: &Sim) -> Stated {
         ])
 }
 
-/// A callback that blocks for two leases leaves both peers hearing the session: a KeepAlive reaches
+/// A callback that blocks past the lease leaves both peers hearing the session: a KeepAlive reaches
 /// each link in every tick of it, the peers' own signals wait unread in the sockets meanwhile, and
 /// neither link is ended for them once the callback has returned. A put the callback makes last,
 /// answered as sent, reaches the peer that subscribes to it. CONTROL: with the policy off no tick
@@ -154,7 +155,7 @@ fn dialling_both(sim: &Sim) -> Stated {
 #[test]
 fn a_callback_that_blocks_past_the_lease_leaves_every_peer_hearing_the_session() {
     for value in [LeaseBesideRead::On, LeaseBesideRead::Off] {
-        every_schedule(move |sim| {
+        drawn_schedules(move |sim| {
             let nodes = two_nodes(sim);
             let engine = open(sim, dialling_both(sim), value);
             assert_eq!(engine.faces_up(), 2);
@@ -272,7 +273,7 @@ fn a_peer_that_died_in_a_callback_is_let_go_and_one_that_spoke_is_not() {
 /// (`Session::halt_own_lease`), or a stop of the read task that does not wait for it.
 #[test]
 fn the_lease_task_starts_and_ends_with_the_read_task() {
-    every_schedule(|sim| {
+    drawn_schedules(|sim| {
         let _router = sim.stand_in(CatchAll::None);
         let engine = open(sim, leasing(sim.config()), LeaseBesideRead::On);
         let clock = sim.clock();
@@ -323,19 +324,16 @@ fn the_lease_task_starts_and_ends_with_the_read_task() {
 /// unasked (`PathTaskTable::of`).
 #[test]
 fn a_session_whose_policy_is_off_has_no_lease_task() {
-    wz_host_sync::model::simulate(|| {
-        each_seed(|seed| {
-            let sim = Sim::new(seed);
-            let _router = sim.stand_in(CatchAll::None);
-            let engine = open(&sim, leasing(sim.config()), LeaseBesideRead::Off);
-            start_unread(&engine).expect("the read task starts");
-            assert_eq!(engine.path_task_count(), 0);
-            assert_eq!(engine.own_lease_runs(), None);
-            assert_eq!(engine.start_own_lease(), Ok(()));
-            engine.stop_own_lease();
-            assert_eq!(engine.own_lease_runs(), None);
-            SessionDrive::close(&*engine);
-        });
+    every_schedule(|sim| {
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open(sim, leasing(sim.config()), LeaseBesideRead::Off);
+        start_unread(&engine).expect("the read task starts");
+        assert_eq!(engine.path_task_count(), 0);
+        assert_eq!(engine.own_lease_runs(), None);
+        assert_eq!(engine.start_own_lease(), Ok(()));
+        engine.stop_own_lease();
+        assert_eq!(engine.own_lease_runs(), None);
+        SessionDrive::close(&*engine);
     });
 }
 

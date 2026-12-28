@@ -108,6 +108,13 @@ const LEASE_TASK: &str = "lease";
 #[cfg(feature = "lease-beside-read")]
 static LEASE: os::ThreadRole = os::ThreadRole::new("zext-lease");
 
+/// The stack of that thread, where the program states no other: the host reserves these bytes and
+/// gives a page as the thread first touches it. The task calls no callback of a subscriber, a
+/// queryable or a get, so its deepest calls are a link's send and what a program puts under one
+/// (its transport, its time base, its log sink).
+#[cfg(feature = "lease-beside-read")]
+const LEASE_STACK_BYTES: usize = 256 << 10;
+
 /// How many kinds of tasks a path may ask in this build, in the order a session's lie in
 /// ([`PathTaskTable::tasks`]): receive, lease and dispatch.
 #[cfg(feature = "link-tasks")]
@@ -207,7 +214,18 @@ impl PathTask {
             addr_of_mut!((*at).path).write(path);
             addr_of_mut!((*at).on).write(AtomicUsize::new(0));
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).held)), |held| {
-                held.write(PathHeld::default())
+                held.write(PathHeld {
+                    #[cfg(all(feature = "lease-beside-read", feature = "task-attributes"))]
+                    attributes: os::ThreadAttributes {
+                        stack_bytes: if path == EVERY_LINK {
+                            LEASE_STACK_BYTES
+                        } else {
+                            0
+                        },
+                        ..os::ThreadAttributes::HOST
+                    },
+                    ..PathHeld::default()
+                })
             });
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).ended)));
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).woken)));
@@ -665,6 +683,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             os::spawn_attributed_by(role, &held.attributes, start_by, body).map_err(start_refusal);
         #[cfg(not(feature = "task-attributes"))]
         let started = match role {
+            #[cfg(feature = "lease-beside-read")]
+            Some(role) => os::spawn_sized_as(role, LEASE_STACK_BYTES, body),
+            #[cfg(not(feature = "lease-beside-read"))]
             Some(role) => os::spawn_as(role, body),
             None => os::spawn(body),
         }
