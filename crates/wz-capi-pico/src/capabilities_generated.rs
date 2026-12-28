@@ -188,6 +188,7 @@ capabilities! {
     189 "zenoh-session-rules"
     190 "listen-set"
     191 "app-transport-lend"
+    192 "lease-beside-read"
 }
 
 retired_capabilities! {
