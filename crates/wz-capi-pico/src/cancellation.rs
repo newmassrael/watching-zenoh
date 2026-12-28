@@ -224,6 +224,10 @@ pub unsafe extern "C" fn z_cancellation_token_new(
 /// soon as the handlers had run, so a reply callback already executing on a
 /// drive task could still be running when `cancel` returned.
 ///
+/// Called from inside a callback of the library, of this get, of another or of anything else, on
+/// any session, it answers `Z_OK` without that wait: the gets are ended and hand out nothing more,
+/// and a get whose callback runs lets go of its closure once, after that callback returns.
+///
 /// # Safety
 /// `token` must be null or a live loaned token.
 #[no_mangle]
@@ -232,7 +236,8 @@ pub unsafe extern "C" fn z_cancellation_token_cancel(
 ) -> ZResult {
     crate::ffi::guarded(|| match token_ref(token as *const _) {
         Some(shared) => {
-            shared.cancel();
+            // SAFETY: every session of this library is an `Engine`.
+            shared.cancel_unless_inside(|| unsafe { crate::session::Engine::is_in_any_call() });
             Z_OK
         }
         None => crate::abi::vacant_code(token.cast_const(), crate::result::Z_EINVAL),

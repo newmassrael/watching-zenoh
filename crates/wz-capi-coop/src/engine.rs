@@ -3882,6 +3882,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether the calling thread is inside a call the library makes into the program, of any session
+    /// of the process: a callback of one ([`EngineDeliveries::delivers_here`]) or a call into its
+    /// transport ([`Self::is_in_program_call`]). What a cancel of a get that may be any session's asks
+    /// before it waits for the get's calls: made inside such a call, the wait may be for that call,
+    /// or for one of another thread that waits for this one. With one thread, a call still running
+    /// lies below on the one stack, so no wait for it ends and the answer is always `true`.
+    ///
+    /// Read by a walk of the process's table of engines: a session its own callback closed is in it
+    /// no more, and is not asked.
+    ///
+    /// # Safety
+    /// Every session the process opens is a `Self`, as in a library of one C ABI.
+    #[cfg(feature = "query")]
+    pub unsafe fn is_in_any_call() -> bool {
+        #[cfg(feature = "threads")]
+        {
+            Abi::runs_callback_here()
+                // SAFETY: the caller's.
+                || unsafe {
+                    reach::any_open::<Self>(|session| {
+                        session.deliveries.delivers_here() || session.is_in_program_call()
+                    })
+                }
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            true
+        }
+    }
+
     /// [`Self::shut`] of the word `word`, which holds a stage past the open one, something left to do
     /// or a call out: of this thread's, or of another's, beside which this one goes on.
     #[cfg(feature = "app-transport")]
@@ -21956,10 +21986,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// End the get `get` names, as its token's cancellation does: marked cancelled and retired under
     /// the session's lock, what it held back going with it and nothing of it handed out after, its
-    /// legs forgotten on every face, and its row dropped with no lock held, or waited for while a
-    /// call of it runs, so a token's `cancel` returns with no call of its callback running or to
-    /// come, whether or not the session is stepped, as zenoh's cancellation token waits for its
-    /// callbacks. Nothing for a get that ended and went, whose row's generation no longer names
+    /// legs forgotten on every face, and its row dropped with no lock held, or left to the call of it
+    /// that ends last. The wait for that call is the token's alone, which counts the get's link until
+    /// its row is dropped after its callback (`CancellationToken::cancel_unless_inside`), whether or
+    /// not the session is stepped: a second wait here would hold a cancel made inside a callback of
+    /// another session's. Nothing for a get that ended and went, whose row's generation no longer names
     /// it, nor once the close let go of the session, which retired it; a session a step ended
     /// holds its gets until then, and ends one here as a live one does ([`Self::retire_gets_by`]).
     // The one retirement of the gets, of one get as of many (`Self::retire_gets_by`).
@@ -21970,9 +22001,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.leaves(let_go_later::LetGoLater::Get(get)) {
             return;
         }
-        let joins = self.joins();
         if let Some(core) = self.unreleased() {
-            self.retire_gets_by(GetsPicked::One(get), joins, core);
+            self.retire_gets_by(GetsPicked::One(get), false, core);
         }
     }
 
@@ -22058,7 +22088,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(core);
             // What it held, then its timeout, by the one body of every get's call, from its row
             // in hand or through the call begun where one of it ran.
-            self.call_get(pinned::GetHand::Ended(&mut taken));
+            // The program's drop runs in it: a delivery, as every callback is, where the walk is not
+            // one already.
+            if ended_walk {
+                self.call_get(pinned::GetHand::Ended(&mut taken));
+            } else {
+                self.deliveries
+                    .within(|| self.call_get(pinned::GetHand::Ended(&mut taken)));
+            }
             // What it held is given back where it lies, with no lock taken for it: the next hold
             // that holds a reply fills its rows.
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
@@ -22067,9 +22104,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Unjoined, the call that ends last lets the row go.
             if after_calls {
                 core::hint::cold_path();
+                let mut callback = None;
                 self.let_go_when_joined(joined, |tables| {
-                    tables.release_get(taken.handle).map(get_callback::<Abi>)
+                    callback = tables.release_get(taken.handle).map(get_callback::<Abi>);
+                    None::<()>
                 });
+                self.deliveries.within(|| drop(callback));
                 #[cfg(feature = "advanced")]
                 self.note_get_left();
             }
@@ -22104,18 +22144,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.call_ended(end, |tables, at| tables.release_entity_over(at));
     }
 
-    /// [`Self::entity_call_ended`] for a call of a get's row.
+    /// [`Self::entity_call_ended`] for a call of a get's row. The program's drop of a row let go of
+    /// here is a delivery, as every callback is: a cancel it makes of its own get waits for nothing.
     #[cfg(feature = "query")]
     fn get_call_ended(&self, end: CallEnd) {
-        #[cfg(feature = "advanced")]
         let leaves = matches!(end, CallEnd::LetGo(_));
-        self.call_ended(end, |tables, at| {
-            tables.release_get_over(at).map(get_callback::<Abi>)
-        });
-        #[cfg(feature = "advanced")]
-        if leaves {
-            self.note_get_left();
+        let over = || {
+            self.call_ended(end, |tables, at| {
+                tables.release_get_over(at).map(get_callback::<Abi>)
+            });
+        };
+        if !leaves {
+            return over();
         }
+        core::hint::cold_path();
+        self.deliveries.within(over);
+        #[cfg(feature = "advanced")]
+        self.note_get_left();
     }
 
     /// A get whose call outlived it left the table with that call's end, under a hold of its own
@@ -23759,6 +23804,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     send.none_yet(after.held());
                     planned.owe_links(after.held());
                 }
+                // Before the session's own place is noted, which the write of the faces' notes would
+                // take back.
+                #[cfg(not(wz_request_after_take))]
+                send.none_yet(reached.words());
                 // A snapshot of a session that answers itself owes a leg on the session's own tokens,
                 // noted passed over: its tables answer it, as they do for a face it does not ask.
                 // One asked of another node owes none: the session's tokens are its own node's. Nor does
@@ -23924,8 +23973,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.note_leg(reported, at);
                     }
                 }
-                #[cfg(not(wz_request_after_take))]
-                send.none_yet(reached.words());
                 #[cfg(not(wz_request_after_take))]
                 let mut entry = None;
                 #[cfg(not(wz_request_after_take))]
