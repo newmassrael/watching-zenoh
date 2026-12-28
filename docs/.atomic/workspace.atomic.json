@@ -14791,6 +14791,30 @@
       "carry_forward_bullets": [
         "The close is longer beside a peer that says nothing and does not end its stream: at the default lease a peer that hangs, where this node dialled it or it is a client, holds it for the ten seconds of the linger and no longer 5 s, and a zenoh-pico peer that dialled with a lease of one second, which reads the Close and keeps its socket, holds it 1 s and no longer 0.5 s. Losses left: a peer that dialled this node with a lease of more than two seconds and is behind at the close loses on Windows what its program had not read; a query sent ahead of the Close would tell it from one that has read all, and is not built. A peer whose tick is more than half its lease is silent for longer than its lease when it spoke just after a tick began, and may be let go of then. A peer still behind when the linger is over loses what this end's stack holds, and on Windows what its own holds too. Why only the closes of links this node accepted were reset, in the measurement that found the defect, and none of those it dialled, is not known."
       ]
+    },
+    "Round 8477": {
+      "decision_summary": "Three legs that were red after a landing are mended in their tests. The simulated world of the C library took a session's writes to a stranger that dialled as writes to a stream that is gone, while it counted the stream up, so a refused link looked open with nothing due; its stranger now takes what it is written. Over TCP a listener of the pico C library closes a refused link after 100 ms though its peer never hangs up, with the library's own threads and where the program spins, and takes the next. The search of a group's all-or-none put made a simulated world whose clock its sleeps spent, so the model's clock stood; it makes none now. The test of a call whose peer leaves in its wait read the session beside the call on the call's own thread in a build of one thread, which has no other.",
+      "changes_bullets": [
+        "A stranger that dials in the simulated world of the C library takes what it is written, and the test reads it",
+        "The test of a stream that holds what is sent reads the order by what still waits, with no refused batches passed over by the thousand",
+        "New test: a refused link is closed within 200 ms though its peer never hangs up, and its place is the next link's",
+        "The search of a group's all-or-none put runs in no simulated world",
+        "The test of a call whose peer leaves in its wait reads beside the call only in a build with threads"
+      ],
+      "verification_bullets": [
+        "wz-capi-c sim_world, accept_bounds, client_alone and fragmentation with app-transport, config-drive, group and time-base, 12 passed; sim_world in the leg's own form",
+        "The order test and the refused link's test each red with their rule undone, before the branch was moved onto today's main",
+        "wz-capi-coop on_a_group::searches under the model, own_lease 11 passed, lost_in_a_wait 2 passed in the one-thread form and in the default form",
+        "Clippy with all targets of wz-capi-c in one form and of wz-capi-coop in two, no warning"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "In a build of one thread with reader-never-waits a send waiting for room reads nothing of its peer: a Close whose stream stands is found only by the next read, 3.3 s later in the test, and a peer's put lost so is answered as sent; the preset of zenoh-pico is no such build",
+        "That test holds only a client whose stream ended in that build",
+        "The help of handshake-stray-message and a comment of link_step still name the old rule of an Init's batch size"
+      ]
     }
   },
   "inventory_entries": {
