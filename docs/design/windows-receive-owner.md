@@ -48,21 +48,23 @@ turn of whoever holds the link's read side (`StreamFlow::read_out_turn`), and wi
 the link's drop, which makes the same turns and holds the link alone.
 
 A peer is read out once it ended its stream, or once this end's stack holds nothing the peer's has not
-acknowledged (`StreamSocket::holds_sent`) and the peer then said nothing for half the lease it
+acknowledged (`StreamSocket::holds_sent`) and the peer then said nothing for the lease it
 advertised. What a close guards is the bytes its own stack still holds, which a reset throws away, and
 those the peer's stack holds for a program that has not read them yet, which Windows throws away at a
 reset and Linux keeps. A connection let go of is reset only by a send of the peer's, so a peer that
 says nothing more loses nothing.
 
-A live peer speaks within its lease: zenoh-pico each third of it, zenoh each quarter. It says the lease
-and not the part, so the silence is measured against the rarest known, a third, with half of that again
-for a KeepAlive that comes late: half the lease, 5 s of the default 10. A peer that hangs with every
-byte holds a close that long; one that reads its Close ends its stream and is let go of at once.
+The lease is the one thing a peer says of its silence. How many KeepAlives it makes of one is its own
+setting, which no message carries, and a peer that paces them by a tick, as zenoh-pico does, sends none
+at the end of a tick it spoke in: at three in a lease it is silent for up to two thirds of it, and at
+two for all of it. So the silence listened for is the whole lease, and no shorter part tells a live peer
+from a gone one. A peer that hangs with every byte holds a close that long, and one of the default
+lease, 10 s, for the linger; one that reads its Close ends its stream and is let go of at once.
 
 One healthy peer reads the Close, keeps its stream and never speaks again: a zenoh-pico peer that
 dialled, whose socket its session's link owns and not its record of the node it lost. On the wire it
 is a peer that has not read the Close yet. So beside a peer that dialled this node the silence is
-listened to only where half its lease is a second at most (`STAYING_PEER_QUIET_US`); past that the
+listened to only where its lease is two seconds at most (`STAYING_PEER_QUIET_US`); past that the
 close lets go once the peer's stack has every byte.
 
 Three losses are left, on a Windows peer and on any whose program reads no more once a send of its own
@@ -74,9 +76,9 @@ What each stack answers, and so where the linger (`LINK_CLOSE_LINGER_US`) is lef
 
 | Stack | What it is asked | A peer that has all and never ends | A peer that takes no more |
 |---|---|---|---|
-| Linux, Android | `TIOCOUTQ`, the end of the stream counted as one | let go after half its lease of silence | the linger |
-| macOS | `SO_NWRITE` | let go after half its lease of silence | the linger |
-| Windows 10 1703 and later | `SIO_TCP_INFO`, a state past FIN_WAIT_1 | let go after half its lease of silence | the linger |
+| Linux, Android | `TIOCOUTQ`, the end of the stream counted as one | let go after its lease of silence | the linger |
+| macOS | `SO_NWRITE` | let go after its lease of silence | the linger |
+| Windows 10 1703 and later | `SIO_TCP_INFO`, a state past FIN_WAIT_1 | let go after its lease of silence | the linger |
 | an older Windows, another Unix | nothing tells | the linger | the linger |
 | Zephyr's sockets | nothing tells: no option or request of theirs reads what a connection owes | the linger | the linger |
 | lwIP | not asked: its shutdown ends both halves, and lwIP sends on what it holds | let go at once | let go at once |
