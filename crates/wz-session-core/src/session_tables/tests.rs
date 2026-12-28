@@ -129,7 +129,7 @@ fn an_owners_standing_gets_are_counted_apart_from_its_ended_ones() {
 #[cfg(feature = "storage-profile")]
 fn rows_held<P: Storage>(tables: &mut SessionTables<Calls, P>) -> usize {
     let lend = tables.held_lend();
-    tables.held.lend(lend).len()
+    tables.held.lend(lend, &tables.keys).len()
 }
 
 /// The keys and payloads the standing get `get` holds back, in order, read where they lie.
@@ -143,7 +143,7 @@ fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
     };
     let lend = tables.held_lend();
     let mut held = Vec::new();
-    tables.held.lend(lend).each_of(&chain, |row| {
+    tables.held.lend(lend, &tables.keys).each_of(&chain, |row| {
         let reply = row.record(super::request_of(get));
         let mut payload = Vec::new();
         reply
@@ -419,7 +419,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "storage-profile")]
     fn give_held_back(&mut self, lent: crate::reply_hold::HeldLentChain<P>) {
         let held = self.held_lend();
-        self.held.lend(held).give_chain_back(lent);
+        self.held.lend(held, &self.keys).give_chain_back(lent);
     }
 
     /// The one exit of a hold taken with its row whatever the session rules
@@ -2008,12 +2008,19 @@ fn a_message_of_no_plan_has_its_one_row_found_by_a_walk_to_the_second() {
             .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
             .unwrap();
     }
+    // A build with no wildcard matches `a/*` as the text it is: its row hears neither key, and the
+    // second of `a/b` is the row after.
+    let (wild, second, both) = if cfg!(feature = "keyexpr-wildcard-single") {
+        (Some(2), 4, std::vec![2, 4, 5])
+    } else {
+        (None, 5, std::vec![4, 5])
+    };
     for (key, one, walked, pinned) in [
         // The rows walked: every one and the table's end, or as many as the second one's place.
         ("y", Some(3), 6, std::vec![]),
-        ("a/c", Some(2), 6, std::vec![]),
+        ("a/c", wild, 6, std::vec![]),
         ("none", None, 6, std::vec![]),
-        ("a/b", None, 4, std::vec![2, 4, 5]),
+        ("a/b", None, second, both),
     ] {
         let mut fan = PinnedFanOut::new(key, None).through(PEER_LINK);
         let before = plans::WALKED.with(|count| count.get());
@@ -5104,7 +5111,6 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
             get.cut_reply(request_of(get.handle)).is_none(),
             "a pick's take hands no error"
         );
-        assert!(get.call.is_none(), "and begins no call");
         #[cfg(feature = "storage-profile")]
         assert!(get.held.is_empty(), "nor lends what it held");
         retired.push((get.handle, get.more));
@@ -5156,7 +5162,6 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         .expect("a get a call of which runs is retired, not refused");
     assert_eq!(retired.handle, get.handle);
     assert!(retired.callback.is_none(), "a call runs");
-    assert!(retired.call.is_none(), "a pick's take begins no call");
     assert!(!retired.more, "no other get stands");
     assert!(ended(call), "the last call of a retired get");
     assert!(held.release_get(get.handle).is_some());
@@ -5346,7 +5351,7 @@ fn a_get_keeps_of_a_tie_the_reply_its_sessions_policy_names() {
 #[test]
 fn a_retired_get_hands_back_every_row_it_held() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
-    let keys: Vec<std::string::String> = (0..caps::MAX_PENDING_REPLIES)
+    let keys: Vec<std::string::String> = (0..crate::reply_hold::HELD_ROWS)
         .map(|n| std::format!("k/{n}"))
         .collect();
     let mut tables = keys_open(of_build::<Calls>());
@@ -5421,7 +5426,7 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     fn held(tables: &mut LatchedTables) -> usize {
         let lend = tables.held_lend();
-        tables.held.lend(lend).len()
+        tables.held.lend(lend, &tables.keys).len()
     }
     let mut tables = keys_open(latched_tables());
     let mut begin = |n| {
@@ -5468,7 +5473,6 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
             get.callback.is_some(),
             "no call of it runs, so its callback is in hand"
         );
-        assert!(get.call.is_none(), "and no call is begun");
         if get.handle == late {
             assert_eq!(
                 held(&mut tables),
@@ -5514,20 +5518,21 @@ fn a_take_hands_each_ended_get_back(closes: bool) {
     assert_eq!(held(&mut tables), 0, "every row the gets held is free");
 }
 
-/// A get of a claim a call of which runs as it is taken is retired to leave after its calls, what
-/// it held lent whole and its timeout handed through a call of its own begun before the
-/// retirement, so its row stays where it lies until that call ends; the lent rows stay out of
+/// A get of a claim a call of which runs is not taken but left to that call: its row stands, what it
+/// held with it, the call's end answers that it is owed more, and a take of what was left then
+/// hands its callback back, what it held lent whole and its timeout told. The lent rows stay out of
 /// every chain past the get's let go, and a later get's replies fill other rows until they are
-/// given back. The CONTROL is the rows held before the take. Turned red by a take that begins no
-/// call where one runs (`SessionTables::take_get`), by a retirement that frees a lent row
-/// (`SessionTables::retire_marked`), or by a give back that keeps it.
+/// given back. The CONTROL is the rows held before the take. Turned red by a take that ends a get
+/// beside a call of it (`SessionTables::left_to_its_call`), by one that leaves it to nobody, by a
+/// retirement that frees a lent row (`SessionTables::retire_marked`), or by a give back that keeps
+/// it.
 #[cfg(feature = "storage-profile")]
 #[test]
-fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
+fn a_claims_take_leaves_a_get_to_the_call_of_it_that_runs() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     fn held(tables: &mut LatchedTables) -> usize {
         let lend = tables.held_lend();
-        tables.held.lend(lend).len()
+        tables.held.lend(lend, &tables.keys).len()
     }
     fn begin(tables: &mut LatchedTables, n: u32) -> PendingGetHandle {
         let get = tables
@@ -5560,25 +5565,34 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
     let running = tables
         .begin_reply(get)
         .expect("a call begun on the get's row");
-    let taken = tables
-        .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
-        .expect("the claim's get");
     assert!(
-        taken.callback.is_none(),
-        "a call runs, so the get leaves after its calls"
+        tables
+            .take_get(GetsPicked::Claim(claim), &mut 0, &mut Ender::default())
+            .is_none(),
+        "a call runs, so the get is left to it"
     );
+    assert_eq!(held(&mut tables), 2, "what it held with it");
+    let beside = tables.take_left_gets().expect("the get was left");
+    assert!(
+        tables
+            .take_get(GetsPicked::Claim(beside), &mut 0, &mut Ender::default())
+            .is_none(),
+        "and left again to a taker that comes while the call runs"
+    );
+    // SAFETY: the row stands where the call was begun on it, and the call is ended once.
+    let end = unsafe { running.finish() };
+    assert_eq!(end, crate::row_callback::Finish::Again, "owed its end");
+    let left = tables.take_left_gets().expect("the get was left");
+    let taken = tables
+        .take_get(GetsPicked::Claim(left), &mut 0, &mut Ender::default())
+        .expect("no call of it runs");
+    assert!(taken.callback.is_some(), "its callback in hand");
     assert!(
         taken.cut_reply(request_of(get)).is_some(),
         "its deadline ended it"
     );
-    assert!(!taken.more, "the claim's one get");
     assert_eq!(lent_keys(&taken.held), ["k/0", "k/1"]);
-    let own = taken
-        .call
-        .expect("what it held is handed through a call of its own");
-    assert!(!ended(running), "the take's own call still runs");
-    assert!(ended(own), "the last call of the retired get");
-    assert!(tables.release_get(get).is_some());
+    assert_eq!(tables.take_left_gets(), None, "taken once");
     assert_eq!(held(&mut tables), 2, "the rows lent out are not free");
     let other = begin(&mut tables, 2);
     assert_eq!(
@@ -10004,6 +10018,77 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     }));
     assert_eq!(gone, [aggregate_id], "retracted after the last that met it");
     assert_eq!(aggregates(&peer), Vec::new(), "and held no more");
+}
+
+/// A peer whose FUTURE Interest found no row is told every subscriber that comes or goes from then
+/// on, and that Interest is answered by subscriber, as nothing holds the id an aggregated
+/// declaration is retracted by; until its link is lost, whose next peer is told what it asks for.
+/// The CONTROLs are the Interests a row holds, and a CURRENT one alone past them, which nothing is
+/// to follow. Turned red by a side that counts the Interest it kept nothing of and tells no more of
+/// it, by an answer aggregated under no row, and by one that tells the next peer of its place every
+/// subscriber.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[test]
+fn a_peer_with_an_interest_no_row_holds_is_told_every_subscriber() {
+    let keys = crate::bounded::InlineKeys;
+    use crate::interest_build::InterestKinds;
+    use crate::pubsub::SubscriberPeer;
+    use sce_forge_runtime::codec::SceCursor;
+    let mut tables = of_build::<Sinks>();
+    let mut peer: SubscriberPeer = SubscriberPeer::default();
+    // Whether the Interest was answered aggregated, and whether a row held it.
+    let mut ask = |peer: &mut SubscriberPeer, id: u64, future: bool| {
+        let wire = lent_interest(
+            id,
+            InterestKinds::SUBSCRIBERS,
+            (true, future, true),
+            &std::format!("a/{id}"),
+        );
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        let mut answered = None;
+        peer.take_link_interest(
+            &keys,
+            &mut tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, read| {
+                answered = Some((read.aggregate, read.kept.is_some()));
+                false
+            }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
+        answered.expect("a CURRENT Interest is answered")
+    };
+    let told = |peer: &mut SubscriberPeer| {
+        let itself = peer.tells_itself(&keys, "b/x");
+        let declared = peer.ask_declared(&keys, "b/x", &mut |_, _| true);
+        assert_eq!(
+            itself, declared,
+            "what it is told is what it is held to hold"
+        );
+        declared
+    };
+    let bound = u64::try_from(crate::caps::MAX_INBOUND_SUB_INTERESTS).unwrap();
+    for id in 0..bound {
+        assert_eq!(ask(&mut peer, id, true), (true, true), "CONTROL: {id}");
+    }
+    assert_eq!(ask(&mut peer, bound, false), (true, false), "CONTROL");
+    assert!(!told(&mut peer), "CONTROL: asked by none, every one kept");
+    assert_eq!(
+        ask(&mut peer, bound + 1, true),
+        (false, false),
+        "answered by subscriber"
+    );
+    assert!(told(&mut peer), "told every subscriber");
+    peer.forget_interests(&keys);
+    assert!(!told(&mut peer), "the next peer of the place asked nothing");
 }
 
 /// Tables told to keep no peer's Interest (the `interest-future` policy off) answer a subscriber

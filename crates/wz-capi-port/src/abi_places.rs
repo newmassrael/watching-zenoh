@@ -11,6 +11,7 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 use wz_session_core::bounded::{At, CellsAt, Laid};
 use wz_session_core::byte_cells::{CellFlag, LentByteCells};
+use wz_session_core::cache_arena::CacheLate;
 use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 
 /// The most rows an ABI's places state ([`AbiPlaces::ROWS`]): a session's plan has room for this
@@ -235,8 +236,9 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
 
     /// The places over `own`, what the session keeps in them made there, and the rows their first
     /// user writes, in the session's region `laid` from `at`, where its plan laid them out: each in
-    /// the order of [`Self::ROWS`], once, counted by the session's `rows`.
-    fn laid(own: Self::Own, laid: &Laid, at: PlacesAt, rows: &KindRows) -> Self;
+    /// the order of [`Self::ROWS`], once, counted by the session's `rows`. The place of the session's
+    /// advanced caches is committed as far as `late` says, a column from its first byte.
+    fn laid(own: Self::Own, laid: &Laid, at: PlacesAt, rows: &KindRows, late: CacheLate) -> Self;
 
     /// The next object of these places that still stands, whether its owner still holds it or
     /// only what its owner lent it to does, taken out of their hands, or `None` once there is
@@ -287,7 +289,7 @@ impl AbiPlaces for () {
 
     fn own(_laid: &Laid, _at: At) {}
 
-    fn laid((): (), _laid: &Laid, _at: PlacesAt, _rows: &KindRows) -> Self {}
+    fn laid((): (), _: &Laid, _: PlacesAt, _: &KindRows, _: CacheLate) -> Self {}
 }
 
 #[cfg(test)]

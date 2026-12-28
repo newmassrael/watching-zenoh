@@ -536,6 +536,10 @@ pub(in crate::engine) unsafe fn lend_session<
                 kept: plan.places().kept_places_at(),
             },
             counts.kinds,
+            #[cfg(wz_rows_late)]
+            wz_session_core::cache_arena::CacheLate::of((*core).holds._state.cache_late()),
+            #[cfg(not(wz_rows_late))]
+            wz_session_core::cache_arena::CacheLate::WHOLE,
         ));
     }
     // The span of the session's runtime, made in it with its tables, which the plan laid out of the
@@ -585,9 +589,9 @@ pub(in crate::engine) unsafe fn lend_session<
     };
     // The rows of the engine's own tables, where the plan laid them out (`lay_engine_rows`), or in
     // each table where the image is not the system's pages.
-    #[cfg(wz_rows_apart)]
+    #[cfg(all(wz_rows_handed, wz_rows_apart))]
     let engine_rows = table_rows::EngineTableRows::laid(&laid, plan.places().engine_rows_at());
-    #[cfg(all(wz_engine_tables, not(wz_rows_apart)))]
+    #[cfg(all(wz_rows_handed, not(wz_rows_apart)))]
     let engine_rows = table_rows::EngineTableRows::inline();
     // The faces' plane, the queryables' plane, the declaration watches and the plain tables' rows
     // lie in the region, each in a field of it no other owner reaches.
@@ -777,7 +781,7 @@ pub(in crate::engine) unsafe fn lend_session<
         ),
         #[cfg(wz_leaders)]
         claim_room,
-        #[cfg(wz_engine_tables)]
+        #[cfg(wz_rows_handed)]
         engine_rows,
         room,
         #[cfg(feature = "connectivity")]

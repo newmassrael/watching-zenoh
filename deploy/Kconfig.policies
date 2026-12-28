@@ -2331,9 +2331,8 @@ config WZ_POLICY_ADVANCED_SOURCE_RETENTION
 	help
 	  Whether an advanced subscriber sweeps the sources that went away, as upstream
 	  zenoh's does. Off, as zenoh-pico's subscriber, a source keeps its row until the
-	  subscriber goes or a new source takes the row met longest ago. On, every
-	  retention period a source not heard from and whose liveliness token is gone
-	  lets go of its row. A build without the advanced-source-retention capability
+	  subscriber goes. On, every retention period a source not heard from and whose
+	  liveliness token is gone lets go of its row. A build without the advanced-source-retention capability
 	  has only off.
 	  Upstream: zenoh-pico's advanced subscriber keeps each source until the
 	  subscriber goes and runs no sweep of the sources that went away.

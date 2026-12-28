@@ -8,7 +8,9 @@
 //! what follows it in its frame goes with it; and a reply, or the end of the replies, to a request
 //! no query of the session waits for. A third is read and not kept: a declaration the rows of the
 //! face have no place for. And a query past those a session keeps unanswered is handed to no
-//! queryable, its requester answered with an error. Nothing else tells a program of any, so the library's log
+//! queryable, its requester answered with an error. A node past the members a session holds of a
+//! group is heard no further, and a message sent in fragments that finds no buffer to rejoin in is
+//! lost. Nothing else tells a program of any, so the library's log
 //! says each, an id that names no kind as an error and the rest as warnings
 //! ([`crate::diag`]), and a peer that repeats itself does not fill it: [`DroppedLog`], kept with
 //! the face the messages came by, says the first message of each kind of drop and each doubling
@@ -16,6 +18,7 @@
 //! the `log` feature it is empty and counts nothing.
 
 use crate::declare::remote::DeclKind;
+use crate::session_zid::SessionZid;
 use crate::wire_id::RequestId;
 
 /// A network message of a kind this build reads nothing of, as the walk of a frame's records left
@@ -54,6 +57,15 @@ pub enum Dropped {
     /// A query that found every row of the queries a session keeps unanswered taken, by its
     /// request.
     Query(RequestId),
+    /// A node of a group whose member table was full when it announced itself.
+    Member {
+        /// The node, by the id its JOIN gave.
+        zid: SessionZid,
+        /// How many times that came about in the group, which the table counts.
+        so_far: u32,
+    },
+    /// The first fragment of a message that found no buffer to rejoin in.
+    Fragments,
 }
 
 impl Dropped {
@@ -128,6 +140,24 @@ impl core::fmt::Display for Dropped {
                  unanswered (MAX_PENDING_FINALS): no queryable is asked it, and its requester is \
                  answered with an error"
             ),
+            Self::Member { zid, .. } => {
+                let mut id = [0u8; 16];
+                for (byte, of) in id.iter_mut().zip(zid.as_slice()) {
+                    *byte = *of;
+                }
+                let mut nibbles = [b'0'; 32];
+                write!(
+                    f,
+                    "turned away node {}, past the members a session holds of a group \
+                     (MAX_GROUP_MEMBERS, or the fewer the group's max_sessions states): nothing \
+                     it sends is heard until a member leaves",
+                    crate::text_out::hexadecimal(u128::from_le_bytes(id), &mut nibbles)
+                )
+            }
+            Self::Fragments => f.write_str(
+                "dropped a message sent in fragments: as many as the session rejoins at once are \
+                 under way",
+            ),
         }
     }
 }
@@ -140,9 +170,10 @@ pub struct DroppedLog {
     #[cfg(feature = "log")]
     kinds: u32,
     /// The messages of a kind not read, the replies and the ends of replies dropped so far, then
-    /// the subscribers, the queryables, the tokens, the keys and the queries refused a row.
+    /// the subscribers, the queryables, the tokens, the keys and the queries refused a row, then the
+    /// messages refused a buffer.
     #[cfg(feature = "log")]
-    dropped: [u32; 8],
+    dropped: [u32; 9],
 }
 
 impl DroppedLog {
@@ -170,6 +201,11 @@ impl DroppedLog {
                 Dropped::Declaration(DeclKind::Token) => (5, false),
                 Dropped::KeyId => (6, false),
                 Dropped::Query(_) => (7, false),
+                Dropped::Fragments => (8, false),
+                // The group's member table counts these.
+                Dropped::Member { so_far, .. } => {
+                    return so_far.is_power_of_two().then_some(*so_far)
+                }
             };
             let so_far = self.dropped.get_mut(at)?;
             *so_far = so_far.saturating_add(1);
@@ -194,6 +230,14 @@ mod tests {
         Dropped::Declaration(DeclKind::Token),
     ];
 
+    /// The node of id 1, 2, 3, turned away as the group's `so_far`-th.
+    fn turned_away(so_far: u32) -> Dropped {
+        Dropped::Member {
+            zid: [1, 2, 3].into(),
+            so_far,
+        }
+    }
+
     fn kind(kind: u8) -> Dropped {
         Dropped::Undecoded(Undecoded { kind, bytes: 2 })
     }
@@ -205,13 +249,18 @@ mod tests {
     fn a_repeat_is_told_at_each_doubling() {
         let mut log = DroppedLog::default();
         let answers = [kind(0x17), Dropped::Reply(999), Dropped::RepliesEnd(999)];
-        let refused = REFUSED
-            .into_iter()
-            .chain([Dropped::KeyId, Dropped::Query(999)]);
+        let refused =
+            REFUSED
+                .into_iter()
+                .chain([Dropped::KeyId, Dropped::Query(999), Dropped::Fragments]);
         for what in answers.into_iter().chain(refused) {
             let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| log.count(&what)).collect();
             assert_eq!(told, [1, 2, 4, 8], "{what}");
         }
+        let told: alloc::vec::Vec<u32> = (1..10)
+            .filter_map(|so_far| log.count(&turned_away(so_far)))
+            .collect();
+        assert_eq!(told, [1, 2, 4, 8], "as the member table counts them");
     }
 
     /// The first message of each kind the build does not read is told, wherever the count stands.
@@ -251,6 +300,8 @@ mod tests {
         assert!(REFUSED.iter().all(|refused| !refused.is_error()));
         assert!(!Dropped::KeyId.is_error());
         assert!(!Dropped::Query(999).is_error());
+        assert!(!turned_away(1).is_error());
+        assert!(!Dropped::Fragments.is_error());
     }
 
     /// Each drop names what was dropped: the id or the kind and the bytes that went with it, or the
@@ -319,6 +370,21 @@ mod tests {
             assert!(text.contains(limit), "{text}");
         }
         assert!(text.ends_with("names the id is dropped"), "{text}");
+    }
+
+    /// A node a group has no row for names the limit it was past and what follows, and a message with
+    /// no buffer what was dropped.
+    #[test]
+    fn a_node_and_a_message_turned_away_say_what_is_lost() {
+        let text = alloc::format!("{}", turned_away(1));
+        assert!(text.starts_with("turned away node 30201, "), "{text}");
+        assert!(text.contains("(MAX_GROUP_MEMBERS, "), "{text}");
+        assert!(text.ends_with("until a member leaves"), "{text}");
+        let text = alloc::format!("{}", Dropped::Fragments);
+        assert!(
+            text.starts_with("dropped a message sent in fragments"),
+            "{text}"
+        );
     }
 
     /// A query refused a row names its request, the limit it was past and what its requester hears.

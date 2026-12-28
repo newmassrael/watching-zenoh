@@ -2490,6 +2490,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// Whether this session holds an egress policy, so a Put it sends must be judged on the
     /// owned message. One atomic read, and a constant `false` in a build that cannot enforce
     /// one, so the fast sends cost the sessions that have none nothing.
+    #[cfg(any(feature = "codec-push", feature = "access-acl"))]
     #[inline]
     fn egress_policy_active(&self) -> bool {
         #[cfg(feature = "access-acl")]

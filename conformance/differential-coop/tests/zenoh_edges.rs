@@ -17,7 +17,8 @@
 //!   ends the get by the get's timeout with upstream's `Timeout` error; and three replies on one
 //!   key, sent out of the order of their timestamps, are handed as each of the four modes says.
 //! * A get in flight when a session closes, the asker's own or the queryable's holding the query:
-//!   whether the get ends at the close, and with what.
+//!   whether the get ends at the close, and with what: wz's says a link lost, which upstream's does
+//!   not.
 //!
 //! Each transcript is said in words that do not name the crates, so a line of the cooperative
 //! engine's that differs from upstream's is a difference of behaviour, named by the line.
@@ -418,16 +419,27 @@ fn held_to_upstream(
     expected: &[&str],
     transcript: impl Fn(Crate, Crate, &str) -> Vec<String>,
 ) {
+    held_to(what, expected, |_| expected, transcript);
+}
+
+/// Every pair of crates run through `transcript`: the upstream pair's first, held to `upstream`,
+/// then every other pair's, held to what `of_dialler` says of a pair with that dialler.
+fn held_to<'a>(
+    what: &str,
+    upstream: &[&str],
+    of_dialler: impl Fn(Crate) -> &'a [&'a str],
+    transcript: impl Fn(Crate, Crate, &str) -> Vec<String>,
+) {
     let reference = transcript(Crate::Up, Crate::Up, "up-up");
     assert_eq!(
-        reference, expected,
+        reference, upstream,
         "{what}: two upstream peers over a link"
     );
     for (listener, dialler) in &PAIRS[1..] {
         let tag = format!("{listener:?}-{dialler:?}").to_lowercase();
         assert_eq!(
             transcript(*listener, *dialler, &tag),
-            reference,
+            of_dialler(*dialler),
             "{what}: {listener:?} listening, {dialler:?} dialling"
         );
     }
@@ -683,8 +695,25 @@ const CLOSING_LINES: [&str; 2] = [
     "the queryable's session closed, the get ended in time, handed []",
 ];
 
+/// [`CLOSING_LINES`] of an asker of wz's, whose get says that the link it was asked on went with the
+/// answer's end owed.
+const CLOSING_LINES_OF_WZ: [&str; 2] = [
+    CLOSING_LINES[0],
+    "the queryable's session closed, the get ended in time, handed [error Link lost]",
+];
+
+/// A get in flight ends at the close of either session, as upstream's does. Where the queryable's
+/// closes, upstream's get ends as one answered whole does
+/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `fn finalize_pending_queries(`), and wz's is
+/// first told by an error that its link was lost, as both tell a deadline (`get-tells-cut-short`).
+/// Turned red by a get that outlives the close, by one told of its own session's, or by a wz asker
+/// told nothing.
 #[test]
 fn a_get_in_flight_ends_at_a_close_as_upstreams_does() {
     let _g = serial();
-    held_to_upstream("a get across a close", &CLOSING_LINES, closing);
+    let of_asker = |asker: Crate| match asker {
+        Crate::Up => &CLOSING_LINES[..],
+        Crate::Wz => &CLOSING_LINES_OF_WZ[..],
+    };
+    held_to("a get across a close", &CLOSING_LINES, of_asker, closing);
 }
