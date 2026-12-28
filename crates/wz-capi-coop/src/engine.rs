@@ -25085,6 +25085,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &wz_capi_port::LinkAsk {
                 over: &|generation, rid| !self.answers(wz_capi_port::QueryRow { generation, rid }),
                 stands: &|place, generation| self.stands_for(place, generation),
+                asks: &|place| self.request_kept_at(place),
             },
         );
     }

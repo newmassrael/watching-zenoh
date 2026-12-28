@@ -889,8 +889,8 @@ impl<'a> ReplayPublisher<'a> {
     /// the sends pass that over from before this on, and it is over by [`Self::answer_over`]; an
     /// answer whose link cannot be told apart has a zero, and is over by [`Self::end_answer`].
     ///
-    /// What an earlier answer's link is owed, the same, goes before the sends that are owed from now
-    /// on, so this answer has it: of what the rings gave up as well.
+    /// What the link is owed behind an earlier answer goes behind this one, though this has it too:
+    /// who asked for this one need not be who hears the sends.
     pub fn begin_answer(&mut self, answer: Answer, link: u64) {
         self.begin();
         if link == 0 {
@@ -900,8 +900,8 @@ impl<'a> ReplayPublisher<'a> {
             for place in 0..self.places() {
                 let moves = u64::from(before) & self.owed_at(place) & !self.handed_at(place);
                 if moves != 0 {
-                    self.set_owed(place, self.owed_at(place) & !moves);
-                    self.set_needed(place, self.needed(place) | answer.bit());
+                    let stays = self.owed_at(place) & !moves;
+                    self.set_owed(place, stays | u64::from(answer.bit()));
                 }
             }
             if let Some(of) = self.links.get_mut(answer.index()) {
@@ -1041,10 +1041,14 @@ impl<'a> ReplayPublisher<'a> {
     /// its answers are over. A frame a link may have a part of goes on whatever began since.
     fn is_sent_to(&self, to: Owed) -> bool {
         self.handed & to.bit() != 0
-            || self.closing
             || match to {
-                Owed::All => self.unlinked == 0,
-                Owed::Link(answer) => !self.holds_sends || self.beside(answer) & !self.over == 0,
+                Owed::All => self.closing || self.unlinked == 0,
+                Owed::Link(answer) => {
+                    let beside = self.beside(answer);
+                    // One an earlier answer's sends stopped in is older than all of this one's.
+                    self.handed & u64::from(beside) == 0
+                        && (self.closing || !self.holds_sends || beside & !self.over == 0)
+                }
             }
     }
 
@@ -1839,10 +1843,11 @@ mod tests {
         assert_eq!(cache.counts().answers_short, 0);
     }
 
-    /// Of two answers to one link the second has what the link was still owed, the rings having it or
-    /// not, and what is sent from then on goes behind it, once. A frame the link has a part of goes on
-    /// for the first. Turned red by a frame owed before the second answer, one owed twice, or one of
-    /// the first's that neither sends.
+    /// Of two answers to one link the second takes over what the link was still owed, which goes behind
+    /// it with what is sent from then on, each once and in order, though that answer has some of it. A
+    /// frame the link has a part of goes on for the first, and before the rest. Turned red by a frame
+    /// that is sent between the two answers, by one owed twice, or by one left to the answer alone,
+    /// which another than the link's subscriber may have asked for.
     #[test]
     fn the_last_answer_of_a_link_has_what_the_link_was_owed() {
         let s = shape(1, 2, 4);
@@ -1862,13 +1867,16 @@ mod tests {
         cache.send(0, 4, b"d", SendKind::Event).unwrap();
         cache.send_went();
         assert_eq!(cache.next_owed(Owed::Link(last), &mut out), None);
-        cache.owed_went(Owed::Link(first), &part, true);
-        assert!(cache.may_let_go(first), "the last stands for its link");
-        cache.let_go(first);
         assert_eq!(send(&mut cache, last, usize::MAX).0, [b"b", b"c"]);
         cache.leave_answer(last, true);
         cache.answer_over(last, false);
-        assert_eq!(drain(&mut cache, Owed::Link(last)), [b"d"]);
+        assert_eq!(cache.next_owed(Owed::Link(last), &mut out), None, "behind");
+        assert_eq!(cache.due(), 0);
+        cache.owed_went(Owed::Link(first), &part, true);
+        assert_eq!(cache.due(), first.bit() | last.bit());
+        assert!(cache.may_let_go(first), "the last stands for its link");
+        cache.let_go(first);
+        assert_eq!(drain(&mut cache, Owed::Link(last)), [b"b", b"c", b"d"]);
         assert!(cache.may_let_go(last));
         cache.let_go(last);
         assert_eq!(cache.phase(), Phase::Idle);

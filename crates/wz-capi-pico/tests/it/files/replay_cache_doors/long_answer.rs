@@ -245,6 +245,7 @@ impl Pair {
     unsafe fn lose_the_links(&self) {
         self.streams.lose();
         self.streams.give_room(self.answers, None);
+        self.streams.stop_reading(self.answers, self.asks, false);
         self.until_over();
         self.world.until("the link to be up again", || {
             self.world.faces_up(&self.asker) == 1 && self.world.faces_up(&self.peer.session) == 2
@@ -785,8 +786,9 @@ mod held {
     }
 
     /// Two answers the stopped peer asked for are both whole once it reads again, and it has what was
-    /// put meanwhile once and in order, none before the first answer where the sends are held. Turned
-    /// red by a frame owed to both answers, or to neither.
+    /// put meanwhile once and in order, none before the end of the last answer where the sends are held.
+    /// Turned red by a frame that goes between the two, by one the second answer has that its subscriber
+    /// never hears, or by one that goes behind each.
     #[test]
     fn a_peer_with_two_answers_has_what_was_put_once() {
         let _program = crate::programs::admit();
@@ -795,6 +797,7 @@ mod held {
             each(|stopped| {
                 stopped.put(0..2);
                 let second = ask(&stopped.pair.asker);
+                stopped.live[0].lock().unwrap().asked = Some(Arc::clone(&second));
                 stopped.put(2..PUT);
                 stopped.goes_on();
                 stopped
@@ -876,10 +879,8 @@ mod held {
                 stopped.put(0..PUT);
                 stopped.pair.world.for_ms(100);
                 stopped.pair.lose_the_links();
-                assert_eq!(stopped.given_up(), PUT);
+                assert_eq!(stopped.given_up(), PUT, "held {}", stopped.holds);
                 assert_eq!(stopped.pair.counts().answers_short, 1);
-                stopped.pair.stops_reading(false);
-                stopped.pair.world.for_ms(100);
                 stopped.holds = false;
                 stopped.put(PUT..PUT + 1);
                 stopped.pair.world.for_ms(100);
@@ -974,6 +975,7 @@ mod held {
     fn a_dropped_cache_sends_no_link_what_it_has() {
         /// The links a cache of the smallest shape keeps apart, each by an answer.
         const APART: usize = 4;
+        const FRAME: usize = 8;
         let _program = crate::programs::admit();
         // SAFETY: fresh sessions and handles, let go of before the test ends.
         unsafe {
@@ -988,50 +990,55 @@ mod held {
                 (Z_CONFIG_MODE_KEY, c"client"),
                 (Z_CONFIG_CONNECT_KEY, Streams::LOCATOR),
             ];
-            let nodes = [(); 3].map(|()| {
+            let nodes = [(); APART + 2].map(|()| {
                 let at = streams.next_session();
                 let node = streams.open_with(&world, &mut config(), &dials);
                 (at, node.expect("a peer opens"))
             });
-            world.until("the links to come up", || world.faces_up(&serving) == 3);
-            let mut peer = Peer::shaped(serving, 2, 1, FRAME_BYTES);
+            world.until("the links to come up", || {
+                usize::from(world.faces_up(&serving)) == APART + 2
+            });
+            let mut peer = Peer::shaped(serving, 2, 1, FRAME);
             let cache = zext_replay_publisher_loan(&peer.cache);
-            let put = |at: usize| {
-                let bytes = long_frame(at);
+            let put = |at: u8| {
+                let bytes = [at; FRAME];
                 let kind = ZEXT_REPLAY_SEND_EVENT;
                 let (bytes, len) = (bytes.as_ptr(), bytes.len());
                 let null = std::ptr::null_mut();
-                zext_replay_publisher_put(cache, 0, at as u64, bytes, len, kind, null)
+                zext_replay_publisher_put(cache, 0, at.into(), bytes, len, kind, null)
             };
             assert_eq!(peer.serve_as(SUFFIX, LONG_SEGMENTS, CHUNK), Z_OK);
-            let [(apart, first), (last, second), (_, third)] = &nodes;
-            let mut heard = [second, third].map(|node| subscribe(node));
+            let [apart @ .., (last, asker), (full, beside)] = &nodes;
+            let mut heard = [asker, beside].map(|node| subscribe(node));
             world.for_ms(100);
             let stops = |at: usize, stopped| streams.stop_reading(answers, at, stopped);
-            stops(*apart, true);
-            let gets: Vec<_> = (0..APART).map(|_| ask(first)).collect();
+            let gets = apart.each_ref().map(|(at, node)| {
+                stops(*at, true);
+                ask(node)
+            });
             stops(*last, true);
-            let past = ask(second);
+            let past = ask(asker);
             world.for_ms(100);
-            for at in FRAMES..FRAMES + 2 {
-                assert_eq!(put(at), Z_OK);
-            }
-            stops(nodes[2].0, true);
+            assert_eq!([1, 2].map(put), [Z_OK; 2]);
+            stops(*full, true);
             stops(*last, false);
             world.until("the answer to end", || past.lock().unwrap().done);
             world.for_ms(100);
-            let frames = |live: &Arc<Mutex<Live>>| frames_in(&live.lock().unwrap().bytes);
-            let begun = frames(&heard[0].1).0.len();
-            assert_eq!((begun, frames(&heard[1].1).0.len()), (1, 0), "CONTROL");
+            let frames = |of: usize| -> Vec<u8> {
+                let live = heard[of].1.lock().unwrap();
+                live.bytes.iter().copied().step_by(FRAME).collect()
+            };
+            assert_eq!((frames(0), frames(1)), (vec![1], vec![]), "CONTROL");
             zext_replay_publisher_drop(zext_replay_publisher_move(&mut peer.cache));
-            stops(nodes[2].0, false);
-            stops(*apart, false);
+            stops(*full, false);
+            for (at, _) in apart {
+                stops(*at, false);
+            }
             world.until("the gets to end", || {
                 gets.iter().all(|get| get.lock().unwrap().done)
             });
             world.for_ms(100);
-            let both = [FRAMES as u64, FRAMES as u64 + 1];
-            assert_eq!(frames(&heard[0].1), (both.to_vec(), 0), "each once");
+            assert_eq!(frames(0), [1, 2], "each once");
             for (subscriber, _) in &mut heard {
                 z_undeclare_subscriber(z_subscriber_move(subscriber));
             }

@@ -1406,6 +1406,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 {
                     continue;
                 }
+                // The end of an answer before those is told only now (`Session::request_kept_at`).
+                #[cfg(feature = "replay-cache")]
+                if engine.answered.asks() {
+                    engine.run_answered(None);
+                }
                 return;
             };
             let mut walk = wz_session_core::driver_loop::LentWalk::kept(
@@ -20934,17 +20939,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .is_some_and(|face| self.answered.passes(filter, at, face.generation()))
     }
 
+    /// Whether a Request of the link at `place` waits for its dispatch behind what the link is owed.
+    #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+    pub(super) fn request_kept_at(&self, place: u32) -> bool {
+        self.direct.get(place as usize).is_some_and(|face| {
+            let debts = face.words.owes.word();
+            debts.keeps_requests() || debts.leaves_one()
+        })
+    }
+
     /// Whether the link of the generation `generation` is at place `place` still, and is the session's
     /// own to send a put on: a router that speaks for the session on its links sends it by its routes.
+    /// One that ended is not, though no look let go of it yet, but where another link of the face goes
+    /// on for it: what it takes is on no wire.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub(super) fn stands_for(&self, place: u32, generation: u64) -> bool {
         #[cfg(feature = "router")]
         if self.router().is_some() {
             return false;
         }
-        self.direct
-            .get(place as usize)
-            .is_some_and(|face| face.generation() == generation)
+        self.direct.get(place as usize).is_some_and(|face| {
+            #[cfg(wz_face_joins)]
+            let goes_on = face.words.joined_links.load(Ordering::Acquire) != 0;
+            #[cfg(not(wz_face_joins))]
+            let goes_on = false;
+            face.generation() == generation && (goes_on || !face.words.owes.word().link_over())
+        })
     }
 
     /// The faces of the table whose link is up, read and kept at `generation` for the takes after

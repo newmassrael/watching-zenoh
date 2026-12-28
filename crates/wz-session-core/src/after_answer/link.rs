@@ -85,6 +85,9 @@ pub struct LinkAsk<'a> {
     pub over: &'a dyn Fn(u64, RequestId) -> bool,
     /// Whether the link of a generation is at a place still, and is the session's own to send on.
     pub stands: &'a dyn Fn(u32, u64) -> bool,
+    /// Whether the link at a place asked for an answer more that did not begin: the end of the one
+    /// before is told once it did, so what waits for the last answer of the link finds it.
+    pub asks: &'a dyn Fn(u32) -> bool,
 }
 
 impl AfterLink {
@@ -437,7 +440,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             |node: &AfterLink| self.closed || !(ask.stands)(node.place.get(), node.link.get());
         let ended = |node: &AfterLink| {
             let WaitedQuery { generation, rid } = node.query();
-            !node.is(TOLD) && (ask.over)(generation, rid)
+            !node.is(TOLD) && (ask.over)(generation, rid) && !(ask.asks)(node.place.get())
         };
         let due =
             |node: &&AfterLink| goes(node) || node.is(AGAIN) || (!node.is(WAITS) && ended(node));
@@ -629,9 +632,21 @@ mod tests {
         gone: &[u32],
         inside: impl FnOnce(&mut AnswerWaits, &LinkRun),
     ) -> bool {
+        run_asked(waits, over, gone, &[], inside)
+    }
+
+    /// [`run_one`] where the links at `asks` have a query more that waits.
+    fn run_asked(
+        waits: &mut AnswerWaits,
+        over: &[RequestId],
+        gone: &[u32],
+        asks: &[u32],
+        inside: impl FnOnce(&mut AnswerWaits, &LinkRun),
+    ) -> bool {
         let ask = LinkAsk {
             over: &|_, rid| over.contains(&rid),
             stands: &|place, _| !gone.contains(&place),
+            asks: &|place| asks.contains(&place),
         };
         let Some(run) = waits.take_link(&ask) else {
             return false;
@@ -865,6 +880,31 @@ mod tests {
         assert!(!run_one(&mut waits, &[5], &[], quiet));
         assert_eq!(ran.get(), 2);
         assert_eq!(waits.let_go(NonNull::from(&node)), Ok(None));
+    }
+
+    /// The end of an answer is told only once no query of its link waits, and by the run its program asks
+    /// for meanwhile no sooner; the end of the link is told all the same. Turned red by an end told while
+    /// the link has another answer to come, behind which its sends go.
+    #[test]
+    fn an_answers_end_is_told_once_no_query_of_its_link_waits() {
+        let ran = Cell::new(0);
+        let node = node(&ran, Awaited::Over);
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &node, of(1, 5)), Ok(()));
+        waits.went_whole(&|_, _| true);
+        assert!(!run_asked(&mut waits, &[5], &[], &[1], quiet));
+        assert_eq!(waits.run_again(NonNull::from(&node)), Ok(()));
+        assert!(run_asked(&mut waits, &[5], &[], &[1], quiet));
+        assert_eq!(node.told(), (false, false));
+        assert!(
+            run_asked(&mut waits, &[5], &[], &[2], quiet),
+            "another link's"
+        );
+        assert_eq!(node.told(), (true, false));
+        assert!(run_asked(&mut waits, &[5], &[1], &[1], |_, run| {
+            assert!(run.is_last());
+        }));
+        assert_eq!(ran.get(), 3);
     }
 
     /// The link going ends what stands for it, with one more run that is told so, though it waited for the

@@ -715,6 +715,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                     &LinkAsk {
                         over: &|_, _| true,
                         stands: &|_, _| false,
+                        asks: &|_| false,
                     },
                     &Abi::run_after,
                     &|_| {},
@@ -794,6 +795,7 @@ mod tests {
                 &LinkAsk {
                     over: &|_, _| unreachable!("no node stands for a link"),
                     stands: &|_, _| unreachable!("no node stands for a link"),
+                    asks: &|_| unreachable!("no node stands for a link"),
                 },
             )
         };
