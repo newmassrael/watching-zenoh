@@ -11700,6 +11700,28 @@
       "carry_forward_bullets": [
         "No case yet reads the role a Join states."
       ]
+    },
+    "Round 8337": {
+      "decision_summary": "A publisher's put and a querier's get made before the peer has said all it holds are sent, where they were answered Z_OK and lost.\n\nA write filter began by holding back, and opened when a peer's declaration of a match was read. Until then a put it held back was answered as sent and went nowhere, though the peer's subscriber was there and its declaration on the way. zenoh-pico does the same, its filter beginning active and never reading the end of an answer; that is a defect, and a defect of zenoh-pico is not followed. The judgement table now carries it as two cells, one of the put and one of the get.\n\nA filter now holds back for want of a match only what every peer has answered for. A peer has answered when it ended its answer to the filter's own Interest, or, where the session asks it none, when it ended its initial declarations. Until then it may hold a match, and the write goes. A peer that never says the end is always sent the write, which is no wrong answer. A link that comes up again is of a peer that has told nothing. A matching status is unchanged: it says what was declared, and does not call an unknown a match.\n\nThe answer lies in the word the filter already published, so a put reads nothing it did not read before.\n\nA session with no link up answers a filtered write as it answers any other for want of a link, by its send-without-link policy, and no longer as sent because of what the filter last read. A group is judged by the declarations of its members as before: no one member speaks for the end of a group's answer.",
+      "changes_bullets": [
+        "wz-session-core: SessionTables::told_all, filter_answered and forget_answers, and PeerDeclarations::untold, say which peers ended their answer to a filter; declare::remote::ended_interest replaces liveliness_get::snapshot_final_view, which is deleted",
+        "wz-capi-coop: a filter's word holds a write back only once each peer it asks has told all; under write-filter-scope link each link is judged so; judge_unasked and unspoken_yet are deleted",
+        "tests::untold is new: until the end of the answer, the end of another's answer, no Interest asked, a link met again, no link up, and puts after one that found the session held",
+        "deploy/capi-pico-differential/cells.toml: z_publisher_put 0 scene-untold-peer and z_querier_get 0 scene-untold-peer, pico-defect, judged by pico_untold_peer_twice_and_diff.rs",
+        "deploy/wz-config.toml: write-filter-scope says when a write is held back"
+      ],
+      "verification_bullets": [
+        "Red first: on 1e456e41b05, the tests alone, the six tests of the new meaning failed, each on its own assertion (exit 101).",
+        "wz-capi-coop on c2ec0cbfaf1, merged with main at 873473b2c00, threaded form: tests::untold and the twenty-three modules the change can move, 552 passed and 0 failed, among them the puts after a first one that found the session held.",
+        "The eighteen static gates and the preflight of the tip on c2ec0cbfaf1: exit 0.",
+        "In the queue at the submission, and not seen green: the unit tests of wz-session-core's tables, clippy of the crates touched, and the build without the declare feature. Not run: the two cells' test against zenoh-pico, the one-thread form, and the sizes of the images."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a group's filter is judged by its members' declarations alone, so a first write to a group whose members have not all told may still be held back"
+      ]
     }
   },
   "inventory_entries": {
