@@ -223,26 +223,27 @@ fn a_retraction_during_the_replay_is_sent_only_if_the_peer_was_told() {
         let pace = ReplayPacing::new(1, 300);
         let (router, engine, ids) = reconnected(&sim, &["c/1", "c/2", "c/3", "c/4"], pace);
         assert_eq!(told(&router), 1, "only c/1 was told (seed {seed:#x})");
-        // The one the peer was told of: its retraction goes out at once, the clock standing still.
+        let named: Vec<u64> = ids
+            .iter()
+            .map(|&id| u64::from(engine.entity_id_of(id).expect("the subscriber stands")))
+            .collect();
         engine.undeclare_entity(ids[0]);
-        sim.rest(&engine);
-        assert_eq!(
-            told(&router),
-            2,
-            "the retraction of the told subscriber (seed {seed:#x})"
-        );
-        // The one the replay has not reached: nothing is sent, now or later.
         engine.undeclare_entity(ids[3]);
         until(&sim, &engine, "the replay to finish", || {
             engine.declarations_synced()
         });
         pass(&sim, &engine, 600);
         assert_eq!(
-            told(&router),
-            4,
-            "c/1 and its retraction, then c/2 and c/3; c/4 was never told, so is not retracted \
-             (seed {seed:#x})"
+            told_subscribers(&router),
+            named[..3],
+            "c/1, c/2 and c/3, each once, and never c/4 (seed {seed:#x})"
         );
+        assert_eq!(
+            router.seen(|seen| seen.undeclared_subscribers.clone()),
+            named[..1],
+            "c/1 alone is retracted: c/4 was never told (seed {seed:#x})"
+        );
+        assert_eq!(told(&router), 4, "and nothing else (seed {seed:#x})");
     });
 }
 
