@@ -773,9 +773,23 @@ fn a_blocking_put_one_face_took_is_told_that_another_faces_wait_was_spent() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use wz_capi_port::SubscriberSink;
+    use wz_session_core::sample::SampleKind;
     use wz_session_core::sink::SampleRef;
 
-    each_seed(|seed| {
+    let writes = [
+        (SampleKind::Put, 0),
+        (SampleKind::Del, 0),
+        // Past a batch, so each leaves as a chain of fragments.
+        (SampleKind::Put, 3_500),
+    ];
+    let each = |of: &dyn Fn(u64, SampleKind, usize)| {
+        each_seed(|seed| {
+            writes
+                .iter()
+                .for_each(|&(kind, longer)| of(seed, kind, longer))
+        });
+    };
+    each(&|seed, kind, longer| {
         let sim = Sim::new(seed);
         let stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
         let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
@@ -821,14 +835,20 @@ fn a_blocking_put_one_face_took_is_told_that_another_faces_wait_was_spent() {
         let mut sent = Vec::new();
         let mut waited = false;
         while !waited && sent.len() < PUT_AT_MOST {
-            let payload = format!("one face {}", sent.len()).into_bytes();
+            let mut payload = format!("one face {}", sent.len()).into_bytes();
+            payload.resize(payload.len() + longer, b'c');
+            if kind == SampleKind::Del {
+                payload.clear();
+            }
             let started = clock.now_us();
             let answer = publisher
                 .publish_on_wire_all(
                     KEY,
                     &WireKey::literal(),
                     &payload,
-                    &PublishOptions::put().with_congestion_control(CongestionControl::Block),
+                    &PublishOptions::put()
+                        .with_kind(kind)
+                        .with_congestion_control(CongestionControl::Block),
                 )
                 .map(drop);
             waited = clock.now_us() - started >= CLOSE_WAIT_US;
@@ -837,12 +857,23 @@ fn a_blocking_put_one_face_took_is_told_that_another_faces_wait_was_spent() {
             } else {
                 Ok(())
             };
-            assert_eq!(answer, expected, "put {}, waited: {waited}", sent.len());
+            assert_eq!(
+                answer,
+                expected,
+                "{kind:?} {} of {longer} more, waited: {waited}",
+                sent.len()
+            );
             sent.push(payload);
         }
         assert!(
             waited,
             "CONTROL: a put waited its whole wait on the first face"
+        );
+        #[cfg(feature = "link-facts")]
+        assert_eq!(
+            SessionApi::session_link_counts(&*publisher).messages_lost_this_life,
+            1,
+            "lost on the first face's link alone"
         );
         sim.give_room(STAND_IN_AT);
         sim.rest(&publisher);

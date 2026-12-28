@@ -22,13 +22,9 @@ use wz_session_core::sink::SampleRef;
 #[cfg(feature = "local-subscriber")]
 use super::delivering_locally as listener_policy;
 use super::listen::{host, world_client, world_listener_under};
-use super::sim::{each_seed, room_again, HandedSession, IpEngine, Sim, SESSION_HOST};
-#[cfg(any(
-    not(wz_in_place),
-    not(feature = "threads"),
-    all(feature = "query", feature = "queryable")
-))]
-use super::sim::{leave_stream_beside, Leaves};
+use super::sim::{
+    each_seed, leave_stream_beside, room_again, HandedSession, IpEngine, Leaves, Sim, SESSION_HOST,
+};
 #[cfg(not(feature = "local-subscriber"))]
 use crate::engine::resolve_policy as listener_policy;
 
@@ -331,11 +327,6 @@ fn a_write_that_may_be_dropped_is_sent_where_any_link_took_it() {
 /// A write that may not be dropped, one of whose links was reset by its client, is answered as
 /// sent where the other took it: the client's end is told by itself, and its link owes nothing.
 /// Turned red by a lost link counted as a standing one that missed the write.
-#[cfg(any(
-    not(wz_in_place),
-    not(feature = "threads"),
-    all(feature = "query", feature = "queryable")
-))]
 #[test]
 fn a_write_one_link_of_which_was_reset_is_sent_where_the_other_took_it() {
     each_seed(|seed| {
