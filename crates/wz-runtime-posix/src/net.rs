@@ -1502,7 +1502,9 @@ impl DatagramSocket for PosixUdpSocket {
 
     fn lost_datagram(error: &PosixNetError) -> Option<DatagramLoss> {
         match *error {
-            PosixNetError::Send(_, code) => crate::datagram_loss::lost_datagram(code),
+            PosixNetError::Send(isize::MIN..=-1, code) => crate::datagram_loss::lost_datagram(code),
+            // Sent short, which left no `errno` and says nothing of the next.
+            PosixNetError::Send(..) => Some(DatagramLoss::Refused),
             _ => None,
         }
     }
@@ -1524,8 +1526,11 @@ impl DatagramSocket for PosixUdpSocket {
 
     }
 
-    fn lost_cause_of(_: &PosixNetError) -> Option<wz_session_core::link::LostCause> {
-        None
+    fn lost_cause_of(error: &PosixNetError) -> Option<wz_session_core::link::LostCause> {
+        match *error {
+            PosixNetError::Send(isize::MIN..=-1, code) => crate::datagram_loss::ended_by(code),
+            _ => None,
+        }
     }
 
     fn local_toward(&self, _: core::net::SocketAddr) -> core::net::SocketAddr {

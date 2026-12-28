@@ -707,6 +707,13 @@ pub enum LinkDropCause {
     /// Not terminal: the link takes the next frame once it has room, so closing
     /// the F2 gate on it would turn one full buffer into a dead session.
     NoRoom,
+    /// The host refused the frame's one datagram for a reason of its own (a
+    /// filter, a route that is not there now), and the link keeps none of it.
+    /// Apart from [`Self::NoRoom`], as no wait for room answers it: a link that
+    /// keeps what its socket has no room for loses it.
+    ///
+    /// Not terminal: the next datagram may meet no such refusal.
+    Refused,
 }
 
 /// R2921 — what [`BoxedLinkDriver::wait_for_room`] found.

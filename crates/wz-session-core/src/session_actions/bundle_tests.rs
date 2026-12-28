@@ -1396,6 +1396,7 @@ fn a_dropped_write_closes_the_send_gate_only_where_the_writer_is_gone() {
         (LinkDropCause::Oversize, true),
         (LinkDropCause::NoTxSlot, true),
         (LinkDropCause::NoRoom, true),
+        (LinkDropCause::Refused, true),
     ] {
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(Dropping(cause));
         let actions =
