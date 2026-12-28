@@ -3318,6 +3318,21 @@ get's deadline.
 A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: a closure slower than the links of several peers holds those peers back, as it does the peer of one link, and loses none of their replies.
 '''
 
+[[revision]]
+revision = 181
+major = 1
+records = ["link-node"]
+summary = '''
+A library of the additional features built apart may have the puts of one publisher pass a link over
+while it answers a query that link brought, and put to that link alone behind the answer:
+ZEXT_AFTER_ANSWER_LINK in the awaits of zext_after_answer_t, as the first field of the new struct
+zext_after_answer_link_t, and ZEXT_AFTER_ANSWER_ENDED, which tells its run that the answer is over.
+The struct says from which number of answer on the link is passed over (passes_from) and how many
+values are given up as it is let go of (gives_up). One more run of it is asked for by a second struct
+with ZEXT_AFTER_ANSWER_AGAIN in its awaits; the struct itself, named with no query, is let go of. A run
+is refused one put past its sixteenth and comes again. Extension interface 1.15. No function of a program changes.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
