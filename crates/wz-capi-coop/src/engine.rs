@@ -28589,9 +28589,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_send_lock, wz_in_place))]
         drop(send);
         #[cfg(any(feature = "listen", feature = "group"))]
-        let _read_us = self.drain_links();
+        let read_us = self.drain_links();
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let _read_us = if waits { _read_us } else { 0 };
+        let read_us = if waits { read_us } else { 0 };
         // A reader that stands up from here closes the rows where this close finds the seat taken
         // (`Self::let_go_link`): the session is released, so a row it closes closes whole.
         #[cfg(feature = "threads")]
@@ -28621,10 +28621,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(feature = "threads"))]
         let wait = &mut direct::HoldersWait::none();
-        #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        self.let_go_link(wait);
+        // Its one link's own due bounds what its drop reads.
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        self.let_go_link(u64::MAX, wait);
+        #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+        self.let_go_link(read_us, wait);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        self.let_go_link_by(_read_us, wait);
+        self.let_go_link_by(read_us, wait);
         // A driver of an executor that reads the session still lets go of the rows this close left,
         // turn by turn (`driven`).
         #[cfg(feature = "driven-reader")]
@@ -28683,11 +28686,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let began_us = self.due.now_us();
         wz_runtime_coop::faces::drain_closes(drain, |waited_us, on| {
             let now = self.due.since_us(began_us, waited_us);
-            #[cfg(all(wz_send_lock, wz_in_place))]
-            let _send = self.send_held();
-            let held = self.lock_called();
-            let core = &held.0;
-            core.engine.transport.links.close_turn(&core.faces, now, on)
+            let turn = {
+                #[cfg(all(wz_send_lock, wz_in_place))]
+                let _send = self.send_held();
+                let held = self.lock_called();
+                let core = &held.0;
+                core.engine.transport.links.close_turn(&core.faces, now, on)
+            };
+            if matches!(turn, wz_runtime_coop::faces::DrainTurn::Owes { .. }) {
+                self.read_out_beside_the_drain(now);
+            }
+            turn
         })
     }
 
@@ -28712,7 +28721,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while self.standing.closes() {
             sleep_us(direct::READER_LOOK_US);
         }
-        self.let_go_link(&mut direct::HoldersWait::new());
+        self.let_go_link(u64::MAX, &mut direct::HoldersWait::new());
     }
 
     /// The session's close where it owes the program nothing it asked for
@@ -31284,7 +31293,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // holds handles of the state's cells: it goes first (`direct`).
         #[cfg(feature = "group")]
         self.let_groups_go();
-        let _ = self.let_go_links(&mut direct::HoldersWait::none());
+        let _ = self.let_go_links(u64::MAX, &mut direct::HoldersWait::none());
         // No port reaches the session by the waker its wake was given (`Session::owners_waker`)
         // once the session's fields go.
         #[cfg(all(wz_owners, feature = "quic"))]

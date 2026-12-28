@@ -558,7 +558,6 @@ pub struct SocketOps {
     shutdown: unsafe fn(&SocketPlace),
     delivered: unsafe fn(&SocketPlace) -> bool,
     holds_sent: unsafe fn(&SocketPlace) -> bool,
-    #[cfg(feature = "keeps-rest")]
     peer_counts: unsafe fn(&SocketPlace) -> Option<crate::session_drive::PeerCounts>,
     #[cfg(feature = "unixsock-stream")]
     end_spares_unread: unsafe fn(&SocketPlace) -> bool,
@@ -762,7 +761,6 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             shutdown: stream_shutdown::<S>,
             delivered: stream_delivered::<S>,
             holds_sent: stream_holds_sent::<S>,
-            #[cfg(feature = "keeps-rest")]
             peer_counts: stream_peer_counts::<S>,
             #[cfg(feature = "unixsock-stream")]
             end_spares_unread: stream_end_spares_unread::<S>,
@@ -908,7 +906,6 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             shutdown: no_shutdown,
             delivered: no_delivery,
             holds_sent: no_delivery,
-            #[cfg(feature = "keeps-rest")]
             peer_counts: no_counts,
             #[cfg(feature = "unixsock-stream")]
             end_spares_unread: no_delivery,
@@ -1053,7 +1050,6 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         shutdown: no_shutdown,
         delivered: no_delivery,
         holds_sent: no_delivery,
-        #[cfg(feature = "keeps-rest")]
         peer_counts: no_counts,
         #[cfg(feature = "unixsock-stream")]
         end_spares_unread: no_delivery,
@@ -1644,7 +1640,6 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// What the stack counts of the stream's peer (`StreamSocket::peer_counts`); `None` for a socket
     /// with no stream.
-    #[cfg(feature = "keeps-rest")]
     pub fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.peer_counts)(self.place()) })
@@ -2212,7 +2207,6 @@ unsafe fn stream_holds_sent<S: StreamSocket>(place: &SocketPlace) -> bool {
     unsafe { socket::<S>(place) }.holds_sent()
 }
 
-#[cfg(feature = "keeps-rest")]
 unsafe fn stream_peer_counts<S: StreamSocket>(
     place: &SocketPlace,
 ) -> Option<crate::session_drive::PeerCounts> {
@@ -2665,7 +2659,6 @@ unsafe fn no_delivery(_: &SocketPlace) -> bool {
 }
 
 // Nor does its peer's stack acknowledge what it is sent.
-#[cfg(feature = "keeps-rest")]
 unsafe fn no_counts(_: &SocketPlace) -> Option<crate::session_drive::PeerCounts> {
     None
 }

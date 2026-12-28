@@ -2360,13 +2360,6 @@ fn tell_peer_unread() {
 /// link whole, in one call.
 const DRAINS_BESIDE: bool = cfg!(any(test, feature = "listen", feature = "group"));
 
-/// Whether the build has a stream whose protocol runs in the link itself, which says itself when
-/// its peer has every byte (`StreamSocket::delivered`): QUIC's.
-const DELIVERS_IN_LINK: bool = cfg!(any(
-    test,
-    all(feature = "quic", not(feature = "session-slot"))
-));
-
 /// The most reads of what its peer still sends one turn of a link's close makes
 /// (`StreamFlow::read_peer`): 4 KiB of the scratch's reads.
 const CLOSE_READS_PER_TURN: usize = 256;
@@ -2533,7 +2526,7 @@ mod stream_state {
     use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED};
     #[cfg(feature = "close-tells-peers")]
     use crate::atomic::AtomicU16;
-    use crate::atomic::Ordering;
+    use crate::atomic::{AtomicU32, Ordering};
     use wz_session_core::byte_cells::CellFlag;
     use wz_session_core::runtime_cell::WordCell;
 
@@ -2576,6 +2569,9 @@ mod stream_state {
         /// heard of it on the clock of the peer's reader in the low, naught before the first turn
         /// that reads it. Told once, before any close reads it, and written under a hold after.
         quiet: C::Word,
+        /// What the stack counted of the peer when the link's close last asked ([`Self::counted`]).
+        /// Read and written under a hold.
+        counted: AtomicU32,
         /// The Close the link keeps for its ring of one record until the frame in it is written
         /// ([`Self::keep_close`]), its header first: none at zero, which no Close's header is.
         /// Read and written under a hold.
@@ -2621,6 +2617,7 @@ mod stream_state {
                 close_due_us: WordCell::new(CLOSE_UNTIMED),
                 shut: C::new(false),
                 quiet: WordCell::new(0),
+                counted: AtomicU32::new(0),
                 #[cfg(feature = "close-tells-peers")]
                 kept_close: AtomicU16::new(0),
             }
@@ -2661,7 +2658,7 @@ mod stream_state {
 
         /// When a peer that says nothing from `now_us` on, the clock of its reader, was quiet for
         /// long enough ([`Self::keep_quiet`]), under `_tx`; `spoke` where the link heard of it now.
-        /// A reader whose clock reads less than the one before it finds the peer heard later.
+        /// A reader whose clock reads less than the one before it hears the peer anew.
         pub(in crate::stream_link) fn quiet_from_us(
             &self,
             _tx: &TxHold<'_, C>,
@@ -2670,7 +2667,7 @@ mod stream_state {
         ) -> u64 {
             let word = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
             let (quiet_us, heard) = (word >> 32, word & u64::from(u32::MAX));
-            let heard = if spoke || heard == 0 {
+            let heard = if spoke || heard == 0 || heard > now_us.saturating_add(1) {
                 let heard = now_us.saturating_add(1).min(u64::from(u32::MAX));
                 self.quiet.store(
                     (quiet_us << 32) | heard,
@@ -2682,6 +2679,19 @@ mod stream_state {
             };
             // Neither wraps: a time heard at is one at least, and each half is half a word.
             heard.wrapping_sub(1).wrapping_add(quiet_us)
+        }
+
+        /// Whether what the stack counts of the peer, `counts`, moved since this was last asked, under
+        /// `_tx`: it sent bytes, or its stack took some.
+        pub(in crate::stream_link) fn counted(
+            &self,
+            _tx: &TxHold<'_, C>,
+            counts: crate::session_drive::PeerCounts,
+        ) -> bool {
+            let sum = counts.acked.wrapping_add(counts.came);
+            let moved = self.counted.load(Ordering::Relaxed) != sum;
+            self.counted.store(sum, Ordering::Relaxed);
+            moved
         }
 
         /// The link waits for its stream no more.
@@ -2750,6 +2760,12 @@ mod stream_state {
                 self.shut.store(true, Ordering::Relaxed);
                 true
             }
+        }
+
+        /// Whether the close ended the stream's sending direction ([`Self::begin_shutdown`]), under
+        /// `_tx`.
+        pub(in crate::stream_link) fn is_shut(&self, _tx: &TxHold<'_, C>) -> bool {
+            self.shut.load(Ordering::Relaxed)
         }
 
         /// Keep `close`, the link's last write, under `_tx`, until its ring has room for it.
@@ -5524,12 +5540,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // writes it all, waiting for the stream's room between its turns (`Self::close_turn`) on a
     // clock of the time its waits took, each wait counted at least a tick of the link's service
     // so a stream whose answer of room its writes do not bear out still runs the clock on. A
-    // close another closer began and left owing is given its whole wait again on this clock. The
+    // close another closer began and left owing is given its whole time again on this clock, and one
+    // it left to the link's reader keeps the time it has. The
     // close waits for room alone: once all is written the peer is the link's reader's to read to
-    // its end (`Self::read_out_turn`), by the socket's one right, or its drop's. A close that does
-    // not linger is made on the thread that reads the session's other links, unread for as long as
-    // it takes, so it gives up on its peer's end at once, unless a close before it left that end to
-    // a reader already. A link whose peer is gone has a wait of naught
+    // its end (`Self::read_out_turn`), by the socket's one right, or its drop's, in what is left of
+    // the close's time. A close that does not linger is made on the thread that reads the session's
+    // other links, unread for as long as it takes, so it waits for a stream that takes nothing for
+    // its wait alone, and gives up on its peer's end at once, unless a close before it left that end
+    // to a reader already. A link whose peer is gone has a wait of naught
     // (`Self::peer_gone`), so its first turn writes what the stream takes and ends the stream.
     // Out of line: the loop of the close, whose entry the session's two callers inline.
     #[inline(never)]
@@ -5546,45 +5564,50 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             let due_us = state.close_due_us(&tx);
             if due_us != CLOSE_ENDED {
                 left = due_us != CLOSE_UNTIMED;
+                if left && !waits_room_alone && state.is_shut(&tx) {
+                    return;
+                }
                 state.set_close_due_us(&tx, CLOSE_UNTIMED);
             }
         }
         // A turn answers a wait only before its due, and the clock starts at naught and moves by
         // the waits alone (`CloseClock`), so neither step of it below wraps.
         let mut clock = CloseClock::default();
-        // The due the last turn answered, and when a turn first answered it.
-        let mut owed = (CLOSE_UNTIMED, 0);
+        // When the stream last took bytes, as a close that waits for room alone counts its wait.
+        let mut took_at_us = 0;
         let last = loop {
             let now_us = clock.now_us();
-            let took_us = match self.close_turn(now_us) {
-                CloseTurn::Owes { due_us } => {
-                    let left_us = due_us.wrapping_sub(now_us);
-                    let mut bound_us = left_us;
-                    // A stream that has taken all owes for its linger until its peer has it.
-                    if DELIVERS_IN_LINK && waits_room_alone {
-                        if owed.0 != due_us {
-                            owed = (due_us, now_us);
-                        }
-                        let given_us = now_us.wrapping_sub(owed.1);
-                        bound_us = left_us.min(state.close_wait_us().saturating_sub(given_us));
-                    }
-                    if DELIVERS_IN_LINK && bound_us == 0 {
-                        left_us
-                    } else {
-                        self.stream_socket().wait_writable(bound_us).1
-                    }
-                }
+            let mut took = false;
+            let due_us = match self.close_turn_by(None, now_us, &mut took) {
+                CloseTurn::Owes { due_us } => due_us,
                 turn => break turn,
             };
-            clock.waited(took_us);
+            if took {
+                took_at_us = now_us;
+            }
+            let mut bound_us = due_us.wrapping_sub(now_us);
+            if waits_room_alone {
+                let given_us = now_us.wrapping_sub(took_at_us);
+                let left_us = state.close_wait_us().saturating_sub(given_us);
+                if left_us == 0 {
+                    break self.close_turn(CLOSE_ENDED - 1);
+                }
+                bound_us = bound_us.min(left_us);
+            }
+            clock.waited(self.stream_socket().wait_writable(bound_us).1);
         };
-        // Ended, or the peer's to end, which the link's reader reads (`Self::read_out_turn`). Told to
+        // Ended, or the peer's to end, which the link's reader reads (`Self::read_out_turn`) by a
+        // clock of its own, so it is left the rest of the close's time. Told to
         // wait for nothing, the link's last turn gives up on nothing either; made past the loop,
         // which a flag read inside it has the compiler write twice.
-        if let CloseTurn::Reads { due_us } = last {
+        if let CloseTurn::Reads { .. } = last {
             if waits_room_alone && !left {
                 state.wait_no_more();
-                self.close_turn(due_us);
+                self.close_turn(CLOSE_ENDED);
+            } else {
+                let tx = self.tx.hold();
+                let due_us = state.close_due_us(&tx);
+                state.set_close_due_us(&tx, due_us.saturating_sub(clock.now_us()).max(1));
             }
         }
     }
@@ -5601,15 +5624,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // One turn of the close, once the session's Close frame has been handed over behind
     // everything the ring holds: the link writes as far as the stream takes it now, and waits for
-    // nothing. Once all is written, or the stream has taken none of it for the close's wait, the
+    // nothing. Once all is written, or the close gives up on the rest, the
     // stream's sending half ends behind the last byte it took and the peer reads the end; what it
     // did not take is not written, and the peer reads a frame cut short by the end of the stream,
-    // which it takes as the end. A turn in which the stream takes bytes gives the close its whole
-    // wait again, so a peer that still reads is not cut off, as upstream bounds each batch's write
-    // of its drain and not the drain (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    // `keep_alive_tracker.timeout(),`). A stream written whole ends its sending half at once, and
-    // from then the close waits for its linger (`CLOSE_LINGER_US`) or its wait, whichever is
-    // longer, as upstream's TCP link lingers at its close: it owes until the
+    // which it takes as the end. One rule lets go of the peer, whatever is left to write or to
+    // deliver (`Self::done_by_us`): the peer's end, its silence for the lease it said, or the
+    // close's linger (`CLOSE_LINGER_US`), which runs once, from the first turn. A close that gave up
+    // on a rest sooner would leave no turn to read its peer in, so what the peer says as it wakes is
+    // answered with a reset, which throws away all its stack held for its program too. A stream
+    // written whole ends its sending half at once: the close owes until the
     // stream says its peer has it all (`StreamSocket::delivered`), so a stream whose protocol the
     // link runs itself is not let go of, and closed, with its last bytes unsent. Delivered, it
     // is left to its reader, which reads what its peer still sends until the peer's end or until
@@ -5624,7 +5647,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // Out of line: the close's loop and the driver's turn of a closing link call it.
     #[inline(never)]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
-        self.close_turn_by(None, now_us)
+        self.close_turn_by(None, now_us, &mut false)
     }
 
     // One turn of the close by the link's reader, which alone may read the peer to its end: the
@@ -5636,7 +5659,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let Some(mut reading) = self.free_reading() else {
             return CloseTurn::Held;
         };
-        self.close_turn_by(Some(reading.right.lend()), now_us)
+        self.close_turn_by(Some(reading.right.lend()), now_us, &mut false)
     }
 
     // A tick's wait for the peer's input between two turns of `Self::read_out_turn`, which the
@@ -5648,10 +5671,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // `Self::close_turn`, or, with the `right` to read the socket, `Self::read_out_turn`.
+    // `Self::close_turn`, or, with the `right` to read the socket, `Self::read_out_turn`; `took` is
+    // told where the stream took bytes in the turn.
     // Out of line: one body for both.
     #[inline(never)]
-    fn close_turn_by(&self, right: Option<ReadRight<'_>>, now_us: u64) -> CloseTurn {
+    fn close_turn_by(
+        &self,
+        right: Option<ReadRight<'_>>,
+        now_us: u64,
+        took: &mut bool,
+    ) -> CloseTurn {
         // A datagram link has no stream to end, and its socket took each frame whole at its send.
         let Some(state) = self.stream() else {
             return CloseTurn::Ended;
@@ -5675,49 +5704,48 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let wrote = self.write_owed(&tx);
         #[cfg(feature = "close-tells-peers")]
         let (tx, wrote) = self.write_kept_close(state, tx, wrote);
-        // A link shaped by no session waits for nothing, and gives up on nothing. The linger runs
-        // from the turn that takes the last byte, or from the first on a closer's clock. A stream
+        *took = wrote.took;
+        // A link shaped by no session waits for nothing, and gives up on nothing. A stream
         // that failed a write delivers nothing more to its peer, so there is nothing to linger for.
         let wait_us = state.close_wait_us();
         let shaped = wait_us != 0;
-        let due_us = if wrote.took || due_us == CLOSE_UNTIMED {
-            now_us.saturating_add(if shaped && wrote.done && !self.error.held() {
-                wait_us.max(CLOSE_LINGER_US)
+        let due_us = if due_us == CLOSE_UNTIMED {
+            now_us.saturating_add(if shaped && CLOSE_LINGER_US != 0 && !self.error.held() {
+                CLOSE_LINGER_US
             } else {
                 wait_us
             })
         } else {
             due_us
         };
-        // The one place the sending half ends: behind all that is written, or behind what the
-        // stream took once the close gives up on the rest, which ends the close in this turn.
-        if (wrote.done || now_us >= due_us) && state.begin_shutdown(&tx) {
+        if wrote.done && state.begin_shutdown(&tx) {
             self.stream_socket().shutdown();
         }
-        let owes = !wrote.done || !self.stream_socket().delivered();
+        let undelivered = wrote.done && !self.stream_socket().delivered();
         // When its peer needs no more waiting for, as far as this turn tells.
-        let read_by_us = if owes {
+        let done_by_us = if undelivered {
             u64::MAX
-        } else if !self.stream_socket().close_with_unread_resets() {
+        } else if wrote.done && !self.stream_socket().close_with_unread_resets() {
             0
         } else {
-            right.map_or(u64::MAX, |right| {
-                self.read_out_by_us(state, &tx, right, now_us)
-            })
+            self.done_by_us(state, &tx, right, now_us, wrote)
         };
-        let waits = now_us < read_by_us;
+        let waits = now_us < done_by_us;
         if now_us < due_us && waits {
             // Never one of the two marks: a due at the end of the clock waits as long.
             state.set_close_due_us(&tx, due_us.min(CLOSE_ENDED - 1));
-            return if owes {
+            let due_us = due_us.min(done_by_us);
+            return if undelivered || !wrote.done {
                 CloseTurn::Owes { due_us }
             } else {
-                CloseTurn::Reads {
-                    due_us: due_us.min(read_by_us),
-                }
+                CloseTurn::Reads { due_us }
             };
         }
-        let cause = if waits && shaped {
+        // Behind what the stream took of a rest the close gives up on.
+        if state.begin_shutdown(&tx) {
+            self.stream_socket().shutdown();
+        }
+        let cause = if shaped && (waits || !wrote.done) {
             tell_peer_unread();
             LostCause::CloseExpired
         } else {
@@ -5758,30 +5786,42 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         (tx, Wrote { done, took: true })
     }
 
-    // When the link's reader may let go of its peer, read at `now_us` with `right`: naught once the
-    // peer's end of the stream was read or the stream failed, and otherwise, with nothing left in the
-    // stack for the peer (`StreamSocket::holds_sent`), once the peer was quiet for as long as a live
-    // one is not (`StreamState::keep_quiet`); never, as far as this turn tells, while the stack holds
-    // some. A peer that says nothing more is no peer whose send a reset answers.
+    // When a turn of the close at `now_us`, which `wrote` so much of what the link owes, may let go
+    // of its peer: naught once the peer's end of the stream was read with `right` or the stream
+    // failed, and otherwise once the peer was quiet for as long as a live one is not
+    // (`StreamState::keep_quiet`). It is heard by what it sends, read here or counted by its stack
+    // (`StreamSocket::peer_counts`), and by what it takes, of the link or of what the link's stack
+    // holds for it. Never, as far as this turn tells, where something is held for the peer and
+    // nothing tells whether it takes it, nor for a turn with no `right` once all is written, whose
+    // peer is the reader's. A peer that says nothing more is no peer whose send a reset answers.
     #[inline(always)]
-    fn read_out_by_us(
+    fn done_by_us(
         &self,
         state: &StreamState<C>,
         tx: &TxHold<'_, C>,
-        right: ReadRight<'_>,
+        right: Option<ReadRight<'_>>,
         now_us: u64,
+        wrote: Wrote,
     ) -> u64 {
-        let read = self.read_peer(right);
-        if read == PeerRead::Ended {
+        let read = right.map(|right| self.read_peer(right));
+        if read == Some(PeerRead::Ended) {
             return 0;
         }
-        let held = read == PeerRead::More || self.stream_socket().holds_sent();
+        if wrote.done && read.is_none() {
+            return u64::MAX;
+        }
+        let held = !wrote.done || read == Some(PeerRead::More) || self.stream_socket().holds_sent();
         #[cfg(feature = "unixsock-stream")]
         if !held && self.stream_socket().end_spares_unread() {
             return 0;
         }
-        let quiet_from_us = state.quiet_from_us(tx, now_us, held || read == PeerRead::Spoke);
-        if held {
+        let counts = self.stream_socket().peer_counts();
+        let untold = held && counts.is_none();
+        let counted = counts.is_some_and(|counts| state.counted(tx, counts));
+        let spoke = matches!(read, Some(PeerRead::Spoke | PeerRead::More));
+        let quiet_from_us =
+            state.quiet_from_us(tx, now_us, wrote.took || counted || spoke || untold);
+        if untold {
             u64::MAX
         } else {
             quiet_from_us
@@ -5833,7 +5873,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // SAFETY: the link is borrowed alone, so no other right reads its socket meanwhile.
         let mut right = unsafe { ReadRight::of_one_socket() };
         let mut clock = CloseClock::default();
-        while self.close_turn_by(Some(right.lend()), clock.now_us()) != CloseTurn::Ended {
+        while self.close_turn_by(Some(right.lend()), clock.now_us(), &mut false) != CloseTurn::Ended
+        {
             self.stream_socket()
                 .wait_readable_by(right.lend(), SERVICE_WAIT_MS);
             clock.waited(SERVICE_WAIT_US);
@@ -6774,6 +6815,8 @@ mod tests {
         delivery_asks: RefCell<Vec<bool>>,
         /// The peer's stack acknowledged every byte written ([`StreamSocket::holds_sent`]).
         acknowledged: Cell<bool>,
+        /// What the stack counts of the peer ([`StreamSocket::peer_counts`]).
+        counts: Cell<Option<crate::session_drive::PeerCounts>>,
         /// The stream holds input unread where no wait finds it, as a secure channel or the
         /// program's queue may.
         #[cfg(all(
@@ -6966,6 +7009,10 @@ mod tests {
         fn holds_sent(&self) -> bool {
             assert!(self.shut.get(), "asked only once the sending half ended");
             !self.acknowledged.get()
+        }
+
+        fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+            self.counts.get()
         }
 
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -13646,8 +13693,8 @@ mod tests {
 
         /// A link ended from outside the session machine (`SessionLinkActions::end_link`) while
         /// its stream has taken part of a data frame writes the rest of the frame and the Close
-        /// behind it once the stream takes bytes again within the close's wait the established
-        /// session told it (its keep-alive interval), and only then ends the stream's sending
+        /// behind it once the stream takes bytes again within the close's linger, and only then ends
+        /// the stream's sending
         /// half, as upstream's link drains its pipeline before it goes. The CONTROL is the wire
         /// before the close: the frame's first bytes alone. Turned red by a close that writes what
         /// the stream takes without waiting and ends the stream (`StreamFlow::close`),
@@ -13673,8 +13720,8 @@ mod tests {
             actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
             assert_eq!(
                 *pipe(&link).room_waits.borrow(),
-                [close_wait_us(&actions)],
-                "the close waited for the stream's room within its wait"
+                [close_linger_us(&actions)],
+                "the close waited for the stream's room within its linger"
             );
             let wire = pipe(&link).writes.borrow().concat();
             let frames = frames_of(&wire);
@@ -13688,44 +13735,141 @@ mod tests {
             assert!(pipe(&link).shut.get(), "the stream's sending half ended");
         }
 
-        /// A link ended while its stream takes nothing more waits the close's whole wait for
-        /// room, once, and then ends the stream's sending half with what the stream did not take
-        /// unwritten: a peer that reads nothing holds the end one keep-alive interval. Turned red
-        /// by a close that waits past its wait, or not at all (`StreamFlow::close_turn`).
+        /// A link ended while its stream takes nothing more waits for room, once, for the close's
+        /// linger, or, made on the thread that reads the session's other links, for its wait, one
+        /// keep-alive interval, and then ends the stream's sending half with what the stream did not
+        /// take unwritten. Turned red by a close that waits past either, or not at all, or by one
+        /// that gives up on what is left to write before its linger (`StreamFlow::close_turn`).
         #[cfg(feature = "codec-close")]
         #[test]
         fn an_ended_link_whose_stream_takes_nothing_ends_after_its_close_wait() {
-            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
-            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
-            let link = unsafe { held.pump().reference() };
-            pipe(&link).takes.set(Some(3));
-            actions
-                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
-                .expect("begun: the stream takes a part");
-            actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
-            assert_eq!(
-                *pipe(&link).room_waits.borrow(),
-                [close_wait_us(&actions)],
-                "one wait, the close's whole wait"
-            );
-            assert_eq!(
-                pipe(&link).writes.borrow().concat().len(),
-                3,
-                "nothing more written"
-            );
-            assert!(pipe(&link).shut.get(), "the stream's sending half ended");
+            use crate::session_drive::SessionDatagramLink;
+            for beside in [false, true] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                pipe(&link).takes.set(Some(3));
+                actions
+                    .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                    .expect("begun: the stream takes a part");
+                let whole_us = if beside {
+                    actions.end_link_beside_others(
+                        wz_session_core::close_reason::CloseReason::Generic,
+                    );
+                    close_wait_us(&actions)
+                } else {
+                    actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
+                    close_linger_us(&actions)
+                };
+                assert_eq!(
+                    *pipe(&link).room_waits.borrow(),
+                    [whole_us],
+                    "beside others {beside}: one wait, the close's whole wait"
+                );
+                assert_eq!(
+                    pipe(&link).writes.borrow().concat().len(),
+                    3,
+                    "beside others {beside}: nothing more written"
+                );
+                assert!(
+                    pipe(&link).shut.get(),
+                    "beside others {beside}: the stream's sending half ended"
+                );
+                assert_eq!(
+                    link.lost(),
+                    Some(wz_session_core::link::LostCause::CloseExpired),
+                    "beside others {beside}: a rest given up on is told as the link's loss"
+                );
+            }
         }
 
-        /// A close whose stream takes a few bytes at each wait is given its whole wait again at
-        /// each take, so a peer that still reads, however slowly, reads everything and the Close:
-        /// the close's wait bounds a stream that takes nothing, not the drain. Each wait here
-        /// spends its whole bound, so the drain outlasts one wait many times over. Turned red by a
-        /// close that bounds the drain as a whole (one wait and the end), or by one that does not
-        /// give the wait again on a take (`StreamFlow::close_turn`).
+        /// A close whose peer said a lease shorter than the linger gives up on it once it took
+        /// nothing and sent nothing for that lease, as its stack counts, with bytes left to write;
+        /// a take, or bytes that came from the peer, read or not, begin the lease anew. Where the
+        /// stack counts nothing of the peer, its silence is not known and the linger alone ends the
+        /// close. Turned red by a close that hears a peer with bytes owed to it by its reads alone,
+        /// or not at all (`StreamFlow::done_by_us`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_that_owes_bytes_gives_up_on_a_peer_silent_for_its_lease() {
+            use crate::session_drive::{CloseTurn, PeerCounts, SessionDatagramLink};
+            const LEASE_MS: u64 = 1_000;
+            const LEASE_US: u64 = LEASE_MS * 1_000;
+            for counted in [false, true] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                wz_session_core::link::BoxedLinkDriver::set_lease(&*link, LEASE_MS);
+                let counts = |acked, came| {
+                    pipe(&link)
+                        .counts
+                        .set(counted.then_some(PeerCounts { acked, came }));
+                };
+                counts(1, 1);
+                pipe(&link).takes.set(Some(0));
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                let due_us = 5 + close_linger_us(&actions);
+                let owes = |quiet_us| CloseTurn::Owes {
+                    due_us: if counted { quiet_us } else { due_us },
+                };
+                assert_eq!(link.close_turn(5), owes(5 + LEASE_US), "{counted}");
+                assert_eq!(link.close_turn(1_000), owes(5 + LEASE_US), "{counted}");
+                // The peer sends, and later its stack takes some of what the link's holds.
+                counts(1, 2);
+                assert_eq!(link.close_turn(2_000), owes(2_000 + LEASE_US), "{counted}");
+                counts(2, 2);
+                assert_eq!(link.close_turn(3_000), owes(3_000 + LEASE_US), "{counted}");
+                let at_us = 2_999 + LEASE_US;
+                assert_eq!(link.close_turn(at_us), owes(3_000 + LEASE_US), "{counted}");
+                let last = link.close_turn(at_us + 1);
+                assert_eq!(last == CloseTurn::Ended, counted, "{last:?}");
+                assert_eq!(pipe(&link).shut.get(), counted);
+            }
+        }
+
+        /// A close made on the thread that reads the session's other links is given its whole wait
+        /// again at each take of a stream that takes a few bytes at each wait, within the linger,
+        /// and one of a session's own its linger once: each wait here spends its whole bound.
+        /// Turned red by a close whose linger begins again on a take, or by one beside others that
+        /// does not give the wait again on a take (`StreamFlow::close`).
         #[cfg(feature = "codec-close")]
         #[test]
         fn a_close_whose_stream_keeps_taking_is_given_its_wait_again_at_each_take() {
+            for beside in [false, true] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                pipe(&link).takes.set(Some(3));
+                actions
+                    .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                    .expect("begun: the stream takes a part");
+                pipe(&link).trickle.set(Some(1));
+                let (wait_us, linger_us) = (close_wait_us(&actions), close_linger_us(&actions));
+                let reason = wz_session_core::close_reason::CloseReason::Generic;
+                if beside {
+                    actions.end_link_beside_others(reason);
+                } else {
+                    actions.end_link(reason);
+                }
+                let waits = pipe(&link).room_waits.borrow().clone();
+                if beside {
+                    assert!(waits.len() > 2, "a wait for each take: {waits:?}");
+                    assert_eq!(waits[..2], [wait_us; 2], "each the whole wait: {waits:?}");
+                }
+                assert_eq!(waits.iter().sum::<u64>(), linger_us, "{beside}: {waits:?}");
+                assert!(pipe(&link).shut.get(), "{beside}: the sending half ended");
+            }
+        }
+
+        /// What a close whose peer reads writes behind a frame taken in part: the rest of the frame,
+        /// then the Close.
+        /// Turned red by a stream ended before its last write.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_whose_stream_takes_it_all_writes_the_close_last() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(trying_link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
@@ -13734,15 +13878,8 @@ mod tests {
             actions
                 .send_push_literal_qos("home/first", b"F", true, Priority::Data)
                 .expect("begun: the stream takes a part");
-            pipe(&link).trickle.set(Some(4));
+            pipe(&link).room_after_wait.set(Some(usize::MAX));
             actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
-            let wait_us = close_wait_us(&actions);
-            let waits = pipe(&link).room_waits.borrow().clone();
-            assert!(waits.len() > 2, "a wait for each take: {waits:?}");
-            assert!(
-                waits.iter().all(|&waited| waited == wait_us),
-                "each wait the whole wait again: {waits:?}"
-            );
             let wire = pipe(&link).writes.borrow().concat();
             let frames = frames_of(&wire);
             assert_eq!(frames.len(), 2, "the data frame and the Close: {wire:?}");
@@ -13755,7 +13892,7 @@ mod tests {
         }
 
         /// A close's turns are taken on their closer's clock and wait for nothing: a stream that
-        /// takes nothing leaves the close owing, due one wait after its first turn, until a turn
+        /// takes nothing leaves the close owing, due one linger after its first turn, until a turn
         /// at that due ends the stream's sending half; the end that follows (`end_link`) tells
         /// the peer nothing again and waits for nothing. Turned red by a turn that waits, by a due
         /// moved by a turn the stream took nothing in, by an end that closes an ended link again
@@ -13770,7 +13907,7 @@ mod tests {
             let link = unsafe { held.pump().reference() };
             pipe(&link).takes.set(Some(0));
             actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
-            let due_us = 5 + close_wait_us(&actions);
+            let due_us = 5 + close_linger_us(&actions);
             assert_eq!(link.close_turn(5), CloseTurn::Owes { due_us });
             assert_eq!(link.close_turn(due_us - 1), CloseTurn::Owes { due_us });
             assert!(!pipe(&link).shut.get(), "CONTROL: owing, the stream stands");
@@ -13797,11 +13934,10 @@ mod tests {
             );
         }
 
-        /// A close whose stream fails a write before it took the last byte starts no linger: the
-        /// failure ends the stream's sending half, and the close lets go of the link at the due
-        /// its last take set, the link's loss told as the failure. The CONTROL is the turn that
-        /// took nothing, which owes. Turned red by a close that lingers over a stream that failed
-        /// (`StreamFlow::close_turn`).
+        /// A close whose stream fails a write before it took the last byte keeps the due it had: the
+        /// failure ends the stream's sending half, and the link's loss is told as the failure. The
+        /// CONTROL is the turn that took nothing, which owes. Turned red by a close that begins its
+        /// linger again over a stream that failed (`StreamFlow::close_turn`).
         #[cfg(feature = "codec-close")]
         #[test]
         fn a_close_whose_stream_fails_starts_no_linger() {
@@ -13812,7 +13948,7 @@ mod tests {
             let link = unsafe { held.pump().reference() };
             pipe(&link).takes.set(Some(0));
             actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
-            let due_us = 5 + close_wait_us(&actions);
+            let due_us = 5 + close_linger_us(&actions);
             assert_eq!(
                 link.close_turn(5),
                 CloseTurn::Owes { due_us },
