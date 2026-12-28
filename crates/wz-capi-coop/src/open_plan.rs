@@ -1714,9 +1714,11 @@ pub(crate) mod tests {
             dropped_unless(cfg!(feature = "quic"), "initial_mtu")
                 .map_or_else(|| Ok(vec![String::from(sized)]), Err)
         );
+        // A build with no TLS link has nothing that acts on the key it reads first.
+        let tls = cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"));
         assert_eq!(
             listened("tls/127.0.0.1:0#none=lo;enable_mtls=true"),
-            Err(PlanNotOpened::EndpointKeyUnread)
+            Err(dropped_unless(tls, "enable_mtls").unwrap_or(PlanNotOpened::EndpointKeyUnread))
         );
         assert_eq!(
             listened("tcp/127.0.0.1:0#none=lo;so_sndbuf=4096"),

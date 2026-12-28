@@ -205,8 +205,8 @@ unsafe fn answer(
 /// get of the session was out.
 #[test]
 fn many_publishers_that_skip_a_number_each_have_it_recovered_or_told() {
+    let _program = crate::programs::admit();
     for publishers in [17, 40, 300] {
-        let _program = crate::programs::admit();
         let told = Told::default();
         let context = &told as *const Told as *mut c_void;
         // SAFETY: fresh configs, sessions and handles, each released before `told` goes, which

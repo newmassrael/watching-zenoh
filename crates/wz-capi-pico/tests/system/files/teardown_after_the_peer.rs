@@ -149,11 +149,11 @@ unsafe fn opened(endpoint: &CStr) -> z_owned_session_t {
 /// the peer's stack has every byte; on Windows the puts are lost with them.
 #[test]
 fn a_peer_that_is_behind_and_speaks_reads_every_put_before_the_close() {
+    let _program = crate::programs::admit();
     const PUTS: usize = 40;
     const BYTE: u8 = 0x5A;
     const VALUE: [u8; 1000] = [BYTE; 1000];
     const KEEP_ALIVES: usize = 2000;
-    let _program = crate::programs::admit();
     let at = TcpListener::bind(("127.0.0.1", 0)).expect("a port of the loopback");
     let endpoint = format!("tcp/{}", at.local_addr().expect("the port's address"));
     let endpoint = CString::new(endpoint).expect("no NUL");
