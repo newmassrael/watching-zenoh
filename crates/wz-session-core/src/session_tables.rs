@@ -3576,7 +3576,8 @@ impl<Cb: RowCallback> RowCallback for MatchingRow<Cb> {
 }
 
 /// An ended get's `until` once its end was left for another thread to take
-/// ([`SessionTables::leave_ended_gets`]): past every claim's number ([`EndedGets::number`]).
+/// ([`SessionTables::leave_ended_gets`]), or for the end of a call of it
+/// (`SessionTables::left_to_its_call`): past every claim's number ([`EndedGets::number`]).
 const ENDED_LEFT: u64 = 1 << 32;
 
 /// The gets one hold ended, taken under it ([`SessionTables::take_ended_gets`]) for the thread that
@@ -8839,19 +8840,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Begin a call of the get `handle` names, the tables held, whether or not it still stands:
-    /// what the call is made with once they are let go, `None` when no live row is named. What an
-    /// ended get held and its timeout are handed to its callback by such calls before it is
-    /// retired. See [`Self::begin_entity`].
+    /// what the call is made with once they are let go, `None` when no live row is named. See
+    /// [`Self::begin_entity`].
     pub fn begin_reply(&self, handle: PendingGetHandle) -> Option<RowCall<PendingGet<F, P>>> {
-        Self::begin_on(self.kept_pending_get(handle)?)
-    }
-
-    /// [`Self::begin_reply`] on the get's row `row`, found already.
-    fn begin_on(row: &PendingGet<F, P>) -> Option<RowCall<PendingGet<F, P>>> {
         const {
             assert!(row_may_lie_in::<P>(ReplyCallback::<F>::READS_ROW_IN_PLACE), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        row.begin()
+        self.kept_pending_get(handle)?.begin()
     }
 
     /// Let go of the get `handle` named, retired while a call of it ran, once that call ended

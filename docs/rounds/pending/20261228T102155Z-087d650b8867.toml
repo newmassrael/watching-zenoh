@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- the calls of one get never overlap where one call is its end: an end that finds a call of the get running, a deadline kept by another thread or a lost link, is left to that call, whose end hands what the get held, then the error that it was cut short, then its drop
+- the way is the one a matching listener's calls already keep: the row is told it is owed, the call's end answers so, and its maker takes what was left; no thread waits and no other get stands
+- a close waits for the call as before and then hands what an ended get was owed, instead of letting it go beside the call
+- a take of an ended get no longer begins a call of its own, so that second path is gone
+- two replies of two links to one get still overlap where the policy lets reads run at once: the next item
+'''
+changes = '''
+- A get's callback could be called with "Timeout" by one thread while another still ran it for a reply, in a session whose policy lets reads run at once.
+'''
+verification = '''
+- the session tables' 289 tests in wz-session-core, with query-reply, before main was merged in and after it
+- 79 tests of wz-capi-coop's get, best_matching and joins on host threads, in the form with listen, liveliness, liveliness-get, query and queryable
+- a get timed out beside its own call and closed there, in every schedule the model checker searches of the two threads, in the form the crate's searches run in
+- cargo clippy -D warnings of wz-session-core and wz-capi-coop in their default forms, before the last change of the tests of wz-capi-coop
+- not run when this was written: the sizes of the images, clippy of the other forms, the scene that found it
+- the new tests were not shown red on the code before
+'''
+carry = '''
+- None.
+'''

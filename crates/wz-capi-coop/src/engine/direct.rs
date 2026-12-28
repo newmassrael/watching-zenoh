@@ -13893,9 +13893,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         calls.jobs_due_ms
     }
 
-    /// Hand out the gets the bookkeeping left (`SeatGets`), taken by this thread alone.
-    #[cfg(wz_owners)]
-    fn end_left_gets(&self) {
+    /// Hand out the gets the bookkeeping left (`SeatGets`), and those whose end was left to a call of
+    /// theirs that ran (`Session::get_call_ended`), taken by this thread alone.
+    #[cfg(any(wz_owners, feature = "query"))]
+    pub(super) fn end_left_gets(&self) {
         #[cfg(feature = "query")]
         {
             let left = self
