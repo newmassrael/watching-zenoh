@@ -12145,6 +12145,23 @@
         "A document's JSON5 is still refused where the standard allows an escape, a space or a name the reader does not know",
         "kept_documents, plain_documents and one test of key_ids read again until no other test holds the process's one place: the next tip gives each a process of its own"
       ]
+    },
+    "Round 8357": {
+      "decision_summary": "The writer queue of the tokio engine kept a test-only method that counts its spare buffers. Two items each removed one half of its callers, and with both on main nothing calls it, so the lint of the crate in its default form refuses it as dead code. The method is removed.",
+      "changes_bullets": [
+        "crates/wz-runtime-tokio/src/writer_queue.rs: spare_count, test-only, is gone"
+      ],
+      "verification_bullets": [
+        "the static gates of the lane and land_preflight --tip: rc 0",
+        "clippy of wz-runtime-tokio in its default form: see the report of the lane",
+        "no size verdict: the method was compiled for tests alone"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
