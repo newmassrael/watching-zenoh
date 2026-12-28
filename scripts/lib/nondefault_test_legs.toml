@@ -3129,6 +3129,17 @@
 "wz-capi-coop:tests::group_held:::3104d4cc group" = ""
 "wz-capi-coop:tests::group_held:::3104d4cc std" = ""
 
+# The members a group holds where a session lies in the host's pages (`host-pages`), whose member
+# table makes a row as a node joins: a hundred nodes heard, one past the table said in the log and
+# heard once a member leaves (`query`, whose tests keep the warnings), and eight members' fragments
+# rejoined beside one another (`tests::group_members::`, 3).
+"wz-capi-coop:tests::group_members:::843eb753" = "wz-capi-coop|hook|tests::group_members::|"
+"wz-capi-coop:tests::group_members:::843eb753 app-transport" = ""
+"wz-capi-coop:tests::group_members:::843eb753 group" = ""
+"wz-capi-coop:tests::group_members:::843eb753 host-pages" = ""
+"wz-capi-coop:tests::group_members:::843eb753 push" = ""
+"wz-capi-coop:tests::group_members:::843eb753 query" = ""
+
 # A group beside a traffic policy in a build that cannot govern it: the policy leaves it alone
 # and the open says so.
 "wz-capi-coop:tests::group_rules:::8eb0dba0" = "wz-capi-coop|hook|tests::group_rules::|"
