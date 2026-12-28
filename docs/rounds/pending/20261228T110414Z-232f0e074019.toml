@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The documentation example of a reach of the places an ABI keeps in a session still answered the bare value, though the reach answers an option since a call made inside the program refuses it. The example no longer compiled, so the documentation tests of the crate failed. It now names the option.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: the example of `Session::with_places` answers `Option<usize>`
+'''
+verification = '''
+- cargo test --doc of wz-capi-coop, filtered to `with_places`: 3 ran, 3 passed
+- the static gates and the preflight of the tip: rc 0
+'''
+carry = '''
+- None.
+'''
