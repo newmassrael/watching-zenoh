@@ -1068,7 +1068,7 @@ mod under_a_document {
 /// The snapshot of two peers that hold tokens, its calls longer than a step of the read may be, ends as
 /// the DeclFinal of the last is read: nothing else comes of either peer. Turned red as the get's
 /// (`super::get`).
-#[cfg(all(feature = "listen", feature = "threads"))]
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
 #[test]
 fn a_snapshot_of_two_peers_whose_calls_are_long_ends_as_its_last_final_is_read() {
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -1121,12 +1121,12 @@ fn a_snapshot_of_two_peers_whose_calls_are_long_ends_as_its_last_final_is_read()
 
 /// Two snapshots on one key that no peer answered yet, each with its leg and the Interest it asked of
 /// each peer, in the peers' order.
-#[cfg(all(feature = "listen", feature = "threads"))]
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
 type Snapshots = [(Arc<Mutex<Leg>>, Vec<u64>); 2];
 
 /// Ask `listener` two snapshots of `peers` stand-ins, no deadline near and no Interest answered, and
 /// have `answer` bring what their peers answer.
-#[cfg(all(feature = "listen", feature = "threads"))]
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
 fn two_snapshots(
     sim: &Sim,
     listener: &super::sim::IpEngine,
@@ -1164,7 +1164,7 @@ fn two_snapshots(
 }
 
 /// The world's listener that [`two_snapshots`] asks, under the policies `policy` makes.
-#[cfg(all(feature = "listen", feature = "threads"))]
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
 fn asked_listener(
     sim: &Sim,
     policy: impl FnOnce(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
@@ -1181,7 +1181,7 @@ fn asked_listener(
 }
 
 /// Each peer ends its answer to the first snapshot in the frame it answers the second in: both end.
-#[cfg(all(feature = "listen", feature = "threads"))]
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
 fn ends_beside_another(
     sim: &Sim,
     peers: &[super::sim::StandIn],
@@ -1205,7 +1205,7 @@ fn ends_beside_another(
 /// read, and the other as its own is, of one peer and of two. Turned red by a call taken for the first's
 /// DeclFinal, which hands nothing, that the answer behind it takes the place of: the first then waits for
 /// the end of a call no one makes, past its deadline.
-#[cfg(all(feature = "listen", feature = "threads"))]
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
 #[test]
 fn a_snapshot_ends_with_its_final_where_another_ones_answer_shares_the_frame() {
     each_seed(|seed| {
@@ -1250,7 +1250,12 @@ fn a_snapshot_read_by_owners_ends_with_its_final_where_another_ones_answer_share
 /// The first of two snapshots on one key ends as the peer that answered it first ends its answer, where
 /// the other peer's frame between the two held its answer to the first whole, a token for the second and a
 /// put. Turned red as the test above.
-#[cfg(all(feature = "listen", feature = "threads", feature = "push"))]
+#[cfg(all(
+    feature = "listen",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
 #[test]
 fn a_snapshot_ends_with_the_final_that_comes_last_from_the_peer_that_answered_first() {
     each_seed(|seed| {
