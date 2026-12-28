@@ -1543,6 +1543,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.takes_another()
     }
 
+    fn goes_on(&mut self, now_ms: Option<u64>) {
+        self.sink.goes_on(now_ms);
+    }
+
     fn leaves_request(&mut self) -> bool {
         self.sink.leaves_request()
     }

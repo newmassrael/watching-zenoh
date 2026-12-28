@@ -124,6 +124,65 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
     });
 }
 
+/// A member heard behind a callback longer than its lease is a member still: the datagrams a step
+/// reads behind the callback are stamped when they are read, so the step after, with nothing of the
+/// member to read, finds its lease running from then. The member itself is not stepped meanwhile.
+/// CONTROL: it is let go of a lease later. Turned red by a step that stamps each of its datagrams
+/// with the time it began at (`GroupWalk::read_one`).
+#[cfg(wz_keeps_between)]
+#[test]
+fn a_member_heard_behind_a_long_callback_stays_a_member() {
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |member| member_config(member, GROUP));
+        members_know_each_other(&turns, &first, &second);
+        let past_ms = profile().lease_ms + 2_000;
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (into, clock) = (Arc::clone(&heard), turns.clock());
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if into.fetch_add(1, Ordering::SeqCst) == 0 {
+                            clock.advance_ms(past_ms);
+                        }
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        turns.for_ms(100);
+        for value in [b"one", b"two"] {
+            world_put(&first, "demo/group/a", value);
+        }
+        let step = || SessionDrive::step_once(&*second, 0).expect("an open session steps");
+        while heard.load(Ordering::SeqCst) < 2 {
+            step();
+        }
+        for _ in 0..3 {
+            step();
+        }
+        assert_eq!(
+            second.group_member_zids(),
+            [vec![1u8; 4]],
+            "the member was heard after the callback (seed {seed:#x})"
+        );
+        turns.clock().advance_ms(past_ms);
+        for _ in 0..3 {
+            step();
+        }
+        assert!(
+            second.group_member_zids().is_empty(),
+            "CONTROL: the silent member is let go of"
+        );
+    });
+}
+
 /// Two members learn each other from their JOINs alone, each by its zid, as a member of the group
 /// and not a peer of a link; a put crosses the group; a close tells the group the member leaves,
 /// which the other hears before any lease runs out, and lets its stack leave the group. CONTROL:

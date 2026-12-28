@@ -5396,11 +5396,20 @@ impl<
     ) -> TakeEnd {
         let actions = &self.actions().clone();
         let mut turn = transport.input_at(now_ms);
+        // What is read behind a record or a unit handed already is read at an instant of its own,
+        // as the callbacks of what was handed may have run for long: a receipt stamped at the walk's
+        // would be older than the peer's silence, and the next walk would end its link by it.
+        let goes_on = |turn: &mut InputTurn<'_, R>, on_event: &mut F| {
+            let now_ms = actions.clock.now_monotonic_ms();
+            turn.read_at(now_ms);
+            on_event.goes_on(Some(now_ms));
+        };
         let unit = match rest.unit.take() {
             // Given behind the last one as a record in that was handed (`Self::ends_with`), and the
             // sink asked whether it reads on, by the walk.
             Some(unit) if rest.unread && turn.ready() => {
                 rest.unread = false;
+                goes_on(&mut turn, on_event);
                 unit
             }
             Some(unit) => {
@@ -5408,6 +5417,7 @@ impl<
                 let left = core::mem::take(&mut rest.record);
                 let (short, ready) = (Self::is_short(&mut turn, unit), turn.ready());
                 if short && left && ready {
+                    goes_on(&mut turn, on_event);
                     unit
                 } else if short || !ready {
                     // Let go of at the walk's end, as short as it is.
@@ -5418,7 +5428,10 @@ impl<
                     match self.link.unit_after(unit) {
                         // Asked of a unit the link found and not after the one before it: most walks
                         // find one unit, and those ask nothing.
-                        Ok(next) if left || on_event.reads_on() => next,
+                        Ok(next) if left || on_event.reads_on() => {
+                            goes_on(&mut turn, on_event);
+                            next
+                        }
                         Ok(next) => {
                             core::hint::cold_path();
                             (rest.unit, rest.unread) = (Some(next), true);

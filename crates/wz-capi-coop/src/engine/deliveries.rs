@@ -83,7 +83,8 @@ pub(super) type Deliveries = OneThreadDeliveries;
 /// of threads leaves it, with no read-modify-write and no lock.
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 pub(super) struct OneThreadDeliveries {
-    delivering: core::sync::atomic::AtomicBool,
+    /// [`IDLE`], [`DELIVERING`] or [`DELIVERED`].
+    delivering: core::sync::atomic::AtomicU8,
     /// Whether the read under way takes one unit of input, a link's batch or a datagram, and leaves
     /// what lies past it to the next ([`Self::reading_one`]). It lies here and not in the session,
     /// which it would make eight bytes larger.
@@ -97,11 +98,22 @@ pub(super) struct OneThreadDeliveries {
     deferred: core::sync::atomic::AtomicPtr<DeferredLetGo>,
 }
 
+/// No delivery is in flight, and none ended since it was last asked
+/// ([`OneThreadDeliveries::take_delivered`]).
+#[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
+const IDLE: u8 = 0;
+/// A delivery is in flight.
+#[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
+const DELIVERING: u8 = 1;
+/// None is, and one ended since it was last asked.
+#[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
+const DELIVERED: u8 = 2;
+
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 impl OneThreadDeliveries {
     pub(super) fn new() -> Self {
         Self {
-            delivering: core::sync::atomic::AtomicBool::new(false),
+            delivering: core::sync::atomic::AtomicU8::new(IDLE),
             #[cfg(not(feature = "threads"))]
             single: core::sync::atomic::AtomicBool::new(false),
             #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
@@ -160,7 +172,7 @@ impl OneThreadDeliveries {
     /// # Safety
     /// As that method's.
     pub(super) unsafe fn defer(&self, node: core::ptr::NonNull<DeferredLetGo>) {
-        if !self.delivering.load(Ordering::Relaxed) {
+        if self.delivering.load(Ordering::Relaxed) != DELIVERING {
             // SAFETY: the caller's; no delivery is in flight to reach it.
             unsafe { DeferredLetGo::run(node) };
             return;
@@ -190,10 +202,22 @@ impl OneThreadDeliveries {
     // then lies in the frame that holds its calls, and one frame stands under the callback.
     #[inline(always)]
     pub(super) fn within<R>(&self, f: impl FnOnce() -> R) -> R {
-        let outer = !self.delivering.load(Ordering::Relaxed);
-        self.delivering.store(true, Ordering::Relaxed);
+        let outer = self.delivering.load(Ordering::Relaxed) != DELIVERING;
+        self.delivering.store(DELIVERING, Ordering::Relaxed);
         let _delivering = outer.then(|| Delivering(self));
         f()
+    }
+
+    /// Whether a delivery ended since this was last asked: what the program was called with may have
+    /// run for long.
+    #[cfg(all(not(feature = "threads"), wz_keeps_between))]
+    #[inline(always)]
+    pub(super) fn take_delivered(&self) -> bool {
+        let delivered = self.delivering.load(Ordering::Relaxed) == DELIVERED;
+        if delivered {
+            self.delivering.store(IDLE, Ordering::Relaxed);
+        }
+        delivered
     }
 
     /// No list of other threads is kept, so none is ever taken.
@@ -210,7 +234,7 @@ impl OneThreadDeliveries {
 impl OneThreadDeliveries {
     #[inline(always)]
     pub(super) fn delivers_as(&self, _me: usize) -> bool {
-        self.delivering.load(Ordering::Relaxed)
+        self.delivering.load(Ordering::Relaxed) == DELIVERING
     }
 }
 
@@ -218,7 +242,7 @@ impl OneThreadDeliveries {
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 impl EngineDeliveries for OneThreadDeliveries {
     fn delivers_here(&self) -> bool {
-        self.delivering.load(Ordering::Relaxed)
+        self.delivering.load(Ordering::Relaxed) == DELIVERING
     }
 }
 
@@ -235,7 +259,7 @@ struct Delivering<'a>(&'a OneThreadDeliveries);
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 impl Drop for Delivering<'_> {
     fn drop(&mut self) {
-        self.0.delivering.store(false, Ordering::Relaxed);
+        self.0.delivering.store(DELIVERED, Ordering::Relaxed);
         let head = self
             .0
             .deferred

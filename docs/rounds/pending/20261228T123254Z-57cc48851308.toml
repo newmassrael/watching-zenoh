@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A read hands out all it holds before the session does anything else, so callbacks each far shorter than a lease outlast it together: the session sent nothing meanwhile, its peer ended the link, and values whose puts had answered that they were sent were lost. And a read took the time once, at its start, and stamped with it what it read after a callback had returned, so a peer whose data had just been read was ended by the next read as silent. Where a read goes on behind a callback, to the next value of a frame, the next unit of a link, the next kept query or the next link, it now reads the clock once, stamps what it reads with that reading, and sends each link the keep-alive that fell due meanwhile, on every link and not the one it reads alone. A link's last receipt no longer goes back behind a message of the same datagram stamped later. A step of one value reads the clock no more than before, and the instant of the next look lies in two bytes the session already had. A session whose keep-alives a thread sends beside its read sends none here and keeps the stamps. A defect fix.
+'''
+changes = '''
+- crates/wz-session-core/src/driver_loop.rs, unit_walk.rs, face_read/walk.rs, multicast_dispatch.rs and crates/wz-router-core/src/router_forward.rs: EventSink::goes_on, told where another record, message or unit lies behind the one handed last
+- crates/wz-session-core/src/drive.rs: a Frame behind a control message of its datagram is stamped no earlier than that message
+- crates/wz-session-core/src/group_step.rs: each datagram of a group step past its first is stamped by a reading of its own
+- crates/wz-session-core/src/callbacks.rs and crates/wz-capi-pico/src/callbacks.rs, pubsub.rs: SampleStretch::more ends a run of samples at its last and is where the engine looks between two
+- crates/wz-runtime-coop/src/session_drive.rs and crates/wz-session-core/src/unicast_transport.rs: a turn of input reads the link's clock for each unit past its first
+- crates/wz-capi-coop/src/engine/direct.rs, deliveries.rs, push/repeats.rs, engine.rs and build.rs: Session::keep_links and step_on, the instant of the next look in SessionDue under a build assertion that the session is no larger, and the cfg wz_keeps_between; QuietPass holds its PassReading whole, no copy of its fields
+- crates/wz-capi-coop/src/tests/keeps_between.rs is new, read by one thread and by several where a build has both, with a group's case in tests/group.rs, a stretch's in wz-session-core and the file's row in docs/zenoh-logic-as-sce-kinds/files.md
+'''
+verification = '''
+- cargo test -p wz-capi-coop keeps_between -- heard_to_end with the engine features of the shipped single-threaded form and std: exit 0, 6 passed. With those of the shipped multi-threaded form and std, and a_member_heard_behind: exit 0, 6 passed, the four of keeps_between read by one thread and by several
+- The scenes: 200 values of a callback of 150 ms under a lease of 10 s and 40 of 400 ms under a lease of 1 s, in one frame and in a datagram each, with a second peer that sends nothing and both peers judging the session's lease themselves; and a callback of 12 s with another link's data, the same link's and a group member's read behind it
+- One frame of five values costs four readings of the clock more than one of one value, counted in both forms
+- cargo test -p wz-session-core --lib a_stretch_: exit 0, 2 passed
+- cargo check -p wz-capi-pico in the shipped single-threaded and multi-threaded forms: exit 0, which builds the assertion that the session is no larger
+- cargo clippy --all-targets -D warnings in the default form of wz-session-core, wz-runtime-coop, wz-capi-coop and wz-capi-pico: exit 0; of wz-router-core: exit 0 before main was merged a last time
+- 14 static gates of scripts/lib, the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner, and land_preflight --tip: exit 0
+- Not judged: the size of the images, the instructions of a step, and whether the tests turn red without the change, which was not tried
+'''
+carry = '''
+- One callback longer than what the lease leaves past a keep-alive still ends the link at the peer in a build of one thread and in a session that asked for no thread beside its read; the thread that sends keep-alives beside the read is the next item
+- Several subscribers of one value are called with no look between them, so their callbacks count as one
+- The forms that hold one lock for every link, or a lock for the sends of all, and those of the dial role alone send no keep-alive between two callbacks, as before; the stamps of what they read behind one are fresh
+- A group's own JOIN and keep-alive wait for the end of the step that reads its members
+- Whether a new link of the same peer can hand its values ahead of what an old link still holds is not shown by a test
+'''

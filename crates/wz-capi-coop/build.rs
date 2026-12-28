@@ -68,7 +68,9 @@
 //! program's calls waits on: a `threads` build with the face's locks.
 //! Where a read task beside the program's calls steps the faces under the face's locks outside the
 //! send-lock form, an operation writes its sends to the faces after the session's lock, from a
-//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
+//! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). There, and in a
+//! build of one thread, a session that takes faces sends the KeepAlives due between two records a
+//! read hands, as the cfg `wz_keeps_between` reads it. Where a `wz_plans` build reads from several
 //! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
 //! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). In a build without
 //! `reader-never-waits` every send ends in the call that makes it, waiting there for its link's
@@ -236,6 +238,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
+    println!("cargo:rustc-check-cfg=cfg(wz_keeps_between)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
@@ -547,6 +550,12 @@ fn main() {
     let plans = threads && !one_lock && !send_lock;
     if plans {
         println!("cargo:rustc-cfg=wz_plans");
+    }
+    // Where a read hands what it read outside every lock of the session, and keeps its links' dues
+    // apart from it, it sends the KeepAlives that fall due between two of the records it hands
+    // (`Session::keep_links`).
+    if takes_faces && (!threads || plans) {
+        println!("cargo:rustc-cfg=wz_keeps_between");
     }
     // The dial role's one face, whose sends hold its own place (on one thread too): a blocking
     // send holds that place and lets go of it, and not of the session's lock, for its wait for the
