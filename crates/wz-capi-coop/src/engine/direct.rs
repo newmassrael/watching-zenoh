@@ -4142,8 +4142,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     /// Whether the read sends the session's KeepAlives, no thread beside it.
     #[cfg(wz_keeps_between)]
     #[inline(always)]
-    fn keeps_in_read(&self) -> bool {
+    pub(super) fn keeps_in_read(&self) -> bool {
         self.keep_at.load(Ordering::Relaxed) != Self::KEPT_BESIDE
+    }
+
+    /// Whether the session's own lease task runs beside the read, which then sends no KeepAlive
+    /// between two callbacks; once it ends the read's next look sends what is due. Stated before
+    /// each turn of the task: a look the read had begun may have held an instant over it.
+    #[cfg(all(wz_keeps_between, wz_path_tasks, feature = "lease-beside-read"))]
+    pub(super) fn keep_beside(&self, beside: bool) {
+        let at = if beside { Self::KEPT_BESIDE } else { 1 };
+        self.keep_at.store(at, Ordering::Relaxed);
     }
 
     /// Whether a KeepAlive may be due at `now_us`: not before the instant the last look held, which

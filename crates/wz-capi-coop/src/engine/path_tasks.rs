@@ -1094,9 +1094,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // for that long, keeps its tasks.
             moves.watch(unsafe { task.ringer() });
         }
+        #[cfg(all(wz_keeps_between, feature = "lease-beside-read"))]
+        let own = task.path == EVERY_LINK;
         while let Some(next_in_ms) = self
             .runs_in(run)
-            .then(|| self.path_lease_turn(task.path))
+            .then(|| {
+                #[cfg(all(wz_keeps_between, feature = "lease-beside-read"))]
+                if own {
+                    self.due.keep_beside(true);
+                }
+                self.path_lease_turn(task.path)
+            })
             .flatten()
         {
             let mut held = lock(&task.held);
@@ -1111,7 +1119,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break;
             }
         }
+        #[cfg(all(wz_keeps_between, feature = "lease-beside-read"))]
+        if own {
+            self.due.keep_beside(false);
+        }
         task.on.store(0, Ordering::Release);
+    }
+
+    /// Whether the read sends the KeepAlives due between two of its callbacks: no lease task of the
+    /// session's own runs beside it.
+    #[cfg(all(test, feature = "std", wz_keeps_between, feature = "lease-beside-read"))]
+    pub(crate) fn keeps_between_callbacks(&self) -> bool {
+        self.due.keeps_in_read()
     }
 
     /// Judge the keep-alive of every link of the path `path` that is established, apart from

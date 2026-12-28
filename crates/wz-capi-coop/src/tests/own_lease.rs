@@ -267,6 +267,57 @@ fn a_peer_that_died_in_a_callback_is_let_go_and_one_that_spoke_is_not() {
     });
 }
 
+/// A peer that sends data alone, and nothing past what it sent while the callback of its first sample
+/// blocked for longer than its lease, is heard when that is read: its link stands for a lease from
+/// then. CONTROL: it is let go once that lease passed in silence. Turned red by a sample read behind
+/// a callback that is stamped by the clock read before it (`Session::step_on`,
+/// `InputTurn::read_at`).
+#[test]
+fn a_peer_heard_by_data_alone_behind_a_long_callback_keeps_its_link() {
+    wz_host_sync::model::simulate(|| {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let nodes = two_nodes(&sim);
+            let engine = open(&sim, dialling_both(&sim), LeaseBesideRead::On);
+            assert_eq!(engine.faces_up(), 2);
+            let calls = Arc::<AtomicUsize>::default();
+            {
+                let (clock, calls) = (sim.clock(), calls.clone());
+                subscribe(&engine, move || {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        clock.advance_ms(HELD_TICKS as u64 * TICK_MS);
+                    }
+                });
+            }
+            sim.turns_to_rest();
+            nodes[0].push(KEY, b"1");
+            nodes[0].push(KEY, b"2");
+            sim.turns_to_rest();
+            nodes[0].freeze();
+            sim.reads_until(&engine, "both samples to be handed", || {
+                calls.load(Ordering::SeqCst) == 2
+            });
+            let up_after = |ticks: u64| {
+                for _ in 0..ticks {
+                    sim.advance_ms(TICK_MS);
+                    turn_beside();
+                    let _ = SessionDrive::read(&*engine, false);
+                }
+                engine.faces_up()
+            };
+            assert_eq!(up_after(0), 2);
+            let ticks = LEASE_MS / TICK_MS;
+            assert_eq!(up_after(ticks - 1), 2, "seed {seed:#x}: heard by its data");
+            assert_eq!(
+                up_after(2),
+                1,
+                "CONTROL: seed {seed:#x}: silent for a lease"
+            );
+            SessionDrive::close(&*engine);
+        });
+    });
+}
+
 /// A link another thread writes on keeps the lease task from no other: while a send holds the send
 /// place of one link through a whole tick, the other peer hears the session in it, and a stop of the
 /// task returns. CONTROL: the held link is silent meanwhile, and both speak once it is let go of.
@@ -362,9 +413,13 @@ fn the_lease_task_starts_and_ends_with_the_read_task() {
         start_unread(&engine).expect("the read task runs already");
         assert_eq!(engine.start_own_lease(), Ok(()));
         assert_eq!(speaks(), 1, "one task sends one KeepAlive a tick");
+        #[cfg(wz_keeps_between)]
+        assert!(!engine.keeps_between_callbacks(), "the task sends them");
 
         engine.stop_own_lease();
         assert_eq!(engine.own_lease_runs(), Some(false));
+        #[cfg(wz_keeps_between)]
+        assert!(engine.keeps_between_callbacks(), "no task sends them");
         engine.stop_own_lease();
         assert_eq!(speaks(), 0);
         assert_eq!(engine.start_own_lease(), Ok(()));
