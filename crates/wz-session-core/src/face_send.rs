@@ -219,6 +219,9 @@ pub enum FaceSend {
     /// By a send whose wait was spent before it, with nothing of the session held: its link is
     /// asked for room without a wait, and one with none is the send's congestion past its wait.
     Spent,
+    /// As [`Self::Spent`], another link having taken the publish: its caller is answered that it was
+    /// sent, so a link with no room for it counts it lost.
+    SpentBeside,
 }
 
 #[cfg(test)]

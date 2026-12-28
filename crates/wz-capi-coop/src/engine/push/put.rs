@@ -4089,7 +4089,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         no_room: &mut DroppedOn,
     ) -> Option<FanoutError> {
         let how = if spent {
-            FaceSend::Spent
+            legs.wait.sends_spent()
         } else {
             FaceSend::Probe
         };
@@ -5610,7 +5610,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     let fan = Fan {
                         how: if spent {
-                            FaceSend::Spent
+                            wait.sends_spent()
                         } else {
                             FaceSend::Probe
                         },
@@ -6873,13 +6873,15 @@ fn push_ask(how: FaceSend) -> PushAsk {
         FaceSend::Send => PushAsk::Send(EgressAsk::Admission),
         // A send whose wait for room was spent with the session let go waits for none again.
         FaceSend::Spent => PushAsk::Spent,
+        FaceSend::SpentBeside => PushAsk::SpentBeside,
     }
 }
 
 /// How a send made as `how` says asks a link's egress gate of the put it sends: its QoS alone
-/// where a probe already asked whether it leaves (`FaceSend::Spent`), and whole otherwise.
+/// where a probe already asked whether it leaves (`FaceSend::Spent`, `FaceSend::SpentBeside`), and
+/// whole otherwise.
 fn asked_by(how: FaceSend) -> EgressAsk {
-    if how == FaceSend::Spent {
+    if matches!(how, FaceSend::Spent | FaceSend::SpentBeside) {
         EgressAsk::Qos
     } else {
         EgressAsk::Admission
