@@ -89,8 +89,7 @@ int main(int argc, char **argv) {
     int link = link_to(atoi(strrchr(argv[1], ':') + 1));
     pthread_t watcher;
     if (link < 0 || pthread_create(&watcher, NULL, watch, &link) != 0) return 1;
-    int refused = 0;
-    z_result_t last_refusal = Z_OK;
+    z_result_t refused = Z_OK;
     for (int i = 0; i < puts_to_make; i++) {
         char payload[513];
         memset(payload, '.', sizeof(payload));
@@ -103,10 +102,11 @@ int main(int argc, char **argv) {
         options.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
         z_result_t put = z_put(z_session_loan(&session), z_view_keyexpr_loan(&key), z_bytes_move(&bytes), &options);
         if (put == Z_OK) continue;
-        refused++;
-        last_refusal = put;
+        /* What the puts behind it answer depends on when the session lets go of the link. */
+        refused = put;
+        break;
     }
-    printf("refused=%d;%d;\n", refused, (int)last_refusal);
+    printf("refused=%d;\n", (int)refused);
     z_session_drop(z_session_move(&session));
     return 0;
 }
@@ -120,10 +120,8 @@ const FULL: &str = "full";
 /// What the puts answered, and what reached the peer of them.
 #[derive(Debug, PartialEq)]
 struct Puts {
-    /// How many the program was refused.
-    refused: usize,
-    /// The answer of the last it was refused, 0 where there was none.
-    last_refusal: i8,
+    /// The answer of the first the program was refused, its last put, or 0 where it was refused none.
+    refused: i8,
     /// Whether the peer heard each of them, in the order they were made.
     every_one_heard: bool,
 }
@@ -207,21 +205,18 @@ fn heard(exe: &Path, peer: Peer) -> Puts {
     });
     let said = read_captured(&mut capture);
     assert!(status.success(), "the program failed ({status}):\n{said}");
-    let mut answers = said
+    let refused = said
         .split_once(RETURNED)
-        .unwrap_or_else(|| panic!("the program says no count:\n{said}"))
-        .1
-        .split(';');
-    let refused = answers.next().expect("a count");
-    let last_refusal = answers.next().expect("an answer");
+        .and_then(|(_, answer)| answer.split_once(';'))
+        .unwrap_or_else(|| panic!("the program says no answer:\n{said}"))
+        .0;
     eprintln!(
-        "{}: {} of {PUTS} puts heard, {refused} refused, the last by {last_refusal}",
+        "{}: {} of {PUTS} puts heard, refused={refused}",
         exe.display(),
         numbers.len()
     );
     Puts {
-        refused: refused.parse().expect("a count"),
-        last_refusal: last_refusal.parse().expect("an answer"),
+        refused: refused.parse().expect("an answer"),
         every_one_heard: numbers.iter().copied().eq(0..PUTS),
     }
 }
@@ -240,13 +235,11 @@ fn a_blocking_put_on_a_peers_full_link_is_lost_on_zenoh_pico_alone() {
         Peer::ReadsOnceReturned,
         Puts {
             refused: 0,
-            last_refusal: 0,
             every_one_heard: false,
         },
         Peer::ReadsOnceFull,
         Puts {
             refused: 0,
-            last_refusal: 0,
             every_one_heard: true,
         },
     );
@@ -266,13 +259,11 @@ fn a_put_a_leaving_peer_kept_waiting_is_refused_on_wz_alone() {
         Peer::LeavesOnceReturned,
         Puts {
             refused: 0,
-            last_refusal: 0,
             every_one_heard: false,
         },
         Peer::LeavesOnceFull,
         Puts {
-            refused: 1,
-            last_refusal: -100,
+            refused: -100,
             every_one_heard: false,
         },
     );
