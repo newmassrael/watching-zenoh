@@ -692,7 +692,6 @@ fn a_put_told_dropped_is_lost_by_the_row_of_its_link_alone() {
             for (row, priority) in [(1, Priority::Background), (0, Priority::Data)] {
                 sim.withhold_room(ports[row]);
                 let dropped = told_dropped(&client, priority);
-                lost[row] = u64::try_from(dropped).ok();
                 assert!(
                     dropped > 0,
                     "CONTROL: {held_drop:?}, seed {seed:#x}: puts at {priority:?} are told dropped"
