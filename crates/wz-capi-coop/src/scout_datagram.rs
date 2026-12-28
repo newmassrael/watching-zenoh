@@ -26,7 +26,7 @@ use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::udp_link::{unspecified_like, DatagramSocket, ReadDatagram};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::policy::MulticastLoopback;
-use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
+use wz_session_core::scouting_host::held_hello::HeldHello;
 
 use crate::scout_port::{AskSockets, LookupSockets, Taker};
 
@@ -102,23 +102,6 @@ impl<U: DatagramSocket<Net = ()> + Send + 'static> LookupSockets for LookSocket<
     }
 }
 
-/// Scout `group` for `budget_ms` over a socket of `U`, reading each datagram into the bytes of
-/// `table`, the caller's, where it keeps the scout's state, after the peers recorded, record each
-/// peer that answered there, and lend each to `on_hello` as the table holds it, in the order
-/// upstream delivers them (after the window, last responder first). The number delivered; a socket that cannot be opened is a window nobody answers, `0`.
-///
-/// `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not one is
-/// the ABI's to refuse before it scouts.
-pub fn run_scout<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource>(
-    clock: &C,
-    ask: ScoutAsk,
-    table: &mut HelloTable<'_>,
-    on_hello: impl FnMut(TableHello<'_>),
-) -> usize {
-    let _ = scout_window::<U, C>(clock, ask, table);
-    table.deliver_in_upstream_order(on_hello)
-}
-
 /// What the window's socket is bound to: the unspecified address of the group's family, on a port
 /// the stack picks, so the stack chooses the interface and the source as it does for the first
 /// send of zenoh-pico's unbound socket.
@@ -126,20 +109,23 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
     SocketAddr::new(unspecified_like(group.ip()), 0)
 }
 
-/// One window over a socket of `U` bound for `ask`'s group, recording in `table`, which it
-/// clears and reads each datagram into, to the end of its budget, as zenoh-pico's scout runs `_z_scout_inner`, the socket held
-/// on this call's frame and read by the one stepped scout (`crate::scout_port`). A socket that
-/// cannot be bound is a window nobody answers. Whether it was bound. The window opens its own socket by the host's calls,
-/// so `U` is a socket of a host whose network is no value (`()`).
+/// One window over a socket of `U` bound for `ask`'s group, to the end of its budget, as
+/// zenoh-pico's scout runs `_z_scout_inner`, the socket held on this call's frame and read by the
+/// one stepped scout (`crate::scout_port`): each datagram read into the first `longest` of
+/// `bytes`, over the one before it, and each Hello handed to `on_hello` as it is read, with the
+/// bytes past it for its call. A socket that cannot be bound is a window nobody answers. Whether it
+/// was bound.
+///
+/// `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not one is
+/// the ABI's to refuse before it scouts. The window opens its own socket by the host's calls, so
+/// `U` is a socket of a host whose network is no value (`()`).
 pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
-    table: &mut HelloTable<'_>,
+    bytes: &mut [u8],
+    longest: usize,
+    on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
 ) -> bool {
-    table.clear();
-    // The table reads each Hello's chain, and the window each datagram it does not take, as the
-    // session's policies ask.
-    table.read_chains_by(ask.chains, ask.chain_rules);
     // The socket asks by no interface and sets no option: the stack picks both, as it does for
     // zenoh-pico's unbound socket.
     let sockets = AskSockets {
@@ -147,7 +133,7 @@ pub fn scout_window<U: DatagramSocket<Net = ()> + Send + 'static, C: ClockSource
         ttl: None,
         loopback: MulticastLoopback::OsDefault,
     };
-    crate::scout_port::scout_once::<LookSocket<U>>(clock, &ask, &sockets, table)
+    crate::scout_port::scout_once::<LookSocket<U>>(clock, &ask, &sockets, bytes, longest, on_hello)
 }
 
 #[cfg(test)]

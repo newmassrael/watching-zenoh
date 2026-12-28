@@ -1950,7 +1950,6 @@
 "limit MAX_REMOTE_DECLS" = "use"
 "limit MAX_REPLY_PAYLOAD_BYTES" = "use"
 "limit MAX_SAMPLE_MISS_LISTENERS" = "use"
-"limit MAX_SCOUT_HELLOS" = "use"
 "limit MAX_SESSION_GROUPS" = "use"
 "limit MAX_SHARED_KEY_IDS" = "target"
 "limit MAX_STATIC_CONNECT" = "use"

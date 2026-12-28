@@ -307,6 +307,24 @@ fn what_is_no_answer_is_counted_and_the_window_goes_on() {
     assert_eq!(window.ignored_counts().total(), 0);
 }
 
+/// A datagram longer than the buffer it was read into is no answer, counted once whatever it names,
+/// and the window goes on to the next. Turned red by a cut Hello left uncounted, or one that ends a
+/// lookup.
+#[test]
+fn a_datagram_read_cut_short_is_counted_and_the_window_goes_on() {
+    let hello = hello_wire(0, &[0x11], &["tcp/10.0.0.1:7447"]);
+    let mut window = ScoutWindow::new(params(1_000, true));
+    let _ = window.open();
+    window.sent(0, true);
+    window.cut(&hello[..hello.len() - 4]);
+    window.cut(&[wire_const::S_MID_SCOUT; 8]);
+    assert_eq!(window.ignored_counts().total(), 2);
+    assert!(!window.resolved(), "a cut Hello ends no lookup");
+    let mut list = HelloList::new();
+    window.datagram(&mut list, &hello);
+    assert!(window.resolved() && zids(&list) == [0x11], "CONTROL");
+}
+
 /// A window told to read no verdict (its session's `scout-rx-verdicts` policy off) counts what is
 /// no answer in one count, as zenoh-pico names one error, and hands its record no verdict; the
 /// total is the same. Turned red by a window that classifies a datagram whatever it was told.

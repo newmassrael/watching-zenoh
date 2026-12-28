@@ -5833,7 +5833,7 @@ binding_fixed = "build"
 wire = "none"
 help = '''
 The hellos a program of the pico C ABI keeps at once (z_hello_clone), each
-with as many locators as a scouting window keeps of one Hello: the most slots
+with the locators SCOUT_HELLO_LOCATORS has room for: the most slots
 of the pool of kept hellos the library reserves at its first kept hello, or
 else at its first open, from the count that open's config states
 (ZEXT_CONFIG_LIMITS_KEY) and this value where it states none. One more is
@@ -5846,7 +5846,7 @@ reason = "zenoh-pico keeps each Hello a program owns on its heap, bounded by no 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the hellos a program keeps, and zenoh-pico allocates each clone on the heap with no constant; sixteen is MAX_SCOUT_HELLOS's default, a kept hello for each Hello one scouting window records."
+reason = "No key of upstream's configuration bounds the hellos a program keeps, and zenoh-pico allocates each clone on the heap with no constant; sixteen holds a clone of each Hello a scout tells of on a segment of a dozen nodes, with room."
 
 [[limit]]
 id = "HELD_PAYLOAD_BYTES"
@@ -5976,35 +5976,6 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: a zenoh configuration is a document, and zenoh-pico keeps its numbered keys in a map on its heap bounded by no count. The default holds every numbered key zenoh-pico defines at once, the 27 from 0x40 to the last (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY 0x5A`), and five more."
 
 [[limit]]
-id = "MAX_SCOUT_HELLOS"
-kconfig = "WZ_LIMIT_MAX_SCOUT_HELLOS"
-kind = "bound"
-driven = "remote"
-# A table counts its Hellos in 16 bits.
-most = 65535
-default = 16
-storage = "capacity"
-scope = "runtime"
-binding_heap = "build"
-binding_fixed = "build"
-wire = "none"
-help = '''
-The Hellos one scouting window records, each a node that answered with its
-locators, within the bytes its table is lent (SCOUT_RECORD_BYTES for the pico C
-ABI's). A Hello past them is not recorded and the window counts it; the window
-still runs its budget out. The open's lookup, which ends at the first Hello,
-takes one.
-'''
-
-[limit.pico]
-bound = "none"
-reason = "zenoh-pico keeps the Hellos of a scout on its heap, bounded by no constant."
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico collect a window's Hellos in a list of their heap. Sixteen holds a scout on a segment of a dozen nodes with room."
-
-[[limit]]
 id = "SCOUT_HELLO_LOCATORS"
 kconfig = "WZ_LIMIT_SCOUT_HELLO_LOCATORS"
 kind = "bound"
@@ -6016,10 +5987,11 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The locators of one Hello a scout lends its callback, each at most
-MAX_LOCATOR_LEN bytes, and with them the size of the one Hello the open's
-lookup keeps. A locator past them, or a longer one, is skipped, never cut
-short, and counted with the Hello.
+The locators of the node an open's lookup finds that the open dials, each at
+most MAX_LOCATOR_LEN bytes, and with them the size of the one Hello the
+lookup keeps; and the room of a hello a program keeps (z_hello_clone), which
+holds more of them where they are shorter. A scout lends its callback every
+locator of a Hello, whatever this states.
 '''
 
 [limit.pico]
@@ -6040,7 +6012,7 @@ driven = "remote"
 # batch (`vendor/zenoh-pico/src/session/scout.c` @ `scout->_rx_buffer = _z_zbuf_make(Z_BATCH_UNICAST_SIZE);`).
 default = 2048
 default_from = "PICO_UNICAST_BATCH_BYTES"
-# A table keeps where each of its Hellos ends in 16 bits.
+# No UDP datagram is longer.
 most = 65535
 storage = "capacity"
 scope = "runtime"
@@ -6048,13 +6020,11 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The bytes one scouting window of the pico C ABI reads its datagrams into and
-records the Hellos it takes in, each kept where it was read, after the ones
-before it. With the marks of where each ends, two bytes for each of
-MAX_SCOUT_HELLOS and twelve more, it is the storage z_scout takes on its
-caller's stack, and what zext_scout_storage_size answers. A datagram longer
-than the bytes left is read cut short; a Hello cut so, or past
-MAX_SCOUT_HELLOS, is not recorded and the window counts it.
+The bytes one scouting window of the pico C ABI reads each datagram into, the
+next over the last, a Hello handed to the callback before the next is read.
+With room past them for the views of two locators, it is the storage z_scout
+takes on its caller's stack, and what zext_scout_storage_size answers. A
+longer Hello is read cut short, handed to nobody and said in the log.
 '''
 
 [limit.pico]

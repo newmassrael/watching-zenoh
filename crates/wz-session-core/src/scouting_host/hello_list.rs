@@ -17,9 +17,6 @@ use super::window::HelloRecord;
 use super::{decode_scouted_hello_by, ScoutOutcome, ScoutedHello};
 
 /// Every Hello a window took, in ARRIVAL order, and what it discovered.
-///
-/// zenoh-pico's list is the other way round (its record prepends), so a reader that must match
-/// upstream's delivery order reverses on the way out ([`super::deliver_in_upstream_order`]).
 #[derive(Debug)]
 pub struct HelloList {
     /// Whether the last of `hellos` is staged for the machine's next `hello.received` and not
@@ -62,7 +59,7 @@ impl HelloList {
     /// Read each Hello's chain by `chains`, and judge it by `rules`, from the next Hello staged
     /// on: a host asks it of the list it hands a session's window, `ScoutingExtRule::under` the
     /// session's `scouting-ext-read-past` policy and `ChainRules::under` its `ext-body-rules`
-    /// policy, as a lent table is asked ([`super::hello_table::HelloTable::read_chains_by`]).
+    /// policy, as the marks of lent bytes are ([`super::held_hello::HelloMarks::read_chains_by`]).
     pub fn read_chains_by(&mut self, chains: ScoutingExtRule, rules: ChainRules) {
         self.chains = chains;
         self.rules = rules;
