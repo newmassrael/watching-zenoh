@@ -45,6 +45,10 @@
 //! block's tag is read past it, and an area of which little was ever taken holds no page past
 //! what was: the tail is a bound, not a block, and costs no list step.
 //!
+//! An area whose memory is committed in parts ([`LateRows`]) ends its tail where what is committed
+//! does ([`Tlsf::end_at_committed`]), so every take meets that end as it meets the area's, and only
+//! one that would be refused for it asks for more ([`Tlsf::take_reaching`]).
+//!
 //! # Control
 //!
 //! The lists' heads and the second-level bitmaps lie where the holder places them
@@ -55,6 +59,8 @@
 use core::mem::size_of;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::late_commit::LateRows;
 
 /// The unit every block is cut in and aligned to.
 pub const GRANULE: usize = 16;
@@ -82,7 +88,8 @@ const LEAST: u32 = (LEAST_BLOCK / GRANULE) as u32;
 pub struct Tlsf<const SLI: u32, const SHIFT: u32> {
     /// The first granule of the blocks, after the control.
     area: NonNull<u8>,
-    /// The granules of the area, the blocks' and the untouched tail's.
+    /// The granules of the area, the blocks' and the untouched tail's: those committed, where the
+    /// holder commits the area in parts ([`Self::end_at_committed`]).
     granules: u32,
     /// The first granule no block has reached: the untouched tail runs from it to the area's end.
     fresh: u32,
@@ -351,6 +358,58 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
             )
         };
         (self.place(block), held as usize * GRANULE)
+    }
+
+    /// End the untouched tail where what `late` says is committed of the area does, the area lying in
+    /// the column of `room` bytes that starts at `rows` and ending with it. No take reaches past
+    /// there until [`Self::take_reaching`] commits more.
+    ///
+    /// # Safety
+    /// The allocator was made over the column's bytes from the area's start to the column's end
+    /// ([`Self::new`]), and `late` is that column's, whose committed part no block has passed.
+    pub unsafe fn end_at_committed(&mut self, (rows, room): (NonNull<u8>, usize), late: &LateRows) {
+        let committed = late.committed_rows(1, room);
+        // At most the granules the area was made of, a `u32`.
+        self.granules = (committed.saturating_sub(self.past(rows)) / GRANULE) as u32;
+    }
+
+    /// The bytes from `rows`, the start of the column the area lies in, to the area.
+    fn past(&self, rows: NonNull<u8>) -> usize {
+        (self.area.as_ptr() as usize).wrapping_sub(rows.as_ptr() as usize)
+    }
+
+    /// [`Self::take_holding`] of an area whose tail ends where it is committed
+    /// ([`Self::end_at_committed`]): where that refuses and the column holds the block past what
+    /// blocks have reached, the pages it needs are committed and the tail goes on to their end. `None`,
+    /// the area as it was, where the column has no room for it or the memory has no page to give.
+    ///
+    /// # Safety
+    /// As [`Self::end_at_committed`]'s, with `late` what the last call of either left; and as
+    /// [`LateRows::reach`]'s.
+    pub unsafe fn take_reaching(
+        &mut self,
+        bytes: usize,
+        holder: usize,
+        (rows, room): (NonNull<u8>, usize),
+        late: &mut LateRows,
+    ) -> Option<(NonNull<u8>, usize)> {
+        let taken = self.take_holding(bytes, holder);
+        if taken.is_some() || bytes == 0 {
+            return taken;
+        }
+        let ends = bytes
+            .div_ceil(GRANULE)
+            .max(LEAST as usize)
+            .checked_mul(GRANULE)?
+            .checked_add(self.reached_bytes())?
+            .checked_add(self.past(rows))?;
+        // SAFETY: the caller's: `ends` is within the column.
+        if ends > room || !unsafe { late.reach(rows, ends) } {
+            return None;
+        }
+        // SAFETY: the caller's; what is committed only grows.
+        unsafe { self.end_at_committed((rows, room), late) };
+        self.take_holding(bytes, holder)
     }
 
     /// Whether `place` lies in the blocks' area.
