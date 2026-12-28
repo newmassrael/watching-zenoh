@@ -2783,6 +2783,55 @@ fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_eq
     });
 }
 
+/// The answers a peer sends under the subscriber id `0`, one for each filter's Interest, open every
+/// filter: a listener that keeps no row of an Interest answers it so, and a session with more
+/// publishers than that listener keeps Interests of must reach it with each of them. The CONTROL
+/// is a filter whose Interest is not answered, which stays shut. Turned red by a peer's rows that
+/// hold one subscriber of the id `0` (`RemoteDeclTable::apply_declared`), whose next answer shuts
+/// the filter the one before it opened.
+#[cfg(feature = "declare")]
+#[test]
+fn answers_under_the_subscriber_id_zero_open_each_filter_they_answer() {
+    use wz_session_core::policy::AggregateFilterMatch;
+
+    /// More than the Interests one peer's side of a listener keeps by default.
+    const FILTERS: usize = 40;
+    let keys: Vec<&'static str> = (0..FILTERS)
+        .map(|at| &*Box::leak(format!("demo/many/{at}").into_boxed_str()))
+        .collect();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+        let shut = filter_asking(&engine, "demo/many/unanswered", Some(true));
+        sim.rest(&engine);
+        let filters: Vec<FilterId> = keys
+            .iter()
+            .map(|key| {
+                let before = router.seen(|s| s.interest_ids.len());
+                let filter = filter_asking(&engine, key, Some(true));
+                sim.reads_until(&engine, "the router to see the filter's Interest", || {
+                    router.seen(|s| s.interest_ids.len()) > before
+                });
+                let interest = router
+                    .seen(|s| s.interest_ids.last().copied())
+                    .expect("the filter's Interest arrived");
+                router.send(Command::AnswerSubscriber(interest, 0, key));
+                sim.reads_until(&engine, "the answer to open its filter", || {
+                    !engine.write_filter_active(filter)
+                });
+                filter
+            })
+            .collect();
+        sim.rest(&engine);
+        let open = filters
+            .iter()
+            .filter(|&&filter| !engine.write_filter_active(filter))
+            .count();
+        assert_eq!(open, FILTERS, "seed {seed:#x}: the filters left open");
+        assert!(engine.write_filter_active(shut), "CONTROL: seed {seed:#x}");
+    });
+}
+
 /// A write filter that asked for an aggregated answer is opened under `equals` by a subscriber on
 /// a wider key that a peer answering no Interest pushed, as a zenoh-pico peer a client dials pushes
 /// what it holds: nobody aggregated it, so it is a subscriber of the filter's key, and a put is

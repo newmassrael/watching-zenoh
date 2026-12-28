@@ -1334,6 +1334,7 @@ impl<P: Storage> PeerTables<P> {
                 .into_iter()
                 .chain(self.remote.iter_declared_info(keys, kind))
             {
+                let id = crate::declare::remote::wire_entity_id(id);
                 let (mapping_id, suffix) = (0, Some(text));
                 declare(match kind {
                     DeclKind::Subscriber => LentDeclaration::Subscriber {
@@ -1348,7 +1349,7 @@ impl<P: Storage> PeerTables<P> {
                         info: crate::queryable_info::QueryableInfo::local(complete),
                     },
                     DeclKind::Token => LentDeclaration::Token {
-                        id: crate::declare::liveliness_subscriber::wire_token_id(id),
+                        id,
                         mapping_id,
                         suffix,
                     },
@@ -1930,7 +1931,10 @@ mod tests {
         let (_, subscribers, queryables, _, _) = handed(true);
         assert_eq!(
             subscribers,
-            [(0, "**".to_string()), (1, "lab/s1".to_string())],
+            [
+                (1, "lab/s1".to_string()),
+                (crate::declare::remote::SOURCED_ID_BASE, "**".to_string())
+            ],
             "the subscriber missed is handed over as one on every key"
         );
         assert_eq!(
@@ -1940,9 +1944,10 @@ mod tests {
         );
     }
 
-    /// A token the peer declared by its key (id `0`), which the tables hold under an id of their
+    /// An entity the peer declared by its key (id `0`), which the tables hold under an id of their
     /// own, is handed over by its key, as the peer said it: the id the tables gave it is theirs and
-    /// is not said. A token declared under an id of the peer's is handed over by that id.
+    /// is not said. A token declared under an id of the peer's is handed over by that id. Turned red
+    /// by a hand-over that says the id a row is held under (`wire_entity_id`).
     #[cfg(all(
         feature = "declare-relay",
         feature = "declare-subscriber",
@@ -1959,6 +1964,9 @@ mod tests {
         let declared: std::vec::Vec<NetworkMessage> = [
             fx::declare_envelope_decl_token(fx::decl_token(0, 0, Some("lab/sourced"))),
             fx::declare_envelope_decl_token(fx::decl_token(3, 0, Some("lab/tok"))),
+            fx::declare_envelope_decl_subscriber(fx::decl_subscriber(0, 0, Some("lab/s1"))),
+            fx::declare_envelope_decl_subscriber(fx::decl_subscriber(0, 0, Some("lab/s2"))),
+            fx::declare_envelope_decl_queryable(fx::decl_queryable(0, 0, Some("lab/q"))),
         ]
         .into_iter()
         .map(|declare| NetworkMessage::Declare(std::boxed::Box::new(declare)))
@@ -1978,25 +1986,32 @@ mod tests {
                 NetworkMessage::Declare(declare) => Some(declare),
                 _ => None,
             })
-            .filter_map(|declare| match &declare.body {
-                DeclareOwnedVariant::CodecZenohDeclToken(token) => {
-                    let key = crate::wireexpr_resolve::resolve_wireexpr_in(
-                        &token.keyexpr.body,
-                        (&none).into(),
-                    )?;
-                    Some((token.id, key))
-                }
-                _ => None,
+            .filter_map(|declare| {
+                let (id, wire) = match &declare.body {
+                    DeclareOwnedVariant::CodecZenohDeclToken(decl) => (decl.id, &decl.keyexpr.body),
+                    DeclareOwnedVariant::CodecZenohDeclSubscriber(decl) => {
+                        (decl.id, &decl.keyexpr.body)
+                    }
+                    DeclareOwnedVariant::CodecZenohDeclQueryable(decl) => {
+                        (decl.id, &decl.keyexpr.body)
+                    }
+                    _ => return None,
+                };
+                let key = crate::wireexpr_resolve::resolve_wireexpr_in(wire, (&none).into())?;
+                Some((id, key))
             })
             .collect();
         said.sort();
         assert_eq!(
             said,
             std::vec![
+                (0, std::string::String::from("lab/q")),
+                (0, std::string::String::from("lab/s1")),
+                (0, std::string::String::from("lab/s2")),
                 (0, std::string::String::from("lab/sourced")),
                 (3, std::string::String::from("lab/tok")),
             ],
-            "each token is said by the id the peer declared it under"
+            "each entity is said by the id the peer declared it under"
         );
     }
 }

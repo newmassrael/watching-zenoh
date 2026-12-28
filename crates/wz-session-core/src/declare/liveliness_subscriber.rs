@@ -555,35 +555,6 @@ pub struct LivelinessSubscriberTable<C: LivelinessSampleSink, P: Storage = Profi
     keys: P::Keys,
 }
 
-/// The first id a token declared by its keyexpr is held under: above any id a peer numbers its
-/// tokens with, so that the two never meet in the table.
-///
-/// A token declared by its keyexpr and not by an id (the form a node that brokers a token to its
-/// peers sends it in: id `0` and the keyexpr beside it, which names the token and says nothing of
-/// which one) is held in the table under an id of its own from here up, and found again by its
-/// keyexpr there. Every such token is the id `0` on the wire, so keeping them under it would keep
-/// the first and refuse the rest as a repeat; and the table already holds each one's keyexpr, so
-/// no second table of them is kept.
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "sourced-tokens"
-))]
-const SOURCED_ID_BASE: u64 = 1 << 62;
-
-/// The id the token the tables hold under `id` was declared by on the wire: `0` for one the
-/// peer declared by its keyexpr, held under an id of the tables' own ([`SOURCED_ID_BASE`]), which
-/// names it to no one else; `id` for any other.
-#[cfg(all(feature = "declare-relay", feature = "storage-profile"))]
-pub(crate) const fn wire_token_id(id: u64) -> u64 {
-    // A build without `sourced-tokens` holds every token under the id it came by.
-    #[cfg(all(feature = "codec-declare", feature = "sourced-tokens"))]
-    if id >= SOURCED_ID_BASE {
-        return 0;
-    }
-    id
-}
-
 /// Whether a peer's retraction of a token the table does not hold is told under the key the
 /// retraction carries, as zenoh's session tells it (`unheld-token-retraction`), or tells nothing, as
 /// zenoh-pico's drops it.
@@ -867,32 +838,6 @@ impl<P: Storage> RemoteTokens<P> {
     #[cfg(feature = "storage-profile")]
     pub(crate) fn release(&mut self, keys: &P::Keys) {
         self.0.release(keys, TOKEN);
-    }
-}
-
-#[cfg(all(
-    feature = "codec-declare",
-    feature = "storage-profile",
-    feature = "sourced-tokens"
-))]
-impl<P: Storage> RemoteTokens<P> {
-    /// The id the token declared by its keyexpr `keyexpr` is held under ([`SOURCED_ID_BASE`]), if
-    /// the table holds one.
-    fn sourced_id(&self, keys: &P::Keys, keyexpr: &str) -> Option<u64> {
-        self.tokens(keys).into_entries().find_map(|(id, held)| {
-            (id >= SOURCED_ID_BASE && held.keyexpr.as_ref() == keyexpr).then_some(id)
-        })
-    }
-
-    /// The id the next token declared by its keyexpr is held under: past every one held, and
-    /// none when the greatest id there is is held.
-    fn next_sourced_id(&self, keys: &P::Keys) -> Option<u64> {
-        self.tokens(keys)
-            .into_entries()
-            .map(|(id, _)| id)
-            .filter(|id| *id >= SOURCED_ID_BASE)
-            .max()
-            .map_or(Some(SOURCED_ID_BASE), |held| held.checked_add(1))
     }
 }
 
@@ -1978,17 +1923,17 @@ impl<P: Storage> RemoteTokens<P> {
         let _ = (keys, resolved);
         #[cfg(feature = "sourced-tokens")]
         let id = if id == 0 {
-            if self.sourced_id(keys, resolved).is_some() {
-                return Err(DeclareCame::NOTHING);
+            match self.0.sourced_id(keys, TOKEN, resolved) {
+                Ok(_) => return Err(DeclareCame::NOTHING),
+                // No id left past the ones held: refused and counted as a full table refuses, and
+                // not held under an id another token has.
+                Err(None) => {
+                    self.0.count_refused(keys, TOKEN);
+                    self.0.miss(TOKEN);
+                    return Err(DeclareCame::REFUSED);
+                }
+                Err(Some(next)) => next,
             }
-            // No id left past the ones held: refused and counted as a full table refuses, and
-            // not held under an id another token has.
-            let Some(next) = self.next_sourced_id(keys) else {
-                self.0.count_refused(keys, TOKEN);
-                self.0.miss(TOKEN);
-                return Err(DeclareCame::REFUSED);
-            };
-            next
         } else {
             id
         };
@@ -2016,7 +1961,7 @@ impl<P: Storage> RemoteTokens<P> {
                 peer_keyexpr_table,
                 composed,
             ) {
-                Ok(Some(text)) => self.sourced_id(keys, text).unwrap_or(id),
+                Ok(Some(text)) => self.0.sourced_id(keys, TOKEN, text).unwrap_or(id),
                 _ => id,
             }
         } else {
