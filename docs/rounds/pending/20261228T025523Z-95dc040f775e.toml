@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A chain takes its numbers as its fragments leave
+
+A sender that cut a message in fragments part way tells its peer by leaving one number out before the next message's first fragment. The number was left out as the next message was planned. A message planned and then not begun, because its link put it down, its budget was spent, its encoder refused it or its socket had no room, had spent the number for nothing, and the next one left out another. Two numbers left out read as a loss, and a peer that ends its link at a loss ended it, dialled again, asked again and never received what it asked for.
+
+A chain now plans past the number it leaves out and takes numbers in one place, when a fragment has left. A way out before that has nothing to give back. A fragment given up for want of room takes no number either, since its socket refused it whole, and neither does a stop fragment that did not leave: a chain whose stop did not leave stays untold, and the next chain tells the peer. A chain none of which left sends no stop.
+'''
+changes = '''
+- fix(session-core): a chain takes the numbers of its fragments, and the one left out before its lead, as they leave
+- fix(session-core): a stop fragment given up for want of room takes no number and leaves the chain untold
+- test(session-core): each way out of a chain twice in turn, with and without a message between, shows the peer no loss
+- test(capi-coop): a peer that ends its link at a loss hears every long put behind one cut for want of room
+'''
+verification = '''
+- The place's tests on the tests alone, before the fix: 60 passed, 3 failed, the three named for this
+- The place's, the numbers' and the fragments' tests with the fix: 137 passed, exit 0
+- The engine's link-fault tests on the tip, the world test among them: 10 passed, exit 0
+- The engine's congestion tests with the fix: 36 passed, exit 0
+- clippy of wz-session-core in its default form with the fix, exit 0
+- The 18 static gates and the landing preflight on the tip, exit 0
+- Not run before the tip: the world test without the fix, clippy without a kept chain, the sizes
+'''
+carry = '''
+- A stop fragment owed behind a kept datagram takes its numbers as it is owed; one whose slot is then not lent leaves two numbers out.
+'''
