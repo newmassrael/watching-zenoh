@@ -396,6 +396,85 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
     });
 }
 
+/// A coop client's publishers, more than a coop listener keeps Interests of, against that listener's
+/// subscribers, one to each publisher and declared before or after them: every write filter opens,
+/// is shut again by the subscribers' ends, each told with its declaration once more ahead of it, and
+/// opens for the ones that come after. Turned red as
+/// `every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has` is, and by a client
+/// that counts a declaration of an id it holds as another one.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn every_publisher_of_a_coop_client_matches_a_coop_listeners_subscriber() {
+    use wz_capi_port::FilterPlane;
+    use wz_session_core::declare_form::InterestAsk;
+    each_seed(|seed| {
+        for publishers in [PUBLISHERS[1], PUBLISHERS[2]] {
+            for first in [false, true] {
+                let case = format!(
+                    "seed {seed:#x}: {publishers} publishers, the subscribers first {first}"
+                );
+                let sim = Sim::new(seed);
+                let mut rows = Vec::new();
+                let (listener, _stand_in, _heard) =
+                    a_client_dials_the_listener(&sim, answering(), |listener| {
+                        if first {
+                            rows = hears_each(listener, publishers, false);
+                        }
+                    });
+                let client = sim.open_handed(
+                    CLIENT_HOST_COOP,
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(0xc2),
+                            ..config
+                        })
+                        .dial(vec![format!("tcp/{LISTENER_AT}")]),
+                );
+                let filters: Vec<_> = (0..publishers)
+                    .map(|at| {
+                        client
+                            .declare_write_filter(
+                                FilterPlane::Subscribers,
+                                publisher_key(at),
+                                &WireKey::literal(),
+                                Some(InterestAsk {
+                                    mapping_id: 0,
+                                    suffix: Some(publisher_key(at)),
+                                    aggregate: true,
+                                }),
+                                Locality::Remote,
+                                None,
+                            )
+                            .expect("a session with ids left declares")
+                            .id
+                    })
+                    .collect();
+                let open = || {
+                    filters
+                        .iter()
+                        .filter(|filter| !client.write_filter_active(**filter))
+                        .count()
+                };
+                sim.turns_to_rest();
+                if !first {
+                    assert_eq!(open(), 0, "CONTROL: {case}");
+                    rows = hears_each(&listener, publishers, false);
+                    sim.turns_to_rest();
+                }
+                assert_eq!(open(), filters.len(), "{case}");
+                for row in rows {
+                    listener.undeclare_entity(row);
+                }
+                sim.turns_to_rest();
+                assert_eq!(open(), 0, "{case}: the subscribers gone");
+                hears_each(&listener, publishers, false);
+                sim.turns_to_rest();
+                assert_eq!(open(), filters.len(), "{case}: the subscribers come again");
+            }
+        }
+    });
+}
+
 /// A listener whose links answer no Interest answers the same Interest with nothing, as
 /// zenoh-pico's unicast session answers none: one built without `interest-answer`, as the
 /// zenoh-pico preset builds a peer, or with it under the session's policy of that name off, the
@@ -885,9 +964,10 @@ fn hears_each(listener: &IpEngine, publishers: u64, wide: bool) -> Vec<EntityRow
 }
 
 /// Every publisher of a client is told of the subscriber that hears it, however many it has and
-/// whichever of the two came first: its filter is open over what the client holds by id. The
-/// subscribers' ends shut every filter again, each retraction of a declaration the client was told.
-/// The CONTROL is a client before any subscriber: every filter shut. Turned red by a subscriber told
+/// whichever of the two came first: its filter is open over what the client holds by id. It stays
+/// open while one of two subscribers is left, is shut by the end of both, each retraction of a
+/// declaration the client was told, and opens again for the ones that come after. The CONTROL is a
+/// client before any subscriber: every filter shut. Turned red by a subscriber told
 /// only where an Interest the listener keeps asks for it, by the answers of the Interests it keeps no
 /// row of all under one id, or by a retraction kept from a client that was told the declaration.
 #[cfg(feature = "interest-answer")]
@@ -924,14 +1004,30 @@ fn every_publisher_of_a_client_hears_of_its_subscriber_however_many_it_has() {
                         sim.turns_to_rest();
                     }
                     assert_eq!(open_filters(&client, publishers), every, "{case}");
+                    let other = subscribe(&listener, "fleet/**");
+                    sim.turns_to_rest();
                     for row in rows {
                         listener.undeclare_entity(row);
                     }
                     sim.turns_to_rest();
                     assert_eq!(
                         open_filters(&client, publishers),
+                        every,
+                        "{case}: one subscriber left"
+                    );
+                    listener.undeclare_entity(other);
+                    sim.turns_to_rest();
+                    assert_eq!(
+                        open_filters(&client, publishers),
                         [0_u64; 0],
                         "{case}: the subscribers gone"
+                    );
+                    hears_each(&listener, publishers, wide);
+                    sim.turns_to_rest();
+                    assert_eq!(
+                        open_filters(&client, publishers),
+                        every,
+                        "{case}: the subscribers come again"
                     );
                 }
             }
