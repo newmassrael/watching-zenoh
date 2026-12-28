@@ -10643,9 +10643,7 @@ enum LinksSoFar {
     /// peer it drops, which it clears only at its close
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `return _zp_unicast_failed_result(ztu, executor);`, reached by its client alone). A client's
-    /// transport is its link's, which it loses with the link (`Session::has_transport`), and its
-    /// write filters' verdicts stand as its last link left them
-    /// (`Declarations::publish_verdicts`).
+    /// transport is its link's, which it loses with the link (`Session::has_transport`).
     CameUp = 2,
 }
 
