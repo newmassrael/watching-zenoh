@@ -17633,6 +17633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pass: &QuietPass<'_>,
         debts: owed::Debts,
     ) -> DebtsLeft {
+        #[cfg(not(wz_owes_answers))]
         let left = DebtsLeft::NONE;
         #[cfg(not(wz_owes_answers))]
         let _ = (face, pass);
@@ -17648,34 +17649,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_owes_answers, not(wz_holds_chains)))]
         let waits_end = false;
         #[cfg(wz_owes_answers)]
-        let left = if debts.owes() {
-            DebtsLeft {
-                waits_room: true,
-                stopped: self.reads_stop_for_room(debts),
-                due_us: self.owed_until(face, read, pass.now_us),
-                #[cfg(wz_place_waits)]
-                waits_holder: false,
-                #[cfg(wz_holds_chains)]
-                waits_end,
-            }
-        } else {
-            if debts.waits_room() {
-                face.end_owed_wait();
-            }
-            DebtsLeft {
-                stopped: self.reads_stop_for_room(debts),
-                #[cfg(wz_holds_chains)]
-                waits_end,
-                due_us: if debts.keeps_requests() && !waits_end {
-                    pass.now_us
-                } else {
-                    u64::MAX
-                },
-                // A put (`Self::run_answered`) and a Final past its wait (`Self::send_owed_at`) wait
-                // for the room with no end but the link's.
-                waits_room: debts.looked_for() && !waits_end,
-                ..left
-            }
+        let owes = debts.owes();
+        #[cfg(wz_owes_answers)]
+        if !owes && debts.waits_room() {
+            face.end_owed_wait();
+        }
+        #[cfg(wz_owes_answers)]
+        let left = DebtsLeft {
+            // A put (`Self::run_answered`) and a Final past its wait (`Self::send_owed_at`) wait
+            // for the room with no end but the link's.
+            waits_room: owes || (debts.looked_for() && !waits_end),
+            #[cfg(wz_place_waits)]
+            waits_holder: false,
+            stopped: self.reads_stop_for_room(debts),
+            #[cfg(wz_holds_chains)]
+            waits_end,
+            due_us: if owes {
+                self.owed_until(face, read, pass.now_us)
+            } else if debts.keeps_requests() && !waits_end {
+                pass.now_us
+            } else {
+                u64::MAX
+            },
         };
         // A face still owed changes of the declarations is waited on for its room as well.
         #[cfg(not(wz_told_at_once))]
