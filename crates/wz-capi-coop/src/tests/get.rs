@@ -817,6 +817,49 @@ fn a_get_asked_meanwhile_hands_out_no_reply_of_a_get_the_read_ended() {
     });
 }
 
+/// A get whose deadline passes while its callback runs for a reply is told so once that call returned,
+/// not beside it, then let go of: the calls of one get never overlap, whichever thread keeps the
+/// session's time. The CONTROL is another get ended by the same hold, no call of which runs, told at
+/// once. Turned red by a hand-out that calls a get a call of which runs
+/// (`SessionTables::take_get`), or by an end left to a call that tells nothing
+/// (`Session::get_call_ended`).
+#[test]
+fn a_get_timed_out_inside_its_callback_is_told_after_that_call() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let opts = remote_get();
+        let (issued, idle) = ask(&engine, "demo/unanswered", &opts, None);
+        assert_eq!(issued, Ok(1));
+        let idle_told = Arc::new(Mutex::new(None));
+        let inside: Inside = {
+            let (engine, idle, idle_told) = (engine.clone(), idle.clone(), idle_told.clone());
+            Arc::new(move || {
+                if idle_told.lock().unwrap().is_none() {
+                    engine.time_out_every_get();
+                    let replies = idle.lock().unwrap().replies.len();
+                    *idle_told.lock().unwrap() = Some((replies, ended(&idle)));
+                }
+            })
+        };
+        let (issued, leg) = ask_running(&engine, "demo/g/a", &opts, None, Some(inside));
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the get to end", || ended(&leg));
+        assert_eq!(
+            *idle_told.lock().unwrap(),
+            Some((1, true)),
+            "CONTROL: a get no call of which runs is told at once"
+        );
+        let leg = leg.lock().unwrap();
+        assert_eq!(
+            leg.replies.iter().map(|reply| reply.0).collect::<Vec<_>>(),
+            [ReplyKind::Put, ReplyKind::Err],
+            "seed {seed:#x}: its deadline after the reply's call, once"
+        );
+        assert_eq!(leg.replies[1].2, b"Timeout");
+    });
+}
+
 /// A get that consolidates nothing hands its replies to its callback in the order its peer sent
 /// them, each once, and ends once, after the last: three replies on three keys, each handed to its
 /// get by the read itself. Turned red by a reply handed out of its order, lost or handed twice, or

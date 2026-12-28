@@ -21035,6 +21035,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         session.time_out_gets(now_us);
     }
 
+    /// End every standing get as one whose deadline passed and hand the ends out on this thread, as a
+    /// thread that keeps the session's time does beside one that reads.
+    #[cfg(all(test, feature = "query"))]
+    pub(crate) fn time_out_every_get(&self) {
+        let mut held = self.live().expect("an open session");
+        tables_mut(&mut held.0.app).time_out_gets(u64::MAX);
+        self.end_held(held);
+    }
+
     /// [`Self::ended_gets`] kept in `ended`, what an operation of several holds carries to the
     /// end of its last, where it hands the ends out (`Self::end_gets`). The issue of a get, which
     /// ends that one get alone, and once; what an earlier hold of it took is kept, the tables'
@@ -22122,9 +22131,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.0.engine.get_left();
             }
             drop(core);
+            // Joined, the calls that ran are over and the row is this walk's to hand from and let go
+            // of. Unjoined, the call that ends last lets the row go.
+            if after_calls {
+                core::hint::cold_path();
+                self.let_go_when_joined(joined, |tables| {
+                    taken.callback = tables
+                        .release_get(taken.handle)
+                        .map(CoopGet::<Abi>::into_callback);
+                    None::<()>
+                });
+            }
             // What it held, then that it was cut short, by the one body of every get's call, from
-            // its row in hand or through the call begun where one of it ran.
-            // The program's drop runs in it: a delivery, as every callback is, where the walk is not
+            // its row in hand. The program's drop runs in it: a delivery, as every callback is, where the walk is not
             // one already.
             if ended_walk {
                 self.call_get(pinned::GetHand::Ended(&mut taken));
@@ -22137,16 +22156,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
             // the session does, and the hand-out read them for the last time.
             unsafe { taken.held.give_back() };
-            // Unjoined, the call that ends last lets the row go.
+            #[cfg(feature = "advanced")]
             if after_calls {
-                core::hint::cold_path();
-                let mut callback = None;
-                self.let_go_when_joined(joined, |tables| {
-                    callback = tables.release_get(taken.handle).map(get_callback::<Abi>);
-                    None::<()>
-                });
-                self.deliveries.within(|| drop(callback));
-                #[cfg(feature = "advanced")]
                 self.note_get_left();
             }
             if !taken.more {
@@ -22184,6 +22195,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// here is a delivery, as every callback is: a cancel it makes of its own get waits for nothing.
     #[cfg(feature = "query")]
     fn get_call_ended(&self, end: CallEnd) {
+        // The get ended while the call ran: what its end owes was left to follow the call.
+        if matches!(end, CallEnd::Again) {
+            core::hint::cold_path();
+            return self.end_left_gets();
+        }
         let leaves = matches!(end, CallEnd::LetGo(_));
         let over = || {
             self.call_ended(end, |tables, at| {

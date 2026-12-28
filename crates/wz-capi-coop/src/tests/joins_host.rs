@@ -292,6 +292,99 @@ fn a_close_waits_for_a_gets_end_handed_out_on_another_thread() {
     joins_an_end_handed_out_on_another_thread(|engine, _| SessionDrive::close(engine));
 }
 
+/// The close, made while a get's callback runs for a reply on another thread and after the get's
+/// deadline passed, returns once that call did and the get was told of its deadline and let go of, in
+/// that order. Turned red by an end handed beside the call (`Session::retire_gets_by`), or by a close
+/// that lets go of an ended get told nothing.
+#[cfg(feature = "query")]
+#[test]
+fn a_close_beside_an_ended_gets_call_returns_after_the_end_is_told() {
+    use std::sync::mpsc::channel;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use wz_session_core::reply_sink::ReplyRef;
+
+    /// Tells the get's let-go as it drops.
+    struct LetGo(Arc<Mutex<Vec<String>>>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push("let go".to_owned());
+        }
+    }
+
+    let router = super::Router::start(CatchAll::None);
+    let engine = super::open(&router);
+    router.send(Command::Answer("demo/g/**", b"r"));
+    super::until(&engine, "the router to settle", || {
+        router.seen(|s| s.settled)
+    });
+    let (entered, inside) = channel::<()>();
+    let (release, released) = channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let (seen, last) = (told.clone(), LetGo(told.clone()));
+    let callback = ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+        let _ = &last;
+        let payload = String::from_utf8_lossy(&reply.payload.to_vec()).into_owned();
+        seen.lock().unwrap().push(format!("{payload} begins"));
+        if payload == "r" {
+            let _ = entered.lock().unwrap().send(());
+            let _ = released
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+        }
+        seen.lock().unwrap().push(format!("{payload} returns"));
+    });
+    let issued = engine.issue_get(
+        &wz_capi_port::GetOrder::plain(
+            "demo/g/a",
+            &WireKey::literal(),
+            wz_capi_port::GetOf::Query(remote_get().ask()),
+        ),
+        None,
+        callback,
+    );
+    assert_eq!(issued, Ok(1));
+    let stepping = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            while !SessionDrive::is_closed(&*engine) {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        })
+    };
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the reply is handed");
+    engine.time_out_every_get();
+    assert_eq!(
+        *told.lock().unwrap(),
+        ["r begins"],
+        "nothing beside the call"
+    );
+    let closing = {
+        let engine = engine.clone();
+        std::thread::spawn(move || SessionDrive::close(&*engine))
+    };
+    while !SessionDrive::is_closed(&*engine) {
+        std::thread::yield_now();
+    }
+    release.send(()).expect("the call waits for its release");
+    closing.join().expect("the close returns");
+    assert_eq!(
+        *told.lock().unwrap(),
+        [
+            "r begins",
+            "r returns",
+            "Timeout begins",
+            "Timeout returns",
+            "let go"
+        ]
+    );
+    stepping.join().expect("the step returns");
+}
+
 /// What a get's end of [`a_join_made_inside_a_gets_end_returns_at_once`] reaches: its engine,
 /// and whether its joins returned.
 #[cfg(feature = "query")]
