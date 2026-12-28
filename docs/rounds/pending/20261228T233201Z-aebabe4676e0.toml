@@ -1,0 +1,31 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A key stays alive while one node says a token on it
+
+A node whose link broke at its own end dials again at once, and a program that ended and started again is another node on the same key. Either way the listener holds the old link beside the new one until it learns that the old one ended. The old link's end took back every token its peer had declared over it, and each was told gone to the liveliness subscribers with no look at who else said the key. A subscriber so heard the new token and then its end, and held for dead a program that was connected and went on sending. A session at its defaults met it each time a node came back. A member of a multicast group that left did the same to a key another member said.
+
+A key is told gone as the last token on it goes with the node that said it. As each token of a lost link, or of a lost member of a group, is taken out of its rows, the same hold of the session asks whether any row left holds the key, of whichever node, link or group. Where one does, nothing is told. The node's id is not asked, and no time and no order of arrival is read. A token still owed its own retraction counts too, so where every node that said a key went, the last token taken is told gone, once, whichever threads met the ends. This is zenoh's rule at a closed face: its tables tell a key's end only where no face holds a token on it.
+
+A node that says two tokens on one key and is lost is told gone once, where it was told twice.
+
+A retraction the node itself says is told as before, whoever else says the key, as zenoh-pico tells each one it reads.
+
+Three neighbours stay as they were, each right in its last state: the second node's token is told alive again, a token undeclared over the new link is told gone a second time as the old link ends, and a liveliness get waits on the dead link until it ends or the get's time does.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/pinned.rs: a lost link's token is told gone only where no row left holds its key, asked under the hold that took it
+- crates/wz-capi-coop/src/engine/direct.rs: a lost group member's tokens ask the same function, and a retraction the member said does not
+- crates/wz-capi-coop/src/tests/listen.rs: ten runs of two links on one key, told as the links end, and two nodes that fall silent one after the other
+- crates/wz-capi-coop/src/tests/group.rs: two members on one key lost by lease, by Close and with the group's link, a member beside a link, and a retraction a member says
+- scripts/lib/nondefault_test_legs.toml: a leg for the member beside a link
+'''
+verification = '''
+- Every test runs in the simulated world under every seed. Two links on one key: the old one ends after the new one said the token, the new one ends and the old stays, the old one ends first, both end one after the other and in one turn, the second node says no token, says another key, or names the key by a prefix, and is the same node or another. Two nodes that fall silent take the key with the last lease. Two members of a group lose theirs by lease, by Close and with the group's link, a member and a link in either order, and a retraction a member says is told as before.
+- Tests of wz-capi-coop pass with app-transport, group, liveliness and multicast-beside-unicast: 7 by the filter tests::group::alive. With app-transport, group and liveliness: 116 by tests::group. With listen, liveliness, liveliness-get, query, queryable, link-settings and connectivity: 143 by listen, 3 ignored.
+- cargo check of wz-capi-pico is clean in the release profile's feature sets with many threads and with one, each with its tests and without.
+- Clippy with warnings refused is clean of wz-capi-coop in its default form.
+- The new tests were not run on the code before the fix. Clippy in the release's features, the sizes of the images and the tests in a build that numbers its links (link-sets) were not run on this commit, and nothing was run on Windows.
+'''
+carry = '''
+- None.
+'''
