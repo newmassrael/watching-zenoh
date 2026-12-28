@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The engine compiles again in the builds that make no write filter's match
+
+A write's reach may be narrowed by what a write filter counts, and two makers alone say what that filter is
+told by: a put's or a filter link's reach, and a get's. A build of the engine that has neither, among them the
+one the landing's checks keep with few features, held a case of an enum nobody makes, which is an error.
+The case is built with its makers, and a match of a build without them tells of none.
+
+The branch that carries this holds the other forms that read red after a landing as well: the lock of a session's
+late let-go is made where it stays, as a kernel's lock has to be, and a put that goes first is read only where a
+send waits.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/filter_scope.rs: HeardOut::Filter and what reads it are built under wz_row_reaches, and FilterMatch::told_all holds the one match over the cases.
+- crates/wz-capi-coop/src/engine.rs: the let_go_later mutex is made in its place through os::mutex_in, with no value of it moved in.
+- crates/wz-capi-coop/src/engine/push/put.rs and crates/wz-capi-coop/src/engine/room_wait.rs: block_first and SendWait::goes_first are built where wz_send_waits is.
+- crates/wz-capi-coop/src/tests.rs and crates/wz-capi-coop/src/tests/plain_put.rs: the stand-in's answers to an Interest and the tests that use them are built with declare.
+- crates/wz-capi-coop/src/tests/held_puts.rs: the boxed put of a test's program has a name.
+- crates/wz-capi-pico/src/session.rs: admit_stated_tables reads its config in a build that has none of the tables.
+'''
+verification = '''
+- cargo check -p wz-capi-coop --lib --no-default-features --features=std,transport-stats, the lean build of land_compiles.py: exit 0.
+- cargo check -p wz-capi-coop, the plain build of the same pair: exit 0, so no error stood behind the first.
+- land_preflight.py --tip: rc 0 onto origin/main 0f4b0ecf1913.
+'''
+carry = '''
+- The red itself was not reproduced on main before the repair; the two builds were asked of the repaired tree alone.
+- No unit test, no kernel form and no image was run or measured for this merge.
+'''
