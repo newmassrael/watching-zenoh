@@ -1204,9 +1204,14 @@ mod held {
         let _program = crate::programs::admit();
         // SAFETY: as the test above; what the callback reads outlives the session.
         unsafe {
-            let Some(mut cfg) = holding(true) else {
+            if holding(true).is_none() {
                 return;
-            };
+            }
+            let own = [
+                (c"replay-serve-holds-sends", c"on"),
+                (c"local-subscriber", c"on"),
+            ];
+            let mut cfg = config_under(&own).expect("the build delivers to its own");
             let world = World::new();
             let streams = Streams::new();
             let answers = streams.next_session();
