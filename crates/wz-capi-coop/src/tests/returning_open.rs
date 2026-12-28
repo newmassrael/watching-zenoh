@@ -862,7 +862,7 @@ fn an_open_that_leaves_its_dials_stands_its_port_and_dials_at_the_first_step() {
 
         // One that dials nothing is open at its open.
         let sim = Sim::new(seed);
-        let engine = ports_standing(&sim, sim.config().dial(Vec::new()), true, false);
+        let engine = ports_standing(&sim, sim.config().dial(Vec::<String>::new()), true, false);
         assert!(!engine.opens_by_steps(), "seed {seed:#x}: nothing is ahead");
         assert_eq!(
             written(&engine, PublishOptions::put()),
