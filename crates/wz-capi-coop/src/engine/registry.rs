@@ -5280,6 +5280,7 @@ mod tests {
     #[test]
     fn a_retraction_told_in_two_messages_leaves_each_end_once() {
         use super::super::replay::{tell_asked, Delta};
+        use sce_forge_runtime::codec::SceCursor;
         use wz_session_core::pubsub::{KeptTold, OnLinkInterest};
         const GONE: u32 = 900;
         let mut held = held(2);
@@ -5298,12 +5299,17 @@ mod tests {
             0,
             Some("live/a"),
         )
-        .expect("a literal key builds");
+        .expect("a literal key builds")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
+        let asked = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&asked))
+            .expect("it decodes");
         peer.subscribers_mut().tell_every_unasked();
         let mut answer = None;
         peer.subscribers_mut().take_link_interest(
             tables,
-            &asked.try_as_borrowed().expect("a borrowed view"),
+            &asked,
             0,
             true,
             OnLinkInterest::new(&mut |_, read| {
