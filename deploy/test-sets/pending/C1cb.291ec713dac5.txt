@@ -1,0 +1,6 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1cb :: wz-session-core|tests/it/main.rs|files::handshake::session_fsm_driver_loop::an_empty_datagram_is_no_message_of_a_handshake" = ""
