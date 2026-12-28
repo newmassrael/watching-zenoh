@@ -446,30 +446,6 @@ mod tests {
             false
         }
 
-        #[cfg(feature = "keyexpr-includes")]
-        pub(super) fn chunk_includes(a: &str, b: &str) -> bool {
-            if a == b {
-                return true;
-            }
-            if is_verbatim_chunk(a) || is_verbatim_chunk(b) {
-                return false;
-            }
-            #[cfg(feature = "keyexpr-wildcard-single")]
-            {
-                if a == "*" {
-                    return true;
-                }
-                if b == "*" {
-                    return false;
-                }
-            }
-            #[cfg(feature = "keyexpr-dollar-star")]
-            if a.contains("$*") {
-                return chunk_matches_with_dsl(a, b);
-            }
-            false
-        }
-
         pub(super) fn intersect_by_descent(a: &[&str], b: &[&str]) -> bool {
             match (a.first(), b.first()) {
                 (None, None) => true,
