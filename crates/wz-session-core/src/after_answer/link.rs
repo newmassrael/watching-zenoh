@@ -120,6 +120,9 @@ pub struct LinkAsk<'a> {
     /// Whether the link at a place asked for an answer more that did not begin: the end of the one
     /// before is told once it did, so what waits for the last answer of the link finds it.
     pub asks: &'a dyn Fn(u32) -> bool,
+    /// So many puts for the link of a generation at a place were refused for its room in the run that
+    /// let go of their node, so none comes again ([`LinkRun::lost`]).
+    pub lost: &'a dyn Fn(u32, u64, u32),
 }
 
 impl AfterLink {
@@ -248,6 +251,8 @@ pub struct LinkRun {
     node: AfterLink,
     /// A put of the run found the link with no room, so none is made behind it.
     lacked: Cell<bool>,
+    /// The puts of the run its caller was told to make again.
+    refused: Cell<u32>,
     /// The put under way found no one there to take it.
     missed: Cell<bool>,
     /// The link may keep a chain of a put the run has not made again.
@@ -292,6 +297,21 @@ impl LinkRun {
     /// The put under way found the link with no room.
     pub fn lacks(&self) {
         self.lacked.set(true);
+    }
+
+    /// A put of the run is answered as one to make again: the one that found no room, or one behind it.
+    pub fn refuses(&self) {
+        self.refused.set(self.refused.get().saturating_add(1));
+    }
+
+    /// The puts of the run that no run makes again, since it let go of its node: lost on its link. None
+    /// of a run that comes again, nor of one whose link went first.
+    pub fn lost(&self) -> u32 {
+        if self.node.is_released() && !self.is_last() {
+            self.refused.get()
+        } else {
+            0
+        }
     }
 
     /// The put under way was refused by nothing, and nothing took it.
@@ -531,6 +551,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 _reserved: 0,
             },
             lacked: Cell::new(false),
+            refused: Cell::new(0),
             missed: Cell::new(false),
             resumes: Cell::new(node.is(RESUMES)),
         };
@@ -717,6 +738,7 @@ mod tests {
             over: &|_, rid| over.contains(&rid),
             stands: &|place, _| !gone.contains(&place),
             asks: &|place| asks.contains(&place),
+            lost: &|_, _, _| {},
         };
         let Some(run) = waits.take_link(&ask) else {
             return false;
@@ -912,6 +934,37 @@ mod tests {
         assert!(matches!(chain, Ok(Some((1, 11, _)))), "{chain:?}");
         assert_eq!(passed(&waits, FILTER), [2]);
         assert_eq!(waits.let_go(NonNull::from(&nodes[1])), Ok(None));
+    }
+
+    /// The puts a run is refused are lost where it let go of its node, and none where it comes again or
+    /// its link went before it. Turned red by a put that comes again told as lost, or by a loss told of a
+    /// run that was refused none.
+    #[test]
+    fn the_puts_refused_in_the_run_that_lets_go_are_lost() {
+        let ran = Cell::new(0);
+        for (gone, lets_go, refused, lost) in [
+            (false, true, 3, 3),
+            (false, true, 0, 0),
+            (false, false, 3, 0),
+            (true, true, 3, 0),
+        ] {
+            let node = node(&ran, Awaited::Over);
+            let mut waits = table();
+            assert_eq!(keep(&mut waits, &node, of(3, 7)), Ok(()));
+            let gone: &[u32] = if gone { &[3] } else { &[] };
+            assert!(run_one(&mut waits, &[7], gone, |_, run| {
+                for _ in 0..refused {
+                    run.lacks();
+                    run.refuses();
+                }
+                if lets_go {
+                    assert!(node.let_go_here(HERE) || !gone.is_empty());
+                }
+                assert_eq!(run.lost(), lost, "{gone:?} {lets_go} {refused}");
+            }));
+            let left = waits.let_go(NonNull::from(&node));
+            assert_eq!(left.is_ok(), !lets_go && gone.is_empty());
+        }
     }
 
     /// The nodes that stand at one time are each numbered by themselves, since a link names whose chain

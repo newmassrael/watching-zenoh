@@ -348,6 +348,11 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         } else if run.leaves_a_chain() {
             leave(&on, link_sender(run.number()));
         }
+        let lost = run.lost();
+        if lost != 0 {
+            let (place, generation) = run.at();
+            (link.lost)(place, generation, lost);
+        }
         let mut nodes = self.nodes.lock();
         nodes.end_link(&run);
         self.tell(&nodes);
@@ -450,6 +455,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                 return PutBegins::Ordinary;
             }
             if run.lacked() {
+                run.refuses();
                 return PutBegins::Behind;
             }
             self.in_put.store(true, Ordering::Relaxed);
@@ -538,6 +544,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             return sent;
         };
         if run.lacked() {
+            run.refuses();
             return Err(FanoutError::ComesBack);
         }
         if !self.link_stands(stands) {
@@ -713,6 +720,7 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
                         over: &|_, _| true,
                         stands: &|_, _| false,
                         asks: &|_| false,
+                        lost: &|_, _, _| {},
                     },
                     &Abi::run_after,
                     &|_| {},
@@ -793,6 +801,7 @@ mod tests {
                     over: &|_, _| unreachable!("no node stands for a link"),
                     stands: &|_, _| unreachable!("no node stands for a link"),
                     asks: &|_| unreachable!("no node stands for a link"),
+                    lost: &|_, _, _| unreachable!("no node stands for a link"),
                 },
             )
         };

@@ -7572,6 +7572,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Count `messages` lost on the link that were refused for want of its room, each a message of its
+    /// own its sender was told to send again and will not
+    /// ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
+    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    pub fn count_refused_lost(&self, messages: u32) {
+        #[cfg(all(feature = "link-loss-count", wz_data_send))]
+        self.count_lost(
+            u64::from(messages),
+            &self.route(),
+            crate::reliability::Reliability::Reliable,
+            Priority::DEFAULT,
+        );
+        #[cfg(not(all(feature = "link-loss-count", wz_data_send)))]
+        let _ = messages;
+    }
+
     /// Have the chain a send place of this session keeps for `sender`
     /// ([`Self::keeps_chain_for`]) be no one's: a sender that will not come back with its message
     /// says so, and the next message its link has room for cuts it.

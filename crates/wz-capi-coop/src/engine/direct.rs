@@ -19221,6 +19221,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         });
     }
 
+    /// `puts` of a node's run were refused for the room of the link of `generation` at `place`, and the
+    /// run let go of the node: no run makes them again, so they are that link's loss.
+    #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn puts_lost(&self, place: u32, generation: u64, puts: u32) {
+        let Some(face) = self.direct.get(place as usize) else {
+            return;
+        };
+        let turn = self.place_turn();
+        let mut send = face.site.hold_send_under(turn.key());
+        // Asked under the place, which another link takes no sooner than it is let go of.
+        if face.generation() != generation {
+            return;
+        }
+        if let Some(RowSend {
+            part: RowTx::Link(session),
+        }) = send.as_mut().and_then(|send| send.tx())
+        {
+            session.actions.count_refused_lost(puts);
+        }
+    }
+
     /// `f` on each face `faces` names.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     fn on_put_faces(

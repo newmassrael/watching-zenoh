@@ -550,8 +550,9 @@ const _: () = {
 /// a put made outside a run would go there: to no other link, no group and no subscriber of the
 /// session. It waits for no room and is not dropped for want of it, and answers `ZEXT_ERR_BUSY` where
 /// there is none, as does every one of the run after it; the run then returns, and runs again once the
-/// session looked at the link again, first making the same put again. No such `after` holds the turn of
-/// another up. The 32 queries waited for are not counted for it.
+/// session looked at the link again, first making the same put again. Those of a run that lets go of
+/// `after` are made again by none: each counts in `messages_lost_this_life` of the link. No such
+/// `after` holds the turn of another up. The 32 queries waited for are not counted for it.
 ///
 /// It runs: once the answer is over, `awaits` then having `ZEXT_AFTER_ANSWER_ENDED` set from there on,
 /// and `ZEXT_AFTER_ANSWER_CUT` beside it as said above; once more after each `ZEXT_ERR_BUSY`; whenever

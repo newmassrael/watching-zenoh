@@ -134,6 +134,8 @@ struct Beside {
     ends: RefCell<Vec<(bool, bool)>>,
     /// Let go of the node once nothing waits.
     lets_go: Cell<bool>,
+    /// Whether a run makes every put that waits, those behind one that comes back among them.
+    presses: Cell<bool>,
     node: Cell<*const AfterLink>,
 }
 
@@ -146,6 +148,7 @@ impl Beside {
             told: RefCell::default(),
             ends: RefCell::default(),
             lets_go: Cell::new(false),
+            presses: Cell::new(false),
             node: Cell::new(core::ptr::null()),
         }
     }
@@ -165,7 +168,10 @@ impl Beside {
             (this, &*this.node.get())
         };
         this.ends.borrow_mut().push(node.told());
-        loop {
+        if this.presses.get() {
+            this.press();
+        }
+        while !this.presses.get() {
             let Some(next) = this.waits.borrow().front().cloned() else {
                 break;
             };
@@ -182,6 +188,21 @@ impl Beside {
         if this.lets_go.get() {
             assert!(node.let_go_here(<IpEngine as SessionApi>::run_thread()));
         }
+    }
+
+    /// Make every put that waits, and keep those that come back.
+    fn press(&self) {
+        let waits = self.waits.take();
+        let back = waits.into_iter().filter(|next| {
+            let told = match self.session.upgrade() {
+                Some(engine) => self.publisher.put(&engine, next),
+                None => Err(FanoutError::LinkLost),
+            };
+            self.told.borrow_mut().push(told);
+            is_back(&told)
+        });
+        let back = back.collect();
+        self.waits.replace(back);
     }
 
     fn runs(&self) -> usize {
@@ -211,8 +232,8 @@ impl Beside {
         unsafe { engine.after_answer_link(row, NonNull::from(node), self.publisher.filter) }
     }
 
-    /// A put its program makes outside the node's run and leaves to the node: sent to the links it does not stand for, and
-    /// kept for the one it does.
+    /// A put its program makes outside the node's run and leaves to the node: sent to the links it does
+    /// not stand for, and kept for the one it does.
     fn put_beside(&self, engine: &EngineHold<IpEngine>, payload: &[u8]) {
         let told = self.publisher.left(1).put(engine, payload);
         assert!(told.is_ok(), "{told:?}");
@@ -379,6 +400,89 @@ fn a_refused_node_stands_for_nothing_and_the_close_runs_what_stands() {
         assert!(program.waits.borrow().is_empty());
         let told = program.told.borrow();
         assert!(matches!(told[..], [Err(told)] if told != FanoutError::ComesBack));
+    });
+}
+
+/// The puts of a node refused for its link's room are that link's loss where the run they were refused
+/// in let go of the node, one each, whether the link began one of them or not, and no loss while a run
+/// comes that makes them again, nor once it made them. Turned red by a loss told of a put its program
+/// makes again, or by one none makes again that no one is told of.
+#[cfg(feature = "link-facts")]
+#[test]
+fn the_puts_refused_as_a_node_is_let_go_of_are_its_links_loss() {
+    each_seed(|seed| {
+        for door in DOORS {
+            for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+                for (begun, lets_go) in [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let world = Dialled::new(seed);
+                    let (sim, engine) = (&world.sim, &world.engine);
+                    let publisher = Publisher::on(engine, door, congestion);
+                    world.router.send(Command::DeclareSubscriber(1, "demo/**"));
+                    sim.steps_until(engine, 0, "the filter to open", || {
+                        !engine.write_filter_active(publisher.filter)
+                    });
+                    let program = Beside::on(engine, publisher);
+                    let node = program.node();
+                    let _closes = Closes(engine);
+                    let row = asked_row(sim, engine, &world.kept);
+                    // SAFETY: both stand until the session is closed.
+                    assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
+                    let lost =
+                        || SessionApi::session_link_counts(&**engine).messages_lost_this_life;
+                    if begun {
+                        sim.bound_streams(1_000);
+                    } else {
+                        sim.withhold_room(STAND_IN_AT);
+                    }
+                    let of = payloads(MANY, LONG);
+                    program.waits.borrow_mut().extend(of.iter().cloned());
+                    program.presses.set(true);
+                    assert_eq!(engine.link_again(NonNull::from(&node)), Ok(()));
+                    sim.withhold_room(STAND_IN_AT);
+                    let went = of.len() - program.waits.borrow().len();
+                    let left = of.len() - went;
+                    assert!(left >= 3, "CONTROL: the link filled at {went}");
+                    world.steps();
+                    let case = (door, congestion, begun, lets_go);
+                    assert!(lost() == 0, "{case:?}: {} lost of {left} to come", lost());
+                    program.waits.borrow_mut().truncate(3);
+                    program.lets_go.set(lets_go);
+                    let runs = program.runs();
+                    let _ = engine.link_again(NonNull::from(&node));
+                    for _ in 0..100 {
+                        if program.runs() > runs {
+                            break;
+                        }
+                        world.steps();
+                    }
+                    assert!(program.runs() > runs, "{case:?}: its run came");
+                    let refused = program.waits.borrow().len();
+                    if lets_go {
+                        assert_eq!((refused, lost()), (3, 3), "{case:?}");
+                        assert_eq!(
+                            engine.link_again(NonNull::from(&node)),
+                            Err(AfterRefused::Over)
+                        );
+                    } else {
+                        assert_eq!((refused, lost()), (3, 0), "{case:?}");
+                    }
+                    sim.give_room(STAND_IN_AT);
+                    if !lets_go {
+                        sim.steps_until(engine, 0, "every put to end", || {
+                            program.waits.borrow().is_empty()
+                        });
+                    }
+                    sim.rest(engine);
+                    let mut all = of[..went].to_vec();
+                    if !lets_go {
+                        all.extend_from_slice(&of[went..went + 3]);
+                    }
+                    assert!(world.heard() == all, "{case:?}");
+                    assert_eq!(lost(), if lets_go { 3 } else { 0 }, "{case:?}: once each");
+                }
+            }
+        }
     });
 }
 
