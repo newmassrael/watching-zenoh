@@ -9,6 +9,7 @@
 use wz_capi_port::{
     AfterLink, AfterRefused, FilterId, FilterPlane, FilteredPut, FilteredWrite, LeftPut, SessionApi,
 };
+use wz_session_core::after_answer::MOST_PUTS;
 use wz_session_core::publish_options::{QosLevels, WriteAsks, WriteOwn};
 
 use super::super::DoorPut;
@@ -137,6 +138,8 @@ struct Beside {
     /// Give up what waits, and the node, in the run a put comes back in.
     gives_up: Cell<bool>,
     node: Cell<*const AfterLink>,
+    /// The puts still to come of a program that gives itself two for each that went.
+    comes: Cell<u32>,
 }
 
 impl Beside {
@@ -150,6 +153,7 @@ impl Beside {
             lets_go: Cell::new(false),
             gives_up: Cell::new(false),
             node: Cell::new(core::ptr::null()),
+            comes: Cell::new(0),
         }
     }
 
@@ -185,10 +189,20 @@ impl Beside {
                 return;
             }
             this.waits.borrow_mut().pop_front();
+            for _ in 0..this.comes.get().min(2) {
+                this.next_comes();
+            }
         }
         if this.lets_go.get() {
             assert!(node.let_go_here(<IpEngine as SessionApi>::run_thread()));
         }
+    }
+
+    /// One more of the puts to come waits, which says how many do.
+    fn next_comes(&self) {
+        let left = self.comes.get();
+        self.waits.borrow_mut().push_back(left.to_be_bytes().into());
+        self.comes.set(left - 1);
     }
 
     fn runs(&self) -> usize {
@@ -233,6 +247,14 @@ pub(super) fn asked_row(sim: &Sim, engine: &EngineHold<IpEngine>, kept: &Kept) -
         kept.lock().unwrap().is_some()
     });
     sim.rest(engine);
+    kept.lock().unwrap().take().expect("the kept query")
+}
+
+/// The next query `kept` holds once it came, what the session owes left as it is then.
+fn asked_beside(sim: &Sim, engine: &EngineHold<IpEngine>, kept: &Kept) -> QueryRow {
+    sim.steps_until(engine, 0, "the question to be read", || {
+        kept.lock().unwrap().is_some()
+    });
     kept.lock().unwrap().take().expect("the kept query")
 }
 
@@ -302,6 +324,58 @@ fn the_link_a_node_stands_for_is_sent_what_it_missed_at_its_own_pace() {
                 let gone = NonNull::from(&node);
                 assert_eq!(engine.link_again(gone), Err(AfterRefused::Over));
                 assert_eq!(engine.let_go_of_link(gone), Err(AfterRefused::Over));
+            }
+        }
+    });
+}
+
+/// A run whose program always has more to put, on a link that takes each, ends all the same: what the
+/// link's peer asks meanwhile is read before the rest goes, which goes by itself, with no wait and
+/// nothing come from the peer, once and in order. The CONTROL is what waits as the question is read.
+/// Turned red by a run that ends only once nothing is left, behind which the session reads nothing, or
+/// by one stopped for its count that no look at the link brings again.
+#[test]
+fn a_run_that_always_has_more_to_put_lets_its_link_be_read() {
+    const PUTS: u32 = 300;
+    each_seed(|seed| {
+        for door in DOORS {
+            for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+                let world = Dialled::new(seed);
+                let (sim, engine) = (&world.sim, &world.engine);
+                let publisher = Publisher::on(engine, door, congestion);
+                world.router.send(Command::DeclareSubscriber(1, "demo/**"));
+                sim.steps_until(engine, 0, "the filter to open", || {
+                    !engine.write_filter_active(publisher.filter)
+                });
+                let program = Beside::on(engine, publisher);
+                let node = program.node();
+                let _closes = Closes(engine);
+                let row = asked_row(sim, engine, &world.kept);
+                // SAFETY: both stand until the session is closed.
+                assert_eq!(unsafe { program.stands(engine, row, &node) }, Ok(()));
+                program.lets_go.set(true);
+                program.comes.set(PUTS);
+                program.next_comes();
+                let started = sim.clock().now_us();
+                world.router.send(Command::Query(6, HISTORY));
+                engine.release_query(row);
+                let made = MOST_PUTS as usize;
+                assert_eq!((program.runs(), program.came_back()), (1, 1));
+                assert_eq!(program.told.borrow().len(), made + 1);
+                let second = asked_beside(sim, engine, &world.kept);
+                assert!(program.comes.get() > 0, "CONTROL");
+                engine.release_query(second);
+                sim.rest(engine);
+                assert_eq!(sim.clock().now_us(), started, "nothing was waited for");
+                let sent: Vec<_> = (1..=PUTS).rev().map(|at| at.to_be_bytes().into()).collect();
+                assert!(world.heard() == sent, "{door:?} {congestion:?}");
+                assert_eq!(program.runs(), program.came_back() + 1);
+                assert_eq!(
+                    program.told.borrow().len(),
+                    sent.len() + program.came_back()
+                );
+                let gone = NonNull::from(&node);
+                assert_eq!(engine.link_again(gone), Err(AfterRefused::Over));
             }
         }
     });

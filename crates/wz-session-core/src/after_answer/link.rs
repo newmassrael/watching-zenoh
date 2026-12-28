@@ -48,6 +48,11 @@ const LAST: u32 = 1 << 6;
 /// Its number among the nodes that stand lies above the bits before.
 const NUMBERED: u32 = 8;
 
+/// How many puts a run makes before one is refused for the others' sake: its program may be given more
+/// to send faster than its link is sent it, and the thread the run is on may be the one that reads what
+/// the session's peers ask.
+pub const MOST_PUTS: u32 = 16;
+
 /// What a C program lends for one query of a link: a node with [`LINK`](super::LINK) in its number,
 /// and the words its library keeps of it, laid out for C. All but the function, the context, the number
 /// and the publisher is zero before it is first kept.
