@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get that keeps the latest reply of each key held back at most eight replies, of every get of the session together, each of at most about 1.3 KB; a reply past them was handed on as it came and only counted, so a program was handed an older value of a key beside its newest: ten replies for nine keys, two for one key of 1,500 bytes. zenoh-pico holds them in a list with no such bound. On a host a session now holds up to 1,024 replies (MAX_PENDING_REPLIES) and long ones whole: the first eight rows are those the session is given as it opens, and the other rows and the bytes no row holds lie in the far area of the key arena, addresses until they are used, whose bound KEY_ARENA_BYTES goes from 4 to 16 MiB. Replies leave the keys a quarter of it. A reply there is still no room for is handed on at once and told in the log, its key held for its time alone, so an older one after it is dropped and the last reply handed for a key is its newest. A microcontroller keeps eight rows and its arena.
+'''
+changes = '''
+- crates/wz-session-core/src/reply_hold.rs: the rows and the bytes past a hold's table, the time kept of a reply handed on, the session's own limit held in the table too, the refusal told in the log
+- crates/wz-session-core/src/key_arena.rs, bounded.rs: bytes of the arena that are no key's, refused past three quarters of it
+- crates/wz-session-core/src/session_tables.rs, session_tables/get_end.rs: the hold lent the session's keys and its limit
+- crates/wz-session-core/src/unsent_replies.rs, crates/wz-capi-coop/src/engine/owed.rs: the store of replies a link had no room for counts its own rows, eight as before
+- deploy/wz-config.toml and what it generates: MAX_PENDING_REPLIES 1,024 and KEY_ARENA_BYTES 16 MiB on a host, 8 and 11,984 without an operating system
+- tools/wz-verify/wz-verify/src/gates/limit_read_gate.rs: the one constant that sizes the rows a hold lays out
+'''
+verification = '''
+- On 2771e233b41, main 0351c531b34 merged: land_preflight.py --tip exit 0
+- cargo test -p wz-capi-coop, features advanced, ticker, query, queryable, liveliness, push, read-team, listen, the filters of gets, replies, arenas, waits, closes, queryables and the engine: 681 passed, 4 ignored; one example in the text of Session::with_places does not compile, as on main, whose engine.rs is the same
+- On 01427fd8f76, before that merge
+- cargo clippy --all-targets, default forms of wz-session-core and wz-capi-coop, warnings denied: exit 0 each
+- cargo test -p wz-session-core --lib, features storage-profile, log, filters reply_hold, key_arena, session_tables, unsent_replies, limits: 402 passed; among them 1,024 keys held, a reply of 8 MiB held whole, the keys' quarter taken after replies filled the rest
+- cargo test -p wz-capi-pico --test wz_capi_pico_it, filter files::get_completion: 7 passed
+- On cad47a439df, before a row's borrow was rewritten: cargo test -p wz-capi-coop, features advanced, ticker, query, queryable, liveliness, push, read-team, listen, filters of gets, replies, arenas and tables: 273 passed, 1 ignored; among them 1, 9, 20 and 300 keys and 1,200, 1,500 and 2,500 bytes, each key's older and newer value in both orders, the newer ones of one time
+- On df870bf2715, before main was merged: the same test with WZ_LIMIT_PICO_FRAG_MAX_BYTES=262144, 1 and 9 keys of 100,000 bytes: passed
+- Pages right after an open: not measured; the rows an open is given are eight as before and the arena past its near blocks is addresses, so none more is expected
+- Not run before the landing: the other forms' clippy, the sizes, the page counts, a run against zenoh-pico
+'''
+carry = '''
+- replies held share about 12 MiB a session, each in one block, so 300 keys of 100,000 bytes are not all held; those past it are handed on and logged
+- the longest message a session rejoins is still PICO_FRAG_MAX_BYTES of the build, 4,096 where nothing states it
+- a stated MAX_PENDING_REPLIES under eight is now held on a session whose tables are laid out for the build
+- a get finds a key by a walk of the replies it holds, as zenoh-pico's list does
+'''
