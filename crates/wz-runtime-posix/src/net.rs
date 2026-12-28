@@ -1608,6 +1608,40 @@ mod tests {
             let made = FdWake::open().expect("CONTROL: the host makes an eventfd");
             assert!(made.read >= 0 && made.read == made.write);
         }
+
+        /// A wait for a stream's room alone ends as the peer closes the stream with bytes of it
+        /// unread, which the kernel answers with a reset, and the write after the wait fails: a send
+        /// that waits with no read beside it learns so that its peer left. The CONTROL is that the
+        /// stream was full. Turned red by a wait that ends on room and on no other event.
+        #[test]
+        fn a_wait_for_room_ends_as_the_peer_resets_the_stream() {
+            use std::io::{ErrorKind, Write};
+            use std::os::fd::AsRawFd;
+            const LONG_US: u64 = 60_000_000;
+            let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+            let at = port.local_addr().expect("the port's address");
+            let mut near = std::net::TcpStream::connect(at).expect("connected");
+            let (far, _) = port.accept().expect("accepted");
+            near.set_nonblocking(true).expect("a write that waits for nothing");
+            let on = WaitOn::Socket(usize::try_from(near.as_raw_fd()).expect("a descriptor"));
+            while PosixWaits.wait_ready(&mut [LinkWait::room(on)], 0) == 1 {
+                let _ = near.write(&[0; 4096]);
+            }
+            assert!(!PosixWaits.wait_room(on, 0), "CONTROL: the stream is full");
+            drop(far);
+            let failed = loop {
+                assert_eq!(PosixWaits.wait_ready(&mut [LinkWait::room(on)], LONG_US), 1);
+                assert!(PosixWaits.wait_room(on, LONG_US));
+                match near.write(&[0; 4096]) {
+                    Err(error) if error.kind() != ErrorKind::WouldBlock => break error.kind(),
+                    _ => {}
+                }
+            };
+            assert!(
+                matches!(failed, ErrorKind::ConnectionReset | ErrorKind::BrokenPipe),
+                "{failed:?}"
+            );
+        }
     }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no
