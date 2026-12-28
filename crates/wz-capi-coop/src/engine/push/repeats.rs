@@ -50,7 +50,7 @@ use core::hint::cold_path;
 use core::sync::atomic::Ordering;
 
 use super::super::pinned::{FirstPin, Walk};
-use super::super::registry::{PushCame, NOTHING_CAME};
+use super::super::registry::NOTHING_CAME;
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::callbacks::SampleStretch;
