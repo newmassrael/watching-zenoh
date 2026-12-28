@@ -168,7 +168,7 @@ asks = [
 ]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
-with = ["SESSION-OPEN","SUBSCRIBER-DECLARE","SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
 when = "The LT sends a Push on a/b whose Put has a source info (id 0x1, not mandatory) and, after it, an attachment."
 then = "The UT indicates the sample with that attachment and the payload."
 
@@ -380,7 +380,7 @@ asks = [
 ]
 configuration = "CF-UC-IUT-DIALS"
 primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
-with = ["SESSION-OPEN","SUBSCRIBER-DECLARE","SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
 when = "The LT sends one Frame of two messages: a final declaration for an Interest the implementation did not send, with an extension of its own that the base does not define, M clear, a byte sequence of 5 bytes, and a Push on a/b."
 then = "The UT indicates the sample of the Push."
 

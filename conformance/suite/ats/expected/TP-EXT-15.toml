@@ -2,12 +2,24 @@ format = "wz-conformance-expected"
 format_version = 1
 
 [libraries]
-zenoh-pico = "pass"
-wz-pico = "pass"
+zenoh-pico = "fail"
+wz-pico = "fail"
 zenoh = "pass"
 wz-zenoh = "pass"
 zenoh-c = "pass"
 wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico", "wz-pico"]
+text = '''
+zenoh-pico reads nothing for the body of an extension of the encoding 0b11 and goes on behind its
+header, as if it were a unit: what follows is of no known place, and it gives its user the sample it
+reads there. wz's library with the interface of zenoh-pico does the same. The other libraries refuse the
+message.
+'''
+sources = [
+    '`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `_Z_INFO("WARNING: Trying to copy message extension with unknown encoding(%d)", enc);`',
+]
 
 [faults]
 ReadsReservedEncoding = "fail"
