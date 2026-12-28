@@ -1068,6 +1068,11 @@ struct DirectSink<
     /// (`Self::end_declare`).
     #[cfg(feature = "threads")]
     in_take: bool,
+    /// Whether every declaration read under the hold kept (`Self::held`) moved nothing its end
+    /// reads (`Self::end_declare`), so the hold is let go of as a read's (`Self::let_go`). Read
+    /// where one is kept alone, and written wherever one is.
+    #[cfg(all(feature = "declare", feature = "threads"))]
+    quiet: bool,
 }
 
 /// What the sink of a group's records holds beside a face's: the group's notes, which each event
@@ -1136,6 +1141,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             asked,
             #[cfg(feature = "threads")]
             in_take: false,
+            #[cfg(all(feature = "declare", feature = "threads"))]
+            quiet: false,
         }
     }
 
@@ -1230,6 +1237,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             asked: Some(asked),
             #[cfg(feature = "threads")]
             in_take: false,
+            #[cfg(all(feature = "declare", feature = "threads"))]
+            quiet: false,
         }
     }
 
@@ -1459,6 +1468,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(feature = "threads")]
     fn let_go(&mut self) {
         if let Some(held) = self.take_held() {
+            #[cfg(feature = "declare")]
+            if self.quiet {
+                self.engine.let_go_quiet(held);
+                return;
+            }
             self.engine.tell_matching(held.let_go_telling());
         }
     }
@@ -1505,22 +1519,30 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// record is handed (`Self::record`) and as the take ends (`EventSink::takes_units`), so it is
     /// never held while the link is read. Asked after each Declare whether a thread waits for it,
     /// which is then let in there: how long a send waits is no matter of how many units the link
-    /// holds. A get the Declare ended is handed out here.
+    /// holds. A get the Declare ended is handed out here. A `quiet` hold, under which no record moved
+    /// what a hold's end reads, ended no get and owes no listener, so it ends as a read's: as
+    /// zenoh-pico's `_z_register_resource` unlocks the session and does no more
+    /// (`vendor/zenoh-pico/src/session/resource.c` @ `_z_session_mutex_unlock(zn);`).
     #[cfg(all(feature = "declare", feature = "threads"))]
     #[inline(always)]
-    fn end_declare(&mut self, mut held: LiveCore<'a, L, C, Abi>) {
+    fn end_declare(&mut self, mut held: LiveCore<'a, L, C, Abi>, quiet: bool) {
         #[cfg(all(test, feature = "std", feature = "push"))]
         if self.in_take {
             self.engine.takes.declare_ends();
         }
         if !self.in_take || held.is_awaited() {
             self.tells_run(false);
-            self.engine.end_held(held);
+            self.engine.end_declared(held, quiet);
             return;
         }
-        let ended = self.engine.ended_gets(&mut held.0);
+        let ended = if quiet {
+            None
+        } else {
+            self.engine.ended_gets(&mut held.0)
+        };
         if ended.is_none() {
             self.held = Some(held.into_guard());
+            self.quiet = quiet;
             return;
         }
         self.tells_run(false);
@@ -1532,8 +1554,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// See the build with threads: one without has no lock to keep.
     #[cfg(all(feature = "declare", not(feature = "threads")))]
     #[inline(always)]
-    fn end_declare(&mut self, held: LiveCore<'a, L, C, Abi>) {
-        self.engine.end_held(held);
+    fn end_declare(&mut self, held: LiveCore<'a, L, C, Abi>, quiet: bool) {
+        self.engine.end_declared(held, quiet);
+    }
+
+    /// Whether the hold the next Declare is dispatched under moved nothing its end reads yet: one
+    /// of its own, or one kept that every declaration before it left so (`Self::quiet`).
+    #[cfg(feature = "declare")]
+    #[inline(always)]
+    fn begins_quiet(&self) -> bool {
+        #[cfg(feature = "threads")]
+        return self.held.is_none() || self.quiet;
+        #[cfg(not(feature = "threads"))]
+        true
     }
 
     /// Take the session's lock again where the step let go of it since: by the out-of-line take
@@ -1551,6 +1584,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     .fetch_add(1, Ordering::Relaxed);
             }
             self.held = Some(self.engine.lock_called());
+        }
+        // What the step does under it is no declaration's alone.
+        #[cfg(feature = "declare")]
+        {
+            self.quiet = false;
         }
     }
 
@@ -1927,6 +1965,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(declare) = record.lent_declare() else {
             return false;
         };
+        let quiet = self.begins_quiet();
         // Used in the place it is taken to: a hold moved is written again and asked again whether
         // it is one, for each Declare of a peer's run.
         let mut taken = self.take_session();
@@ -1935,20 +1974,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let Some(held) = &mut taken else {
             return false;
         };
-        if declare.of_key() {
-            self.declare_key(&mut held.0, declare);
+        let moved = if declare.of_key() {
+            self.declare_key(&mut held.0, declare)
         } else {
             #[cfg(feature = "liveliness")]
             if token {
-                self.declare_token(&mut taken, declare);
+                self.declare_token(&mut taken, declare)
             } else {
-                self.declare(&mut held.0, declare, None);
+                self.declare(&mut held.0, declare, None)
             }
             #[cfg(not(feature = "liveliness"))]
-            self.declare(&mut held.0, declare);
-        }
+            self.declare(&mut held.0, declare)
+        };
         if let Some(held) = taken {
-            self.end_declare(held);
+            self.end_declare(held, quiet && !moved);
         }
         true
     }
@@ -2598,7 +2637,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// after it (`Self::end_declare`), by the Declare's own entry (`Session::dispatch_declare`).
     /// `token` is the room a token's record is lent in, which no other is handed
     /// (`Self::declare_token`). A DeclFinal lends none, and the get it ended is handed out as the
-    /// lock is let go of (`Session::end_held`).
+    /// lock is let go of (`Session::end_held`). Whether it moved what that hold's end reads.
     // Out of line where it has two callers, of which the one a token's record takes keeps a room.
     #[cfg(feature = "declare")]
     #[cfg_attr(feature = "liveliness", inline(never))]
@@ -2607,16 +2646,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         core: &mut EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
-    ) {
+    ) -> bool {
         self.begin_declare();
-        let refused = self.engine.dispatch_declare(
+        let came = self.engine.dispatch_declare(
             core,
             &self.records,
             declare,
             #[cfg(feature = "liveliness")]
             token,
         );
-        self.tell_refused(core, declare, refused);
+        self.tell_refused(core, declare, came.refused());
+        came.moved()
     }
 
     /// Tell the log of a declaration the face's rows `refused`.
@@ -2643,21 +2683,27 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The Declare of a key, under the hold its record took: the peer's alias bound or unbound
     /// (`ControlParts::dispatch_key_declare`), and the log told of one no row was kept of. No plane and
-    /// no watch reads one, so nothing `Self::declare` reads for them is read.
+    /// no watch reads one, so nothing `Self::declare` reads for them is read. Whether it moved what
+    /// the hold's end reads.
     #[cfg(feature = "declare")]
     #[inline(never)]
-    fn declare_key(&self, core: &mut EngineState<L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
+    fn declare_key(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> bool {
         self.begin_declare();
         #[cfg(test)]
         self.engine.takes.record_entries[RecordKind::Declare as usize]
             .fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "tracing-spans")]
         let _demux = super::routing_spans::demux(&core.engine.transport.wire_zid);
-        let refused = core
+        let came = core
             .hand()
             .control()
             .dispatch_key_declare(self.records.face, declare);
-        self.tell_refused(core, declare, refused);
+        self.tell_refused(core, declare, came.refused());
+        came.moved()
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
@@ -2666,7 +2712,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// liveliness subscriber it reaches once the lock is let go of (`tokens`). The hold of a token
     /// handed is let go of here; that of one that lent nothing, as no token does while no liveliness
     /// subscriber stands, stays in `held`, for its caller to end as every other Declare's
-    /// (`Self::end_declare`).
+    /// (`Self::end_declare`), which is told whether the token moved what that end reads.
     // Out of line: the room holds a key's whole text, which would stand on the stack under every
     // other declaration's chain of calls.
     #[cfg(feature = "liveliness")]
@@ -2675,10 +2721,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         &mut self,
         held: &mut Option<LiveCore<'a, L, C, Abi>>,
         declare: LentDeclare<'_, '_, '_>,
-    ) {
+    ) -> bool {
         use super::registry::{TokenLent, TokenRoom};
         let Some(core) = held else {
-            return;
+            return false;
         };
         #[cfg(test)]
         self.engine
@@ -2689,12 +2735,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let tables = tables(&core.0.app);
         room.news.read_after(tables.last_entity_id());
         room.news.heard(tables.hears_tokens());
-        self.declare(&mut core.0, declare, Some(&mut room));
+        let moved = self.declare(&mut core.0, declare, Some(&mut room));
         if matches!(room.lent, TokenLent::Nothing) {
-            return;
+            return moved;
         }
         let Some(held) = held.take() else {
-            return;
+            return moved;
         };
         #[cfg(feature = "threads")]
         self.tells_run(false);
@@ -2726,6 +2772,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             }
             TokenLent::Nothing => {}
         }
+        moved
     }
 }
 
@@ -17834,7 +17881,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::dispatch_records`] for one Declare of the face `records` reads, lent where its
     /// frame lies: handed to the Declare's own entry into `core`, the state of the session held
     /// (`ControlParts::dispatch_declare_record`), which lends its peer token into `token`. Whether
-    /// the face's rows refused the declaration.
+    /// it moved what the hold's end reads, and whether the face's rows refused the declaration.
     #[cfg(feature = "declare")]
     #[inline(always)]
     fn dispatch_declare<X: RecordActions>(
@@ -17843,12 +17890,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &RecordsLent<'_, X, Abi>,
         declare: LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
-    ) -> bool {
+    ) -> wz_session_core::declare::remote::DeclareCame {
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "tracing-spans")]
         let _demux = super::routing_spans::demux(&core.engine.transport.wire_zid);
-        let refused = records.dispatch_record_by(&mut core.hand(), |hand, face| {
+        let came = records.dispatch_record_by(&mut core.hand(), |hand, face| {
             hand.control().dispatch_declare_record(
                 face,
                 declare,
@@ -17863,9 +17910,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let next = tables(&core.app).next_entity_id();
             if core.engine.hear_gateway(records.face.id(), declare, next) {
                 self.gossip_owes_faces(core);
+                return came | wz_session_core::declare::remote::DeclareCame::MOVED;
             }
         }
-        refused
+        came
     }
 
     /// A step of the answers to the peer's Interests of the face `face` reads, answered through
