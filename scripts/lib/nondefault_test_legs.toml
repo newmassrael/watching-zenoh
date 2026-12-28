@@ -7694,6 +7694,22 @@
 "wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 time-base" = ""
 "wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 transfer-endpoint" = ""
 
+# The same bound endpoints in a build whose options state a locality and whose sessions hand a put
+# to their own subscribers, which an endpoint's puts go past.
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256" = "wz-capi-pico|hook|transfer_endpoint::binding_tests::|"
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 app-transport" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 config-drive" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 config-limits" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 config-policy" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 connectivity" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 face-send-places" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 link-peer" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 locality-options-sub" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 publication-fallback" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 session-step" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 time-base" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 transfer-endpoint" = ""
+
 # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
 # once with the program's time base, where the silence test runs, and once without, where any
 # time base is refused by name; and the doors' library's view of the transfer closure
