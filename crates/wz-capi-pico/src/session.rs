@@ -2898,7 +2898,7 @@ mod open_persistence_tests {
 
     #[cfg(feature = "link-tcp")]
     const GOOD: &str = "tcp/127.0.0.1:7447";
-    #[cfg(feature = "link-tcp")]
+    #[cfg(all(feature = "link-tcp", feature = "peer"))]
     const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
     /// A scheme no build has a link for.
     #[cfg(feature = "link-tcp")]
