@@ -339,7 +339,7 @@ impl Debts {
     }
 
     /// Whether an answer of the face is left to send, within its wait for room or past it.
-    #[cfg(wz_owes_answers)]
+    #[cfg(all(wz_owes_answers, any(test, feature = "replay-cache")))]
     #[inline(always)]
     pub(super) fn answers_left(self) -> bool {
         self.0 & (OWES | LATE) != 0
