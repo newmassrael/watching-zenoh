@@ -5012,6 +5012,42 @@
         "an answer past the room of its link loses its last values where the program steps the session itself; a value after them or the publisher's beacon has them asked for, and with neither nothing tells of them",
         "a build that passes over peers known to answer nothing (get-asks-answerers) reads a client as having told all it declares, so a history asked while a paced client still declares may leave it out; the C library has no such build"
       ]
+    },
+    "Round 8519": {
+      "decision_summary": "A put, a publisher's put or a delete that waited for one link's room while another link had taken it was answered as sent where the wait ended with the first link gone: the session closed by another thread, the peer closed or reset, the lease ran out, or the link went in the pause of a retry. The value was on one link and would be on the other never, and nobody was told. The loss was noted at the end of the wait and then hidden by the other link's taking; and a link that went while the message still waited for a third was noted by nobody. It is the third defect of its kind, each found at another cause of a wait's end, so the causes are no longer read one by one. A wait has one place where what is left is read: each pass made after a wait counts the links it is offered to, each link says once that it took the message, refused it or has no room again, and a link that says nothing is gone. Close, a link's end, a lease, a stop and the clean-up of a callback all end there, as does each pass of a retry and of a put to a set of nodes. Such a write now answers -100 and reports itself taken in part, one that may be dropped among them, and by the same reading a put to a set, or to all or none, whose link is lost while it goes on: its headers had said the code does not count that link. A put is written to every link whether or not its peer asked for the key, so a peer that wants nothing hides the loss no more. A drop for want of room is as before: a droppable write whose wait is spent on a link that stands is answered as sent where another took it. A session that accepts what no link sent answers as before. A defect fix.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/room_wait.rs: Session::pass_over makes every pass after a wait and Session::legs_left reads what it left; SendWait::lost says so whether or not another link took the message, and SendWait::answer tells it as taken in part",
+        "crates/wz-capi-coop/src/engine/push/put.rs: the passes of a retry, of a set of nodes and of an all-or-none put count their links the same way; the two reads of a retry's end of their own are gone",
+        "crates/wz-capi-coop/src/engine/direct.rs: a retry's leg dropped behind another holder of its face's place says so",
+        "crates/wz-capi-coop/src/tests/took_in_part.rs: a write whose wait each cause ends, one whose first link goes while it waits for a second, and a retried put whose link goes in its pause",
+        "crates/wz-capi-coop/src/tests/unasked.rs: a droppable put is one loss of each full link, whether it waited or not; and a get made in a callback is asked while the full link still stands",
+        "crates/wz-capi-port/include/zext/publication.h, crates/wz-capi-c/include/wz_capi_c.h: when a write that waited is taken in part, a link lost in a chain counted",
+        "scripts/lib/nondefault_test_legs.toml: the tests of a write taken in part run where each face has its own send place, and those of the gets left out with the counts of the transport"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop, the tests of a write taken in part, of a wait that ends, of puts to sets, all-or-none puts, gets left out and the reader's room, with the calls beside a loss: exit 0, 84 passed with the engine features of the shipped multi-threaded form and std, 58 with those of the shipped single-threaded form and std",
+        "The same names before main was last merged: exit 0, 14 in the default form, 27 with a listener and a retry beside it, 24 in the leg's form, 25 in the one-lock form, 24 where the faces share the send lock, and those of the gets left out with the counts of the transport 6, the last again after the merge",
+        "cargo test of the writes taken in part and of a wait's end where a send waits in place, a form no leg runs them in: exit 101, 8 passed with the new one among them, 1 failed at a control of its own, that a write is sent before one waits, where the first already waits",
+        "The same tests on the engine without the change, in the multi-threaded form: exit 101, 5 of 32 failed, the three new ones and two of a long put to a set; the new one of a wait's end by 80 combinations of a write, its congestion control, the second peer's asking and the cause",
+        "On a kernel's sockets, of the first commits: the put whose link waits as the session closes answers -100 in 24 of 24 runs, and no write, delete or reply answered 0 for a value lost in 728 combinations with the package's profile, twice, and 364 of the default settings",
+        "cargo check -p wz-capi-pico in a multi-threaded and a single-threaded form of the shipped library: exit 0",
+        "cargo clippy --all-targets -D warnings of wz-capi-coop in its default form, with every feature, in the one-lock form and in the C library's form, and of wz-capi-port and wz-capi-c: exit 0",
+        "land_preflight --tip, 14 static gates of scripts/lib and the wz-verify gates facade_forward, prose_feature, deterministic_test_layer and fact_owner: exit 0",
+        "Correction of the round of a get a program drives (driven-get-1230): its text and the message of its commit say a droppable put of a session its program drives is dropped too; such a session drops nothing for want of room, it refuses the put to its caller and counts nothing lost on the link, as before. The code was right",
+        "That round's test of a get made in a callback failed in the leg where a build counts spent waits in a row, whose full link it had closed; the test fills the link once here",
+        "Not judged: the size of the images, the bytes of a session, the shipped Windows and 32-bit forms, the runs on a kernel's sockets after the merge"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "In the zenoh-c library a write whose one link is lost answers Z_OK and one that another link took answers Z_EGENERIC: which of the two is right there is not decided",
+        "A write's report reads a link lost in the wait as dropped or as no route, by when the link was found gone; it is to be no route always",
+        "A put to a set of nodes that waits for room, taken by none yet, answers 0 and no route where a link of the set is lost or the session closed",
+        "A get that waits for room as the program closes the session answers 0 where another peer was asked, and its callback ends with no word of the peer that was not, as the header says of a close",
+        "A test of a write taken in part assumes a write is sent before one waits, which a send that waits in place does not do; no leg runs it there",
+        "The counts of the transport, read in a build whose faces share one send lock, take a face's place with that lock not held: a debug build stops there"
+      ]
     }
   },
   "inventory_entries": {
