@@ -16894,8 +16894,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether a group of the session is joined, or a link of it is up, as the reads of its faces
     /// last told it (`SiteFacts::read`): what a read its program steps reads by
-    /// (`Session::read_took`), read with nothing of the session held.
-    #[cfg(not(feature = "threads"))]
+    /// (`Session::read_took`), and whether a put held back for an answer had any to go to, read with
+    /// nothing of the session held.
+    #[cfg(any(
+        not(feature = "threads"),
+        all(feature = "push", feature = "replay-cache", wz_owes_answers)
+    ))]
     pub(super) fn told_link_up(&self) -> bool {
         #[cfg(feature = "group")]
         if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
@@ -18620,6 +18624,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             looked &= !face.words.owes.word().puts_wait();
         });
         looked
+    }
+
+    /// Whether a link a put found with no room on `faces` went since: another link its face holds by
+    /// now, where the face's row tells the two apart, is none the put waited for.
+    #[cfg(all(feature = "push", wz_owes_answers, feature = "replay-cache"))]
+    pub(super) fn puts_links_went(&self, faces: &super::answered::PutFaces) -> bool {
+        #[cfg(wz_puts_let_go)]
+        {
+            let mut from = 0;
+            while let Some(waited) = faces.next_from(from) {
+                from = waited.saturating_add(1);
+                #[cfg(any(wz_face_places, wz_send_lock))]
+                let went = self.none_stands(|at, face| {
+                    at == waited && SessionRow::reached_by(face, faces, at)
+                });
+                #[cfg(not(any(wz_face_places, wz_send_lock)))]
+                let went = self.none_stands(|at, _| at == waited);
+                if went {
+                    return true;
+                }
+            }
+            false
+        }
+        #[cfg(not(wz_puts_let_go))]
+        {
+            // The dial role's one face, the one there is.
+            let _ = faces;
+            !self.told_link_up()
+        }
     }
 
     /// Give up the chain each link of `faces` may keep of a put that is not made again: its sender

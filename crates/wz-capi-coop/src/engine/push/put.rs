@@ -1682,7 +1682,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn put_to_come_again(&self, put: &PutOn<'_>) -> FilteredPut {
         match self.put_once(put) {
-            FilteredPut::Sent(sent) => FilteredPut::Sent(self.answered.end_put(sent)),
+            FilteredPut::Sent(sent) => {
+                #[cfg(wz_owes_answers)]
+                let sent = if sent == Ok(0) && self.answered.went_nowhere(self.told_link_up()) {
+                    Err(FanoutError::LinkLost)
+                } else {
+                    sent
+                };
+                FilteredPut::Sent(self.answered.end_put(sent))
+            }
             // Its door makes it again by its options.
             FilteredPut::NotPlain => {
                 self.answered.leave_put();
@@ -1690,13 +1698,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             FilteredPut::Suppressed => {
                 #[cfg(wz_owes_answers)]
-                if let Some(faces) = self.answered.drop_put() {
-                    self.leave_puts(&faces);
+                {
+                    let lost = self.answered.lost(|faces| self.puts_links_went(faces));
+                    if let Some(faces) = self.answered.drop_put() {
+                        self.leave_puts(&faces);
+                    }
+                    if lost {
+                        return FilteredPut::Sent(Err(FanoutError::LinkLost));
+                    }
                 }
                 #[cfg(not(wz_owes_answers))]
                 self.answered.leave_put();
                 FilteredPut::Suppressed
             }
+        }
+    }
+
+    /// Nothing took the put under way, though no link refused it: told to the run whose put it is
+    /// (`answered::Answered::untaken`). A session that joined a group sent it there.
+    #[cfg(all(feature = "replay-cache", wz_owes_answers, wz_puts_let_go))]
+    #[cold]
+    #[inline(never)]
+    fn none_took(&self) {
+        #[cfg(feature = "group")]
+        if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
+            return;
+        }
+        if self.comes_back() {
+            self.answered.untaken();
         }
     }
 
@@ -1875,10 +1904,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // legs walk here, each lent under the session's lock.
             #[cfg(wz_puts_let_go)]
             asked.again_if(|| {
-                sent.is_ok()
-                    && !wait.took()
-                    && !self.put_went_before()
-                    && self.none_stands(|_, _| true)
+                if sent.is_err() || wait.took() || self.put_went_before() {
+                    return false;
+                }
+                let lost = self.none_stands(|_, _| true);
+                #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+                if !lost {
+                    self.none_took();
+                }
+                lost
             });
             (asked.answer_or(|| self.decide_alone(put, remote)), sent)
         };
@@ -2926,10 +2960,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         reached: &DroppedOn,
     ) -> bool {
-        sent.is_ok()
-            && !wait.took()
-            && !reached.is_empty()
-            && self.none_stands(|at, face| direct::SessionRow::reached_by(face, reached, at))
+        if sent.is_err() || wait.took() {
+            return false;
+        }
+        let lost = !reached.is_empty()
+            && self.none_stands(|at, face| direct::SessionRow::reached_by(face, reached, at));
+        #[cfg(all(feature = "replay-cache", wz_owes_answers))]
+        if !lost {
+            self.none_took();
+        }
+        lost
     }
 
     /// `answer`, a take's to a put whose legs came to `sent`, or that the put is made again where
