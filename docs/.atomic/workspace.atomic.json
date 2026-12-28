@@ -14835,6 +14835,27 @@
       "carry_forward_bullets": [
         "a link on a socket of its own that finds no receive buffer free is put off for as long as the pool is dry: no question to a system socket tells without a buffer whether input waits"
       ]
+    },
+    "Round 8479": {
+      "decision_summary": "Four reds of the narrow builds are read and repaid; none of them is a defect of a product. The stop of a session's own task dropped the handle of its thread by name, which a build over a kernel's threads refuses under clippy, a handle being a number there: the handle now goes as the arm ends, behind the task's lock as before. The tokens' test of a client reads the session's warnings, whose reader was built only beside queries, so a build with liveliness alone did not compile its tests. A public document of the capture named a private function by a link. The fourth, a call of the path tasks' table with one argument missing, was already repaid on main.",
+      "changes_bullets": [
+        "The handle of a stopped task's own thread is let go of with its arm in place of a drop by name.",
+        "The warnings a session test reads are built wherever liveliness is.",
+        "The capture's document of a reader's place names a record's reader in plain text."
+      ],
+      "verification_bullets": [
+        "The tests of the declaration watch pass in the build with liveliness and no queries, 39 of them, which did not compile before.",
+        "The four tests of the path tasks' table pass in the build with the session's lease task and the dispatch tasks.",
+        "Clippy of the cooperative engine is clean in its default form with its tests and as a library over a kernel's threads, and so is clippy of the capture in its default form.",
+        "The static gates and the landing preflight pass.",
+        "Not run: the documentation build that named the private link, and the C ABI's form that named the drop."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The documentation build and the form of the C ABI over a kernel are read again by their own lanes."
+      ]
     }
   },
   "inventory_entries": {
