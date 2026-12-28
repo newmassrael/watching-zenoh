@@ -385,7 +385,12 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         if self.closed {
             return Err(AfterRefused::Over);
         }
-        if self.links().any(|kept| kept.is_of(node)) {
+        // SAFETY: the caller's.
+        let left = unsafe { node.as_ref() }.on.load(Ordering::Relaxed) == 0;
+        // The run of a node let go of in its last run is over for that node, whose memory its program
+        // has again: it may be kept for another link before that run returned.
+        let stands = |kept: &AfterLink| kept.is_of(node) && !(kept.is(LAST) && left);
+        if self.links().any(stands) {
             return Err(AfterRefused::Waits);
         }
         let mut number = 0;
@@ -907,6 +912,34 @@ mod tests {
                 assert_eq!(waits.let_go(NonNull::from(&nodes[0])), Ok(None));
             }
         }
+    }
+
+    /// A node its last run let go of may be kept for another link before that run returned, and stands
+    /// past it as any node does. The CONTROL is the same asked before it was let go of. Turned red by the
+    /// run of the link that went taken for the node, which its program has again.
+    #[test]
+    fn a_node_is_kept_anew_in_the_last_run_that_let_go_of_it() {
+        let ran = Cell::new(0);
+        let node = node(&ran, Awaited::Over);
+        let mut waits = table();
+        assert_eq!(keep(&mut waits, &node, of(1, 5)), Ok(()));
+        assert!(run_one(&mut waits, &[], &[1], |waits, run| {
+            assert!(run.is_last());
+            let again = |waits: &mut AnswerWaits| keep(waits, &node, of(2, 6));
+            assert_eq!(again(waits), Err(AfterRefused::Waits), "CONTROL");
+            assert!(node.let_go_here(HERE));
+            assert_eq!(again(waits), Ok(()));
+            assert_eq!(again(waits), Err(AfterRefused::Waits), "it stands");
+            assert_eq!(waits.run_again(NonNull::from(&node)), Ok(()));
+        }));
+        assert_eq!(passed(&waits, FILTER), [2]);
+        assert!(run_one(&mut waits, &[6], &[1], |_, run| assert_eq!(
+            run.at(),
+            (2, 12)
+        )));
+        assert_eq!(ran.get(), 2);
+        assert_eq!(waits.let_go(NonNull::from(&node)), Ok(None));
+        assert!(waits.is_empty());
     }
 
     /// The runs that put come one at a time, of either kind, and one that waits for room holds up none of

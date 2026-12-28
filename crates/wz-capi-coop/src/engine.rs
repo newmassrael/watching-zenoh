@@ -5769,13 +5769,18 @@ impl RoomTable {
         }
     }
 
-    /// Whether each face of `set` still holds back a send standing in the lines as `line` says: for
-    /// a wait ahead of it there (`Line::behind_at`), or for what `owes` answers the face's link is
-    /// owed first. A face that went holds back no send.
+    /// Whether each face of `set` still holds back a send standing in the lines as `line` says, as
+    /// `held` answers of its place and of whether a wait stands ahead of the send there
+    /// (`Line::behind_at`). A face that went holds back no send.
     #[cfg(wz_behind_waiters)]
-    fn holds_back(&mut self, line: &Line, set: &DroppedOn, owes: &dyn Fn(usize) -> bool) -> bool {
+    fn holds_back(
+        &mut self,
+        line: &Line,
+        set: &DroppedOn,
+        held: &dyn Fn(usize, bool) -> bool,
+    ) -> bool {
         self.held_rows()
-            .filter(|(at, place)| set.contains(*at) && (line.behind_at(*at, place) || owes(*at)))
+            .filter(|(at, place)| set.contains(*at) && held(*at, line.behind_at(*at, place)))
             .count()
             == set.len()
     }
@@ -6113,17 +6118,21 @@ impl<W: LinkWaits> WaitingOnSet<'_, W> {
 
     /// Where the last pass passed over every face it tried, sleep until one of those the send waits
     /// on may hold it back no more, `bound_us` at most (`LinkRooms::sleep_until_rung`): whether it
-    /// was so passed over. `owes` answers whether the link of the face at a place is owed what goes
-    /// before the send. A pass that asked a link leaves something to look at there, a chain the link
+    /// was so passed over. `held` answers whether the face at a place holds the send back, handed
+    /// whether a wait stands ahead of it there (`RoomTable::holds_back`). A pass that asked a link leaves something to look at there, a chain the link
     /// keeps for the send among it.
-    pub(crate) fn slept_passed_over(&self, bound_us: u64, owes: &dyn Fn(usize) -> bool) -> bool {
+    pub(crate) fn slept_passed_over(
+        &self,
+        bound_us: u64,
+        held: &dyn Fn(usize, bool) -> bool,
+    ) -> bool {
         let Some(again) = &self.again else {
             return false;
         };
         let passed_over = again.tried.replace(Tried::None) == Tried::Behind;
         if passed_over {
             self.rooms.sleep_until_rung(bound_us, &|rooms| {
-                rooms.holds_back(&again.line, &again.faces, owes)
+                rooms.holds_back(&again.line, &again.faces, held)
             });
         }
         passed_over
@@ -7053,6 +7062,13 @@ trait LegAfterTake<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// by default: no row stands for a put.
     #[cfg(all(wz_send_lock, wz_send_waits))]
     fn on_wait(&self) {}
+
+    /// What the wait for its links' room asks the nodes that stand for them by, the leg's sends named
+    /// `sender` (`Session::leaves_to_nodes`). None by default: only a put passes a link over.
+    #[cfg(all(wz_waits_pass_over, wz_send_lock))]
+    fn to_nodes(&self, _sender: u64) -> Option<room_wait::ToNodes<'_>> {
+        None
+    }
 }
 
 /// Which of the session's faces a fan-out of a put sends to, and how
@@ -21715,7 +21731,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !no_room.is_empty() {
             leg.on_wait();
         }
-        self.until_room(
+        self.until_room_or_node(
             to.as_of(),
             wait,
             (made, no_room),
@@ -21728,6 +21744,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Err(why)
             },
+            #[cfg(wz_waits_pass_over)]
+            leg.to_nodes(sender),
         )
     }
 
@@ -24957,10 +24975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let place = self.place_answered(row)?;
         // SAFETY: the caller's.
-        if unsafe { node.as_ref() }.awaited() == Awaited::OverShort {
-            self.plane
-                .with_holds(|holds| holds.give_up(row.generation, row.rid));
-        }
+        let short = unsafe { node.as_ref() }.awaited() == Awaited::OverShort;
         let of = LinkOf {
             generation: row.generation,
             rid: row.rid,
@@ -24969,12 +24984,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // SAFETY: the caller's.
         unsafe { self.answered.keep_link(node, of, || self.answers(row)) }?;
+        // Once it stands: an answer whose node was refused goes on whole.
+        if short {
+            self.plane
+                .with_holds(|holds| holds.give_up(row.generation, row.rid));
+        }
         // Whoever ends the link, or has a router speak for it, looks for such nodes once it did: one
         // that looked before this was kept is found here. One that found it runs it.
         crate::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         if !self.stands_for(place, row.generation) && self.answered.let_go(node).is_ok() {
             return Err(self.place_answered(row).err().unwrap_or(AfterRefused::Over));
         }
+        // A put that sleeps for the link's room, or behind another's wait there, waits for it no more.
+        #[cfg(all(wz_waits_pass_over, wz_behind_waiters))]
+        self.rooms.ring();
         Ok(())
     }
 

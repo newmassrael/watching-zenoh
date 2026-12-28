@@ -517,6 +517,17 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         }
     }
 
+    /// Whether a node stands for the link of the generation `generation` at `place`, so the puts through
+    /// `filter` pass it over.
+    #[cfg(wz_waits_pass_over)]
+    pub(super) fn passes(&self, filter: u32, place: usize, generation: u64) -> bool {
+        let mut passes = false;
+        self.nodes.lock().each_link(filter, &mut |at, of| {
+            passes |= at as usize == place && of == generation;
+        });
+        passes
+    }
+
     /// The put [`Self::begin_put`] began for the run's link alone came to `sent`, `stands` saying
     /// whether that link is the one its node stands for still: what its caller is told.
     #[cfg(wz_owes_answers)]

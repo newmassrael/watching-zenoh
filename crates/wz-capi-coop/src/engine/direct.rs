@@ -20923,6 +20923,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// Whether a node stands for the link the face at place `at` holds, so the puts through the write
+    /// filter `filter` pass it over (`Self::narrow_put`).
+    #[cfg(wz_waits_pass_over)]
+    pub(super) fn node_stands_past(&self, filter: wz_capi_port::FilterId, at: usize) -> bool {
+        self.answered.asks()
+            && self
+                .direct
+                .get(at)
+                .is_some_and(|face| self.answered.passes(filter, at, face.generation()))
+    }
+
     /// Whether the link of the generation `generation` is at place `place` still, and is the session's
     /// own to send a put on: a router that speaks for the session on its links sends it by its routes.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
@@ -22048,6 +22059,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         mut leg: impl FnMut(LinkTxOf<'_, C, L>, bool) -> Result<usize, FanoutError>,
         dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
+        #[cfg(wz_waits_pass_over)] filter: Option<wz_capi_port::FilterId>,
     ) -> Result<usize, FanoutError> {
         let face = self.direct.dial();
         let sender = self.chain_sender();
@@ -22132,7 +22144,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        let sent = self.until_room(
+        let sent = self.until_room_or_node(
             0,
             wait,
             (made, no_room),
@@ -22141,6 +22153,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 Err(why)
             },
+            #[cfg(wz_waits_pass_over)]
+            filter.map(|filter| super::room_wait::ToNodes {
+                filter,
+                sender,
+                report: Default::default(),
+            }),
         );
         // A put its lost link did not take is the failed send it is, whatever the leg answered.
         if sent.is_ok() && wait.lost() {
@@ -23235,6 +23253,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &SendWait::of(false),
             |tx: LinkTxOf<'_, C, L>, _| leg(tx),
             |_| Ok(0),
+            #[cfg(wz_waits_pass_over)]
+            None,
         );
         #[cfg(wz_one_link)]
         if let Ok(held) = self.place_for_door(self.direct.dial()) {
