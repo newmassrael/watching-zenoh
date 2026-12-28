@@ -5693,11 +5693,12 @@ wire = "none"
 help = '''
 The slots of each pool of the objects a program of the pico C ABI holds (its
 samples, queries, replies and payloads among them) whose memory is committed
-as the pools are reserved (commit-rows). The rest of a pool, up to its count,
-is committed a chunk at a time as slots past these are first taken, and an
-object whose chunk the system refuses is refused as one that finds its pool
-full is. The default guarantees every slot; a build without commit-rows
-commits the pools whole whatever it states.
+as the pools are reserved (commit-rows, and every build for Windows). The rest
+of a pool, up to its count, is committed a chunk at a time as slots past these
+are first taken, and an object whose chunk the system refuses is refused as
+one that finds its pool full is. The default guarantees eighteen slots of each
+pool, or all of a smaller one; any other build commits the pools whole
+whatever it states.
 '''
 
 [limit.pico]
@@ -5714,7 +5715,7 @@ kconfig = "WZ_LIMIT_HELD_SAMPLES"
 kind = "bound"
 process_open_count = true
 driven = "local"
-default = 18
+default = 16384
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
@@ -5727,6 +5728,10 @@ samples the library reserves at its first open, the count that open's
 config states (ZEXT_CONFIG_LIMITS_KEY) and this value where it states
 none, unless the program reserved the pools itself (object-pool). One more
 is refused, its source untouched.
+A host takes the pages of a pool as they are written, so its pool holds this
+many; where the memory is taken whole (an image's, or what a program
+provides), and for what an open that states none asks, the default stands for
+eighteen.
 '''
 
 [limit.pico]
@@ -5735,7 +5740,11 @@ reason = "zenoh-pico keeps each sample a program owns on its heap, bounded by no
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the samples a program holds, and zenoh-pico allocates each on the heap with no constant; eighteen is the largest sample channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_local_subscriber_test.c` @ `z_fifo_channel_sample_new(&subscriber_callback1, &subscriber_handler1, 16);`), the one handed to it while it is full and the one the program took."
+reason = "No key of upstream's configuration bounds the samples a program holds, and zenoh-pico allocates each on the heap with no constant; 16,384 is what a host's fresh pages hold for nothing until one is kept."
+
+[limit.no_os]
+value = 18
+reason = "An image's pools are its own memory from the start, whatever a program keeps; eighteen is the largest sample channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_local_subscriber_test.c` @ `z_fifo_channel_sample_new(&subscriber_callback1, &subscriber_handler1, 16);`), the one handed to it while it is full and the one the program took."
 
 [[limit]]
 id = "HELD_REPLIES"
@@ -5743,7 +5752,7 @@ kconfig = "WZ_LIMIT_HELD_REPLIES"
 kind = "bound"
 process_open_count = true
 driven = "local"
-default = 18
+default = 16384
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
@@ -5755,6 +5764,10 @@ once: the most slots of the pool of replies the library reserves at its
 first open, the count that open's config states (ZEXT_CONFIG_LIMITS_KEY)
 and this value where it states none, unless the program reserved the pools
 itself (object-pool). One more is refused, its source untouched.
+A host takes the pages of a pool as they are written, so its pool holds this
+many; where the memory is taken whole (an image's, or what a program
+provides), and for what an open that states none asks, the default stands for
+eighteen.
 '''
 
 [limit.pico]
@@ -5763,7 +5776,11 @@ reason = "zenoh-pico keeps each reply a program owns on its heap, bounded by no 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the replies a program holds, and zenoh-pico allocates each on the heap with no constant; eighteen is the reply channel zenoh-pico's querier example opens full (`vendor/zenoh-pico/examples/unix/c11/z_querier.c` @ `z_fifo_channel_reply_new(&closure, &handler, 16);`), the one handed to it while it is full and the one the program took."
+reason = "No key of upstream's configuration bounds the replies a program holds, and zenoh-pico allocates each on the heap with no constant; 16,384 is what a host's fresh pages hold for nothing until one is kept."
+
+[limit.no_os]
+value = 18
+reason = "An image's pools are its own memory from the start, whatever a program keeps; eighteen is the reply channel zenoh-pico's querier example opens full (`vendor/zenoh-pico/examples/unix/c11/z_querier.c` @ `z_fifo_channel_reply_new(&closure, &handler, 16);`), the one handed to it while it is full and the one the program took."
 
 [[limit]]
 id = "HELD_QUERIES"
@@ -5771,7 +5788,7 @@ kconfig = "WZ_LIMIT_HELD_QUERIES"
 kind = "bound"
 process_open_count = true
 driven = "local"
-default = 18
+default = 16384
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
@@ -5784,6 +5801,10 @@ reserves at its first open, the count that open's config states
 (ZEXT_CONFIG_LIMITS_KEY) and this value where it states none, unless the
 program reserved the pools itself (object-pool). One more is refused, its
 source untouched.
+A host takes the pages of a pool as they are written, so its pool holds this
+many; where the memory is taken whole (an image's, or what a program
+provides), and for what an open that states none asks, the default stands for
+eighteen.
 '''
 
 [limit.pico]
@@ -5792,7 +5813,11 @@ reason = "zenoh-pico keeps each query a program owns on its heap, bounded by no 
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the queries a program keeps, and zenoh-pico allocates each on the heap with no constant; eighteen is the query channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_queryable_test.c` @ `z_fifo_channel_query_new(&cb1, &h1, 16);`), the one handed to it while it is full and the one the program took."
+reason = "No key of upstream's configuration bounds the queries a program keeps, and zenoh-pico allocates each on the heap with no constant; 16,384 is what a host's fresh pages hold for nothing until one is kept."
+
+[limit.no_os]
+value = 18
+reason = "An image's pools are its own memory from the start, whatever a program keeps; eighteen is the query channel zenoh-pico's API tests open full (`vendor/zenoh-pico/tests/z_api_queryable_test.c` @ `z_fifo_channel_query_new(&cb1, &h1, 16);`), the one handed to it while it is full and the one the program took."
 
 [[limit]]
 id = "HELD_CONFIGS"
@@ -5856,7 +5881,7 @@ kconfig = "WZ_LIMIT_HELD_PAYLOAD_BYTES"
 kind = "bound"
 process_open_count = true
 driven = "local"
-default = 137024
+default = 67108864
 storage = "capacity"
 scope = "runtime"
 binding_heap = "build"
@@ -5870,13 +5895,12 @@ that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value where it
 states none, its allocator's control among them. A value takes one block of
 the arena of its own bytes and a 16-byte head, rounded up to 16, and is refused
 with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null only when no free block of the
-arena holds it.
+arena holds it. A host takes the pages of the arena as they are written, so
+its arena spans this many; where the memory is taken whole (an image's, or
+what a program provides), and for what an open that states none asks, the
+default stands for 256 blocks of 64 bytes, 32 of 1,040 and 20 of the largest
+message with its key and head.
 '''
-
-[limit.grows_with]
-per = "PICO_FRAG_MAX_BYTES"
-each = 20
-reason = "Beside the blocks of a build's own counts, the arena holds twenty of the largest message a session rejoins from fragments, each with its key and its 272-byte head, which zenoh-pico's value switch of that size sets (FRAG_MAX_SIZE): 20 of 4,368 bytes at its default of 4,096. A build that raises that size alone leaves its twenty large values no room, so two builds that are one another but for zenoh-pico's value switches state this twenty bytes apart for each byte they state that size apart."
 
 [limit.pico]
 bound = "none"
@@ -5884,7 +5908,11 @@ reason = "zenoh-pico keeps each payload a program owns on its heap, bounded by n
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the payload bytes a program holds, and zenoh-pico allocates each payload on the heap at its own length with no constant. 137,024 bytes are the memory the payload blocks of earlier builds held by default (256 of 64 bytes, 32 of 1,040 and 20 of 4,368), so a program of the default holds what it held then, in one arena that refuses a value only when no free block holds it."
+reason = "No key of upstream's configuration bounds the payload bytes a program holds, and zenoh-pico allocates each payload on the heap at its own length with no constant. 67,108,864 bytes hold a channel's thousand samples of 10 KB, and forty of the 300,000 bytes zenoh-pico's make rejoins a message up to (`vendor/zenoh-pico/GNUmakefile` @ `FRAG_MAX_SIZE?=300000`) five times over; what no value reaches is addresses alone on a host."
+
+[limit.no_os]
+value = 137024
+reason = "An image's arena is its own memory from the start. 137,024 bytes are 256 blocks of 64 bytes, 32 of 1,040 and 20 of the 4,368 zenoh-pico's largest message takes at its default with its key and its head, in one arena that refuses a value only when no free block holds it."
 
 [[limit]]
 id = "HELD_ENCODINGS"
@@ -7106,7 +7134,8 @@ id = "MAX_MEMBER_KEYEXPRS"
 kconfig = "WZ_LIMIT_MAX_MEMBER_KEYEXPRS"
 kind = "bound"
 driven = "remote"
-default = 16
+# Every id a declaration's `u16` names but zero, as one peer's of a link.
+default = 65535
 storage = "capacity"
 scope = "session"
 binding_heap = "build"
@@ -7119,11 +7148,12 @@ The key expressions one member of a multicast group may have declared to
 this session at a time, to name them by a short id of its own. Each member
 holds its own, and they are let go of when it leaves. One more is refused
 and counted, and a message that names it is dropped, as one naming an
-undeclared id is. The group's face reserves this many aliases for each of
-its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
-zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
-A session with that policy off holds one peer's for the whole group
-(MAX_PEER_KEYEXPR_ALIASES).
+undeclared id is. The default is every id the wire can name. The members
+share the rows of the group's face: those of one peer
+(MAX_PEER_KEYEXPR_ALIASES), or, in a session that keeps the members' keys
+apart, as zenoh's does and zenoh-pico's with the multicast-declarations
+policy on, no fewer than this many, and 16 where this is more than 1024,
+for each of its MAX_GROUP_MEMBERS members.
 '''
 
 [limit.pico]
@@ -7134,6 +7164,10 @@ reason = "zenoh-pico keeps the key expressions a peer of a group declared on its
 zenoh = "none"
 reason = "No key of upstream's configuration bounds it: zenoh holds the key ids a peer declared in a map of its face that grows with each declaration, and zenoh-pico keeps the resources each member of a group declared in a list of that peer with no count, dropped with the peer (`vendor/zenoh-pico/src/transport/peer.c` @ `_z_resource_slist_free(&src->_remote_resources);`)."
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
+
+[limit.no_os]
+value = 16
+reason = "The member of a microcontroller's group is one node that declares a few keys, and each row of the table is memory the image reserves for every member whether it declares or not."
 
 [[limit]]
 id = "MAX_GOSSIP_NODES"
@@ -7948,12 +7982,15 @@ binding_fixed = "build"
 wire = "timing"
 help = '''
 How long, in microseconds, a stream link's close waits for its peer once its
-own sending half has ended behind the last byte: for the peer's stack to have
-every byte, or, over a stack that cannot tell, for the peer to end its own
-stream. A peer that has every byte is not waited for. A connection let go of
-while the stack still holds bytes for the peer is reset by the peer's next
-send, and the stack throws them away. The close never waits less than one
-keep-alive interval there, and 0 keeps that interval alone. A close that gives
+own sending half has ended behind the last byte: for the peer to end its own
+stream, or, once the peer's stack has every byte, for it to say nothing for
+half the lease it advertised, longer than a live peer is silent. A peer that
+dialled this node may keep its stream open and say nothing once it read the
+close, so it is listened to so only where half its lease is a second at most.
+A connection let go of is reset by the peer's next send, which throws away the
+bytes this end's stack still holds for the peer and, on Windows, those the
+peer's program has not read yet. The close never waits less than one keep-alive
+interval there, and 0 keeps that interval alone. A close that gives
 up tells it as the link's loss. A link the session
 ends by itself, its peer silent past the lease, gone or refused, waits for no
 end of its peer: the thread that closes it reads the session's other links.
@@ -13123,9 +13160,12 @@ help = '''
 Whether a get that ended before every node it was to ask had ended its answer
 tells its program so. On, its callback is called once more, with an error
 reply, after every reply that came and before the get's end: "Timeout" where
-the deadline ended it, as zenoh does, and "Link lost" where a link it was asked on
-ended, by the peer's close or by a failure, still owing the end of its answer.
-What cut it first is what is told.
+the deadline ended it, as zenoh does, "Link lost" where a link it was asked on
+ended, by the peer's close or by a failure, still owing the end of its answer, and
+"Link full" where others were asked and one was not, its link having no room for
+the request to the end of its wait, or refusing it, and "Reply lost" where a reply
+that came while the callback ran for another had no room to wait. One is told: the
+deadline's where it ended the get, else the first of the other three that came.
 A liveliness get is told so too. Off, as in zenoh-pico, the end comes
 alone and a program that counts what came cannot tell a cut answer from a
 whole one. A get the program ended itself, by its cancellation token, its

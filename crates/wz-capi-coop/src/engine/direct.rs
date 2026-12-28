@@ -4105,7 +4105,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
 
     /// The session's clock, in microseconds, read with nothing of the session held.
     #[inline(always)]
-    fn now_us(&self) -> u64 {
+    pub(super) fn now_us(&self) -> u64 {
         #[cfg(test)]
         self.clock_reads.fetch_add(1, Ordering::Relaxed);
         self.clock.now_us()
@@ -4166,6 +4166,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
         // The value of a session kept beside its read names no instant.
         let at = if at == Self::KEPT_BESIDE { 1 } else { at };
         self.keep_at.store(at, Ordering::Relaxed);
+    }
+
+    /// How long ago `began_us` was on the session's clock, for a wait that counted `waited_us` since:
+    /// the longer of the two. A platform's wait may take many times what it was asked for, as
+    /// Windows's of a millisecond does, and a program's clock may stand still while it waits in its
+    /// close.
+    pub(super) fn since_us(&self, began_us: u64, waited_us: u64) -> u64 {
+        self.now_us().saturating_sub(began_us).max(waited_us)
     }
 
     /// How often a read read the clock here since the open ([`Self::now_us`]).
@@ -14678,11 +14686,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_reads_out_beside))]
             let beside = false;
             let mut clock = CloseClock::default();
+            let began_us = self.due.now_us();
             let whole = loop {
                 let now_us = if self.standing.expired() {
                     u64::MAX
                 } else {
-                    clock.now_us()
+                    self.due.since_us(began_us, clock.now_us())
                 };
                 let (whole, reads) = self.read_out_round(now_us, !beside, wait);
                 if !reads {
@@ -14739,9 +14748,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// made where that stood still for them, as a time base the program moves does (`CloseClock`).
     #[cfg(wz_reads_out_beside)]
     pub(super) fn read_out_standing(&self, waited_us: u64, waits: bool) -> bool {
-        let now_us = self.due.now_us();
-        let since_us = now_us.saturating_sub(self.reading_out.since_us());
-        self.read_out_round(since_us.max(waited_us), waits, &mut HoldersWait::none())
+        let now_us = self.due.since_us(self.reading_out.since_us(), waited_us);
+        self.read_out_round(now_us, waits, &mut HoldersWait::none())
             .1
     }
 
@@ -24037,15 +24045,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links are the driver's to let go of, with no thread waiting for their peers
     /// (`Self::driven_close`): the callback runs on a worker those peers may need.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    pub(crate) fn let_go_link_by(&self, mut left_us: u64, wait: &mut HoldersWait) {
+    pub(crate) fn let_go_link_by(&self, read_us: u64, wait: &mut HoldersWait) {
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
             return;
         }
+        let began_us = self.due.now_us();
+        let (mut left_us, mut waited_us) = (read_us, 0u64);
         while !self.let_go_link(wait) && left_us > 0 {
             let look_us = left_us.min(READER_LOOK_US);
             super::sleep_us(look_us);
-            left_us = left_us.saturating_sub(look_us);
+            waited_us = waited_us.saturating_add(look_us);
+            left_us = read_us.saturating_sub(self.due.since_us(began_us, waited_us));
             if left_us == 0 {
                 self.raise(Standing::EXPIRED);
             }

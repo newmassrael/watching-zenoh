@@ -640,6 +640,10 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         view::publication::ZEXT_SEND_HELD_BACK,
         crate::publication::ZEXT_SEND_HELD_BACK
     );
+    assert_eq!(
+        view::publication::ZEXT_SEND_PARTIAL,
+        crate::publication::ZEXT_SEND_PARTIAL
+    );
     same_size!(view::zid::z_id_t, crate::zid::z_id_t);
     same_size!(
         view::pubsub::z_owned_closure_sample_t,

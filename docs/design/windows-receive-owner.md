@@ -47,16 +47,36 @@ answers `Reads` with the due it gives its peer: it never reads. Reading the peer
 turn of whoever holds the link's read side (`StreamFlow::read_out_turn`), and with none left it is
 the link's drop, which makes the same turns and holds the link alone.
 
-A peer is read out once it ended its stream, or once a read found nothing more and this end's stack
-holds nothing the peer's has not acknowledged (`StreamSocket::holds_sent`). What a close guards is the
-bytes its own stack still holds, which a reset throws away; a peer that has them all and says nothing
-is not waited for. What each stack answers, and so where the linger (`LINK_CLOSE_LINGER_US`) is left:
+A peer is read out once it ended its stream, or once this end's stack holds nothing the peer's has not
+acknowledged (`StreamSocket::holds_sent`) and the peer then said nothing for half the lease it
+advertised. What a close guards is the bytes its own stack still holds, which a reset throws away, and
+those the peer's stack holds for a program that has not read them yet, which Windows throws away at a
+reset and Linux keeps. A connection let go of is reset only by a send of the peer's, so a peer that
+says nothing more loses nothing.
+
+A live peer speaks within its lease: zenoh-pico each third of it, zenoh each quarter. It says the lease
+and not the part, so the silence is measured against the rarest known, a third, with half of that again
+for a KeepAlive that comes late: half the lease, 5 s of the default 10. A peer that hangs with every
+byte holds a close that long; one that reads its Close ends its stream and is let go of at once.
+
+One healthy peer reads the Close, keeps its stream and never speaks again: a zenoh-pico peer that
+dialled, whose socket its session's link owns and not its record of the node it lost. On the wire it
+is a peer that has not read the Close yet. So beside a peer that dialled this node the silence is
+listened to only where half its lease is a second at most (`STAYING_PEER_QUIET_US`); past that the
+close lets go once the peer's stack has every byte.
+
+Three losses are left, on a Windows peer and on any whose program reads no more once a send of its own
+failed: a program that speaks again after it was silent for
+longer, one still behind when the linger is over, and one that dialled with a lease of more than two
+seconds and is behind when the session closes.
+
+What each stack answers, and so where the linger (`LINK_CLOSE_LINGER_US`) is left:
 
 | Stack | What it is asked | A peer that has all and never ends | A peer that takes no more |
 |---|---|---|---|
-| Linux, Android | `TIOCOUTQ`, the end of the stream counted as one | let go at once | the linger |
-| macOS | `SO_NWRITE` | let go at once | the linger |
-| Windows 10 1703 and later | `SIO_TCP_INFO`, a state past FIN_WAIT_1 | let go once its stack acknowledged the end | the linger |
+| Linux, Android | `TIOCOUTQ`, the end of the stream counted as one | let go after half its lease of silence | the linger |
+| macOS | `SO_NWRITE` | let go after half its lease of silence | the linger |
+| Windows 10 1703 and later | `SIO_TCP_INFO`, a state past FIN_WAIT_1 | let go after half its lease of silence | the linger |
 | an older Windows, another Unix | nothing tells | the linger | the linger |
 | Zephyr's sockets | nothing tells: no option or request of theirs reads what a connection owes | the linger | the linger |
 | lwIP | not asked: its shutdown ends both halves, and lwIP sends on what it holds | let go at once | let go at once |
@@ -64,11 +84,12 @@ is not waited for. What each stack answers, and so where the linger (`LINK_CLOSE
 | a TLS session | the stream below it | as below | as below |
 | a QUIC connection, a vsock socket, the program's own transport | nothing past the delivery the link itself runs | the linger | the linger |
 
-On a Linux host a program's `z_drop` of a session whose peer holds its end open took 10.6 to 11.3 s
-where the close waited for that end, and takes 3 to 5 ms so; zenoh-pico's takes 3 to 41 ms. A peer
-whose stack has every byte may still be reset by its next send. What its stack then keeps for its
-program is that stack's own: Linux's keeps it all
-(`a_reset_takes_nothing_from_a_peer_whose_stack_had_it_all`, which a Windows host runs as well).
+What a stack keeps for its program at a reset is held by
+`a_reset_takes_what_a_program_had_not_read_on_windows_alone`, run on both.
+
+The time is the session's clock, or the waits the close made where that stood still for them. A wait
+of a millisecond takes about twelve on a Windows host, so a close that counted its waits alone held a
+linger of 10 s for 120.
 
 | Who sits in the reader's seat | Who reads the peers to their ends | What the close waits for |
 |---|---|---|

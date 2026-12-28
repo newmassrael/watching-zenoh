@@ -89,6 +89,7 @@ struct Late<L: CoopLinks + 'static> {
     told: Option<Rc<StandIn>>,
     late: Rc<StandIn>,
     /// The place of the late peer's face among the session's.
+    #[cfg(feature = "link-facts")]
     late_place: usize,
     engine: EngineHold<Session<L, SetClock>>,
     /// How many declarations the late peer is told before the end.
@@ -185,6 +186,7 @@ impl<L: CoopLinks + 'static> Late<L> {
             sim,
             told,
             late,
+            #[cfg(feature = "link-facts")]
             late_place: usize::from(!alone),
             engine,
             declared: subscribers + 1,
@@ -260,6 +262,7 @@ impl<L: CoopLinks + 'static> Late<L> {
             sim,
             told: Some(late),
             late: Rc::new(back),
+            #[cfg(feature = "link-facts")]
             late_place: 0,
             engine,
             declared,
@@ -614,7 +617,9 @@ fn a_long_put_waits_its_own_wait_for_room_past_the_end() {
                 let long = payload(LONG);
                 let answer = world.put(&long, congestion);
                 let now_us = world.sim.clock().now_us();
-                let told = alone && held_drop == HeldDrop::WaitThenTell;
+                // One that may not be dropped is owed to the late peer whatever the other took.
+                let told = congestion == CongestionControl::Block
+                    || (alone && held_drop == HeldDrop::WaitThenTell);
                 assert_eq!(answer.is_err(), told, "{case}: {answer:?}");
                 assert!(
                     world.batches().contains(&Batch::End),
@@ -731,8 +736,8 @@ fn a_put_of_one_frame_goes_amid_the_declarations() {
 }
 
 /// A long blocking put to a peer that takes no more of the declarations waits its own wait from
-/// there and no longer, and is answered as one its link had no room for where no other link took it:
-/// the late peer hears nothing of it, and the links stand. Turned red by a wait that never ends where
+/// there and no longer, and is answered as one its link had no room for, or as one taken in part
+/// where another link took it: the late peer hears nothing of it, and the links stand. Turned red by a wait that never ends where
 /// the end does not leave (`Replay::stalled_since_ms`).
 #[test]
 fn a_long_blocking_put_ends_at_its_own_wait_where_the_declarations_stop() {
@@ -750,7 +755,12 @@ fn a_long_blocking_put_ends_at_its_own_wait_where_the_declarations_stop() {
             world.sim.withhold_room(LATE_AT);
             let answer = world.put(&long, CongestionControl::Block);
             let took_us = world.sim.clock().now_us() - started;
-            assert_eq!(answer.is_err(), alone, "seed {seed:#x}: {answer:?}");
+            assert_eq!(
+                answer == Err(FanoutError::TookInPart),
+                !alone,
+                "seed {seed:#x}, alone {alone}: {answer:?}"
+            );
+            assert!(answer.is_err(), "seed {seed:#x}, alone {alone}: {answer:?}");
             assert!(
                 (CLOSE_WAIT_US..=CLOSE_WAIT_US + 3 * INTERVAL_MS * 1_000).contains(&took_us),
                 "seed {seed:#x}: {took_us} us"

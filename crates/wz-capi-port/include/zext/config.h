@@ -49,9 +49,11 @@ extern "C" {
  * finds no memory is. Where the library has process pools, NAME may also be
  * a held value of the process (HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES,
  * HELD_ENCODINGS, HELD_HELLOS, HELD_PAYLOAD_BYTES): the process's first open
- * reserves those pools at the counts its config states, each up to the
- * build's value, and fixes them; a later open that states more of one is
- * refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. Since revision
+ * reserves those pools at the build's values, or finds the ones the program
+ * reserved, and fixes them; an open that states more of one than they hold is
+ * refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, and one that states none asks for
+ * no more than the build's pools hold where their memory is taken whole
+ * (RESERVING, in zext/memory.h). Since revision
  * @abi-revision(payload-arena-bytes) the payload memory is stated in bytes,
  * HELD_PAYLOAD_BYTES; the three counts of payload blocks it replaced are
  * refused as names no session limit is. */

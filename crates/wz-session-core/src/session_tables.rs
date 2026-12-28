@@ -4902,8 +4902,8 @@ pub enum LegSettle<'m> {
     /// The legs of the faces whose bits `links` sets went out to nobody and are taken back, a
     /// group's with its whole count, and the get's end is read: the hold that asked or took back
     /// the get's legs is done with them. `cut` where a link they were to go to ended under the
-    /// request: the fate that leaves the get, which goes on without that peer
-    /// ([`GetFate::Lost`]).
+    /// request, or did not take it: the fate that leaves the get, which goes on without that peer
+    /// ([`GetFate::Lost`], [`GetFate::Unasked`]).
     TakeBack {
         links: &'m [u64],
         cut: Option<GetFate>,
@@ -4934,11 +4934,25 @@ pub enum ReplyAdmitted<C> {
     /// Let through to the get's callback: the call begun on its row, made once the tables are
     /// let go, or `None` where the row begins none.
     Passed(Option<C>),
-    /// Held back by the get's consolidation, for its end.
+    /// Held back: by the get's consolidation for its end, or for the end of the call of it that runs.
     Held,
-    /// Not handed on: no standing get of the handle, a key its gate does not take, or a reply
-    /// older than what its key holds.
+    /// Not handed on: no standing get of the handle, a key its gate does not take, a reply
+    /// older than what its key holds, or one with no room to wait for the call of the get that runs.
     Dropped,
+}
+
+/// The replies of one get that waited for the end of a call of it, taken to be handed
+/// ([`SessionTables::take_waiting`]).
+#[cfg(feature = "storage-profile")]
+#[must_use = "the replies lent are held by no get, and the call begun is to be ended"]
+pub struct WaitingReplies<F: RowCallbacks, P: Storage> {
+    /// The get.
+    pub handle: PendingGetHandle,
+    /// The replies, in the order they came, to hand and then give back
+    /// ([`HeldLentChain::give_back`](crate::reply_hold::HeldLentChain::give_back)).
+    pub held: crate::reply_hold::HeldLentChain<P>,
+    /// The call of the get's row they are handed in, one for all.
+    pub call: RowCall<PendingGet<F, P>>,
 }
 
 /// The request id the get `handle` names carries on every leg: the handle's word with its
@@ -8835,7 +8849,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         );
         match consolidated {
             crate::reply_hold::Consolidated::Forwarded
-            | crate::reply_hold::Consolidated::Refused(_) => ReplyAdmitted::Passed(row.begin()),
+            | crate::reply_hold::Consolidated::Refused(_) => {
+                // The calls of one get never overlap: a reply let through beside one waits for its
+                // end, behind those that wait already ([`Self::take_waiting`]).
+                if <F::Latch as RowLatch>::OTHER_THREADS {
+                    let runs = row.callback.leave();
+                    let mut hold = self.held.lend(held, &self.keys);
+                    let mut chain = row.held.get();
+                    if runs || hold.waits(&chain) {
+                        let kept = hold.queue(&mut chain, reply);
+                        row.held.set(chain);
+                        return match kept {
+                            Ok(()) => ReplyAdmitted::Held,
+                            Err(_) => {
+                                row.cut(GetFate::Short);
+                                ReplyAdmitted::Dropped
+                            }
+                        };
+                    }
+                }
+                ReplyAdmitted::Passed(row.begin())
+            }
             crate::reply_hold::Consolidated::Held => ReplyAdmitted::Held,
             crate::reply_hold::Consolidated::Stale => ReplyAdmitted::Dropped,
         }
@@ -9204,6 +9238,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.ending |= EndedGets::COUNT;
         }
         self.take_ended_gets()
+    }
+
+    /// Take the replies one get's running call was waited for by ([`Self::admit_reply`]), that call
+    /// over: with the call begun to hand them, so what comes meanwhile waits for it in turn. `None`
+    /// where none waits, or none whose get has no call running. Asked by the maker of a call whose
+    /// end answers [`Finish::Again`](crate::row_callback::Finish::Again), till it answers `None`.
+    #[cfg(feature = "storage-profile")]
+    #[cold]
+    #[inline(never)]
+    pub fn take_waiting(&mut self) -> Option<WaitingReplies<F, P>> {
+        if !<F::Latch as RowLatch>::OTHER_THREADS {
+            return None;
+        }
+        let lend = self.held_lend();
+        let mut cursor = 0;
+        loop {
+            let (handle, row) = self.next_kept_pending_get(&mut cursor)?;
+            let mut chain = row.held.get();
+            if row.callback.running() {
+                continue;
+            }
+            let held = {
+                let mut hold = self.held.lend(lend, &self.keys);
+                if !hold.waits(&chain) {
+                    continue;
+                }
+                hold.lend_waiting(&mut chain)
+            };
+            let row = self.kept_pending_get(handle)?;
+            row.held.set(chain);
+            let call = row.begin()?;
+            return Some(WaitingReplies { handle, held, call });
+        }
     }
 
     /// Give each ended get whose end stands as `from` says `to` in its place: whether any did.
@@ -11635,7 +11702,7 @@ mod plans;
 mod row_fact;
 
 pub use get_end::{EndsGets, GetsPicked, TakenGet};
-pub use get_row::{GetFate, GetRow, GetsOwner, GET_ROW_FEATURES};
+pub use get_row::{GetFate, GetRow, GetsOwner, GET_ROW_FEATURES, MAY_TELL_CUT};
 pub use plans::{KeyPlan, PlanRead, Planned, PlannedRows};
 pub mod told;
 

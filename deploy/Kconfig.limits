@@ -352,15 +352,17 @@ config WZ_LIMIT_HELD_COMMITTED_SLOTS
 	help
 	  The slots of each pool of the objects a program of the pico C ABI holds (its
 	  samples, queries, replies and payloads among them) whose memory is committed
-	  as the pools are reserved (commit-rows). The rest of a pool, up to its count,
-	  is committed a chunk at a time as slots past these are first taken, and an
-	  object whose chunk the system refuses is refused as one that finds its pool
-	  full is. The default guarantees every slot; a build without commit-rows
-	  commits the pools whole whatever it states.
+	  as the pools are reserved (commit-rows, and every build for Windows). The rest
+	  of a pool, up to its count, is committed a chunk at a time as slots past these
+	  are first taken, and an object whose chunk the system refuses is refused as
+	  one that finds its pool full is. The default guarantees eighteen slots of each
+	  pool, or all of a smaller one; any other build commits the pools whole
+	  whatever it states.
 
 config WZ_LIMIT_HELD_SAMPLES
 	int "HELD_SAMPLES"
-	default 18
+	default 18 if WZ_LIMITS_NO_OS
+	default 16384
 	help
 	  The owned samples a program of the pico C ABI holds at once (taken out of
 	  a callback, cloned, or held in a channel): the most slots of the pool of
@@ -368,20 +370,30 @@ config WZ_LIMIT_HELD_SAMPLES
 	  config states (ZEXT_CONFIG_LIMITS_KEY) and this value where it states
 	  none, unless the program reserved the pools itself (object-pool). One more
 	  is refused, its source untouched.
+	  A host takes the pages of a pool as they are written, so its pool holds this
+	  many; where the memory is taken whole (an image's, or what a program
+	  provides), and for what an open that states none asks, the default stands for
+	  eighteen.
 
 config WZ_LIMIT_HELD_REPLIES
 	int "HELD_REPLIES"
-	default 18
+	default 18 if WZ_LIMITS_NO_OS
+	default 16384
 	help
 	  The owned replies and reply errors a program of the pico C ABI holds at
 	  once: the most slots of the pool of replies the library reserves at its
 	  first open, the count that open's config states (ZEXT_CONFIG_LIMITS_KEY)
 	  and this value where it states none, unless the program reserved the pools
 	  itself (object-pool). One more is refused, its source untouched.
+	  A host takes the pages of a pool as they are written, so its pool holds this
+	  many; where the memory is taken whole (an image's, or what a program
+	  provides), and for what an open that states none asks, the default stands for
+	  eighteen.
 
 config WZ_LIMIT_HELD_QUERIES
 	int "HELD_QUERIES"
-	default 18
+	default 18 if WZ_LIMITS_NO_OS
+	default 16384
 	help
 	  The owned queries a program of the pico C ABI holds at once, each keeping
 	  its query's answer open: the most slots of the pool of queries the library
@@ -389,6 +401,10 @@ config WZ_LIMIT_HELD_QUERIES
 	  (ZEXT_CONFIG_LIMITS_KEY) and this value where it states none, unless the
 	  program reserved the pools itself (object-pool). One more is refused, its
 	  source untouched.
+	  A host takes the pages of a pool as they are written, so its pool holds this
+	  many; where the memory is taken whole (an image's, or what a program
+	  provides), and for what an open that states none asks, the default stands for
+	  eighteen.
 
 config WZ_LIMIT_HELD_CONFIGS
 	int "HELD_CONFIGS"
@@ -413,7 +429,8 @@ config WZ_LIMIT_HELD_HELLOS
 
 config WZ_LIMIT_HELD_PAYLOAD_BYTES
 	int "HELD_PAYLOAD_BYTES"
-	default 137024
+	default 137024 if WZ_LIMITS_NO_OS
+	default 67108864
 	help
 	  The bytes of the one arena a program of the pico C ABI holds the bytes of its
 	  owned payloads, strings and slices in, and the keys and parameters of the
@@ -422,7 +439,11 @@ config WZ_LIMIT_HELD_PAYLOAD_BYTES
 	  states none, its allocator's control among them. A value takes one block of
 	  the arena of its own bytes and a 16-byte head, rounded up to 16, and is refused
 	  with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null only when no free block of the
-	  arena holds it.
+	  arena holds it. A host takes the pages of the arena as they are written, so
+	  its arena spans this many; where the memory is taken whole (an image's, or
+	  what a program provides), and for what an open that states none asks, the
+	  default stands for 256 blocks of 64 bytes, 32 of 1,040 and 20 of the largest
+	  message with its key and head.
 
 config WZ_LIMIT_HELD_ENCODINGS
 	int "HELD_ENCODINGS"
@@ -890,17 +911,19 @@ config WZ_LIMIT_MAX_SESSION_GROUPS
 
 config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	int "MAX_MEMBER_KEYEXPRS"
-	default 16
+	default 16 if WZ_LIMITS_NO_OS
+	default 65535
 	help
 	  The key expressions one member of a multicast group may have declared to
 	  this session at a time, to name them by a short id of its own. Each member
 	  holds its own, and they are let go of when it leaves. One more is refused
 	  and counted, and a message that names it is dropped, as one naming an
-	  undeclared id is. The group's face reserves this many aliases for each of
-	  its MAX_GROUP_MEMBERS members when a session that keeps them opens, as
-	  zenoh's does, and zenoh-pico's with the multicast-declarations policy on.
-	  A session with that policy off holds one peer's for the whole group
-	  (MAX_PEER_KEYEXPR_ALIASES).
+	  undeclared id is. The default is every id the wire can name. The members
+	  share the rows of the group's face: those of one peer
+	  (MAX_PEER_KEYEXPR_ALIASES), or, in a session that keeps the members' keys
+	  apart, as zenoh's does and zenoh-pico's with the multicast-declarations
+	  policy on, no fewer than this many, and 16 where this is more than 1024,
+	  for each of its MAX_GROUP_MEMBERS members.
 
 config WZ_LIMIT_MAX_GOSSIP_NODES
 	int "MAX_GOSSIP_NODES"
@@ -1211,12 +1234,15 @@ config WZ_LIMIT_LINK_CLOSE_LINGER_US
 	default 10000000
 	help
 	  How long, in microseconds, a stream link's close waits for its peer once its
-	  own sending half has ended behind the last byte: for the peer's stack to have
-	  every byte, or, over a stack that cannot tell, for the peer to end its own
-	  stream. A peer that has every byte is not waited for. A connection let go of
-	  while the stack still holds bytes for the peer is reset by the peer's next
-	  send, and the stack throws them away. The close never waits less than one
-	  keep-alive interval there, and 0 keeps that interval alone. A close that gives
+	  own sending half has ended behind the last byte: for the peer to end its own
+	  stream, or, once the peer's stack has every byte, for it to say nothing for
+	  half the lease it advertised, longer than a live peer is silent. A peer that
+	  dialled this node may keep its stream open and say nothing once it read the
+	  close, so it is listened to so only where half its lease is a second at most.
+	  A connection let go of is reset by the peer's next send, which throws away the
+	  bytes this end's stack still holds for the peer and, on Windows, those the
+	  peer's program has not read yet. The close never waits less than one keep-alive
+	  interval there, and 0 keeps that interval alone. A close that gives
 	  up tells it as the link's loss. A link the session
 	  ends by itself, its peer silent past the lease, gone or refused, waits for no
 	  end of its peer: the thread that closes it reads the session's other links.

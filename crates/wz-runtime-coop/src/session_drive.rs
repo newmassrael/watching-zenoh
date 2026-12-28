@@ -99,13 +99,14 @@ pub enum CloseTurn {
     },
     /// The link wrote all it held and its stream's sending half has ended; its reader reads and
     /// lets go of what its peer still sends until the peer's end of the stream, or until the link's
-    /// stack holds nothing more for the peer
-    /// ([`SessionDatagramLink::read_out_turn`]), and gives up at `due_us`. A
+    /// stack holds nothing more for the peer and the peer was silent for longer than a live one is
+    /// ([`SessionDatagramLink::read_out_turn`]), and lets go of it at `due_us`. A
     /// connection let go of with its peer's bytes unread is reset by its stack, which discards
     /// what it had not yet delivered of the link's own (RFC 1122, 4.2.2.13), as the peer's next send
-    /// to one let go of does.
+    /// to one let go of does; the peer's own stack may discard what its program had not read too, as
+    /// Windows's does.
     Reads {
-        /// When the link's close gives up on its peer.
+        /// When the link lets go of its peer, unless it hears of it first.
         due_us: u64,
     },
     /// The link's place is held by another thread now, so this turn reached nothing of it: a
