@@ -1104,6 +1104,39 @@ mod resident {
         words
     }
 
+    /// The rows the peers of a session may declare are address alone at its open: none of their
+    /// pages is resident, and every other row of the arena is as long as in a session that bounds a
+    /// peer by 256 declarations. The CONTROL is that the rows of the bound are the larger. Turned red
+    /// by an open that writes the rows, or by a table beside them sized by the same limit.
+    #[cfg(feature = "host-pages")]
+    #[test]
+    fn the_rows_the_peers_may_declare_are_address_alone_at_the_open() {
+        use wz_session_core::limit_binding::Quota;
+        static ZERO: Recorded = Recorded::new(true);
+        const POOLS: &str = "peer declaration pools";
+        let [(whole, resident)] = pages_once_opened(&ZERO, &[POOLS])[..] else {
+            panic!("one row was asked for");
+        };
+        assert!(whole > 0, "CONTROL: the rows span whole pages");
+        assert_eq!(resident, 0, "a page of {whole} bytes of rows is resident");
+        let mut few = SessionLimits::defaults();
+        few.select_max_remote_decls(Quota::at_most(256))
+            .expect("the build's domain holds it");
+        let rows_of = |limits: SessionLimits| -> Vec<(&str, Option<usize>)> {
+            let plan = host_plan(&listening_under(limits)).expect("the limits lay an arena out");
+            plan.rows().map(|row| (row.part(), row.span())).collect()
+        };
+        let of = |rows: &[(&str, Option<usize>)], pools: bool| -> Vec<Option<usize>> {
+            rows.iter()
+                .filter(|(part, _)| (*part == POOLS) == pools)
+                .map(|(_, span)| *span)
+                .collect()
+        };
+        let (every, few) = (rows_of(SessionLimits::defaults()), rows_of(few));
+        assert_eq!(of(&every, false), of(&few, false), "the other rows");
+        assert!(of(&every, true) >= of(&few, true), "CONTROL: {every:?}");
+    }
+
     /// An open makes no page of the rows of the engine's own tables resident, whole pages of which
     /// lie in the arena: the operations' plans and the lists of the subscribers published among them.
     /// The CONTROL is the same open over pages said not zero, which writes the arena zero. Turned

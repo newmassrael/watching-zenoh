@@ -34,9 +34,10 @@
 //! ## Where a window records its Hellos
 //!
 //! What a window takes goes to the record its host lends it ([`window::HelloRecord`]): a host
-//! with no heap lends a table of the bytes each Hello arrived in ([`hello_table::HelloTable`]),
-//! one with a heap a list of decoded Hellos ([`hello_list::HelloList`]). The window holds
-//! neither, so an image links the record it uses and one window.
+//! with no heap marks the one Hello it took last in the bytes it was read into
+//! ([`held_hello::HelloMarks`]) and hands it over before it reads the next, one with a heap keeps a
+//! list of decoded Hellos ([`hello_list::HelloList`]). The window holds neither, so an image links
+//! the record it uses and one window.
 //!
 //! ## Timeout ownership: the host owns the clock
 //!
@@ -261,8 +262,8 @@ pub struct ScoutedHello {
 /// announces. The caller has already matched the MID. A Hello whose chain carries a mandatory
 /// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]), and
 /// its chain judged by the build's rules ([`ChainRules::BUILD`](crate::ext_admit::ChainRules)):
-/// the heap list's read, whose host reads past wherever the build does; a window over a lent table
-/// reads by the rules its host hands it ([`hello_table::HelloTable::read_chains_by`]).
+/// the heap list's read, whose host reads past wherever the build does; a window over lent bytes
+/// reads by the rules its host hands it ([`held_hello::HelloMarks::read_chains_by`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
     decode_scouted_hello_by(
         bytes,
@@ -355,32 +356,6 @@ pub const SCOUT_INITIAL_PERIOD_MS: u64 = 1_000;
 /// See [`SCOUT_INITIAL_PERIOD_MS`].
 pub const SCOUT_MAX_PERIOD_MS: u64 = 8_000;
 
-/// Hand the window's peers to `on_hello` in UPSTREAM'S DELIVERY ORDER, which is the REVERSE of
-/// arrival, and return how many were delivered.
-///
-/// This is not a detail: it is observable through both C ABIs. `_z_scout_inner` accumulates with
-/// `_z_hello_slist_push_empty`, which PREPENDS (`vendor/zenoh-pico/src/collections/list.c` @
-/// `_z_list_t *_z_list_push(`), and `_z_scout` then drains from the head
-/// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_hello_slist_t *hellos = _z_scout_inner(`). So
-/// a pico program's closure sees the LAST responder first. The window records in arrival order,
-/// the useful order for everything else, so the reversal lives here, at the one seam where
-/// upstream's contract is imitated, and not in the accumulator where it would be a strange rule
-/// with no reason attached.
-///
-/// Delivery happens AFTER the window for the same reason: upstream's callback is not called from
-/// inside the scouting loop. `_z_scout_inner` returns a list and only then is it drained, so a
-/// pico program prints nothing for the whole budget and then everything at once. Firing per-Hello
-/// would be a divergence in this implementation's favour, which is still a divergence.
-pub fn deliver_in_upstream_order(
-    hellos: &[ScoutedHello],
-    mut on_hello: impl FnMut(&ScoutedHello),
-) -> usize {
-    for hello in hellos.iter().rev() {
-        on_hello(hello);
-    }
-    hellos.len()
-}
-
 /// How a scouting window ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScoutOutcome {
@@ -394,8 +369,8 @@ pub enum ScoutOutcome {
     IterationLimit,
 }
 
+pub mod held_hello;
 pub mod hello_list;
-pub mod hello_table;
 pub mod window;
 
 /// A Hello datagram as the wire spells it: `[S_MID_HELLO | L][version][cbyte][zid][n][len][locator]...`,

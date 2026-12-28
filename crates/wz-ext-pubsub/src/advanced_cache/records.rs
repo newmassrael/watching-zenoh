@@ -33,7 +33,7 @@ use core::sync::atomic::AtomicUsize;
 use wz_heap::tlsf::{GRANULE, LEAST_BLOCK, SIZE_WORD_AT};
 use wz_session_core::bounded::ZeroEmpty;
 pub(crate) use wz_session_core::cache_arena::CacheTable;
-use wz_session_core::cache_arena::{table_over, ALIGN};
+use wz_session_core::cache_arena::ALIGN;
 #[cfg(feature = "transport-shm")]
 use wz_session_core::extshm::ShmSendHandle;
 use wz_session_core::publish_options::PublishError;
@@ -575,6 +575,18 @@ pub(crate) unsafe fn give(table: &mut CacheTable, id: NonZeroU32) {
     }
 }
 
+/// A cache of `table` lost a sample its depth has a place for: the log is told at the first and at
+/// each doubling, as the put that lost it goes out as any other does.
+pub(crate) fn tell_lost(table: &mut CacheTable) {
+    if let Some(lost) = table.count_lost() {
+        wz_session_core::diag_warn!(
+            "advanced cache: {} sample(s) not kept for want of room, below their cache's \
+             max_samples: raise ADVANCED_CACHE_BYTES or lend the cache more memory",
+            lost
+        );
+    }
+}
+
 /// What the bytes a program lends a cache or a subscriber of its own are laid on.
 pub(crate) const SPAN_ALIGN: usize = ALIGN;
 
@@ -607,7 +619,7 @@ pub(crate) unsafe fn lent_table(span: NonNull<[u8]>) -> Option<CacheTable> {
         return None;
     }
     // SAFETY: the caller's.
-    unsafe { table_over(base, span.len()) }
+    unsafe { CacheTable::over(base, span.len()) }
 }
 
 /// A queue, past the head of the block its arena lent it: its samples, oldest first, and how many
@@ -850,15 +862,8 @@ impl RecordQueue {
             .and_then(|bytes| bytes.checked_add(OWN_STAMPS + body.other_zid))
             .ok_or(refused)?;
         let queue = self.at(table);
-        // SAFETY: `Self::at`'s; read for this line alone.
-        let held = unsafe {
-            (*queue)
-                .chain
-                .len()
-                .saturating_add((*queue).admitted as usize)
-        };
         let keeps = overflow == Overflow::RefuseNew;
-        if keeps && held >= self.max_samples as usize {
+        if keeps && self.held(table) >= self.max_samples as usize {
             return Err(refused);
         }
         let mut moving = None;
@@ -872,13 +877,34 @@ impl RecordQueue {
                     .into_iter()
                     .find(|&moving| self.frees(table, need, !keeps, moving))
             });
-            if !(moving.ok_or(refused)? && gather(table)) && !self.evict_oldest(table) {
+            if moving.ok_or(refused)? && gather(table) {
+                continue;
+            }
+            // One let go of below the depth is a sample its publisher asked to keep.
+            let early = CacheTable::TELLS && self.held(table) < self.max_samples as usize;
+            if !self.evict_oldest(table) {
                 return Err(refused);
+            }
+            if early {
+                tell_lost(table);
             }
         };
         // SAFETY: `Self::at`'s.
         unsafe { (*queue).admitted += 1 };
         Ok(Reserved { record, bytes })
+    }
+
+    /// How many samples the queue keeps, and how many puts it admitted that are not yet kept or
+    /// withdrawn.
+    fn held(&self, table: &CacheTable) -> usize {
+        let queue = self.at(table);
+        // SAFETY: `Self::at`'s; read for this call alone.
+        unsafe {
+            (*queue)
+                .chain
+                .len()
+                .saturating_add((*queue).admitted as usize)
+        }
     }
 
     /// Whether the arena would have a block of `bytes` bytes free, with every sample of the queue let

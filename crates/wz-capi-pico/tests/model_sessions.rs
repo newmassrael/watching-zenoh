@@ -81,12 +81,12 @@ mod models {
         z_owned_publisher_t, z_owned_query_t, z_owned_session_t, z_owned_subscriber_t,
         z_publisher_drop, z_publisher_loan, z_publisher_move, z_publisher_put, z_put,
         z_put_options_default, z_put_options_t, z_query_clone, z_query_drop, z_query_move,
-        z_queryable_move, z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut,
-        z_session_move, z_subscriber_move, z_undeclare_publisher, z_undeclare_queryable,
-        z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-        zp_batch_start, zp_batch_stop, zp_config_insert, zp_read_task_is_running,
-        zp_start_read_task, zp_stop_read_task, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-        Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
+        z_queryable_move, z_sample_payload, z_session_drop, z_session_is_closed, z_session_loan,
+        z_session_loan_mut, z_session_move, z_subscriber_move, z_undeclare_publisher,
+        z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str,
+        z_view_keyexpr_loan, z_view_keyexpr_t, zp_batch_start, zp_batch_stop, zp_config_insert,
+        zp_read_task_is_running, zp_start_read_task, zp_stop_read_task, ZResult,
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
     };
     use wz_host_sync::model::{self, Sampled, Search};
     use wz_host_sync::Mutex;
@@ -2317,17 +2317,19 @@ mod models {
         );
     }
 
-    /// Let the kept queries go, each sending its final, and undeclare the keeping queryable.
+    /// Undeclare the keeping queryable, whose undeclaration waits for a call that keeps one more,
+    /// then let every kept query go, each sending its final: one kept past this would hold its place
+    /// in the process's pool for the runs after it.
     ///
     /// # Safety
     /// As [`keep_queries`], with what it answered.
     unsafe fn let_queries_go(keeper: &Keeper, mut queryable: z_owned_queryable_t) {
         // SAFETY: the caller's; each query is a clone the keeper owns.
         unsafe {
+            let _ = z_undeclare_queryable(z_queryable_move(&mut queryable));
             for mut query in core::mem::take(&mut *keeper.kept.lock()) {
                 z_query_drop(z_query_move(&mut query));
             }
-            let _ = z_undeclare_queryable(z_queryable_move(&mut queryable));
         }
     }
 
@@ -2434,6 +2436,15 @@ mod models {
             Tokens,
         }
 
+        /// Who closes a get's session while the get's first reply's call runs.
+        #[derive(Clone, Copy, Debug)]
+        pub(super) enum Closes {
+            /// The call itself.
+            Inside,
+            /// The program, on another thread, whose close waits for the call.
+            Outside,
+        }
+
         /// One get, its token, what its callback and its drop do and what they saw.
         struct Get {
             session: AtomicPtr<z_owned_session_t>,
@@ -2443,6 +2454,8 @@ mod models {
             /// The gets this one's first reply and its drop cancel.
             cancels: AtomicPtr<Get>,
             drop_cancels: AtomicPtr<Get>,
+            /// Who closes the get's session before its first reply's call cancels anything.
+            closes: AtomicPtr<Closes>,
             /// Whether the first reply's call goes on until the get's token is cancelled.
             until_cancelled: AtomicBool,
             replies: AtomicUsize,
@@ -2476,6 +2489,7 @@ mod models {
                     meets: AtomicPtr::default(),
                     cancels: AtomicPtr::default(),
                     drop_cancels: AtomicPtr::default(),
+                    closes: AtomicPtr::default(),
                     until_cancelled: AtomicBool::default(),
                     replies: AtomicUsize::default(),
                     drops: AtomicUsize::default(),
@@ -2620,6 +2634,23 @@ mod models {
             get.entered.store(true, Ordering::SeqCst);
             if let Some(other) = meets {
                 until(|| other.entered.load(Ordering::SeqCst));
+            }
+            // SAFETY: a value of the scenario's, leaked, or null; the session stands while the
+            // scenario does.
+            unsafe {
+                let session = get.session.load(Ordering::SeqCst);
+                match get.closes.load(Ordering::SeqCst).as_ref() {
+                    None => {}
+                    Some(Closes::Inside) => {
+                        let code = z_close(z_session_loan_mut(session), std::ptr::null());
+                        assert_eq!(code, Z_OK, "the close made inside the call");
+                    }
+                    Some(Closes::Outside) => {
+                        until(|| z_session_is_closed(z_session_loan(session)));
+                        // The model's time passes once the closing thread waits too.
+                        wz_host_sync::sleep_ms(HOLD_MS);
+                    }
+                }
             }
             if let Some(target) = cancels {
                 get.cancel_inside(target);
@@ -2834,6 +2865,42 @@ mod models {
             });
         }
 
+        /// A get cancelled by its own first reply's callback once its session is closed, as `closes`
+        /// says: the cancel answers `Z_OK` inside the call, the close returns, and the closure's drop
+        /// runs once, after the call.
+        pub(super) fn past_the_close(of: Of, closes: Closes) {
+            scene(|asking, _, _| {
+                // SAFETY: the session outlives the scenario.
+                let get = unsafe { Get::of(asking) };
+                get.cancels
+                    .store(core::ptr::from_ref(get).cast_mut(), Ordering::SeqCst);
+                get.closes
+                    .store(Box::into_raw(Box::new(closes)), Ordering::SeqCst);
+                model::scope(|scope| {
+                    // SAFETY: the session stands while the scope does.
+                    scope.spawn(move || unsafe { get.ask(of) });
+                    if let Closes::Outside = closes {
+                        assert!(
+                            until(|| get.entered.load(Ordering::SeqCst)),
+                            "the get's callback never began"
+                        );
+                        let session = get.session.load(Ordering::SeqCst);
+                        // SAFETY: as above.
+                        let code =
+                            unsafe { z_close(z_session_loan_mut(session), std::ptr::null()) };
+                        assert_eq!(code, Z_OK, "{of:?}");
+                        assert!(
+                            get.cancelled.load(Ordering::SeqCst),
+                            "CONTROL: {of:?}: the close waited for the callback"
+                        );
+                    }
+                });
+                get.until_dropped("cancelled past its session's close");
+                assert_eq!(get.counts(), [1, 1, 0, 1, 0], "{of:?}, {closes:?}");
+                get.over();
+            });
+        }
+
         /// A get cancelled from outside every callback while its own runs on another thread: the
         /// cancel returns once that callback has ended and the closure's drop has run.
         pub(super) fn outside(of: Of) {
@@ -2905,6 +2972,28 @@ mod models {
     #[test]
     fn the_cancel_a_gets_drop_makes_inside_another_gets_callback_returns() {
         cancels_inside::of_both(cancels_inside::by_a_drop);
+    }
+
+    /// A get's callback closes its own session, then cancels the get
+    /// (`cancels_inside::past_the_close`). Turned red by a close that takes the engine out of the
+    /// process's table while a call of it runs (`ReachEngine::leave`).
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_cancel_a_callback_makes_after_it_closed_its_session_returns() {
+        cancels_inside::of_both(|of| {
+            cancels_inside::past_the_close(of, cancels_inside::Closes::Inside)
+        });
+    }
+
+    /// A get's callback cancels the get while the program's close of its session waits for that
+    /// callback (`cancels_inside::past_the_close`). Turned red as the test above is, the close and the
+    /// cancel each waiting for the other.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn the_cancel_a_callback_makes_while_its_sessions_close_waits_for_it_returns() {
+        cancels_inside::of_both(|of| {
+            cancels_inside::past_the_close(of, cancels_inside::Closes::Outside)
+        });
     }
 
     /// A cancel made outside every callback waits for the one that runs

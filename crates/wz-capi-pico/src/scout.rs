@@ -32,29 +32,16 @@
 //! exported accessor), so a handle in slot 0 with zero padding to the pico size
 //! is a faithful representation.
 //!
-//! ## The cycle divergence, retired — and the claim it rested on, corrected
+//! ## When a hello is handed over
 //!
-//! This module used to carry a named divergence: "pico's `z_scout` calls the
-//! user closure the instant a Hello decodes", while wz drove discovery in
-//! CYCLES and emitted each cycle's new hellos when that cycle returned, so a
-//! callback could lag the wire by up to one cycle.
-//!
-//! The cycling is gone — it existed only because the scouting statechart left
-//! `AwaitingHello` on the FIRST Hello, so one window could report one peer, and
-//! the FSM now carries pico's `exit_on_first == false` arm
-//! (`src/session/scout.c:121-123`). One Scout goes out for the caller's whole
-//! budget instead of one per cycle, and the zid set that suppressed the
-//! duplicate answers the re-scouting provoked is gone with it.
-//!
-//! The premise was ALSO wrong, and reading `_z_scout` to close the divergence
-//! is what found it: upstream does NOT call the closure from inside its
-//! scouting loop. `_z_scout_inner` runs the whole window and RETURNS a list,
-//! which `_z_scout` then drains (`src/net/primitives.c:81-90`) — after the
-//! window, and newest-first, because the list is built by prepending. So the
-//! shape that looked like a wz concession is upstream's own, and wz matches it
-//! deliberately in `wz_session_core::scouting_host::hello_table::HelloTable::
-//! deliver_in_upstream_order` rather than firing per-Hello, which would have been a
-//! divergence in wz's favour. The order is the session's too, so both engines hand the peers over the same way.
+//! As it is read, inside the window, as zenoh hands them. zenoh-pico keeps each Hello of the
+//! window on its heap and hands them all over once it ends, the last to arrive first
+//! (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_hello_slist_t *hellos = _z_scout_inner(`): with
+//! no heap that list has a bound, and a node past it would answer and be told to nobody. So a
+//! program is told of every node that answers, in the order they do, and of a node that answers
+//! twice twice, as both upstreams tell it. What zenoh-pico's program can rely on holds here too:
+//! every call is made before `z_scout` returns, on its thread, and the closure's `drop` after the
+//! last of them.
 
 use crate::lent::{Lent, Unfit};
 use core::ffi::c_void;
@@ -66,7 +53,7 @@ use crate::prelude::*;
 use wz_session_core::caps;
 use wz_session_core::group_locator::{read_udp_endpoint, PairRule, UdpEndpoint};
 use wz_session_core::placed::{ValuePlace, ValueWritten};
-use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
+use wz_session_core::scouting_host::held_hello::HeldHello;
 use wz_session_core::scouting_host::{
     MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
 };
@@ -111,36 +98,42 @@ pub const Z_CONFIG_SCOUTING_WHAT_KEY: u8 = 0x48;
 /// Each window is handed the ask, which carries what the session's policies say of the window (its
 /// group socket, its verdicts and how it reads a Hello's chain), and the two snapshots of the
 /// scout's config. The tokio engine opens its sockets under its policies; the cooperative engine's
-/// windows read each datagram into the bytes of their table, where the Hello it carries is kept
-/// (`SCOUT_RECORD_BYTES`, by default the unicast batch zenoh-pico reads a scout into).
+/// windows read each datagram over the last into the bytes the scout is lent (`SCOUT_RECORD_BYTES`,
+/// by default the unicast batch zenoh-pico reads a scout into) and hand over the Hello it carries
+/// before the next.
 mod window {
     use wz_capi_port::ScoutAsk;
 
+    use wz_session_core::caps;
     use wz_session_core::placed::ValueWritten;
     use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::scouting_host::hello_table::HelloTable;
+    use wz_session_core::scouting_host::held_hello::HeldHello;
 
     use crate::config::ConfigState;
 
-    /// Where a window's table lies in the storage a scout is lent for its call: its marks, and the
-    /// bytes it reads each datagram into and keeps the Hellos it takes in, the build's
-    /// `SCOUT_RECORD_BYTES`.
-    /// Nothing of them outlives the call: the library keeps no table of its own, so no image
-    /// carries a scout's memory past a scout, and two scouts, on two threads or one asked from
-    /// another's callback, run over two storages and wait for nothing.
+    /// What a window reads into in the storage a scout is lent for its call: the bytes of one
+    /// datagram, the build's `SCOUT_RECORD_BYTES`, and past the Hello in them the views the
+    /// callback is lent its locators by. Nothing of them outlives the call: the library keeps no
+    /// buffer of its own, so no image carries a scout's memory past a scout, and two scouts, on
+    /// two threads or one asked from another's callback, run over two storages and wait for
+    /// nothing.
     pub(crate) mod storage {
+        use crate::abi::z_loaned_string_t;
         use crate::lent::Lent;
         use wz_session_core::caps;
-        use wz_session_core::scouting_host::hello_table::MARKS_BYTES;
 
         /// The alignment the storage is held to, as a placed channel's is: the door's contract, so
         /// a later layout of the window may place aligned parts in it.
         pub(crate) const ALIGN: usize = 16;
 
-        /// The bytes a window takes: its table's marks and the bytes it records in.
-        pub(crate) const BYTES: usize = MARKS_BYTES.saturating_add(caps::SCOUT_RECORD_BYTES);
+        /// The bytes a window takes: the longest datagram it reads, and room past it for two
+        /// views, one of them aligned wherever that datagram ends. A Hello leaves room for a view
+        /// of each of its locators but where it nears that length, and then it is handed over in
+        /// parts (`super::super::lend_hello`).
+        pub(crate) const BYTES: usize =
+            caps::SCOUT_RECORD_BYTES.saturating_add(2 * core::mem::size_of::<z_loaned_string_t>());
 
-        /// The [`BYTES`] of `storage` a table is laid over, zeroed there and nowhere else. `None`
+        /// The [`BYTES`] of `storage` a window reads into, zeroed there and nowhere else. `None`
         /// for storage that does not hold them.
         pub(crate) fn lay(mut storage: Lent<'_>) -> Option<&mut [u8]> {
             storage.carve(BYTES, || 0)
@@ -169,16 +162,20 @@ mod window {
 
     /// A window over the clock the scout's call runs it on
     /// (`wz_capi_coop::session_time::TimedLinks::within_call`): its ask, what it leaves by,
-    /// the table it records the peers that answered in, and whether it had a socket to ask from.
-    pub(super) struct Window<'a, 't> {
+    /// the bytes it reads into ([`storage::lay`]), whom it hands each Hello, with the bytes past
+    /// it, and whether it had a socket to ask from.
+    pub(super) struct Window<'a, F> {
         pub(super) ask: ScoutAsk,
         pub(super) leaving: Leaving<'a>,
-        pub(super) table: &'a mut HelloTable<'t>,
+        pub(super) bytes: &'a mut [u8],
+        pub(super) on_hello: F,
         pub(super) asked: &'a mut bool,
     }
 
     // SAFETY: the window reads the clock within `links` alone and answers nothing that holds it.
-    unsafe impl wz_capi_coop::session_time::MakeLinks<Clock> for Window<'_, '_> {
+    unsafe impl<F: FnMut(HeldHello<'_>, &mut [u8])> wz_capi_coop::session_time::MakeLinks<Clock>
+        for Window<'_, F>
+    {
         type Parts = Self;
         type Links = ();
         type Refused = core::convert::Infallible;
@@ -201,10 +198,17 @@ mod window {
             // A test that stands up a scouting group of its own scouts there.
             #[cfg(test)]
             if crate::scout_world::stands() {
-                *window.asked = crate::scout_world::window(clock, window.ask, window.table);
+                *window.asked =
+                    crate::scout_world::window(clock, window.ask, window.bytes, window.on_hello);
                 return;
             }
-            *window.asked = host_window(clock, window.ask, window.leaving, window.table);
+            *window.asked = host_window(
+                clock,
+                window.ask,
+                window.leaving,
+                window.bytes,
+                window.on_hello,
+            );
         }
     }
 
@@ -236,18 +240,24 @@ mod window {
         core::marker::PhantomData
     }
 
-    /// One window of the host's for the whole budget of `ask`, recording the peers that answered in
-    /// `table` ([`storage::lay`]): over a socket for each interface the window `leaving` asks by
-    /// with `scout`. Whether one opened.
+    /// One window of the host's for the whole budget of `ask`, read into `bytes`
+    /// ([`storage::lay`]) and each Hello handed to `on_hello`: over a socket for each interface the
+    /// window `leaving` asks by with `scout`. Whether one opened.
     #[cfg(feature = "scout")]
     pub(super) fn host_window(
         clock: &Clock,
         ask: ScoutAsk,
         leaving: Leaving<'_>,
-        table: &mut HelloTable<'_>,
+        bytes: &mut [u8],
+        on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
     ) -> bool {
         wz_capi_coop::scout::scout_window::<crate::coop_host::Multicast, _>(
-            clock, ask, leaving, table,
+            clock,
+            ask,
+            leaving,
+            bytes,
+            caps::SCOUT_RECORD_BYTES,
+            on_hello,
         )
     }
 
@@ -257,9 +267,10 @@ mod window {
         clock: &Clock,
         ask: ScoutAsk,
         _leaving: Leaving<'_>,
-        table: &mut HelloTable<'_>,
+        bytes: &mut [u8],
+        on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
     ) -> bool {
-        crate::coop_host::scout_window(clock, ask, table)
+        crate::coop_host::scout_window(clock, ask, bytes, caps::SCOUT_RECORD_BYTES, on_hello)
     }
 }
 
@@ -354,33 +365,45 @@ fn loan_of(locators: &StringArrayState) -> z_loaned_string_array_t {
     }
 }
 
-/// Hand `on_hello` a Hello the window's table recorded as pico's callback reads it, its locators
-/// lent from the table's own bytes through a table of views on this frame, so a delivery copies
-/// none. The table keeps the Hello whole; a delivery lends at most `SCOUT_HELLO_LOCATORS` of its
-/// locators, as many as a kept hello holds, and allocates nothing.
-fn lend_hello(hello: TableHello<'_>, on_hello: &mut dyn FnMut(&mut HelloState)) {
-    const EMPTY: z_loaned_string_t = z_loaned_string_t {
-        _start: core::ptr::null(),
-        _len: 0,
-    };
-    let mut views = [EMPTY; caps::SCOUT_HELLO_LOCATORS];
-    let Some(read) = hello.read_each(caps::SCOUT_HELLO_LOCATORS, &mut |at, locator| {
-        if let Some(view) = views.get_mut(at) {
+/// Hand `on_hello` a Hello a window took as pico's callback reads it, its locators lent from the
+/// bytes it arrived in through views laid in `past`, the bytes after it, so a delivery copies
+/// none, takes nothing of the frame for them and allocates nothing.
+///
+/// Every locator is lent. A Hello whose views do not all fit `past` is handed over again, the same
+/// node with its next locators, until each was: a program is told of an address in a second call
+/// rather than of none.
+fn lend_hello(hello: HeldHello<'_>, past: &mut [u8], on_hello: &mut dyn FnMut(&mut HelloState)) {
+    // SAFETY: a view is an address and a length, which any bytes are a value of.
+    let (_, views, _) = unsafe { past.align_to_mut::<z_loaned_string_t>() };
+    let mut told = 0usize;
+    loop {
+        let mut lent = 0usize;
+        let Some(read) = hello.read_each(told, &mut |locator| {
+            let Some(view) = views.get_mut(lent) else {
+                return false;
+            };
             *view = z_loaned_string_t {
                 _start: locator.as_ptr(),
                 _len: locator.len(),
             };
+            lent = lent.saturating_add(1);
+            true
+        }) else {
+            return;
+        };
+        // SAFETY: the views, and the bytes of the Hello they view, outlive the array, which this
+        // frame keeps, and are written by nobody until it is read no more.
+        let array = unsafe { StringArrayState::lent(views.get(..lent).unwrap_or_default()) };
+        on_hello(&mut HelloState::lent(
+            z_id_t::from_wire(read.zid),
+            z_whatami_t::from(read.whatami.to_api()),
+            &array,
+        ));
+        told = told.saturating_add(lent);
+        if lent == 0 || told >= read.locators {
+            return;
         }
-    }) else {
-        return;
-    };
-    // SAFETY: `views` and the table's bytes they view outlive the array, which this frame keeps.
-    let array = unsafe { StringArrayState::lent(views.get(..read.kept).unwrap_or_default()) };
-    on_hello(&mut HelloState::lent(
-        z_id_t::from_wire(read.zid),
-        z_whatami_t::from(read.whatami.to_api()),
-        &array,
-    ));
+    }
 }
 
 /// The program's hello closure as a scout calls it: its callback, none for a closure that has
@@ -390,27 +413,25 @@ struct HelloCall {
     context: *mut c_void,
 }
 
-/// Hand each Hello of `table` to the program's `closure` after the window that took them, last
-/// responder first, as upstream's list does (`HelloTable::deliver_in_upstream_order`). The callback
-/// takes a MUTABLE loaned pointer (pico's signature), but this side keeps ownership: the state
-/// lives in [`lend_hello`]'s frame for the call, matching upstream, where the hello is owned by the
-/// scouting task and only borrowed by the user.
+/// Hand `hello` to the program's `closure` ([`lend_hello`]), nothing of the library's locked, so
+/// the callback may scout or open a session itself. The callback takes a MUTABLE loaned pointer
+/// (pico's signature), but this side keeps ownership: the state lives in [`lend_hello`]'s frame for
+/// the call, matching upstream, where the hello is owned by the scouting task and only borrowed by
+/// the user.
 ///
 /// # Safety
 /// `closure` is a live closure's, whose callback may be called with its context.
-unsafe fn deliver(table: &HelloTable<'_>, closure: &HelloCall) {
+unsafe fn deliver(hello: HeldHello<'_>, past: &mut [u8], closure: &HelloCall) {
     let Some(call) = closure.call else {
         return;
     };
-    table.deliver_in_upstream_order(|hello| {
-        lend_hello(hello, &mut |state| {
-            let mut loaned = z_loaned_hello_t {
-                handle: state as *mut HelloState as *mut c_void,
-                _pad: [core::ptr::null_mut(); 6],
-            };
-            // SAFETY: the caller's; the hello is live for the call.
-            unsafe { call(&mut loaned, closure.context) };
-        });
+    lend_hello(hello, past, &mut |state| {
+        let mut loaned = z_loaned_hello_t {
+            handle: state as *mut HelloState as *mut c_void,
+            _pad: [core::ptr::null_mut(); 6],
+        };
+        // SAFETY: the caller's; the hello is live for the call.
+        unsafe { call(&mut loaned, closure.context) };
     });
 }
 
@@ -556,9 +577,7 @@ pub(crate) unsafe fn keep_hello(
 /// A hello a program keeps (`z_hello_clone`): the hello, the array it lends its locators in, and
 /// the locators' views and text, in one object of the build's size, in a slot of the process pool
 /// of kept hellos (`HELD_HELLOS`). The slot never moves, so the hello's loan of the array and the
-/// array's views of the text stay where they point. It holds as many locators as a scouting
-/// window keeps of one Hello, `SCOUT_HELLO_LOCATORS`, of at most `MAX_LOCATOR_LEN` bytes each
-/// taken together, as the window keeps them.
+/// array's views of the text stay where they point.
 ///
 /// `repr(C)` with the hello first, so the handle is the hello's address as well as this object's.
 ///
@@ -569,48 +588,58 @@ pub(crate) unsafe fn keep_hello(
 pub(crate) struct KeptHello {
     hello: HelloState,
     array: StringArrayState,
-    views: [z_loaned_string_t; caps::SCOUT_HELLO_LOCATORS],
-    text: KeptHelloText,
+    room: KeptRoom,
 }
 
-/// The locator text a kept hello holds: `SCOUT_HELLO_LOCATORS` locators of the build's
-/// `MAX_LOCATOR_LEN` bytes each, as many as a delivery lends.
-type KeptHelloText = [u8; caps::SCOUT_HELLO_LOCATORS * caps::MAX_LOCATOR_LEN];
+/// What a kept hello holds its locators in: the views, then their text right after the last view,
+/// whatever their number, in a room of whole views so each lies aligned. Sized for
+/// `SCOUT_HELLO_LOCATORS` locators of the build's `MAX_LOCATOR_LEN` bytes each, it holds more of
+/// them where they are shorter: only a hello whose views and text take more is refused
+/// ([`room_holds`]).
+type KeptRoom = [z_loaned_string_t; {
+    let locators = caps::SCOUT_HELLO_LOCATORS;
+    let text = locators * caps::MAX_LOCATOR_LEN;
+    locators + text.div_ceil(core::mem::size_of::<z_loaned_string_t>())
+}];
 
-/// The bytes of [`KeptHelloText`].
-const KEPT_HELLO_TEXT: usize = core::mem::size_of::<KeptHelloText>();
+/// Where the text of `count` locators begins in a [`KeptRoom`]: past their views.
+fn text_at(count: usize) -> usize {
+    count.saturating_mul(core::mem::size_of::<z_loaned_string_t>())
+}
+
+/// Whether `count` locators of `text` bytes together fit a [`KeptRoom`].
+fn room_holds(count: usize, text: usize) -> bool {
+    text_at(count).saturating_add(text) <= core::mem::size_of::<KeptRoom>()
+}
 
 impl KeptHello {
     /// Write a kept copy of `hello`, whose `count` locators fit, at `at`.
     ///
     /// # Safety
     /// `at` is a place for a `KeptHello` that holds none and never moves while it lives, and
-    /// `count` locators of `hello`'s array, their bytes together, fit what one holds.
+    /// the `count` locators of `hello`'s array fit what one holds ([`room_holds`]).
     unsafe fn write_at(at: *mut KeptHello, hello: &HelloState, count: usize) {
         let source = hello.locators();
-        let text = core::ptr::addr_of_mut!((*at).text).cast::<u8>();
-        let views = core::ptr::addr_of_mut!((*at).views).cast::<z_loaned_string_t>();
-        let mut used = 0;
+        let room = core::ptr::addr_of_mut!((*at).room).cast::<u8>();
+        let views = room.cast::<z_loaned_string_t>();
+        // From the end of the views: how much of the room is written.
+        let mut used = text_at(count);
         // Over the hello's own count, not the build's bound: a loop over the bound is unrolled
         // once per locator the build holds.
         for k in 0..count {
             let bytes = locator_bytes(source, k);
-            let start = text.add(used);
+            let start = room.add(used);
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
             views.add(k).write(z_loaned_string_t {
                 _start: start,
                 _len: bytes.len(),
             });
-            // The locators fit the text together (the contract above), so no sum saturates.
+            // The locators fit the room together (the contract above), so no sum saturates.
             used = used.saturating_add(bytes.len());
         }
-        // No view past the count is read (the array lends the first `count`); each is left the
-        // empty string, all zero bits, in one write.
-        views
-            .add(count)
-            .write_bytes(0, caps::SCOUT_HELLO_LOCATORS.saturating_sub(count));
-        text.add(used)
-            .write_bytes(0, KEPT_HELLO_TEXT.saturating_sub(used));
+        // Nothing past the text is read; it is left zero, so no byte of the place is unwritten.
+        room.add(used)
+            .write_bytes(0, core::mem::size_of::<KeptRoom>().saturating_sub(used));
         let array = core::ptr::addr_of_mut!((*at).array);
         array.write(StringArrayState::lent(core::slice::from_raw_parts(
             views, count,
@@ -641,11 +670,8 @@ fn locator_bytes(source: &StringArrayState, k: usize) -> &[u8] {
 fn keep(hello: &HelloState) -> Option<*mut c_void> {
     let source = hello.locators();
     let count = source.len();
-    if count > caps::SCOUT_HELLO_LOCATORS {
-        return None;
-    }
     let text: usize = (0..count).map(|k| locator_bytes(source, k).len()).sum();
-    if text > KEPT_HELLO_TEXT {
+    if !room_holds(count, text) {
         return None;
     }
     let slot = crate::object_slot::Slot::<KeptHello>::take(crate::object_slot::Kind::Hello)?;
@@ -901,8 +927,8 @@ pub(crate) fn look_ask<'p>(
 
 /// Active multicast scouting (pico `z_scout`).
 ///
-/// BLOCKS for the resolved budget, invoking `callback` once per Hello decoded,
-/// then runs the closure's `drop` on its context and consumes both the config
+/// BLOCKS for the resolved budget, invoking `callback` with each Hello as it is
+/// read, then runs the closure's `drop` on its context and consumes both the config
 /// and the closure — upstream's ownership contract verbatim
 /// (`src/api/api.c:773-830`).
 ///
@@ -919,10 +945,11 @@ pub(crate) fn look_ask<'p>(
 /// refused with `Z_ERR_CONFIG_LOCATOR_INVALID`, nothing sent, and a scout of every interface of a
 /// host that has none to ask by with `Z_ERR_TRANSPORT_OPEN_FAILED`.
 ///
-/// The window's table of Hellos, which it reads each datagram into, lies in
-/// this call's frame (`WindowFrame`), where zenoh-pico keeps its Hellos on the
-/// heap: nothing of the scout outlives the call, and a scout asked on another
-/// thread or from inside this one's callback runs a window of its own.
+/// The bytes the window reads each datagram into lie in this call's frame
+/// (`WindowFrame`), and no Hello is kept past its callback, where zenoh-pico
+/// keeps them all on the heap: nothing of the scout outlives the call, and a
+/// scout asked on another thread or from inside this one's callback runs a
+/// window of its own.
 ///
 /// # Safety
 /// `config` and `callback` must be live moved values; both are consumed.
@@ -938,17 +965,17 @@ pub unsafe extern "C" fn z_scout(
 }
 
 /// The storage `z_scout` lends its window for the call, in its own frame: the library keeps no
-/// table of its own and takes nothing from a heap, and a program that lends memory of its own
+/// buffer of its own and takes nothing from a heap, and a program that lends memory of its own
 /// scouts through `zext_scout_in`.
 #[repr(C, align(16))]
 struct WindowFrame([core::mem::MaybeUninit<u8>; window::storage::BYTES]);
 
 const _: () = assert!(core::mem::align_of::<WindowFrame>() == window::storage::ALIGN);
 
-/// The bytes `zext_scout_in` takes for a scout of `config`, in `out`: its window's table of
-/// Hellos, which it reads each datagram into, the build's `SCOUT_RECORD_BYTES` and the table's
-/// marks. `Z_OK`; `Z_ERR_NULL` for a null `out` or `config`, with 0 in `out`. The config is read,
-/// not consumed.
+/// The bytes `zext_scout_in` takes for a scout of `config`, in `out`: what its window reads each
+/// datagram into, the build's `SCOUT_RECORD_BYTES`, and room past it for the views of its
+/// locators. `Z_OK`; `Z_ERR_NULL` for a null `out` or `config`, with 0 in `out`. The config is
+/// read, not consumed.
 ///
 /// # Safety
 /// `config` is null or a live loaned config; `out` is null or writable.
@@ -1098,9 +1125,6 @@ unsafe fn scout_for(
     let Some(bytes) = window::storage::lay(storage) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
-    let Some(mut table) = HelloTable::over(bytes) else {
-        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-    };
     let mut asked = false;
     // The window runs on the clock of the time base the config names, which `cfg` holds and the
     // caller keeps for this call, or on the system's.
@@ -1110,7 +1134,11 @@ unsafe fn scout_for(
         links: window::Window {
             ask,
             leaving,
-            table: &mut table,
+            bytes,
+            // SAFETY: the caller's.
+            on_hello: |hello: HeldHello<'_>, past: &mut [u8]| unsafe {
+                deliver(hello, past, closure);
+            },
             asked: &mut asked,
         },
     })
@@ -1130,8 +1158,6 @@ unsafe fn scout_for(
             None => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
         };
     }
-    // SAFETY: the caller's.
-    unsafe { deliver(&table, closure) };
     crate::result::Z_OK
 }
 
@@ -1140,7 +1166,7 @@ mod tests {
     use super::*;
     use crate::string_array::{z_string_array_get, z_string_array_len};
     use wz_session_core::ext_admit::ScoutingExtRule;
-    use wz_session_core::scouting_host::hello_table::{HelloTable, MARKS_BYTES};
+    use wz_session_core::scouting_host::held_hello::HelloMarks;
     use wz_session_core::scouting_host::window::HelloRecord;
 
     /// The whatami map is an INDEXED BITMASK, not an ordinal list: index 3 is
@@ -1786,34 +1812,36 @@ mod tests {
         (0..count).map(|k| format!("tcp/10.0.0.{k}:7447")).collect()
     }
 
-    /// Room for the Hellos a test records: three, each of at most one locator past what a delivery
-    /// lends, a Hello's head 20 bytes and each locator of [`locators`] at most 20 with its length.
-    fn table_bytes() -> Vec<u8> {
-        vec![0; MARKS_BYTES + 3 * (20 + 20 * (caps::SCOUT_HELLO_LOCATORS + 1))]
-    }
-
-    /// A table over `bytes` that recorded one Hello of `count` locators from a peer whose id is
-    /// all `7`s, as the cooperative engine's window records it.
-    fn recorded(bytes: &mut [u8], count: usize) -> HelloTable<'_> {
-        let mut table = HelloTable::over(bytes).expect("the bytes hold the marks");
-        record(&mut table, 7, count);
-        assert_eq!(table.len(), 1, "the test's own Hello is recorded");
-        table
-    }
-
-    /// Record in `table` a Hello of `count` locators from a peer whose id is all `id`s.
-    fn record(table: &mut HelloTable<'_>, id: u8, count: usize) {
-        let locators = locators(count);
+    /// The bytes of a Hello naming `locators` from a peer whose id is all `7`s.
+    fn hello_bytes(locators: &[String]) -> Vec<u8> {
         // [S_MID_HELLO | L][version][cbyte: peer, a zid of 16 bytes][zid][n]([len][locator])*
         let mut bytes = vec![0x02 | 0x20, 0x09, 0x01 | (15 << 4)];
-        bytes.extend_from_slice(&[id; 16]);
-        bytes.push(locators.len() as u8);
-        for locator in &locators {
-            bytes.push(locator.len() as u8);
+        bytes.extend_from_slice(&[7; 16]);
+        bytes.push(u8::try_from(locators.len()).expect("a count of one byte"));
+        for locator in locators {
+            bytes.push(u8::try_from(locator.len()).expect("a length of one byte"));
             bytes.extend_from_slice(locator.as_bytes());
         }
-        assert!(table.stage(&bytes, false), "the test's own Hello is taken");
-        table.commit();
+        bytes
+    }
+
+    /// Have `with` read the Hello of `locators` as a scout's window hands it over: read into the
+    /// bytes a window is lent, the first `SCOUT_RECORD_BYTES` of them, with the bytes past it. What
+    /// the window's bytes hold once `with` returned is nobody's: they are written over.
+    fn handed(locators: &[String], with: impl FnOnce(HeldHello<'_>, &mut [u8])) {
+        let hello = hello_bytes(locators);
+        assert!(
+            hello.len() <= caps::SCOUT_RECORD_BYTES,
+            "a Hello a window reads whole"
+        );
+        let mut bytes = vec![0xA5; window::storage::BYTES];
+        bytes[..hello.len()].copy_from_slice(&hello);
+        let mut marks = HelloMarks::new();
+        assert!(marks.stage(&hello, false), "the test's own Hello is taken");
+        marks.commit();
+        let (held, past) = marks.take(&mut bytes).expect("the Hello taken");
+        with(held, past);
+        bytes.fill(0xA5);
     }
 
     /// Keeps the id and the count of locators of each hello it is called with in the `Vec` its
@@ -1824,30 +1852,24 @@ mod tests {
         seen.push((z_hello_zid(hello).id[0], count));
     }
 
-    /// A scout hands its closure the Hellos of its window newest first, each with the locators it
-    /// carried, and a closure with no callback is handed none. Turned red by a delivery in the
-    /// order the Hellos came, one that leaves a Hello out, or one that lends a Hello another's
-    /// locators.
+    /// A Hello is handed to the closure's callback once with every locator it carried, none and more
+    /// than `SCOUT_HELLO_LOCATORS` alike, and a closure with no callback is handed none. Turned red
+    /// by a delivery that leaves out a Hello with no locator, or lends as many locators as the build
+    /// states for a lookup.
     #[test]
-    fn a_scout_hands_its_hellos_newest_first() {
-        let count = caps::MAX_SCOUT_HELLOS.min(3);
-        let most = caps::SCOUT_HELLO_LOCATORS.min(2);
-        let mut bytes = table_bytes();
-        let mut table = HelloTable::over(&mut bytes).expect("the bytes hold the marks");
-        let mut expected = Vec::new();
-        for k in 0..count {
-            let id = u8::try_from(k + 1).expect("a few Hellos");
-            let carried = k.min(most);
-            record(&mut table, id, carried);
-            expected.insert(0, (id, carried));
-        }
+    fn a_hello_is_handed_to_the_callback_with_every_locator_it_carried() {
+        let many = caps::SCOUT_HELLO_LOCATORS + 4;
         let mut seen: Vec<(u8, usize)> = Vec::new();
         let context = (&mut seen as *mut Vec<(u8, usize)>).cast::<c_void>();
         for call in [None, Some(keep_seen as _)] {
-            // SAFETY: the callback reads its context as the list it is.
-            unsafe { deliver(&table, &HelloCall { call, context }) };
+            for count in [0, 1, many] {
+                handed(&locators(count), |hello, past| {
+                    // SAFETY: the callback reads its context as the list it is.
+                    unsafe { deliver(hello, past, &HelloCall { call, context }) };
+                });
+            }
         }
-        assert_eq!(seen, expected);
+        assert_eq!(seen, [(7, 0), (7, 1), (7, many)]);
     }
 
     /// The locators lent to the callback, as `(start, len)` of each view, and the role it reads.
@@ -1867,71 +1889,101 @@ mod tests {
         (views, z_hello_whatami(&loaned))
     }
 
-    /// A recorded Hello is lent from the table's own bytes: each view the callback reads points
-    /// into the bytes the Hello arrived in, so a delivery copies no locator, and its role is the
-    /// API's. Turned red by a delivery that copies the locators or lends a view short of the
-    /// Hello's count.
+    /// A Hello's locators are lent from the bytes it arrived in: each view the callback reads points
+    /// into them, so a delivery copies no locator, and its role is the API's. Turned red by a
+    /// delivery that copies the locators.
     #[test]
-    fn a_recorded_hello_lends_the_tables_bytes() {
-        for count in [
-            caps::SCOUT_HELLO_LOCATORS.min(2),
-            caps::SCOUT_HELLO_LOCATORS,
-        ] {
-            let mut bytes = table_bytes();
-            let table = recorded(&mut bytes, count);
-            let hello = table.first().expect("a recorded Hello");
+    fn a_hello_lends_the_bytes_it_arrived_in() {
+        let wanted = locators(caps::SCOUT_HELLO_LOCATORS + 4);
+        let mut seen = 0;
+        handed(&wanted, |hello, past| {
             let span = hello.bytes().as_ptr_range();
-            let wanted = locators(count);
-            let mut seen = 0;
-            lend_hello(hello, &mut |state: &mut HelloState| {
+            lend_hello(hello, past, &mut |state: &mut HelloState| {
                 // SAFETY: a live hello, lent for this call.
                 let (views, whatami) = unsafe { lent_views(state) };
-                assert_eq!(views.len(), count, "each of {count} locators is lent");
+                assert_eq!(views.len(), wanted.len(), "each locator is lent");
                 for (k, ((start, len), locator)) in views.into_iter().zip(&wanted).enumerate() {
-                    assert!(span.contains(&start), "locator {k} is the table's");
-                    // SAFETY: the view lends `len` bytes the table keeps.
+                    assert!(span.contains(&start), "locator {k} is the Hello's");
+                    // SAFETY: the view lends `len` bytes of the Hello, live for the call.
                     let bytes = unsafe { core::slice::from_raw_parts(start, len) };
                     assert_eq!(bytes, locator.as_bytes());
                 }
                 assert_eq!(whatami, 2, "a peer reads as the API's peer");
                 seen += 1;
             });
-            assert_eq!(seen, 1);
-        }
+        });
+        assert_eq!(seen, 1);
     }
 
-    /// A recorded Hello with more locators than a delivery's views lends as many as they hold, in
-    /// the order it carried them, and the clone of a delivered hello owns copies that outlive the
-    /// table. Turned red by a delivery that drops the Hello or lends past its views.
+    /// A Hello that fills the bytes a window reads into and leaves no room for a view of each
+    /// locator is handed over in parts, the same node each time, which together lend every locator
+    /// once, in order. Turned red by a delivery that leaves out the locators past the views' room,
+    /// lends one twice, or ends in a part with none.
     #[test]
-    fn a_long_recorded_hello_lends_its_first_locators_and_a_clone_outlives_the_table() {
+    fn a_hello_with_no_room_for_its_views_is_handed_over_in_parts() {
+        let mut wanted = Vec::new();
+        while wanted.len() < 0x7F {
+            wanted.push(format!("tcp/h{}:1", wanted.len()));
+            if hello_bytes(&wanted).len() > caps::SCOUT_RECORD_BYTES {
+                wanted.pop();
+                break;
+            }
+        }
+        // The last locator lengthened toward where the window's reads end.
+        let short = caps::SCOUT_RECORD_BYTES - hello_bytes(&wanted).len();
+        let filler = short.min(100);
+        if let Some(last) = wanted.last_mut() {
+            last.extend(core::iter::repeat_n('0', filler));
+        }
+        let mut told: Vec<String> = Vec::new();
+        let mut parts = 0;
+        handed(&wanted, |hello, past| {
+            let room = past.len() / core::mem::size_of::<z_loaned_string_t>();
+            lend_hello(hello, past, &mut |state: &mut HelloState| {
+                // SAFETY: a live hello, lent for this call.
+                let (views, _) = unsafe { lent_views(state) };
+                assert!(!views.is_empty() && views.len() <= room, "{}", views.len());
+                for (start, len) in views {
+                    // SAFETY: the view lends `len` bytes of the Hello, live for the call.
+                    let bytes = unsafe { core::slice::from_raw_parts(start, len) };
+                    told.push(String::from_utf8(bytes.to_vec()).expect("a locator is text"));
+                }
+                parts += 1;
+            });
+            assert!(
+                room >= wanted.len() || parts > 1,
+                "{} locators, room for {room}, in {parts} part",
+                wanted.len()
+            );
+        });
+        assert_eq!(told, wanted);
+    }
+
+    /// The clone of a delivered hello owns copies that outlive the window's bytes, of more locators
+    /// than `SCOUT_HELLO_LOCATORS` where they are short. Turned red by a clone that views the bytes
+    /// it was lent, or one that refuses by the count.
+    #[test]
+    fn a_clone_of_a_handed_hello_outlives_the_windows_bytes() {
         for count in [
             caps::SCOUT_HELLO_LOCATORS.min(2),
             caps::SCOUT_HELLO_LOCATORS + 1,
         ] {
-            let lent = count.min(caps::SCOUT_HELLO_LOCATORS);
-            let mut bytes = table_bytes();
-            let mut table = recorded(&mut bytes, count);
             let mut cloned = z_owned_hello_t::null_value();
             let mut seen = 0;
-            lend_hello(
-                table.first().expect("a recorded Hello"),
-                &mut |state: &mut HelloState| {
+            handed(&locators(count), |hello, past| {
+                lend_hello(hello, past, &mut |state: &mut HelloState| {
                     let loaned = lent_to_callback(state);
                     // SAFETY: a live hello, lent for this call, and a writable destination.
                     unsafe {
-                        assert_eq!(z_string_array_len(zp_hello_locators(&loaned)), lent);
+                        assert_eq!(z_string_array_len(zp_hello_locators(&loaned)), count);
                         assert_eq!(z_hello_clone(&mut cloned, &loaned), crate::result::Z_OK);
                     }
                     seen += 1;
-                },
-            );
+                });
+            });
             assert_eq!(seen, 1, "a Hello of {count} locators is delivered");
-            table.clear();
-            // The bytes the Hello arrived in are written over: the clone reads none of them.
-            bytes.fill(0xA5);
             // SAFETY: the clone is a live owned hello, dropped once.
-            unsafe { assert_the_clone_holds(&mut cloned, lent) };
+            unsafe { assert_the_clone_holds(&mut cloned, count) };
         }
     }
 
@@ -2037,8 +2089,8 @@ mod tests {
     }
 
     /// `zext_scout_storage_size` answers the bytes a window takes, the build's
-    /// `SCOUT_RECORD_BYTES` and its table's marks, and `Z_ERR_NULL` with 0 in `out` for no config or a null one, and
-    /// for no `out`. Turned red by an answer that is not the window's bytes, or an error that
+    /// `SCOUT_RECORD_BYTES` and room for two views, and `Z_ERR_NULL` with 0 in `out` for no config
+    /// or a null one, and for no `out`. Turned red by an answer that is not the window's bytes, or an error that
     /// leaves `out` as it was.
     #[cfg(feature = "scout-storage")]
     #[test]
@@ -2049,7 +2101,8 @@ mod tests {
         // SAFETY: the loaned config and `out` are live locals.
         let answered = unsafe { zext_scout_storage_size(&config, &mut out) };
         assert_eq!(answered, crate::result::Z_OK);
-        assert_eq!(out, MARKS_BYTES + caps::SCOUT_RECORD_BYTES);
+        let views = 2 * core::mem::size_of::<z_loaned_string_t>();
+        assert_eq!(out, caps::SCOUT_RECORD_BYTES + views);
         // SAFETY: as above; a null `out` is refused before anything is read.
         let answered = unsafe { zext_scout_storage_size(&config, core::ptr::null_mut()) };
         assert_eq!(answered, crate::result::Z_ERR_NULL);
@@ -2066,15 +2119,15 @@ mod tests {
         }
     }
 
-    /// `z_scout`'s frame is the window's bytes and no more: the table it reads each datagram into,
-    /// its marks at its head, with no read buffer or Hello's row beside it. Turned red by a frame
-    /// sized by anything but `SCOUT_RECORD_BYTES` and the marks.
+    /// `z_scout`'s frame is the window's bytes and no more: what it reads each datagram into and
+    /// room past it for two views, with no Hello kept beside it. Turned red by a frame that grows
+    /// with the Hellos a window hands over.
     #[test]
     fn the_frame_of_z_scout_is_the_record_bytes() {
         assert_eq!(
             core::mem::size_of::<WindowFrame>(),
-            (MARKS_BYTES + caps::SCOUT_RECORD_BYTES).div_ceil(window::storage::ALIGN)
-                * window::storage::ALIGN
+            (caps::SCOUT_RECORD_BYTES + 2 * core::mem::size_of::<z_loaned_string_t>())
+                .next_multiple_of(window::storage::ALIGN)
         );
     }
 
@@ -2242,14 +2295,12 @@ mod tests {
         assert!(kept.handle.is_null());
     }
 
-    /// A kept hello writes its own count of locators, each a view of its own text, and empties
-    /// the rest: the views past the count and the text past the locators are zero, whatever the
-    /// place held before.
+    /// A kept hello writes its own count of locators, each a view of the text that follows the
+    /// views, and empties the rest of its room, whatever the place held before.
     ///
     /// # Control
     ///
-    /// Without the write of the views' tail, or of the text's, the place's `0xAA` stays there and
-    /// reds the comparison.
+    /// Without the write of the room's tail the place's `0xAA` stays there and reds the comparison.
     #[test]
     fn a_kept_hello_writes_its_count_and_empties_the_rest() {
         let count = caps::SCOUT_HELLO_LOCATORS.saturating_sub(1).clamp(1, 2);
@@ -2274,28 +2325,28 @@ mod tests {
         };
         assert_eq!(kept.hello.zid.id, [0x3C; 16]);
         assert_eq!(kept.hello.locators().len(), count);
-        let mut used = 0;
-        for (k, locator) in locators.iter().enumerate() {
-            let view = &kept.views[k];
+        // SAFETY: `write_at` wrote every byte of the room.
+        let room = unsafe {
+            core::slice::from_raw_parts(
+                core::ptr::from_ref(&kept.room).cast::<u8>(),
+                core::mem::size_of::<KeptRoom>(),
+            )
+        };
+        let mut used = text_at(count);
+        for (view, locator) in kept.room.iter().zip(&locators) {
             // SAFETY: the view is one `write_at` wrote, of the kept hello's own text.
             let bytes = unsafe { core::slice::from_raw_parts(view._start, view._len) };
             assert_eq!(bytes, locator.as_bytes());
             assert_eq!(
                 view._start,
-                kept.text[used..].as_ptr(),
+                room[used..].as_ptr(),
                 "in the kept text, in order"
             );
             used += locator.len();
         }
-        for view in &kept.views[count..] {
-            assert!(
-                view._start.is_null() && view._len == 0,
-                "a view past the count is empty"
-            );
-        }
         assert!(
-            kept.text[used..].iter().all(|&b| b == 0),
-            "the text past the locators is zero"
+            room[used..].iter().all(|&b| b == 0),
+            "the room past the locators is zero"
         );
     }
 
@@ -2307,14 +2358,27 @@ mod tests {
         assert!(!core::mem::needs_drop::<KeptHello>());
     }
 
-    /// A hello with more locators than a kept hello holds, or longer ones together, is refused
-    /// as no memory, and the destination is left null.
+    /// A kept hello holds as many locators as its room takes with their views, more than
+    /// `SCOUT_HELLO_LOCATORS` of them where they are short (the CONTROL); one byte of text past the
+    /// room, or a view past it, is refused as no memory, and the destination is left null.
     #[test]
     fn a_hello_a_kept_hello_cannot_hold_is_refused() {
-        let many: Vec<String> = (0..=caps::SCOUT_HELLO_LOCATORS)
-            .map(|k| format!("tcp/10.0.0.{k}:7447"))
-            .collect();
-        let long = vec![String::from_utf8(vec![b'x'; KEPT_HELLO_TEXT + 1]).expect("ASCII")];
+        let room = core::mem::size_of::<KeptRoom>();
+        let fits = vec![String::from("x"); room / (text_at(1) + 1)];
+        assert!(fits.len() > caps::SCOUT_HELLO_LOCATORS, "CONTROL");
+        let long = vec!["x".repeat(room - text_at(1) + 1)];
+        let many = vec![String::new(); room / text_at(1) + 1];
+        let source = OwnedHello::new(z_id_t::from_wire(&[1; 16]), 1, fits.len(), bytes_of(&fits))
+            .expect("the test's heap");
+        let mut kept = z_owned_hello_t::null_value();
+        // SAFETY: a live hello and a writable destination; the clone is dropped once.
+        unsafe {
+            let code = z_hello_clone(&mut kept, &loaned_of(&source));
+            assert_eq!(code, crate::result::Z_OK, "CONTROL");
+            let array = zp_hello_locators(z_hello_loan(&kept));
+            assert_eq!(z_string_array_len(array), fits.len(), "CONTROL");
+            z_hello_drop(z_hello_move(&mut kept));
+        }
         for locators in [many, long] {
             let source = OwnedHello::new(
                 z_id_t::from_wire(&[1; 16]),

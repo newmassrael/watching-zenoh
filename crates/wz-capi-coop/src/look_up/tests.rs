@@ -545,7 +545,7 @@ fn a_looks_dials_are_held_to_the_runtime_limits_static_connect() {
 /// the sockets alone, or one with a buffer beside the record.
 #[test]
 fn a_lookups_record_lies_in_its_place_and_is_its_one_buffer() {
-    use wz_session_core::scouting_host::hello_table::FIRST_HELLO_BYTES;
+    use wz_session_core::scouting_host::held_hello::FIRST_HELLO_BYTES;
     assert!(
         core::mem::size_of::<Lookup>() < FIRST_HELLO_BYTES,
         "the lookup holds no buffer of a Hello's bytes"

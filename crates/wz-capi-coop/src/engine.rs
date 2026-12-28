@@ -3889,8 +3889,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// or for one of another thread that waits for this one. With one thread, a call still running
     /// lies below on the one stack, so no wait for it ends and the answer is always `true`.
     ///
-    /// Read by a walk of the process's table of engines: a session its own callback closed is in it
-    /// no more, and is not asked.
+    /// Read by a walk of the process's table of engines, where a session closed while a call of it runs
+    /// stays until its close has waited for its calls, or until its engine goes where the close waits
+    /// for none (`ReachEngine::leave`).
     ///
     /// # Safety
     /// Every session the process opens is a `Self`, as in a library of one C ABI.
@@ -28237,8 +28238,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // No handle reaches the session from here on: a key, a query or a token kept past the
         // close finds it closed whatever still holds the engine.
         #[cfg(any(feature = "engine-rows", test))]
-        self.reach
-            .close(tables(&guard.0.app).next_generation_floor());
+        {
+            let next_floor = tables(&guard.0.app).next_generation_floor();
+            // A call of it may run still, this close's own or one it waits for below: the session
+            // stays among those asked whether a thread is inside one (`Self::is_in_any_call`).
+            #[cfg(all(feature = "query", feature = "threads"))]
+            self.reach.leave(next_floor);
+            #[cfg(not(all(feature = "query", feature = "threads")))]
+            self.reach.close(next_floor);
+        }
         let core = &mut guard.0;
         // A key the program keeps past the close copies and gives back its hold at its row, with
         // no reach of the session: the row's word is what tells it the session is gone.
@@ -28343,6 +28351,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Last, what the session's rows left owed on other threads: a get its deadline retired
         // whose last call runs, a column's let-go deferred behind a delivery in flight.
         self.join_owed();
+        // No call of the session runs any more where this close waited for them; elsewhere one does,
+        // below this close, and the engine's last holder takes it out (`Drop`).
+        #[cfg(all(feature = "query", feature = "threads"))]
+        if joins {
+            self.reach.vacate(NonNull::from(self));
+        }
     }
 
     /// Drain the closes of the session's links, told their end ([`Ending::end_links`]): each turn
@@ -30888,6 +30902,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             let next_floor = tables(&self.dropping().app).next_generation_floor();
             self.reach.close(next_floor);
+            // One closed inside a call is in its row still.
+            #[cfg(all(feature = "query", feature = "threads"))]
+            self.reach.vacate(NonNull::from(&*self));
         }
         // The last holder closed the session before it let go of the engine
         // (`RetiresFirst::retire_children`), so its groups were told and its links ended there.

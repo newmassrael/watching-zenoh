@@ -497,6 +497,16 @@ impl LinkKind {
         Self::RELIABLE.holds(*self)
     }
 
+    /// Whether a link brings its peer each message once, and its end when it is closed with
+    /// nothing written on it: a stream, told by the length its batches are written behind
+    /// (`prefixed`), or a `kind` that delivers reliably, whose protocol closes with its peer. A
+    /// datagram may be lost or come again and has no end to read, nor has a serial line, and a
+    /// driver that says neither is taken for one of them: its peer learns that the link is gone
+    /// from a Close alone.
+    pub fn brings_each_once(prefixed: bool, kind: Option<Self>) -> bool {
+        prefixed || kind.is_some_and(|kind| kind.is_reliable())
+    }
+
     /// Whether the link `scheme` names delivers reliably where its locator states no class: the
     /// answer of the kind whose locators carry no metadata of their own. No scheme no link is named
     /// by does.

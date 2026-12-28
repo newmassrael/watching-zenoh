@@ -228,7 +228,7 @@ mod declarations {
             .collect()
     }
 
-    /// Whether a declaration table of policy `P` refuses the id past `MAX_REMOTE_DECLS`:
+    /// Whether a declaration table of policy `P` refuses the id past `INLINE_REMOTE_DECLS`:
     /// where its capacity is hard, or where the build's quota is that capacity, which a
     /// fixed build states for a table on the growable policy too.
     #[cfg(any(
@@ -239,7 +239,7 @@ mod declarations {
     fn held_to_n<P: SeqsGrow>() -> bool {
         P::ENFORCES_CAPACITY
             || !wz_session_core::limits::MaxRemoteDeclsHeld::default()
-                .admits(caps::MAX_REMOTE_DECLS + 1)
+                .admits(caps::INLINE_REMOTE_DECLS + 1)
     }
 
     #[cfg(feature = "declare-subscriber")]
@@ -252,7 +252,7 @@ mod declarations {
             fx::declare_envelope_decl_subscriber(fx::decl_subscriber(id, 0, Some(ke)))
         }
 
-        /// The id past `MAX_REMOTE_DECLS` is refused and counted where the capacity is
+        /// The id past `INLINE_REMOTE_DECLS` is refused and counted where the capacity is
         /// hard or the build's quota is the capacity, taken where neither refuses; the ids
         /// that fit are all there either way.
         pub(crate) fn fills_to_n_and_refuses_at_n_plus_one<P: SeqsGrow<Keys = InlineKeys>>() {
@@ -260,7 +260,7 @@ mod declarations {
                 RemoteSubscriberTable::default();
             let mut peer: RemoteDeclPeer<P> = RemoteDeclPeer::default();
             let aliases = PeerAliases::<P>::default();
-            for m in &declares(caps::MAX_REMOTE_DECLS + 1, sub) {
+            for m in &declares(caps::INLINE_REMOTE_DECLS + 1, sub) {
                 table.dispatch_declare(
                     wz_session_core::table_view::TableViewMut::inline(&mut peer).into_subscribers(),
                     &m.body,
@@ -277,12 +277,12 @@ mod declarations {
                             .subscribers()
                             .refusals()
                     ),
-                    (caps::MAX_REMOTE_DECLS, 1)
+                    (caps::INLINE_REMOTE_DECLS, 1)
                 );
                 // Rows that miss a declaration reach every key, so a write on the refused one's
                 // is sent rather than lost.
                 for key in [
-                    format!("peer/{}", caps::MAX_REMOTE_DECLS + 1),
+                    format!("peer/{}", caps::INLINE_REMOTE_DECLS + 1),
                     "elsewhere/k".into(),
                 ] {
                     assert!(
@@ -302,11 +302,11 @@ mod declarations {
                             .subscribers()
                             .refusals()
                     ),
-                    (caps::MAX_REMOTE_DECLS + 1, 0)
+                    (caps::INLINE_REMOTE_DECLS + 1, 0)
                 );
                 assert!(wz_session_core::table_view::TableView::inline(&peer)
                     .subscribers()
-                    .has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+                    .has_matching(&format!("peer/{}", caps::INLINE_REMOTE_DECLS + 1)));
             }
             assert!(wz_session_core::table_view::TableView::inline(&peer)
                 .subscribers()
@@ -323,7 +323,7 @@ mod declarations {
             let mut flooded: RemoteDeclPeer<P> = RemoteDeclPeer::default();
             let mut quiet: RemoteDeclPeer<P> = RemoteDeclPeer::default();
             let aliases = PeerAliases::<P>::default();
-            for m in &declares(caps::MAX_REMOTE_DECLS + 4, sub) {
+            for m in &declares(caps::INLINE_REMOTE_DECLS + 4, sub) {
                 table.dispatch_declare(
                     wz_session_core::table_view::TableViewMut::inline(&mut flooded)
                         .into_subscribers(),
@@ -372,7 +372,7 @@ mod declarations {
                 RemoteQueryableTable::default();
             let mut peer: RemoteDeclPeer<P> = RemoteDeclPeer::default();
             let aliases = PeerAliases::<P>::default();
-            for m in &declares(caps::MAX_REMOTE_DECLS + 1, qbl) {
+            for m in &declares(caps::INLINE_REMOTE_DECLS + 1, qbl) {
                 table.dispatch_declare(
                     wz_session_core::table_view::TableViewMut::inline(&mut peer).into_queryables(),
                     &m.body,
@@ -389,7 +389,7 @@ mod declarations {
                             .queryables()
                             .refusals()
                     ),
-                    (caps::MAX_REMOTE_DECLS, 1)
+                    (caps::INLINE_REMOTE_DECLS, 1)
                 );
             } else {
                 assert_eq!(
@@ -401,7 +401,7 @@ mod declarations {
                             .queryables()
                             .refusals()
                     ),
-                    (caps::MAX_REMOTE_DECLS + 1, 0)
+                    (caps::INLINE_REMOTE_DECLS + 1, 0)
                 );
             }
             assert!(wz_session_core::table_view::TableView::inline(&peer)
@@ -417,7 +417,7 @@ mod declarations {
             let mut flooded: RemoteDeclPeer<P> = RemoteDeclPeer::default();
             let mut quiet: RemoteDeclPeer<P> = RemoteDeclPeer::default();
             let aliases = PeerAliases::<P>::default();
-            for m in &declares(caps::MAX_REMOTE_DECLS + 4, qbl) {
+            for m in &declares(caps::INLINE_REMOTE_DECLS + 4, qbl) {
                 table.dispatch_declare(
                     wz_session_core::table_view::TableViewMut::inline(&mut flooded)
                         .into_queryables(),
@@ -466,7 +466,7 @@ mod declarations {
                 LivelinessSubscriberTable::default();
             let mut peer: RemoteDeclPeer<P> = RemoteDeclPeer::default();
             let aliases = PeerAliases::<P>::default();
-            for m in &declares(caps::MAX_REMOTE_DECLS + 1, tok) {
+            for m in &declares(caps::INLINE_REMOTE_DECLS + 1, tok) {
                 table.dispatch_declare(
                     wz_session_core::table_view::TableViewMut::inline(&mut peer).into_tokens(),
                     &m.body,
@@ -483,7 +483,7 @@ mod declarations {
                             .tokens()
                             .refusals()
                     ),
-                    (caps::MAX_REMOTE_DECLS, 1)
+                    (caps::INLINE_REMOTE_DECLS, 1)
                 );
             } else {
                 assert_eq!(
@@ -495,7 +495,7 @@ mod declarations {
                             .tokens()
                             .refusals()
                     ),
-                    (caps::MAX_REMOTE_DECLS + 1, 0)
+                    (caps::INLINE_REMOTE_DECLS + 1, 0)
                 );
             }
         }
@@ -508,7 +508,7 @@ mod declarations {
             let mut flooded: RemoteDeclPeer<P> = RemoteDeclPeer::default();
             let mut quiet: RemoteDeclPeer<P> = RemoteDeclPeer::default();
             let aliases = PeerAliases::<P>::default();
-            for m in &declares(caps::MAX_REMOTE_DECLS + 4, tok) {
+            for m in &declares(caps::INLINE_REMOTE_DECLS + 4, tok) {
                 table.dispatch_declare(
                     wz_session_core::table_view::TableViewMut::inline(&mut flooded).into_tokens(),
                     &m.body,
