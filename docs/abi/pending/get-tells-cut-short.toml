@@ -9,5 +9,5 @@ session policy `get-tells-cut-short`, which a program can state `off`, gives bac
 the send's wait; before, it answered 0 and dropped its closure, handed nothing.
 '''
 change = "meaning"
-reason = '''the owner ruled that a defect of zenoh-pico is not to be followed, and a get cut short in silence is one: its program reads a part of an answer as the whole, and zenoh tells the deadline by an error reply. The approval is of what a session does where its program states no value, and of nothing else.'''
-approved_by = "the owner, 2026-12-24"
+reason = '''the owner's principle, of 2026-12-24, is that a defect of zenoh-pico is not to be followed; that a get cut short in silence is such a defect is the judgment of the owner's delegate, not of the owner: its program reads a part of an answer as the whole, and zenoh tells the deadline by an error reply. The approval is of what a session does where its program states no value, and of nothing else.'''
+approved_by = "the owner's delegate, 2026-12-28"
