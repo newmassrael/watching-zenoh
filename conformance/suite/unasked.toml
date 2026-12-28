@@ -40,12 +40,6 @@ for it.
 
 [[unasked]]
 requirement = "B-ENC-4"
-text = "A zenoh id is a non-zero unsigned 128-bit integer."
-because = "unwritten"
-why = "The case judges how many bytes an id has, and not that it is other than zero."
-
-[[unasked]]
-requirement = "B-ENC-4"
 text = "It is written as its significant bytes in little-endian order"
 because = "unwritten"
 why = '''
@@ -63,12 +57,6 @@ requirement = "B-ENC-5"
 text = "0b00 router, 0b01 peer"
 because = "unwritten"
 why = "The one role a case judges is that of a client."
-
-[[unasked]]
-requirement = "B-ENC-7"
-text = "OAM 0x00"
-because = "unwritten"
-why = "No case sends or reads a transport OAM."
 
 [[unasked]]
 requirement = "B-EXT-1"
@@ -105,16 +93,19 @@ why = "Its two bytes of length state no more."
 [[unasked]]
 requirement = "B-BATCH-2"
 text = "(a datagram link)"
-because = "unwritten"
+because = "waits"
 why = '''
-The datagrams the cases read and send are those of a group: no configuration has a unicast
-session over a datagram link.
+It waits for a configuration of a unicast session over a datagram link: the datagrams the cases
+read and send are those of a group.
 '''
 
 [[unasked]]
 requirement = "B-BATCH-4"
-because = "unwritten"
-why = "No case opens a session that agrees on compression."
+because = "waits"
+why = '''
+It waits for a configuration whose session agrees on compression, which no primitive asks an
+implementation for.
+'''
 
 [[unasked]]
 requirement = "B-BATCH-5"
@@ -173,32 +164,25 @@ why = "No case brings the implementation to send it."
 
 [[unasked]]
 requirement = "B-CLOSE-2"
-text = "maximum sessions 0x03 ... connection to self 0x07"
+text = "maximum sessions 0x03 ... unresponsive 0x06"
 because = "unwritten"
 why = "No case brings the implementation to send one of them."
 
 [[unasked]]
 requirement = "B-CLOSE-3"
 text = "on each of its links"
-because = "unwritten"
-why = "No configuration has a session of two links."
+because = "waits"
+why = '''
+It waits for a configuration of a session of two links.
+'''
 
 [[unasked]]
 requirement = "B-CLOSE-5"
 text = "and with S set every link of the session"
-because = "unwritten"
-why = "No configuration has a session of two links."
-
-[[unasked]]
-requirement = "B-TOAM-1"
-because = "unwritten"
-why = "No case sends or reads a transport OAM."
-
-[[unasked]]
-requirement = "B-FRAME-2"
-text = "its other bits are reserved."
-because = "unwritten"
-why = "No case judges the bits in an extension it reads, or sets them in one it sends."
+because = "waits"
+why = '''
+It waits for a configuration of a session of two links.
+'''
 
 [[unasked]]
 requirement = "B-SN-1"
@@ -285,12 +269,6 @@ because = "unwritten"
 why = "The one case whose Interest sets it judges no answer by it."
 
 [[unasked]]
-requirement = "B-INT-1"
-text = "Then the extensions when Z is set ... node id 0x3)."
-because = "unwritten"
-why = "No case sends or judges one of them."
-
-[[unasked]]
 requirement = "B-INT-3"
 text = "and sends a peer none."
 because = "unwritten"
@@ -307,26 +285,24 @@ for it.
 
 [[unasked]]
 requirement = "B-PUT-2"
-text = '''
-source info id 0x1 byte sequence with M = 0, shared memory id 0x2 unit with M = 1
+text = "source info id 0x1 byte sequence with M = 0"
+because = "unwritten"
+why = "No case sends or judges a Put with one."
+
+[[unasked]]
+requirement = "B-PUT-2"
+text = "shared memory id 0x2 unit with M = 1"
+because = "waits"
+why = '''
+It waits for a configuration whose libraries are built with shared memory and whose session agrees
+on it.
 '''
-because = "unwritten"
-why = "No case sends or judges a Put with one of them."
-
-[[unasked]]
-requirement = "B-DEL-1"
-text = "source info id 0x1 byte sequence and"
-because = "unwritten"
-why = "No case sends or judges a Del with a source info."
-
-[[unasked]]
-requirement = "B-DEL-1"
-text = "each with M = 0."
-because = "unwritten"
-why = "The case that reads the attachment does not judge the flag M of its header."
 
 [[unasked]]
 requirement = "B-ERR-1"
 text = "shared memory id 0x2 unit with M = 1)"
-because = "unwritten"
-why = "No case sends or judges an Err with one."
+because = "waits"
+why = '''
+It waits for a configuration whose libraries are built with shared memory and whose session agrees
+on it.
+'''
