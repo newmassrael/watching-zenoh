@@ -2868,14 +2868,39 @@ fn what_waited_for_a_call_is_handed_before_a_value_behind_it() {
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_third_nodes_value_comes_within_a_call_of_each_peers_where_one_thread_reads() {
+    let three = listening(|config| {
+        config.max_faces = 3;
+        config.lease_ms = 60_000;
+    });
+    third_heard_within_a_round(three);
+}
+
+/// As above of a session several threads read, whose room for the replies that wait is full from the
+/// first calls on: each link that answers is read on for a reply or two between two calls. Turned red
+/// by a thread that reads those links alone while they are left and woken in turn.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+#[test]
+fn a_third_nodes_value_comes_within_a_call_of_each_peers_while_the_room_for_replies_is_full() {
+    let three = listening_to_own(|config| {
+        config.max_faces = 3;
+        config.lease_ms = 60_000;
+        config.limits = super::entity_tables::lowered(|l| {
+            l.select_max_pending_replies(wz_session_core::limit_binding::Quota::at_most(64))
+        });
+    });
+    #[cfg(wz_owners)]
+    two_owners(&three.0);
+    third_heard_within_a_round(three);
+}
+
+/// Two peers of `listener` at `endpoint` flood a get whose calls each take longer than a step's may,
+/// and a value of a third node's put inside one is heard within a round of them.
+#[cfg(all(wz_leaders, feature = "read-team"))]
+fn third_heard_within_a_round((listener, endpoint): (Stepped, String)) {
     const THIRD: &str = "demo/third";
     // The calls a value is put in, and how many later it must be heard at the latest.
     const PUTS: [usize; 4] = [3, 40, 120, 300];
     const WITHIN: usize = 3;
-    let (listener, endpoint) = listening(|config| {
-        config.max_faces = 3;
-        config.lease_ms = 60_000;
-    });
     let third = Arc::new(Stepped::new(open_with(
         client_config()
             .with(|config| CoopConfig {
