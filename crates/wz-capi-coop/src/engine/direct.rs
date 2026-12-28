@@ -22102,7 +22102,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// One pass of the faces' legs of a publish that states an admission retry, whose take read
     /// `reached` (`Self::retry_on_faces`): `offer` on each face that take found up and,
-    /// after the first pass, `again` names, its send place held or tried as
+    /// after the first pass, `again` names beside the put's wait, its send place held or tried as
     /// [`Self::on_face_legs`] holds or tries it. What each face made of the offer is noted in
     /// `passes`, and a face that had no room is put in `no_room`, the faces the next pass offers
     /// the leg to. The faces' places are numbered by the face table, a set of which lies on the
@@ -22119,14 +22119,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         droppable: bool,
         reached: &DroppedOn,
-        again: Option<&DroppedOn>,
+        again: Option<(&DroppedOn, &SendWait)>,
         no_room: &mut DroppedOn,
         passes: &mut RetryPasses,
         offer: &mut impl FnMut(LinkTxOf<'_, C, L>) -> (Result<usize, FanoutError>, Option<Offered>),
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         for (at, face) in self.direct.walked_at() {
-            if !face.reached_by(reached, at) || again.is_some_and(|again| !again.contains(at)) {
+            if !face.reached_by(reached, at) || again.is_some_and(|(faces, _)| !faces.contains(at))
+            {
                 continue;
             }
             #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
@@ -22139,7 +22140,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let sent = self
                 .face_leg(droppable, face, at, reached, &mut leg, &mut ())
-                .unwrap_or_else(|told| Some(self.dropped_on_face(told)));
+                .unwrap_or_else(|told| {
+                    // Dropped behind another holder of its place, on a link that stands.
+                    if let Some((_, wait)) = again {
+                        wait.settled();
+                    }
+                    Some(self.dropped_on_face(told))
+                });
             if let Some(made) = offered {
                 passes.note(made);
                 if made == Offered::NoRoom {

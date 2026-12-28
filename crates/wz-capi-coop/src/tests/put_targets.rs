@@ -587,9 +587,9 @@ fn a_put_to_a_set_longer_than_a_links_ring_is_heard_by_each() {
 
 /// A put to both clients longer than a link's ring, the second client's connection lost while its
 /// link holds the chain in the middle: the put goes on to the first client, which hears it whole
-/// and a plain put after it, and is answered as sent, the second link being a lost one and not a
-/// failure of the put. CONTROL: the connection was lost inside the put. Turned red by a lost link
-/// that ends the put or fails it (`LinkLeg::send_under_promise_at`).
+/// and a plain put after it, and is told it was taken in part, the second client having it never.
+/// CONTROL: the connection was lost inside the put. Turned red by a lost link that ends the put
+/// (`LinkLeg::send_under_promise_at`) or that the put hides (`Session::legs_left`).
 #[test]
 fn a_long_put_to_a_set_goes_on_to_the_others_when_a_link_is_lost_in_its_chain() {
     each_seed(|seed| {
@@ -617,7 +617,7 @@ fn a_long_put_to_a_set_goes_on_to_the_others_when_a_link_is_lost_in_its_chain() 
                 CongestionControl::Block,
                 &super::longer_than_a_ring()
             ),
-            Ok(0)
+            Err(FanoutError::TookInPart)
         );
         assert_eq!(
             in_the_put.load(Ordering::Relaxed),
