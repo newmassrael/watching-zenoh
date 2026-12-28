@@ -281,6 +281,7 @@ fn a_replay_whose_frame_is_lost_ends_its_link() {
 fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
     use super::listener_heap::{link_blocks, FACES_LIE_IN_THE_OPENS_MEMORY};
     use super::redial_heap::counted;
+    use super::sim::SESSION_HOST;
     if !FACES_LIE_IN_THE_OPENS_MEMORY {
         return;
     }
@@ -289,6 +290,7 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.assembled_ip(sim.config());
         engine.hold_links_to_first_step();
+        let before = sim.sent_by(SESSION_HOST);
         let mut taken = counted(|| {
             let _ = SessionDrive::step_once(&*engine, 0);
         });
@@ -305,7 +307,7 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
         );
         assert_eq!(
             taken,
-            link_blocks(false),
+            link_blocks(false, sim.sent_by(SESSION_HOST) - before),
             "seed {seed:#x}: the opening's steps allocated"
         );
         SessionDrive::close(&*engine);

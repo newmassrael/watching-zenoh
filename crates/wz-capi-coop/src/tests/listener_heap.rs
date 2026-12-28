@@ -42,13 +42,22 @@ const PHASES: [&str; 5] = [
 /// session's storage is fixed at its open. Its link's batches are then all it may take of the heap ([`link_blocks`]).
 pub(super) const FACES_LIE_IN_THE_OPENS_MEMORY: bool = SESSION_FIXED_STORAGE;
 
-/// The blocks the link of a face takes of the heap as it comes up: none, but where a link's batches are
-/// its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md section 4). Such a link takes
-/// the book of its records and its list (2), the buffer its handshake is read into and its list (2),
-/// the batch of each message it sends until it is up (3) and the two lists its queue is shaped by
-/// (2); a `stream` link then takes its receive pool, a list and as many buffers as its receive
-/// buffer size holds batches.
-pub(super) fn link_blocks(stream: bool) -> u64 {
+/// The book of a pipeline link's records, and its list.
+const BOOK: u64 = 2;
+/// The buffer such a link's handshake is read into, and its list.
+const HANDSHAKE_BUFFER: u64 = 2;
+/// The lists such a link's queue is shaped by once its session is established.
+const QUEUE_LISTS: u64 = 2;
+
+/// The blocks the link of a face takes of the heap as it comes up, `sent` the messages it sent
+/// until then (`Sim::sent_by`): none, but where a link's batches are its pipeline's
+/// (`link-pipeline`, docs/design/link-buffer-supply.md section 4). Such a link takes [`BOOK`],
+/// [`HANDSHAKE_BUFFER`], the batch of each message and [`QUEUE_LISTS`]; a `stream` link then takes
+/// its receive pool, a list and as many buffers as its receive buffer size holds batches. The
+/// messages are counted and not stated, since which of them a side sends is the protocol's: a side
+/// that dials tells its peer it is alive at its establishment, and one that accepts does not. A
+/// message after the queue is shaped makes the batch of its lane, and no lane sends two by then.
+pub(super) fn link_blocks(stream: bool, sent: u64) -> u64 {
     if !cfg!(feature = "link-pipeline") {
         return 0;
     }
@@ -58,7 +67,8 @@ pub(super) fn link_blocks(stream: bool) -> u64 {
         .pool_shape(usize::from(config.batch_size))
         .buffers;
     let pool = u64::try_from(pool).expect("a pool's buffers are counted");
-    9 + if stream { 1 + pool } else { 0 }
+    let batches = BOOK + HANDSHAKE_BUFFER + sent + QUEUE_LISTS;
+    batches + if stream { 1 + pool } else { 0 }
 }
 
 /// The host `10.0.0.{last}` of the world.
@@ -88,9 +98,10 @@ fn puts(sim: &Sim, listener: &IpEngine, from: &StandIn, heard: &AtomicUsize, wha
 }
 
 /// What the reads of a listening peer with a subscriber allocate in each of [`PHASES`], in a world
-/// of `seed`, the second node announcing itself as `second`. The client's face, where faces lie in
-/// the open's memory, gives back every block it took as it goes.
-fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
+/// of `seed`, the second node announcing itself as `second`, and the messages the listener sent as
+/// each of the two faces came up. The client's face, where faces lie in the open's memory, gives
+/// back every block it took as it goes.
+fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> ([u64; 5], [u64; 2]) {
     let sim = Sim::new(seed);
     let at = host(2);
     let listener = sim.open_ip_on(
@@ -126,13 +137,16 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
         )
         .expect("the session declares the subscriber");
     let mut counts = [0; 5];
+    let mut sent = [0; 2];
     let client = uncounted(|| sim.tcp_stand_in_dialling(host(3), to, 0xc1, WhatAmI::Client));
     let held = held_after(|| {
+        let before = sim.sent_by(at);
         counts[0] = counted(|| {
             reads_until(&sim, &listener, "CONTROL: the client's face", || {
                 listener.faces_up() == 1
             });
         });
+        sent[0] = sim.sent_by(at) - before;
         counts[1] = counted(|| {
             puts(
                 &sim,
@@ -156,11 +170,13 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
         );
     }
     let other = uncounted(|| sim.tcp_stand_in_dialling(host(4), to, 0xc2, second));
+    let before = sim.sent_by(at);
     counts[3] = counted(|| {
         reads_until(&sim, &listener, "CONTROL: the second node's face", || {
             listener.faces_up() == 1
         });
     });
+    sent[1] = sim.sent_by(at) - before;
     counts[4] = counted(|| {
         puts(
             &sim,
@@ -171,7 +187,7 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
         )
     });
     uncounted(|| drop((client, other)));
-    counts
+    (counts, sent)
 }
 
 /// What [`faces_in_turn_counted`] read, each phase by its name.
@@ -196,8 +212,8 @@ fn named(counts: [u64; 5]) -> String {
 #[test]
 fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
     each_seed(|seed| {
-        let clients = faces_in_turn_counted(seed, WhatAmI::Client);
-        let peer = faces_in_turn_counted(seed, WhatAmI::Peer);
+        let (clients, _) = faces_in_turn_counted(seed, WhatAmI::Client);
+        let (peer, _) = faces_in_turn_counted(seed, WhatAmI::Peer);
         let read = format!(
             "seed {seed:#x}; a client second: {}; a peer second: {}",
             named(clients),
@@ -233,11 +249,15 @@ fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
 #[test]
 fn a_face_accepted_after_the_open_takes_nothing_of_the_heap() {
     each_seed(|seed| {
-        let counts = faces_in_turn_counted(seed, WhatAmI::Client);
+        let (counts, sent) = faces_in_turn_counted(seed, WhatAmI::Client);
+        assert!(
+            sent.iter().all(|sent| *sent > 0),
+            "CONTROL: the listener answered each handshake (seed {seed:#x}; {sent:?})"
+        );
         if FACES_LIE_IN_THE_OPENS_MEMORY {
             assert_eq!(
                 [counts[0], counts[3]],
-                [link_blocks(true); 2],
+                sent.map(|sent| link_blocks(true, sent)),
                 "a face accepted after the open allocates (seed {seed:#x}; {})",
                 named(counts)
             );
@@ -275,16 +295,22 @@ fn a_udp_face_accepted_after_the_open_takes_nothing_of_the_heap() {
             "CONTROL: the udp/ port is bound"
         );
         let client = uncounted(|| sim.udp_stand_in_dialling(host(3), at, 0xc3, WhatAmI::Client));
+        let before = sim.sent_by(at.ip());
         let face = counted(|| {
             reads_until(&sim, &listener, "CONTROL: the client's face", || {
                 listener.faces_up() == 1
             });
         });
+        let sent = sim.sent_by(at.ip()) - before;
+        assert!(
+            sent > 0,
+            "CONTROL: the listener answered the handshake (seed {seed:#x})"
+        );
         uncounted(|| drop(client));
         if FACES_LIE_IN_THE_OPENS_MEMORY {
             assert_eq!(
                 face,
-                link_blocks(false),
+                link_blocks(false, sent),
                 "a udp/ face accepted after the open allocated {face} block(s) of the heap (seed {seed:#x})"
             );
         }

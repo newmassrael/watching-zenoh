@@ -511,6 +511,9 @@ struct NetState {
     /// accepted end holds none: it shares its listener's address, as a host's accepted socket does.
     stream_claims: BTreeMap<usize, SocketAddr>,
     addressed: BTreeMap<SocketAddr, usize>,
+    /// The datagrams each host sent and the writes its streams took (`Sim::sent_by`).
+    #[cfg(all(feature = "push", feature = "listen"))]
+    sent: BTreeMap<IpAddr, u64>,
     /// The dials each host made to each stream address, by the pair: how many it began, and how
     /// many of them a listener there took.
     dialled: BTreeMap<(IpAddr, SocketAddr), DialCount>,
@@ -1399,6 +1402,10 @@ impl Net {
         let mut state = self.state();
         state.moves += 1;
         *state.addressed.entry(to).or_default() += 1;
+        #[cfg(all(feature = "push", feature = "listen"))]
+        {
+            *state.sent.entry(from.ip()).or_default() += 1;
+        }
         #[cfg(feature = "fragment-pacing")]
         {
             let now_us = state.clock.now_us();
@@ -3298,6 +3305,10 @@ impl StreamSocket for SimStream {
     fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
         let taken = uncounted(|| self.net.state().write(self.id, bytes))?;
         if taken > 0 {
+            #[cfg(all(feature = "push", feature = "listen"))]
+            uncounted(|| {
+                *self.net.state().sent.entry(self.local.ip()).or_default() += 1;
+            });
             uncounted(run_beside_stream_write);
         }
         Ok(taken)
@@ -5736,6 +5747,13 @@ impl Sim {
     #[cfg(all(feature = "group", feature = "multicast-send-hold"))]
     pub(super) fn drain_group(&self, group: SocketAddr) {
         self.net.state().full_groups.remove(&group);
+    }
+
+    /// The datagrams `host` sent to one node each and the writes its streams took since the
+    /// simulation began: the messages it sent, where each leaves in a write of its own.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn sent_by(&self, host: IpAddr) -> u64 {
+        self.net.state().sent.get(&host).copied().unwrap_or(0)
     }
 
     /// The datagrams the sockets that send to `group` took since the simulation began.
