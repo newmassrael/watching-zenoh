@@ -4346,6 +4346,23 @@ impl Sim {
     ))]
     pub(super) fn assembled_ip(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
         let policy = crate::engine::resolve_policy(&config);
+        self.assembled_ip_under(config, policy)
+    }
+
+    /// [`Self::assembled_ip`] under `policy`.
+    #[cfg(any(
+        all(feature = "push", feature = "listen"),
+        all(
+            feature = "query",
+            feature = "declaration-refusal-excludes",
+            not(wz_told_at_once)
+        )
+    ))]
+    pub(super) fn assembled_ip_under(
+        &self,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<IpEngine> {
         self.assembled_over(self.ip_links(SESSION_HOST), config, policy)
     }
 

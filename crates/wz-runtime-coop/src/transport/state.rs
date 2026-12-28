@@ -1089,7 +1089,7 @@ impl<T: TransportFaces> TransportState<T> {
     /// one: a face that stands, `faces_standing` being how many do as the session counts them (a
     /// link up and the session over it not seen to end, or a group joined), or a port it listens
     /// on (a peer's unicast transport stands before any peer comes; a port whose open is still
-    /// under way does not listen yet). A client whose router went away holds none until a dial of
+    /// under way does not listen yet, which the engine judges of a session with nothing to dial). A client whose router went away holds none until a dial of
     /// it succeeds again, nor does one whose router's session ended over a link not yet let go of:
     /// what it sends there reaches no session.
     pub fn holds_transport(&self, faces_standing: usize) -> bool {
