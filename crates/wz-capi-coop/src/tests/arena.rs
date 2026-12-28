@@ -2032,6 +2032,32 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
     );
 }
 
+/// A session whose config states nothing lays rows out for every declaration one peer may hold where
+/// its block is the host's pages, and for 256 of a kind, as it is kept in a table of its own, where
+/// the block is memory from the open on. Turned red by a static or a heap's block sized by the bound
+/// of a host's pages, or by a host's session that shares fewer than the pool has.
+#[test]
+fn a_block_that_is_memory_lays_out_no_row_of_the_hosts_bound() {
+    if !wz_session_core::peer_tables::SHARES_ROWS || caps::MAX_REMOTE_DECLS <= 1_024 {
+        // The faces keep the rows, or the build states a bound both hold.
+        return;
+    }
+    let one = client_config()
+        .with(|config| CoopConfig {
+            max_faces: 0,
+            ..config
+        })
+        .plan(&SessionLimits::defaults())
+        .expect("lays an arena out");
+    let pools = one.peers().pools;
+    let shared = if cfg!(feature = "host-pages") {
+        (caps::MAX_REMOTE_DECLS - OWN_ROWS).min(MAX_POOL_ROWS - 3 * OWN_ROWS)
+    } else {
+        256 - OWN_ROWS
+    };
+    assert_eq!((pools.remote_decls, pools.shared_decls), (OWN_ROWS, shared));
+}
+
 /// The declarations' pool keeps sixteen rows of each kind for a face and shares others past them: a
 /// session of one face lends that face its bound of one kind, one of any number of faces up to four
 /// such bounds, one that raises the face's bound more, and one of a lower limit of its own no more of
@@ -2072,6 +2098,11 @@ fn the_declarations_pool_shares_what_no_face_was_kept() {
         rows(1, MAX_POOL_ROWS, MAX_POOL_ROWS),
         Ok((16, MAX_POOL_ROWS - 3 * OWN_ROWS)),
         "no more than a pool names"
+    );
+    assert_eq!(
+        rows(1_001, MAX_POOL_ROWS, MAX_POOL_ROWS),
+        Ok((16_016, MAX_POOL_ROWS - 3 * 16_016)),
+        "a thousand faces share what the kept rows leave of the pool"
     );
     assert_eq!(rows(4, 256, 500), Ok((64, 436)), "500 of a kind stated");
     assert_eq!(rows(4, 256, 1), Ok((1, 0)), "a session held to one");
@@ -4646,11 +4677,12 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, StaticBlocks};
 
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
-    // The dial role's one face, and an image's room for keys and for those its peer names by id: a
-    // block an image holds is sized by the sessions it opens, and the build's bound of faces and a
-    // host's room for keys are no session's here.
+    // The dial role's one face, an image's room for keys and for those its peer names by id, and the
+    // declarations of a peer a build of such blocks lays rows out for: a block an image holds is
+    // sized by the sessions it opens, and what a host reserves in addresses is no session's here.
     let limits = super::entity_tables::lowered(|l| {
         l.select_max_peer_keyexpr_aliases(Quota::at_most(16))?;
+        l.select_max_remote_decls(Quota::at_most(caps::INLINE_REMOTE_DECLS))?;
         l.select_key_arena_bytes(wz_session_core::key_arena::KeySpace::near_bytes(
             caps::KEY_ARENA_BYTES,
         ))

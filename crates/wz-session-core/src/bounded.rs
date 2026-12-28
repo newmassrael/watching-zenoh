@@ -350,6 +350,12 @@ pub trait Storage: 'static {
     /// ([`caps::INLINE_KEY_ALIASES`](crate::caps::INLINE_KEY_ALIASES)) where its rows are inline.
     type KeyIds<V>: crate::id_map::PeerIds<V, Self::Keys> + Default;
 
+    /// [`Self::Ids`] of what a peer declared of one kind ([`crate::id_map::PeerDeclarations`]): of
+    /// at most [`caps::MAX_REMOTE_DECLS`](crate::caps::MAX_REMOTE_DECLS), and no more than a table
+    /// lays out in itself ([`caps::INLINE_REMOTE_DECLS`](crate::caps::INLINE_REMOTE_DECLS)) where
+    /// its rows are inline.
+    type DeclIds<V>: crate::id_map::PeerIds<V, Self::Keys> + Default;
+
     /// A table a peer writes that is a sequence, of at most `N` rows: the policy's own sequence
     /// where it keeps its rows itself, and on the lent policy a list whose rows lie in a pool every
     /// face of the session shares ([`PooledRows`](crate::row_pool::PooledRows)), named by the
@@ -1200,6 +1206,7 @@ impl Storage for Heap {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
     type KeyIds<V> = crate::id_map::GrowableIdMap<V>;
+    type DeclIds<V> = crate::id_map::GrowableIdMap<V>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
     type Aliases =
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
@@ -1256,10 +1263,11 @@ impl Storage for Static {
     type Offset = u16;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
     #[cfg(feature = "alloc")]
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -1331,10 +1339,14 @@ impl Storage for Lent {
     type Ids<V, const N: usize> = crate::id_map::PooledIdMap<V, N>;
     #[cfg(feature = "peer-row-pools")]
     type KeyIds<V> = Self::Ids<V, { crate::caps::MAX_PEER_KEYEXPR_ALIASES }>;
+    #[cfg(feature = "peer-row-pools")]
+    type DeclIds<V> = Self::Ids<V, { crate::caps::MAX_REMOTE_DECLS }>;
     #[cfg(not(feature = "peer-row-pools"))]
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     #[cfg(not(feature = "peer-row-pools"))]
     type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    #[cfg(not(feature = "peer-row-pools"))]
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
     #[cfg(feature = "peer-row-pools")]
     type Pooled<T, const N: usize> = crate::row_pool::PooledRows<crate::row_pool::Seq<T>, N>;
     #[cfg(not(feature = "peer-row-pools"))]
@@ -1343,7 +1355,7 @@ impl Storage for Lent {
     type Aliases = crate::id_map::IdAliases;
     #[cfg(all(feature = "alloc", not(feature = "peer-row-pools")))]
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -1398,10 +1410,11 @@ impl Storage for Region {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
     #[cfg(feature = "alloc")]
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -1479,9 +1492,10 @@ impl Storage for OnUse {
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, OnUse>;
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]

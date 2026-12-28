@@ -530,6 +530,16 @@ pub const STATS_KEY_SERIES: usize = generated::STATS_KEY_SERIES;
 /// reaching every key, so a write or a query is sent rather than lost.
 pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 
+/// The declarations of one kind of a table that lays its rows out in itself, on a policy with no pool
+/// and no allocator behind it: [`MAX_REMOTE_DECLS`], but 256 where a host's build bounds a peer by
+/// more than 1,024, as [`INLINE_KEY_ALIASES`] is held.
+pub const INLINE_REMOTE_DECLS: usize =
+    if MAX_REMOTE_DECLS > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        256
+    } else {
+        MAX_REMOTE_DECLS
+    };
+
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
 /// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):
 /// the rows of the session's one table of held replies

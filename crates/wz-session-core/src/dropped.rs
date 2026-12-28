@@ -112,7 +112,8 @@ impl core::fmt::Display for Dropped {
                 write!(
                     f,
                     "kept no row of a {what} the peer declared, past the declarations a session \
-                     holds of a peer (MAX_REMOTE_DECLS) or the longest key: {so}"
+                     holds of a peer (MAX_REMOTE_DECLS) or of all (SESSION_MAX_REMOTE_DECLS), the \
+                     bytes of its keys (KEY_ARENA_BYTES) or the longest key: {so}"
                 )
             }
             Self::KeyId => f.write_str(
@@ -276,7 +277,8 @@ mod tests {
         );
     }
 
-    /// A declaration refused a row names its kind and what the session then does without it; a
+    /// A declaration refused a row names its kind, each limit that bounds the rows and what the
+    /// session then does without it; a
     /// token's says that every publisher's history is asked for it. Turned red by two kinds of one text.
     #[test]
     fn a_refused_declaration_names_its_kind_and_what_goes_without_it() {
@@ -293,6 +295,13 @@ mod tests {
             let text = alloc::format!("{refused}");
             assert!(text.starts_with("kept no row of "), "{text}");
             assert!(text.contains(named) && text.ends_with(so), "{text}");
+            for limit in [
+                "(MAX_REMOTE_DECLS)",
+                "(SESSION_MAX_REMOTE_DECLS)",
+                "(KEY_ARENA_BYTES)",
+            ] {
+                assert!(text.contains(limit), "{text}");
+            }
         }
     }
 
