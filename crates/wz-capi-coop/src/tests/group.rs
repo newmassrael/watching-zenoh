@@ -6380,7 +6380,7 @@ mod cut {
                     wire: Arc::clone(&wire),
                     link: Arc::clone(&link),
                 },
-                None,
+                Some(crate::calling_thread),
             );
             *own.lock().unwrap() = Some(TransportHold::loose(&transport));
             let mut config = member_config(member, GROUP).with(|config| CoopConfig {
@@ -7135,8 +7135,11 @@ mod woken {
         config.groups[0].profile.join_interval_ms = 36_000_000;
         config.idle_wait_ms = idle_wait_ms;
         let stack = Arc::new(Alone::default());
-        let transport =
-            AppTransport::over_port(AppLinkTable::new(), AlonePort(Arc::clone(&stack)), None);
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            AlonePort(Arc::clone(&stack)),
+            Some(crate::calling_thread),
+        );
         let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         let engine =
             Session::open_stated(links, clock, host::Entropy, config).expect("the member joins");
@@ -9170,8 +9173,11 @@ mod link_slots {
         second.endpoint = SECOND.to_owned();
         config.groups.push(second);
         let sent = Arc::new(Sent::default());
-        let transport =
-            AppTransport::over_port(AppLinkTable::new(), GroupsPort(Arc::clone(&sent)), None);
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            GroupsPort(Arc::clone(&sent)),
+            Some(crate::calling_thread),
+        );
         let links = app_links(SessionTransport::new(transport, &config.limits));
         let engine =
             Engine::open_stated_under(links, host::Clock, host::Entropy, config, sets_policy())
