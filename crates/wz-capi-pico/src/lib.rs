@@ -1050,6 +1050,8 @@ mod world_time;
     feature = "connectivity",
     feature = "time-base"
 ))]
+// The one-thread arm leaves out the tests of a write's plan, and with them what they alone call.
+#[cfg_attr(not(feature = "multi-thread"), allow(dead_code))]
 mod redial_world;
 // A session of the simulated world whose own lease is shorter than its peer's keep-alive period,
 // held for the peer's lease.

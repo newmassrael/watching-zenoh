@@ -538,6 +538,8 @@ fn moved(bytes: &[u8]) -> z_moved_bytes_t {
 /// with no payload, or with one an earlier put spent, is sent as a put of no bytes. Turned red by a bare put that keeps its payload,
 /// is sent twice, or never reaches its plan, by one of several pieces left to the family, or by one of no payload
 /// refused.
+// Only a build whose sessions two threads may use keeps a plan of its writes (`wz_plans`).
+#[cfg(feature = "multi-thread")]
 #[test]
 fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
     use crate::pubsub::send_rows::kept;
@@ -715,6 +717,8 @@ unsafe extern "C" fn keep_write(
 /// Turned red by a plan that a put bringing nothing is sent from without the encoding
 /// (`HeldPuts::read`), by a publisher whose puts find none (`WriteFilter::publish_stated`), or by an
 /// encoding laid over the put's own (`WriteFilter::fill`).
+// Only a build whose sessions two threads may use keeps a plan of its writes (`wz_plans`).
+#[cfg(feature = "multi-thread")]
 #[test]
 fn every_put_of_a_publisher_declared_with_an_encoding_carries_it_from_its_plan() {
     use crate::pubsub::send_rows::kept;
@@ -847,6 +851,8 @@ fn every_put_of_a_publisher_declared_with_an_encoding_carries_it_from_its_plan()
 /// order, with everything it brought, and what it moved in is spent. The CONTROL is the first,
 /// which no plan stands for. Turned red by a door that sends such a write the general way, by one
 /// that leaves a field out, or by one that keeps what was moved in.
+// Only a build whose sessions two threads may use keeps a plan of its writes (`wz_plans`).
+#[cfg(feature = "multi-thread")]
 #[test]
 fn every_write_of_a_publisher_is_sent_from_its_plan_with_what_it_brings() {
     use crate::pubsub::send_rows::kept;
