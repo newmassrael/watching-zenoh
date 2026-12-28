@@ -38,6 +38,9 @@ const TICK_MS: u64 = LEASE_MS / 3;
 /// session's and one of a peer's whose last word came a tick before it.
 const HELD_TICKS: usize = (LEASE_MS / TICK_MS + 2) as usize;
 
+/// The reads a test makes in each tick, past what two links have to read and to end in one.
+const READS_A_TICK: usize = 4;
+
 /// A second node the session dials, a link of its own.
 const OTHER_AT: SocketAddr = SocketAddr::new(
     std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
@@ -297,19 +300,23 @@ fn a_peer_heard_by_data_alone_behind_a_long_callback_keeps_its_link() {
             sim.reads_until(&engine, "both samples to be handed", || {
                 calls.load(Ordering::SeqCst) == 2
             });
-            let up_after = |ticks: u64| {
-                for _ in 0..ticks {
+            // How many ticks from now the silent peer's link stands: each tick is read until the
+            // read has nothing left to do in it, so what was read when tells the count exactly.
+            let stands = (0..3 * LEASE_MS / TICK_MS)
+                .find(|_| {
                     sim.advance_ms(TICK_MS);
                     turn_beside();
-                    let _ = SessionDrive::read(&*engine, false);
-                }
-                engine.faces_up()
-            };
-            assert_eq!(up_after(0), 2);
-            let ticks = LEASE_MS / TICK_MS;
-            assert_eq!(up_after(ticks - 1), 2, "seed {seed:#x}: heard by its data");
-            let gone = (1..=2 * ticks).find(|_| up_after(1) == 1);
-            assert_eq!(gone, Some(2), "CONTROL: seed {seed:#x}: silent for a lease");
+                    for _ in 0..READS_A_TICK {
+                        let _ = SessionDrive::read(&*engine, false);
+                    }
+                    engine.faces_up() == 1
+                })
+                .expect("CONTROL: a peer silent for a lease is let go");
+            assert_eq!(
+                stands,
+                LEASE_MS / TICK_MS,
+                "seed {seed:#x}: the lease counts from the read of its data"
+            );
             SessionDrive::close(&*engine);
         });
     });
