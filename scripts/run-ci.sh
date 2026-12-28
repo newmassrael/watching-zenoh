@@ -9672,12 +9672,9 @@ layer_c1ad_cargo_test_lowlatency() {
 #      qos build (arrays cross a lean profile). The exclusion itself is the session
 #      core's test `recorded_sends::qos_is_what_both_sides_offer_and_excludes_lowlatency`,
 #      which the wide leg of wz-session-core (nondefault_test_legs.toml) runs;
-#   5. R311y217: RUNS the multilink priority-select segregation tests (two joined
-#      recording-driver links, SAME reliability + DISTINCT priority bands) proving
-#      `select_link(reliability, priority)` pins each conduit to one link on the
-#      immediate AND batch-reopen-flush paths (the flushed frame routes by its OWN
-#      conduit, not the trigger) + the narrowest-band tie-break;
-#   6. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+#   5. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+# Which of two joined links a send leaves by is wz-session-core's
+# `handshake::joined_links` (nondefault_test_legs.toml).
 # That a link runs the QoS transport only when both ends offer it, and that a put's
 # Frame names its priority there alone, are the cooperative engine's tests
 # (`tests::transport_mode`).
@@ -9700,10 +9697,6 @@ layer_c1bb_cargo_test_qos() {
         _c1bb_cargo check -p wz-session-core --features transport-qos,transport-lowlatency --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos --quiet -- -D warnings
-    # `session-extqos` is in this lane's feature set: the tests that pin the
-    # negotiated metadata onto the link's egress-selection inputs (zenoh's
-    # `link.reconfigure` at the end of establishment) compile only with it.
-    _runci_leg multilink -- _runci_guarded_test "C1bb multilink::" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --lib multilink:: --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos.session-extqos..codec-close.transport-unicast -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --quiet -- -D warnings
     # R311y514 — the `cfg(not(transport-multilink))` twin of the write-back seam.
@@ -10893,8 +10886,8 @@ layer_c1al_cargo_test_unixpipe() {
 #      `routing-accept`-gated, which `routing-peer` forwards); it stays
 #      --no-default-features (routing-peer does not pull session-reconnect, so the
 #      mutual-exclusion gate is not tripped);
-#   2. runs the multilink lib unit tests (the 0x4 dispatch round-trip, the MF-A
-#      absent-0x4 single-link fallback, the join_link reject path) on both crates;
+#   2. runs the 0x4 dispatch's unit tests of wz-session-core (a second link joined or
+#      refused is wz-capi-coop's `tests::multilink_join`);
 #   3. clippy-gates the LIB + the e2e test targets under the aggregation feature
 #      set (-D warnings);
 #   4. clippy-gates the LIB under --no-default-features --features
@@ -10954,7 +10947,6 @@ layer_c1ba_cargo_clippy_transport_multilink() {
     # on B, so a dropped dialed link comes back onto the SAME session.
     wz_test_args wz-runtime-tokio session_multilink_readd_e2e
     _runci_leg session-multilink-readd-e2e -- _runci_guarded_test "C1ba session_multilink_readd_e2e" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_ARGS[@]}" --quiet
-    _runci_leg multilink -- _runci_guarded_test "C1ba multilink" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" --lib multilink --quiet
     # R311y219a — the per-face priority-band POLICY unit test lives in
     # accept_loop::tests (gated transport-multilink) inside the
     # routing-accept/peer-gated module, so it needs BOTH multilink AND the
