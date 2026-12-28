@@ -11728,8 +11728,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// echoed behind an InitAck. The Open is the longest of the messages a session cannot do
     /// without (a KeepAlive is one byte, a Close two), counted with a number of the ring's widest,
     /// which the head of the session's frames takes as well. An Init that states no size takes the
-    /// wire's default, which holds it. The peer's stated sizes are recorded where it does not, for
-    /// the Close that tells it so ([`Self::ends_establishment_silently`]).
+    /// wire's default, which holds it.
     ///
     /// The exchange of the Inits is what the size is agreed by, so no Init is held to it, as
     /// upstream's is not (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
@@ -11760,11 +11759,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             init.is_ack
                 .then(|| init.cookie.unwrap_or(&self.params.cookie).len()),
         );
-        let taken = open <= usize::from(caps.batch_size);
-        if !taken {
-            self.set_peer_init_caps(Some(caps));
+        open <= usize::from(caps.batch_size)
+    }
+
+    /// Record the sizes a refused Init stated, for the Close that tells its sender so
+    /// ([`Self::ends_establishment_silently`]). Nothing for one that stated none.
+    #[cfg(all(feature = "codec-init-body", wz_frame_admission))]
+    pub(crate) fn note_stated_sizes(&self, init: &crate::inbound::InitFacts<'_>) {
+        if let Some(stated) = init.s {
+            self.set_peer_init_caps(Some(PeerInitCaps::from_init_body(Some((
+                stated.sn_res,
+                stated.batch_size,
+            )))));
         }
-        taken
     }
 
     /// Names the node this session's dial is for (decision D4 of

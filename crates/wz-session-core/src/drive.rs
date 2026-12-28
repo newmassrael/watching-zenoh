@@ -254,97 +254,21 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
             return refuse_awaited(
                 E::FramingError,
                 DriverLoopOutcome::HandshakeStrayRejected,
+                facts,
                 to_engine,
                 read_for.actions,
             );
         }
         return DriverLoopOutcome::SideEffectOnly;
     }
-    // A peer whose stated batch this session's Open does not fit in is refused before anything
-    // else of its Init is judged: every refusal below tells the peer by a Close, and what this one
-    // records of the peer is what keeps the Close within the batch. After the admission gate, as an
-    // InitSyn that gate turns away is dropped with no word.
-    #[cfg(all(feature = "codec-init-body", feature = "codec-open-body"))]
-    if let crate::inbound::ControlFacts::Init(init) = facts {
-        if !read_for.actions.peer_takes_open(init) {
-            let outcome = DriverLoopOutcome::InitBatchTooSmall;
-            note_refused(&outcome, read_for.actions);
-            *to_engine = Some(E::FramingError);
-            return outcome;
-        }
-    }
-    // R311kc — initiator InitAck params validation (zenoh-pico
-    // unicast/transport.c:123-140): an InitAck whose size
-    // parameters exceed our InitSyn advertisement REJECTS the
-    // session (the batch size only under the pico rule the ABI
-    // states, `WiderInitAckBatch::Refuse`; zenoh adopts the
-    // smaller batch) — `framing.error` drives Closing with
-    // `CloseReason::Invalid`, which `establishment-failure` says
-    // whether the peer reads, and the typed outcome surfaces the
-    // reason to the open loop.
-    // Unlike the silent-drop admissions below, the reject must
-    // advance the FSM: hanging until the handshake timeout
-    // would mislabel a non-conforming peer as a silent one.
-    // A refused InitAck has recorded nothing: an Init's facts are
-    // recorded only once it is admitted
-    // (`SessionLinkActions::admit_init`), below.
-    //
-    // Only the InitAck the initiator awaits comes this far (`crate::link_step`), where pico
-    // validates it in its open sequence: an enlarging one aimed at an acceptor mid-handshake is
-    // judged out of its step above and never by these sizes.
-    //
-    // R311y817 — the PATCH extension is the FOURTH member of
-    // that same pico rule block and was the one wz did not
-    // enforce, because it rides the ext chain and
-    // `init_ack_caps_acceptable` reads only the body. pico
-    // checks it immediately after the three sizes
-    // (`transport.c:141-149`, under Z_FEATURE_FRAGMENTATION)
-    // and lets the same `ret` abort before the OpenSyn;
-    // zenoh `bail!`s the equivalent out of
-    // `PatchFsm::recv_init_ack`. Ordered after the size
-    // check for the same reason pico orders it there, and
-    // BEFORE the `negotiate_patch_against_peer` min() below,
-    // which must never see a level the session is refusing
-    // (zenoh's `state.patch = other_ext` likewise sits after
-    // its bail).
+    // Refused before anything of it is recorded (`SessionLinkActions::admit_init_with`, below), so
+    // the patch `min()` there never sees a level the session refuses. After the admission gate, as
+    // an InitSyn that gate turns away is dropped with no word.
     #[cfg(feature = "codec-init-body")]
-    if let crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
-        is_ack: true, s, ..
-    }) = facts
-    {
-        if !read_for
-            .actions
-            .init_ack_caps_acceptable(s.map(|s| (s.sn_res, s.batch_size)))
-        {
-            return refuse_awaited(
-                E::FramingError,
-                DriverLoopOutcome::InitAckCapsRejected,
-                to_engine,
-                read_for.actions,
-            );
-        }
-        // R311y823 — the PATCH reject leaves through
-        // `establishment.ext_rejected`, not `framing.error`,
-        // because the reason byte differs on the wire. zenoh
-        // reserves INVALID for the two BODY resolutions
-        // checked immediately above (`open.rs:288,304`; it
-        // adopts a larger batch rather than refusing it) and
-        // closes GENERIC for every EXTENSION handler failure
-        // (`open.rs:321-364`) -- and `link.close` puts that
-        // byte in a Close the peer reads
-        // (`unicast/link.rs:103-114`). The patch is an
-        // extension, so it takes the extension's reason even
-        // though it is the fourth member of pico's rule block.
-        if !read_for
-            .actions
-            .init_ack_patch_acceptable(peer_patch.unwrap_or_default())
-        {
-            return refuse_awaited(
-                E::EstablishmentExtRejected,
-                DriverLoopOutcome::InitAckPatchRejected,
-                to_engine,
-                read_for.actions,
-            );
+    if let crate::inbound::ControlFacts::Init(init) = facts {
+        let refused = refused_init(init, peer_patch.unwrap_or_default(), read_for.actions);
+        if let Some((event, outcome)) = refused {
+            return refuse_awaited(event, outcome, facts, to_engine, read_for.actions);
         }
     }
     // An InitSyn of another protocol version is refused before any
@@ -915,10 +839,52 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
     DriverLoopOutcome::AdvancedFsm
 }
 
+/// Why the Init a step awaits is refused for what it says: the event that ends the attempt on it
+/// and the outcome that names it, or `None` for one the session takes.
+///
+/// An InitAck may take no more than the InitSyn offered, in its patch level and in its sizes (the
+/// batch size only under the rule the ABI states, `WiderInitAckBatch::Refuse`; zenoh adopts the
+/// smaller batch), and the patch is judged first: zenoh-pico judges it last and answers its open by
+/// the last it refused (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `if (iam._body._init._patch <= ism._body._init._patch) {`). An Init of either side is then
+/// refused whose stated batch this session's Open does not fit in, which zenoh-pico would find as
+/// it sends that Open, past those checks.
+///
+/// The sizes end the attempt with INVALID and the patch with GENERIC, the reasons zenoh gives a
+/// resolution (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+/// `"Invalid FrameSN resolution on {}: {:?} > {:?}",`) and an extension.
+#[cfg(all(wz_frame_admission, feature = "codec-init-body"))]
+fn refused_init<R: SessionRuntime, T: TimeSource>(
+    init: &crate::inbound::InitFacts<'_>,
+    peer_patch: u8,
+    actions: &SessionLinkActions<R, T>,
+) -> Option<(
+    crate::session_fsm_unicast::SessionFsmUnicastEvent,
+    DriverLoopOutcome,
+)> {
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    if init.is_ack && !actions.init_ack_patch_acceptable(peer_patch) {
+        return Some((
+            E::EstablishmentExtRejected,
+            DriverLoopOutcome::InitAckPatchRejected,
+        ));
+    }
+    if init.is_ack && !actions.init_ack_caps_acceptable(init.s.map(|s| (s.sn_res, s.batch_size))) {
+        return Some((E::FramingError, DriverLoopOutcome::InitAckCapsRejected));
+    }
+    #[cfg(feature = "codec-open-body")]
+    if !actions.peer_takes_open(init) {
+        return Some((E::FramingError, DriverLoopOutcome::InitBatchTooSmall));
+    }
+    None
+}
+
 /// Refuse the message the link's step awaits for what it carries ([`crate::link_step::judge_refused`]):
 /// `event` for the engine and `outcome` under `fail`, and over a link that brings each message
 /// once whatever the policy; elsewhere the message dropped with nothing of it recorded, the step
-/// waiting on for one it takes, under `ignore`.
+/// waiting on for one it takes, under `ignore`. Of a refused Init that ends the attempt the batch
+/// it states is recorded, which the Close that tells the peer is held to
+/// (`SessionLinkActions::ends_establishment_silently`).
 #[cfg(all(
     wz_frame_admission,
     any(
@@ -929,12 +895,19 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
 fn refuse_awaited<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     outcome: DriverLoopOutcome,
+    facts: &crate::inbound::ControlFacts<'_>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
     actions: &SessionLinkActions<R, T>,
 ) -> DriverLoopOutcome {
     use crate::link_step::{judge_refused, Verdict};
     let policy = actions.params.policy.handshake_stray_message();
     if judge_refused(policy, actions.link.brings_each_once()) == Verdict::Reject {
+        #[cfg(feature = "codec-init-body")]
+        if let crate::inbound::ControlFacts::Init(init) = facts {
+            actions.note_stated_sizes(init);
+        }
+        #[cfg(not(feature = "codec-init-body"))]
+        let _ = facts;
         note_refused(&outcome, actions);
         *to_engine = Some(event);
         return outcome;

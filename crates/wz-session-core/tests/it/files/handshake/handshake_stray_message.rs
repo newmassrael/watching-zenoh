@@ -87,10 +87,10 @@ fn deliver(
 
 /// The message a step awaits, refused for what it carries, ends the attempt over a stream under
 /// every value, as its peer sends no other for the step: the InitAck past the offer an initiator is
-/// answered with, and the OpenSyn with a cookie the acceptor did not mint. Over a link that says
-/// nothing of the kind, which may bring another, the ignoring values wait on. The CONTROL over the
-/// stream is a message out of its step, behind which the awaited one still comes: dropped, and the
-/// step waits on. Turned red by a step that waits on over a stream for what cannot come, or one a
+/// answered with, the OpenSyn with a cookie the acceptor did not mint, and the Init of either side
+/// whose stated batch holds no Open. Over a link that says nothing of the kind, which may bring
+/// another, the ignoring values wait on. The CONTROL over the stream is a message out of its step,
+/// behind which the awaited one still comes: dropped, and the step waits on. Turned red by a step that waits on over a stream for what cannot come, or one a
 /// stream's stray message ends under `ignore`.
 #[test]
 fn a_refused_answer_ends_the_attempt_over_a_stream_under_every_value() {
@@ -132,13 +132,49 @@ fn a_refused_answer_ends_the_attempt_over_a_stream_under_every_value() {
             assert_eq!(actions.handshake_loss(), loss, "{case}");
 
             let (actions, mut accepts) =
-                session_over(value, outbound).expect("the value was selected above");
+                session_over(value, Arc::clone(&outbound)).expect("the value was selected above");
             accepts.process_event(E::InboundStart);
             let _ = deliver(&actions, &mut accepts, craft_initsyn_wire());
             assert_eq!(accepts.get_current_state(), S::SentInitAck, "{case}");
             let _ = deliver(&actions, &mut accepts, craft_opensyn_wire(&[0x77; 3]));
             let state = if ends { S::Closing } else { S::SentInitAck };
             assert_eq!(accepts.get_current_state(), state, "{case}: the OpenSyn");
+
+            let mut small = craft_initsyn_wire();
+            let batch_size = small.len() - 2;
+            small[batch_size..].copy_from_slice(&1u16.to_le_bytes());
+            let small_ack = craft_initack_wire_with_caps(&[0x11; 8], 0x0a, 1);
+            for (starts, init, waits) in [
+                ([E::InboundStart].as_slice(), small, S::AwaitingInitSyn),
+                (
+                    [E::OutboundStart, E::LinkOpened].as_slice(),
+                    small_ack,
+                    S::SentInitSyn,
+                ),
+            ] {
+                let (actions, mut engine) = session_over(value, Arc::clone(&outbound))
+                    .expect("the value was selected above");
+                for event in starts {
+                    engine.process_event(*event);
+                }
+                assert_eq!(engine.get_current_state(), waits, "CONTROL {case}");
+                let _ = deliver(&actions, &mut engine, init);
+                let (state, loss) = if ends {
+                    (S::Closing, Some(HandshakeLoss::SizesRefused))
+                } else {
+                    (waits, None)
+                };
+                assert_eq!(
+                    engine.get_current_state(),
+                    state,
+                    "{case}: the batch, {waits:?}"
+                );
+                assert_eq!(
+                    actions.handshake_loss(),
+                    loss,
+                    "{case}: the batch, {waits:?}"
+                );
+            }
         }
     }
 }
