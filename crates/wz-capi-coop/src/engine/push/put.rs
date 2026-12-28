@@ -2114,10 +2114,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 let hand = || self.publish_to_subscribers(keyexpr, put.payload, opts, put.shm);
                 #[cfg(feature = "replay-cache")]
-                let handed = self.answered.outside_put(hand);
+                let handed = self.answered.outside_put(hand).unwrap_or(Ok(0));
                 #[cfg(not(feature = "replay-cache"))]
-                let handed = Some(hand());
-                match handed.unwrap_or(Ok(0)) {
+                let handed = hand();
+                match handed {
                     Ok(more) => sent.saturating_add(more),
                     Err(error) => return FilteredPut::Sent(Err(error)),
                 }
