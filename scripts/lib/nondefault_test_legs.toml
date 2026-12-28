@@ -7231,6 +7231,18 @@
 "wz-capi-pico:publisher_metadata:::31722f2c publisher-metadata" = ""
 "wz-capi-pico:publisher_metadata:::31722f2c session-step" = ""
 "wz-capi-pico:publisher_metadata:::31722f2c time-base" = ""
+
+# The same change where a write states levels of its own (`publish-retry`), the build whose puts
+# with metadata go from a plan.
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:afb53a4e" = "wz-capi-pico|hook|publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again|"
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:afb53a4e app-transport" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:afb53a4e config-drive" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:afb53a4e config-limits" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:afb53a4e connectivity" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:afb53a4e publish-retry" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:afb53a4e publisher-metadata" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:afb53a4e session-step" = ""
+"wz-capi-pico:publisher_metadata::sessions::a_publisher_whose_metadata_is_changed_is_planned_again:afb53a4e time-base" = ""
 "wz-capi-pico:publisher_record:::3d7ebc6a" = "wz-capi-pico|hook|publisher_record::|"
 "wz-capi-pico:publisher_record:::3d7ebc6a publisher-metadata" = ""
 
