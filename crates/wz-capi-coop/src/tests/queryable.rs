@@ -1509,6 +1509,80 @@ fn twelve_queries_kept_past_their_callbacks_are_each_answered() {
     });
 }
 
+/// A member's query past those another member of its group keeps unanswered is answered with an Err
+/// and its Final: the get hears why nothing answers it and ends, and does not wait out its time.
+/// The CONTROL is the query kept, whose get hears nothing while it is. Turned red by a Final sent
+/// alone (`GroupTx::refusal_taken`), which the get reads as an answer of nothing, or by an Err the
+/// asker drops for the key it does not name.
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "threads",
+    feature = "push"
+))]
+#[test]
+fn a_query_past_those_a_member_of_the_group_keeps_is_answered_with_an_err() {
+    use super::get::{ask, remote_get};
+    use super::listen::host;
+    use super::sim::SESSION_HOST;
+    use super::world_group::open_member;
+    use wz_capi_port::PeerLists;
+    use wz_session_core::reply_sink::ReplyKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let asker = open_member(&sim, SESSION_HOST, 0xa1, |_| {});
+        let keeper = open_member(&sim, host(4), 0xb2, |config| {
+            config.limits =
+                super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+        });
+        let _handed = (sim.beside(&asker), sim.beside(&keeper));
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&keeper, "demo/member/**", move |engine, _query, row| {
+            let held = engine.keep_query(row).expect("room to keep the query");
+            slot.lock().unwrap().extend(held);
+        });
+        sim.turns_with_time(10, "the members to list each other", || {
+            asker.group_member_zids() == [vec![0xb2; 4]]
+                && keeper.group_member_zids() == [vec![0xa1; 4]]
+        });
+        sim.turns_to_rest();
+        let (issued, held) = ask(&asker, "demo/member/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        sim.turns_until("the member to keep the query", || {
+            kept.lock().unwrap().len() == 1
+        });
+        let (issued, refused) = ask(&asker, "demo/member/b", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        sim.turns_with_time(10, "the refused get to end", || {
+            refused.lock().unwrap().ended
+        });
+        assert_eq!(keeper.queries_refused(), 1);
+        assert_eq!(
+            refused.lock().unwrap().replies,
+            [(
+                ReplyKind::Err,
+                String::new(),
+                b"too many queries kept".to_vec()
+            )],
+            "why nothing answers it"
+        );
+        assert!(
+            !held.lock().unwrap().ended && held.lock().unwrap().replies.is_empty(),
+            "CONTROL: the kept query's get waits"
+        );
+        for row in core::mem::take(&mut *kept.lock().unwrap()) {
+            keeper.release_query(row);
+        }
+        sim.turns_with_time(10, "the kept query's get to end", || {
+            held.lock().unwrap().ended
+        });
+    });
+}
+
 /// A query refused for want of a row that no queryable of the session's would have been asked is
 /// answered with its Final alone, as it is where a row is free: the session has no answer it kept
 /// back. The CONTROL is the refused query a queryable would have been asked. Turned red by an Err
