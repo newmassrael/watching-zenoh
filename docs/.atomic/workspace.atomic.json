@@ -15483,6 +15483,29 @@
       "carry_forward_bullets": [
         "The header names no threading arm, as its packages' gate asks: a library of one thread has no such reply"
       ]
+    },
+    "Round 8507": {
+      "decision_summary": "Reds that the replay cache's long answers and a change of the push hook brought are paid at the lines they name. A replay cache reads the reply shape its core stated in one place, where five branches each compared it, and its drop leaves the caller's place by the type of the handle, with no helper of the layer above. Two tests of a dropped cache passed without a word in a build that refuses the policy they need, and now fail there. The selftest of the store's judgement expects the landing hook to name that judgement twice, once as it starts it beside the other gates and once as it reads its verdict.",
+      "changes_bullets": [
+        "Shared::is_segmented of the pico replay publisher is the one comparison of the cache's reply shape; pieces, can_send, run_lane, send_frame and the serve door ask it",
+        "The kept rows of the policy fold table for that file go from four to one, whose reason is the one they had",
+        "zext_replay_publisher_drop takes the handle with core::mem::replace, and no longer calls obj_move",
+        "a_dropped_cache_sends_no_link_what_it_has and a_cache_dropped_again_in_its_own_drop_is_dropped_once expect their configuration, where they returned without it",
+        "The validate_once selftest expects the pre-push hook's two calls, neither of which asks for a commit"
+      ],
+      "verification_bullets": [
+        "The long answer tests of wz-capi-pico in the form with local-subscriber: 20 passed on the tip; in the form without default features: 19 passed before the tip was moved onto the newer main",
+        "Clippy with all targets and no warning: wz-capi-pico in the form with local-subscriber on the tip, wz-capi-pico-ext with replay-cache before the move",
+        "The validate_once selftest passed, and the tip preflight, the fourteen static gates and four ported gates exit 0 on the tip",
+        "The nostd, api and pdef images moved by 0 bytes of flash and of RAM, measured before the move",
+        "Not run: the checks of the policy fold, layer direction and silent skip gates, which the landing's lanes judge"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The policy fold, layer direction and silent skip gates have not judged this tip"
+      ]
     }
   },
   "inventory_entries": {
