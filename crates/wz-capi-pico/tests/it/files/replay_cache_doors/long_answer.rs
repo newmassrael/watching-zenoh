@@ -794,13 +794,14 @@ mod held {
     }
 
     /// A program that records its frames and puts them itself reaches a peer while that is answered as it
-    /// does any other: each frame live, once and in order. The CONTROL is that some came before the
-    /// answer's end. Turned red by a put of the program's own that passes an answered link over, or by a
-    /// record the cache sends beside it.
+    /// does any other: each frame live, once and in order, a put its link had no room for made again a
+    /// turn later. The CONTROL is that the first was refused as the answer went on. Turned red by a put of
+    /// the program's own that passes an answered link over, told as sent, or by a record the cache sends
+    /// beside it.
     #[test]
     fn a_frame_recorded_and_put_by_its_program_is_live_during_an_answer() {
-        /// Less than a batch takes, so no put waits for the rest of a reply, and as many as fill the cache
-        /// are more than a session holds back for a link.
+        /// Less than a batch takes, and as many as fill the cache are more than a session holds back for a
+        /// link.
         const FRAME: usize = 1_000;
         const OWN: usize = 10;
         let _program = crate::programs::admit();
@@ -837,28 +838,38 @@ mod held {
                 world.for_ms(100);
                 streams.stop_reading(answers, asks, true);
                 let asked = ask(&asker);
-                live.lock().unwrap().asked = Some(Arc::clone(&asked));
                 world.for_ms(100);
                 assert_eq!(
                     zext_replay_publisher_get_phase(cache),
                     ZEXT_REPLAY_SERVING_ANSWERING,
                     "CONTROL"
                 );
-                streams.stop_reading(answers, asks, false);
-                for at in FRAMES..FRAMES + OWN {
-                    record(at);
+                let put = |at: usize| {
                     let mut bytes = vec![0u8; header()];
                     bytes.resize(header() + FRAME, at as u8);
                     let mut payload = std::mem::zeroed();
                     let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
                     assert_eq!(copied, Z_OK);
-                    let put = z_publisher_put(
+                    z_publisher_put(
                         z_publisher_loan(&peer.publisher),
                         z_bytes_move(&mut payload),
                         std::ptr::null(),
-                    );
-                    assert_eq!(put, Z_OK, "frame {at}, held {holds}");
+                    ) == Z_OK
+                };
+                record(FRAMES);
+                assert!(!put(FRAMES), "CONTROL: held {holds}");
+                streams.give_room(answers, Some(1));
+                streams.stop_reading(answers, asks, false);
+                for at in FRAMES..FRAMES + OWN {
+                    if at > FRAMES {
+                        record(at);
+                    }
+                    world.until("the put to go", || {
+                        streams.give_room(answers, Some(1));
+                        put(at)
+                    });
                 }
+                streams.give_room(answers, None);
                 world.until("the answer to end", || asked.lock().unwrap().done);
                 world.for_ms(100);
                 let frames = |bytes: &[u8]| -> Vec<(usize, usize)> {
@@ -867,11 +878,8 @@ mod held {
                 };
                 let all =
                     |at: std::ops::Range<usize>| -> Vec<_> { at.map(|at| (at, FRAME)).collect() };
-                {
-                    let live = live.lock().unwrap();
-                    assert_eq!(frames(&live.bytes), all(FRAMES..FRAMES + OWN));
-                    assert!(live.early > 0, "CONTROL");
-                }
+                let live = frames(&live.lock().unwrap().bytes);
+                assert_eq!(live, all(FRAMES..FRAMES + OWN), "held {holds}");
                 assert_eq!(frames(&asked.lock().unwrap().bytes), all(0..FRAMES));
                 z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
                 peer.finish(&world);
