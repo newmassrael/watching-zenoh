@@ -126,7 +126,7 @@ fn a_node_past_the_member_table_is_told_in_the_log_until_a_member_leaves() {
         .to_be_bytes();
     for named in [
         "MAX_GROUP_MEMBERS".to_owned(),
-        format!("group {GROUP}, member 7{low:02x}{high:02x}07:"),
+        format!("group {GROUP}: turned away node 7{low:02x}{high:02x}07,"),
     ] {
         assert!(told[0].contains(&named), "{named} in {told:?}");
     }

@@ -537,7 +537,7 @@ mod spare_tests {
         // SAFETY: `empty_in` made the table.
         let rows = unsafe { place.assume_init_mut() };
         // SAFETY: a whole row is written.
-        let mut add = |rows: &mut SpareRows<_, 3>, number| unsafe {
+        let add = |rows: &mut SpareRows<_, 3>, number| unsafe {
             rows.grow_with(|cell| {
                 cell.write(Counted(number, &drops));
             })

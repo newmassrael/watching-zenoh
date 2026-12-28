@@ -6787,16 +6787,17 @@ mod place_tests {
             .expect("the allocator has the chain table's count")
     }
 
-    /// What `f` answers of the buffers the first row of `members` holds.
+    /// What `f` answers of the buffers the first row of `members` holds; `None` where no member took
+    /// the row since the table was made or renewed, and it makes each as it is taken.
     fn first_row<R>(
         members: &MemberPlace,
         f: impl FnOnce(&mut <MemberColumns as wz_session_core::member_row::MemberRow>::Chains) -> R,
-    ) -> R {
+    ) -> Option<R> {
         // SAFETY: the table is reached on this thread alone, while no step of it is under way.
         let mut table = unsafe { members.handle() }.expect("a session built the table");
         // SAFETY: as above, so nothing of the table is handed out.
         let table = table.exclusive(unsafe { Hold::assume() });
-        f(table.member_chains_mut(0).expect("the member's row"))
+        table.member_chains_mut(0).map(f)
     }
 
     /// Where the members' fragments rejoin in the buffers of their rows, a session built over the
@@ -6826,12 +6827,14 @@ mod place_tests {
                 first_after_gap: wz_session_core::reassembly_dispatch::FirstAfterGap::Drop,
                 payload: b"part",
             };
-            let staged = first_row(members, |row| chains.fragment(row, first, |_| {}));
+            let staged = first_row(members, |row| chains.fragment(row, first, |_| {}))
+                .expect("the member's row");
             assert_eq!(staged.rejoin, Rejoin::Staged);
             assert_eq!(chains.staging().available(), 0, "the one buffer is claimed");
         }
-        let holds =
-            |members: &MemberPlace| first_row(members, |row| row.holds(true, Priority::DEFAULT));
+        let holds = |members: &MemberPlace| {
+            first_row(members, |row| row.holds(true, Priority::DEFAULT)).unwrap_or(false)
+        };
 
         let shell = Shell::new();
         let beacon = member_beacon(&shell);

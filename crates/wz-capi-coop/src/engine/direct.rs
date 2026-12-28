@@ -2869,12 +2869,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             match event {
                 // What the log says is all there is of it: the node is no member.
                 #[cfg(feature = "group")]
-                #[cfg_attr(not(wz_group_senders), allow(unused_variables))]
                 IterationEvent::MulticastPeerRefused { zid, so_far } => {
                     self.tell_dropped(
+                        // It is no member, so the drop names it and not the sender.
                         #[cfg(wz_group_senders)]
-                        Some(zid),
-                        wz_session_core::dropped::Dropped::Member(so_far),
+                        None,
+                        wz_session_core::dropped::Dropped::Member { zid, so_far },
                     );
                     return;
                 }

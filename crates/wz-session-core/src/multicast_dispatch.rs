@@ -5104,7 +5104,7 @@ mod tests {
         let mut d =
             running_table::<0, SpareTable<{ ROWS as usize }>>(MulticastConfig::new(5_000), NoKeys);
         assert_eq!((d.member_cap(), d.rows()), (usize::from(ROWS), 0));
-        let mut join = |d: &mut MulticastDispatcher<0, _>, n: u8| {
+        let join = |d: &mut MulticastDispatcher<0, _>, n: u8| {
             d.ingest_join([0x10 + n].into(), src(n), sn0(), 0)
         };
         for n in 0..ROWS {
@@ -5350,7 +5350,29 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn a_grown_tables_index_answers_as_a_scan_through_any_sequence() {
-        let pool: [SocketAddr; 10] = core::array::from_fn(|n| member_src(n as u16));
+        answers_as_a_scan(|| {
+            running_growing::<2>(MulticastConfig::new(5_000).with_max_sessions(Some(6)))
+        });
+    }
+
+    /// The links of a table of spare rows answer as [`answers_as_a_scan`] has them, beside fixed rows
+    /// and alone. Turned red by a member admitted, let go of or given another's row whose links are
+    /// left as they were.
+    #[test]
+    fn a_spare_tables_links_answer_as_a_scan_through_any_sequence() {
+        use crate::table_growth::SpareTable;
+        let config = || MulticastConfig::new(5_000);
+        answers_as_a_scan(|| running_table::<0, SpareTable<6>>(config(), NoKeys));
+        answers_as_a_scan(|| running_table::<2, SpareTable<4>>(config(), NoKeys));
+    }
+
+    /// A member found by its address in a table `make` runs is, after each of any steps, the one a
+    /// scan of the rows finds, and the table counts the members that stand.
+    fn answers_as_a_scan<const N: usize, Grow: TableGrowth>(
+        make: impl Fn() -> MulticastDispatcher<N, Grow>,
+    ) {
+        let pool: [SocketAddr; 10] =
+            core::array::from_fn(|n| SocketAddr::from(([127, 0, 0, 1], 100 + n as u16)));
         let mut seed: u64 = 0x5eed_0fab_cd01;
         let mut draw = |bound: u64| {
             seed = seed
@@ -5359,8 +5381,7 @@ mod tests {
             (seed >> 33) % bound
         };
         for round in 0..8 {
-            let mut d =
-                running_growing::<2>(MulticastConfig::new(5_000).with_max_sessions(Some(6)));
+            let mut d = make();
             let mut now = 0u64;
             for step in 0..200 {
                 let k = draw(pool.len() as u64) as usize;
@@ -5379,7 +5400,7 @@ mod tests {
                 for src in pool {
                     assert_eq!(
                         d.find_by_src(src),
-                        d.scan_by_src(src),
+                        d.peers.iter().position(|peer| peer.matches_src(src)),
                         "round {round} step {step}: {src}"
                     );
                 }
