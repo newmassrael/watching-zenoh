@@ -343,6 +343,8 @@ struct Shared {
     /// The run [`after_final`] ended for want of room on a link, so the next one is that run again.
     /// Written by those runs alone, of which a session has one at a time until it is through.
     comes_again: AtomicBool,
+    /// The cache is dropped and its last sends ran out of time: what a link has no room for is given up.
+    gives_up: AtomicBool,
     /// What stands for the links of the answers at the first places, one each.
     lanes: Lanes<Lane>,
     /// The program's publisher, as its loan reads.
@@ -449,6 +451,9 @@ enum Sends {
 /// How long the puts of a drop may wait for the links' room, all of them together, but for the one
 /// that waits as this ends.
 const LAST_SENDS_MS: u128 = 1_000;
+
+/// How long past that a drop waits for another thread's run to give up what is left.
+const LAST_RUNS_MS: u128 = 50;
 
 /// A query kept past its callback: its final leaves once this lets go of it, which it does for a
 /// [`Settled`] alone, so none leaves as an answer's that was given up without the session told so.
@@ -951,6 +956,12 @@ impl Shared {
                 };
                 match cache.next_owed(to, room) {
                     Some(next) => next,
+                    // In the run its puts were refused in, so the session counts them.
+                    None if self.gives_up.load(Ordering::Acquire) => {
+                        lane.let_go();
+                        cache.link_gone(answer);
+                        return true;
+                    }
                     None => {
                         let done = cache.may_let_go(answer);
                         if done {
@@ -973,13 +984,45 @@ impl Shared {
             }
             let frame = room.get(..next.len).unwrap_or_default();
             let put = self.put_by(pieces.as_deref_mut(), frame, waited.flatten(), true);
-            if let Err((ZEXT_ERR_BUSY, cut)) = put {
-                lane.waits.set(Some(cut));
+            if let (Err((ZEXT_ERR_BUSY, cut)), false) =
+                (&put, self.gives_up.load(Ordering::Acquire))
+            {
+                lane.waits.set(Some(*cut));
                 return false;
             }
             if let Some(cache) = locked(&self.cache).as_mut() {
                 cache.owed_went(to, &next, put.is_ok());
             }
+        }
+    }
+
+    /// Send each link that is passed over what it is owed, the cache being dropped by `thread`, the
+    /// calling one, since `from`: by the runs of its node, which wait for no room, asked for until
+    /// nothing is owed or [`LAST_SENDS_MS`] passed. The runs that are asked for then give up the rest,
+    /// which the session counts as lost on the link.
+    fn send_to_links(&self, from: Instant, thread: usize) {
+        // Inside a send of an answer no other goes on, however long this waits.
+        let waits = self.answering.load(Ordering::Acquire) != thread;
+        loop {
+            let over = !waits || from.elapsed().as_millis() >= LAST_SENDS_MS;
+            self.gives_up.store(over, Ordering::Release);
+            let owed = || {
+                locked(&self.cache)
+                    .as_ref()
+                    .map_or(0, |cache| cache.owed_links())
+            };
+            for answer in each_answer(owed()) {
+                if let Some(lane) = self.lanes.get(answer) {
+                    // Refused where the link went meanwhile, whose last run says so.
+                    let _ = lane.call();
+                }
+            }
+            // Another thread that is in the run makes the one asked for, but none that waits for this.
+            let spent = from.elapsed().as_millis() >= LAST_SENDS_MS + LAST_RUNS_MS;
+            if owed() == 0 || !waits || spent {
+                return;
+            }
+            wz_host_sync::sleep_us(1_000);
         }
     }
 
@@ -1002,12 +1045,9 @@ impl Shared {
         let standing = if self.releasing.load(Ordering::Acquire) == thread {
             take()
         } else {
-            self.send_held(
-                &mut locked(&self.release),
-                Sends::Last(Instant::now()),
-                thread,
-            );
-            self.ask_due();
+            let from = Instant::now();
+            self.send_held(&mut locked(&self.release), Sends::Last(from), thread);
+            self.send_to_links(from, thread);
             let _release = locked(&self.release);
             take()
         };
@@ -1524,6 +1564,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             }),
             releasing: AtomicUsize::new(0),
             comes_again: AtomicBool::new(false),
+            gives_up: AtomicBool::new(false),
             lanes: Lanes::new(links, Lane::new),
             // The loan's words, copied as a C program copies the struct its header declares.
             publisher: core::ptr::read(publisher),

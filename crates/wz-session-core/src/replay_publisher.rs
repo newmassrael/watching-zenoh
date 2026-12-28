@@ -42,7 +42,8 @@
 //!
 //! Under the `replay-serve-holds-sends` policy the link is sent what it is owed once its answers are
 //! over, so no newer frame reaches a subscriber before the replay that precedes it, and of a PERIODIC
-//! send only the latest frame of its instance is owed. Under `off` it is sent that at once, as far as
+//! send only the latest frame of its instance is owed, and of the EVENT sends the latest
+//! `max(1, depth / 2)`. Under `off` it is sent that at once, as far as
 //! it has room. Where the storage for the frames that left their rings is full, the oldest frame that
 //! is owed and that no answer needs is given up, and counted.
 //!
@@ -116,6 +117,11 @@ impl Shape {
     /// How many ring cells there are: one per frame every instance keeps.
     pub fn ring_cells(&self) -> usize {
         self.instances.saturating_mul(self.depth)
+    }
+
+    /// How many event sends are held for one link: `max(1, depth / 2)`.
+    pub fn queue_len(&self) -> usize {
+        self.depth.checked_div(2).unwrap_or(0).max(1)
     }
 
     // The cells' widths and offsets below are terms of `storage_bytes`, which a cache is made
@@ -700,6 +706,15 @@ impl<'a> ReplayPublisher<'a> {
         if !for_all {
             self.sending = self.sending.saturating_add(1);
         }
+        if self.holding && kind == SendKind::Event {
+            for to in 0..=u32::BITS {
+                let to = 1_u64 << to;
+                if owed & to != 0 {
+                    self.keep_the_latest(to);
+                }
+            }
+            self.give_back();
+        }
         let told = match kind {
             _ if !self.holding => Dispatch::Now,
             SendKind::Periodic => Dispatch::Held {
@@ -772,6 +787,27 @@ impl<'a> ReplayPublisher<'a> {
             &mut self.counts.deferred_overwritten
         };
         *count = count.saturating_add((owed & to & OWED).count_ones().into());
+    }
+
+    /// Of the events held for the one `to` says, the latest [`Shape::queue_len`] stay. One that began to
+    /// go out is held no more, and is not among them.
+    fn keep_the_latest(&mut self, to: u64) {
+        loop {
+            let held = (0..self.places()).filter(|&place| {
+                self.owed_at(place) & (to | PERIODIC) == to && self.handed_at(place) & to == 0
+            });
+            let (count, oldest) = held.fold((0_usize, None), |(count, oldest), place| {
+                let older = oldest.is_none_or(|of| self.place_seq(place) < self.place_seq(of));
+                (
+                    count.saturating_add(1),
+                    if older { Some(place) } else { oldest },
+                )
+            });
+            match oldest {
+                Some(place) if count > self.shape.queue_len() => self.give_up(place, to),
+                _ => return,
+            }
+        }
     }
 
     /// The periodic frames of `instance` go to no one who is owed them, a later one being recorded.
@@ -1205,6 +1241,11 @@ impl<'a> ReplayPublisher<'a> {
         }
         self.give_back();
         self.let_go(answer);
+    }
+
+    /// The answers whose links are owed something, a bit each, one that has a part of a frame among them.
+    pub fn owed_links(&self) -> u32 {
+        (self.owed_to_any() & u64::from(self.standing)) as u32
     }
 
     /// Nothing more is recorded: what is owed waits for no answer.
@@ -1914,6 +1955,41 @@ mod tests {
                 assert_eq!(drain(&mut cache, Owed::Link(answer)), frames[1..]);
                 assert!(cache.may_let_go(answer));
             }
+        }
+    }
+
+    /// Of the events held for a link the latest `max(1, depth / 2)` stay, and each other link has as many
+    /// of its own; one that began to go out is held no more, and stays beside them. With the policy off
+    /// none is held. Turned red by a queue as long as the storage, one that two links share, or a frame
+    /// given up that a link has a part of.
+    #[test]
+    fn a_link_is_held_the_latest_events_of_half_a_ring() {
+        for holds in [true, false] {
+            let s = shape(4, 1, 4);
+            let mut bytes = storage_keeping(s, 16);
+            let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, holds).unwrap();
+            let [first, second] = [7, 8].map(|link| begin(&mut cache, link));
+            let told = [b"e1", b"e2", b"e3"].map(|frame| put(&mut cache, frame, SendKind::Event));
+            let overwrote = Dispatch::Deferred { overwrote: true };
+            if !holds {
+                assert_eq!(told, [Dispatch::Now; 3]);
+                assert_eq!(cache.held(), 3);
+                continue;
+            }
+            assert_eq!(told, [DEFERRED, DEFERRED, overwrote]);
+            assert_eq!(cache.counts().deferred_overwritten, 2, "one for each link");
+            cache.leave_answer(first, true);
+            cache.answer_over(first, false);
+            let mut out = [0u8; 4];
+            let part = cache.next_owed(Owed::Link(first), &mut out).unwrap();
+            assert_eq!(out[..part.len], *b"e2");
+            put(&mut cache, b"e4", SendKind::Event);
+            assert_eq!(cache.counts().deferred_overwritten, 3, "the second link's");
+            cache.owed_went(Owed::Link(first), &part, true);
+            assert_eq!(drain(&mut cache, Owed::Link(first)), [b"e3", b"e4"]);
+            cache.leave_answer(second, true);
+            cache.answer_over(second, false);
+            assert_eq!(drain(&mut cache, Owed::Link(second)), [b"e3", b"e4"]);
         }
     }
 

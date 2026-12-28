@@ -555,8 +555,10 @@ mod held {
     use wz_session_core::policy::ReplayServeHoldsSends;
     use wz_session_core::policy_binding::PolicyValue;
 
+    /// How many events are held for one link.
+    const HELD: usize = DEPTH as usize / 2;
     /// How many frames are put behind an answer that has not ended.
-    const PUT: usize = 6;
+    const PUT: usize = HELD;
 
     /// What a subscriber was handed.
     #[derive(Default)]
@@ -770,7 +772,7 @@ mod held {
             each(|stopped| {
                 let pair = &stopped.pair;
                 let beside = ask(&pair.other);
-                for at in 0..40 {
+                for at in 0..FRAMES - HELD {
                     pair.record(FRAMES + PUT + at);
                     if at < PUT {
                         stopped.put(at..at + 1);
@@ -897,8 +899,8 @@ mod held {
         }
     }
 
-    /// More is put than the storage keeps for the stopped link: the oldest are given up and counted,
-    /// the rest reach it in order, and its answer is whole. The CONTROL is that some were given up.
+    /// More is put than is held for the stopped link, or than the storage keeps where the sends are not
+    /// held: the oldest are given up and counted, the rest reach it in order, and its answer is whole. The CONTROL is that some were given up.
     /// Turned red by an answer cut for frames put after it, or by a frame neither sent nor counted.
     #[test]
     fn frames_the_storage_has_no_place_for_are_counted_and_the_answer_is_whole() {
@@ -913,7 +915,10 @@ mod held {
                 let lost = stopped.given_up();
                 assert!(lost > 0 && live.is_sorted(), "CONTROL");
                 assert_eq!(live.len() + lost, MANY);
-                let last = MANY - FRAMES..MANY;
+                if stopped.holds {
+                    assert_eq!(live, (MANY - HELD..MANY).collect::<Vec<_>>());
+                }
+                let last = MANY - HELD..MANY;
                 assert!(last.clone().all(|at| live.contains(&at)), "{live:?}");
                 stopped.is_whole_first();
                 assert_eq!(stopped.live_frames(1), (0..MANY).collect::<Vec<_>>());
@@ -1018,6 +1023,40 @@ mod held {
                     stopped.finish();
                 });
             }
+        }
+    }
+
+    /// A cache dropped as the peer that read nothing reads again sends it what was put for it, each
+    /// frame once and in order, behind the end of the answer the drop cut. Another thread drops it, as
+    /// this one is the network's. Turned red by a drop that tries a link once and lets go of it.
+    #[cfg(feature = "multi-thread")]
+    #[test]
+    fn a_dropped_cache_waits_for_the_room_a_link_is_about_to_have() {
+        let _program = crate::programs::admit();
+        // SAFETY: as the test above; the cache stands still until the thread that drops it is through.
+        unsafe {
+            each(|mut stopped| {
+                stopped.put(0..3);
+                let pair = &mut stopped.pair;
+                pair.stops_reading(false);
+                let cache = std::ptr::from_mut(&mut pair.peer.cache) as usize;
+                let drops = std::thread::spawn(move || {
+                    let cache = cache as *mut zext_owned_replay_publisher_t;
+                    zext_replay_publisher_drop(zext_replay_publisher_move(cache));
+                });
+                while !drops.is_finished() {
+                    pair.world.turn();
+                    std::thread::yield_now();
+                }
+                drops.join().expect("it drops the cache");
+                pair.world.for_ms(100);
+                assert!(stopped.asked.lock().unwrap().done);
+                assert_eq!(
+                    [0, 1].map(|whose| stopped.live_frames(whose)),
+                    [[0, 1, 2]; 2]
+                );
+                stopped.finish();
+            });
         }
     }
 
