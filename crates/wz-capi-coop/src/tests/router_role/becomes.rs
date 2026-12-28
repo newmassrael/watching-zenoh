@@ -90,8 +90,7 @@ fn held_subscribers(node: &StandIn) -> Vec<u64> {
 
 /// A session that paces its declarations becomes a node, which tells a peer that comes what the
 /// session declared, one an interval, and the end of it with the last; one that paces none tells it all
-/// at once (the CONTROL). Turned red by a peer the policy keeps from a node
-/// (`SessionPolicy::kept_from_node`), by a node that tells everything at once
+/// at once (the CONTROL). Turned red by a node that tells everything at once
 /// (`OnTables::begin_replay` of wz-router-core), or by turns the engine's own due does not come for
 /// (`Session::router_turn`: the second waits for a tick).
 #[test]
@@ -565,9 +564,8 @@ fn a_node_answers_an_unwritable_reply_as_its_policy_says() {
 /// (`repeated-current-interest`) becomes a node with its first client, and the node answers so:
 /// of two Interests of one id in a frame, the same one is answered once and one of another key
 /// is answered as the last, where a node under `answer-each` answers each. The client is sent
-/// what the peer beside it declared. Turned red by a peer the policy keeps from a node
-/// (`SessionPolicy::kept_from_node`: the client is told nothing of A's) and by a router that
-/// answers each as it reads it (`PutOffAnswers` of `wz_router_core::router_forward`).
+/// what the peer beside it declared. Turned red by a router that answers each as it reads it
+/// (`PutOffAnswers` of `wz_router_core::router_forward`).
 #[cfg(all(
     feature = "std",
     feature = "interest-answer",
@@ -628,8 +626,7 @@ fn a_node_answers_an_id_asked_twice_in_a_frame_as_its_policy_says() {
 /// `off` the subscriber A holds as it comes, and A's next as A declares it, with no answer to what
 /// it asks; under `on` nothing before it asks, and then what it asked for alone. The hub's session
 /// ended its own push to the client before there was a node (`initial-push-remote`), and the node
-/// ends it no second time. What it puts reaches A under either. Turned red by a peer the
-/// policy keeps from a node (`SessionPolicy::kept_from_node`: A hears nothing of C's), or by one
+/// ends it no second time. What it puts reaches A under either. Turned red by a node
 /// that answers whatever the policy says (`OnTables::answers_interests` of wz-router-core).
 #[cfg(feature = "interest-answer")]
 #[test]
@@ -684,8 +681,8 @@ fn a_client_is_told_unasked_what_its_node_answers_no_interest_for() {
 
 /// What the hub puts once it routes reaches a peer that declared nothing on the key under
 /// `write-filter-scope = off`, and none under `session`; a client's put on it goes on under
-/// neither. Turned red by a peer the policy keeps from a node (`SessionPolicy::kept_from_node`: A
-/// does not hear what the client puts on [`KEY`]).
+/// neither. Turned red by a router that sends its own puts where the key is declared alone whatever
+/// the scope says (`FaceRouter::writes_to_every_node` of wz-router-core).
 #[test]
 fn a_nodes_own_puts_go_where_its_write_filter_scope_says() {
     use wz_session_core::policy::WriteFilterScope;
@@ -720,9 +717,8 @@ fn a_nodes_own_puts_go_where_its_write_filter_scope_says() {
 
 /// A client's put is passed on by the node its hub becomes where the key is of the hub's closed key
 /// set, by none that holds no set, and by every open one. The client hears A's subscriber from each,
-/// which only a node passes on (the CONTROL). Turned red by a hub `closed` keeps from a node
-/// (`SessionPolicy::kept_from_node`), or whose router is not handed the set the session holds
-/// (`Session::router_of`).
+/// which only a node passes on (the CONTROL). Turned red by a hub whose router is not handed the set
+/// the session holds (`Session::router_of`).
 #[cfg(all(feature = "key-set-closed", feature = "interest-answer"))]
 #[test]
 fn a_node_passes_on_what_its_key_set_takes() {
@@ -793,9 +789,8 @@ fn a_node_passes_on_what_its_key_set_takes() {
 /// The replies a node's own queryable makes to a client's query leave in the frame of the query's
 /// Final under `query-replies-with-final` on, and each in a frame of its own under it off, in the
 /// order they were made; a query asked after is answered so too, the hold of the first having
-/// ended with it. Turned red by a peer the policy keeps from a node
-/// (`SessionPolicy::kept_from_node`: A does not hear the client's put) and by a hold ended
-/// before the query's last hold is let go of (`AnswersRouted::end_with_replies`).
+/// ended with it. Turned red by a hold ended before the query's last hold is let go of
+/// (`AnswersRouted::end_with_replies`).
 #[cfg(all(feature = "queryable", feature = "query-replies-with-final"))]
 #[test]
 fn a_nodes_replies_leave_with_their_final_as_its_policy_says() {

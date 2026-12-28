@@ -1322,6 +1322,28 @@ mod tests {
         assert_ne!(kept, 0, "a value keeps one");
     }
 
+    /// The policies a value of which keeps a session from becoming a node, whatever the build allows
+    /// it to state: what the node's router is still to do. Turned red by a policy the router does
+    /// declared the session's alone again (`on_node`, `deploy/wz-config.toml`).
+    #[test]
+    fn these_policies_keep_a_session_from_a_node() {
+        use crate::policy::{POLICIES, RUNS_ON_NODE};
+        let keeps = POLICIES
+            .iter()
+            .zip(RUNS_ON_NODE)
+            .filter(|(entry, runs)| (0..entry.value_count()).any(|place| runs & (1 << place) == 0));
+        let keeps: std::vec::Vec<&str> = keeps.map(|(entry, _)| entry.id()).collect();
+        assert_eq!(
+            keeps,
+            [
+                #[cfg(feature = "carries-switch-doors")]
+                "entity-link-restriction",
+                "publisher-admission-retry",
+                "multi-route-atomic-tx"
+            ]
+        );
+    }
+
     /// A three-value policy whose build leaves the middle value out.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Mode {
