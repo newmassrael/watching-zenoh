@@ -15,7 +15,8 @@
 //! the open reads the rest of the config here and hands the engine the text with those pairs alone
 //! ([`engine_text`]): a key the open acts on is read into its phases, a key upstream acts on and
 //! this engine does not refuses the open by its name ([`uncarried_key`]), and a key no link of
-//! upstream's reads changes nothing, as upstream's links pass it over.
+//! upstream's reads refuses the open of a sealed link ([`admits_keys`]) and is handed on of any
+//! other's, for the engine's open to tell.
 
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -218,8 +219,10 @@ fn ip_config(endpoint: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// The text the engine is handed for `endpoint`: an IP endpoint's up to its `#` config, its `?`
-/// metadata kept, and of the config the pairs the engine's reader reads for its scheme, in the
-/// order written, the rest read apart by the open; any other as written. Upstream's config
+/// metadata kept, and of the config the pairs the engine's reader reads for its scheme and those of
+/// a key no reader knows, in the order written, the rest read apart by the open; any other as
+/// written. A key no reader knows is the engine's open's to tell, as every ABI's is
+/// (`crate::open_source::OpenEndpoints::judge`), and refuses a sealed link ([`admits_keys`]). Upstream's config
 /// starts at the first `#` (`commons/zenoh-protocol/src/core/endpoint.rs` @
 /// `let cidx = s.find(CONFIG_SEPARATOR).unwrap_or(s.len());`). A pair with no `=` is kept by
 /// its name, for the reader to refuse as upstream's link refuses a size it cannot read.
@@ -229,12 +232,16 @@ pub fn engine_text(endpoint: &str) -> Cow<'_, str> {
     };
     let mut text = String::from(head);
     let mut separator = '#';
-    for pair in config.split(';').filter(|pair| {
-        let key = pair.split_once('=').map_or(*pair, |(key, _)| key);
-        KEYS.iter().any(|(name, reads, schemes)| {
-            *name == key && reads.handed() && schemes.contains(&scheme)
+    for pair in config
+        .split(';')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let key = pair.split_once('=').map_or(*pair, |(key, _)| key);
+            KEYS.iter()
+                .find(|(name, _, schemes)| *name == key && schemes.contains(&scheme))
+                .is_none_or(|(_, reads, _)| reads.handed())
         })
-    }) {
+    {
         text.push(separator);
         text.push_str(pair);
         separator = ';';
@@ -255,9 +262,53 @@ pub fn uncarried_key(endpoint: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether an open takes `endpoint` for the keys of its `#` config: an endpoint of a sealed link
+/// that states a key this table does not hold for its scheme is refused
+/// (`wz_session_core::endpoint::EndpointView::admits_keys`), a misspelled check of its peer among
+/// them. Judged here and not by the engine's open alone, as the engine knows by zenoh-pico's names
+/// keys of the link's material that no host of this table reads.
+pub fn admits_keys(endpoint: &str) -> bool {
+    let Some((scheme, _, _)) = ip_config(endpoint) else {
+        return true;
+    };
+    !SECURE.contains(&scheme)
+        || wz_session_core::endpoint::read_endpoint(endpoint).admits_keys(&|pair: &str| {
+            let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+            KEYS.iter()
+                .any(|(name, _, schemes)| *name == key && schemes.contains(&scheme))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An endpoint of a sealed link that states a key its table does not hold is refused, wherever
+    /// the key stands beside its checks, a check misspelled and zenoh-pico's name of a root among
+    /// them; the CONTROL states the keys themselves, and another link's endpoint is refused for
+    /// none. Turned red by a sealed scheme left out, or a key another link reads taken for it.
+    #[test]
+    fn a_sealed_endpoint_that_states_a_key_no_link_reads_is_refused() {
+        for scheme in SECURE {
+            for config in [
+                "none=lo;verify_name_on_connect=true",
+                "verify_name_on_connect=true;none=lo",
+                "none=lo;root_ca_certificate_file=ca.pem",
+                "none=lo;enable_mtls=true",
+                "verify_names_on_connect=true",
+                "root_ca_certificate=ca.pem",
+                "verify_names_on_connect",
+            ] {
+                let endpoint = alloc::format!("{scheme}/127.0.0.1:7447#{config}");
+                assert!(!admits_keys(&endpoint), "{endpoint}");
+            }
+            let read = alloc::format!(
+                "{scheme}/127.0.0.1:7447#verify_name_on_connect=true;enable_mtls=true;exit_on_failure=true"
+            );
+            assert!(admits_keys(&read), "CONTROL: {read}");
+        }
+        assert!(admits_keys("tcp/127.0.0.1:7447#none=lo"));
+    }
 
     /// An IP endpoint is handed to the engine up to its `#` config, its `?` metadata kept, with
     /// the stream buffers of a `tcp/` or `tls/` config, the interface of a `udp/` one and the retry
@@ -302,9 +353,17 @@ mod tests {
                 "tcp/127.0.0.1:7447"
             )
         );
+        // A key no reader of the scheme knows is the engine's open's to judge.
+        for unknown in [
+            "udp/127.0.0.1:7447#so_rcvbuf=65536",
+            "tcp/127.0.0.1:7447#enable_mtls=true",
+            "tls/127.0.0.1:7447#verify_names_on_connect=true",
+        ] {
+            assert_eq!(engine_text(unknown), unknown);
+        }
         assert_eq!(
-            engine_text("udp/127.0.0.1:7447#so_rcvbuf=65536"),
-            "udp/127.0.0.1:7447"
+            engine_text("tls/127.0.0.1:7447#none=lo;verify_name_on_connect=true"),
+            "tls/127.0.0.1:7447#none=lo"
         );
         assert_eq!(
             engine_text("udp/127.0.0.1:7447#retry_period_init_ms=250;iface=lo"),

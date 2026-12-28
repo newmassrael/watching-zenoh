@@ -373,13 +373,10 @@ fn a_look_given_up_or_dropped_lets_its_socket_go() {
     assert_eq!(live(), 0, "the drop let the socket go");
 }
 
-/// Each locator a node answered with is written as far as the driver's one reading of it reads, as
-/// a stated endpoint's row is: up to the key zenoh-pico's `tcp/` link does not know, or whole by
-/// zenoh's rule. Turned red by a found locator written as the Hello carried it under zenoh-pico's
-/// rule.
+/// Each locator a node answered with is written as a stated endpoint's row is, past a key its link
+/// does not read. Turned red by a found locator cut at such a key.
 #[test]
 fn a_found_locator_is_read_as_the_stated_endpoints_are() {
-    use wz_session_core::locator_grammar::{PairRule, UnknownKey};
     reset();
     let ask = ask(1000, false);
     let mut place = Place::FREE;
@@ -392,11 +389,7 @@ fn a_found_locator_is_read_as_the_stated_endpoints_are() {
         rows.push(String::from(text));
         true
     });
-    let kept = match PairRule::OF_THE_BUILD.unknown {
-        UnknownKey::Stop => "tcp/10.0.0.1:7447",
-        UnknownKey::PassOver => "tcp/10.0.0.1:7447#other=lo",
-    };
-    assert_eq!(rows, [kept]);
+    assert_eq!(rows, ["tcp/10.0.0.1:7447#other=lo"]);
 }
 
 /// Each Scout of a look names the zid it is begun with, as zenoh-pico's lookup names its session's,

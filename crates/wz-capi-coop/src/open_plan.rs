@@ -240,6 +240,10 @@ pub enum PlanNotOpened {
     /// (`crate::endpoint_tails::uncarried_key`). A link made without what its endpoint asked for
     /// would drop it, and nothing would say so.
     EndpointKey(&'static str),
+    /// An endpoint to dial or to listen on over a sealed link states a key that no link reads,
+    /// which may be a check of its peer misspelled; the log names it
+    /// (`crate::endpoint_tails::admits_keys`).
+    EndpointKeyUnread,
 }
 
 /// What a session of `plan` counts beside its links' counters ([`crate::SessionStats`]): the keys
@@ -279,6 +283,14 @@ impl PlannedOpen {
             .find_map(|endpoint| crate::endpoint_tails::uncarried_key(endpoint))
         {
             return Err(PlanNotOpened::EndpointKey(key));
+        }
+        if !plan
+            .connect
+            .iter()
+            .chain(&plan.listen)
+            .all(|endpoint| crate::endpoint_tails::admits_keys(endpoint))
+        {
+            return Err(PlanNotOpened::EndpointKeyUnread);
         }
         let dial_from = dial_from(&plan)?;
         // A session that looked its node up dials it no more after a loss, as zenoh's client
