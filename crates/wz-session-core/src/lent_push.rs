@@ -360,7 +360,7 @@ pub type DeclinedPublications = crate::session_tables::Absent;
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 struct BodyParts<'m> {
     timestamp: Option<&'m crate::sample::TimestampHint>,
-    /// A Put's alone: a Del has no encoding. None for the default one, which no message carries.
+    /// A Put's alone: a Del has no encoding.
     encoding: Option<crate::sample::EncodingRef<'m>>,
     source_info: Option<&'m crate::sample::SourceInfo>,
     /// The extension's id, which a Put and a Del number apart, and the bytes.
@@ -411,6 +411,7 @@ impl<'m> BodyParts<'m> {
             timestamp,
             #[cfg(not(feature = "pubsub-timestamp"))]
             timestamp: None,
+            // No message carries the default one.
             #[cfg(feature = "pubsub-encoding")]
             encoding: encoding.filter(|encoding| put && !encoding.is_default()),
             #[cfg(not(feature = "pubsub-encoding"))]
