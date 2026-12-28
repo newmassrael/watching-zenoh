@@ -23,7 +23,7 @@ use wz_session_core::reply_stage::ReplyParts;
 #[cfg(wz_owes_answers)]
 use super::entity_tables::lowered;
 use super::entity_tables::open_under;
-use super::sim::{each_seed, SetClock, Sim, SimEngine, STAND_IN_AT};
+use super::sim::{each_seed, SetClock, Sim, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
@@ -70,8 +70,8 @@ pub(super) fn reply_own<L: CoopLinks + 'static>(
 }
 
 /// Answer the kept query `row` names, whose key is `key`, with `payload` under it.
-fn reply_kept(
-    engine: &SimEngine,
+fn reply_kept<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
     row: QueryRow,
     key: &str,
     payload: &[u8],
@@ -2755,6 +2755,143 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
             heard,
             "every reply answered `Ok` reaches the router, the Final after them"
         );
+    });
+}
+
+/// What waits for the room to go on with an answer runs once the replies held for the link left, a
+/// reply is taken then, and it runs when the session closes though no room came. The CONTROLS are
+/// the turns the link takes nothing in, where it does not run. Turned red by a node that waits for
+/// the end of its answer (`Awaited::Room` read as `Awaited::Over`), by room said while replies are
+/// held, or by an ask no look at the link meets (`Session::ask_room`).
+#[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+#[test]
+fn what_waits_for_room_runs_once_the_replies_held_left() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_capi_port::{AfterAnswer, Awaited};
+    unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
+        // SAFETY: the counter of the test, which outlives its session.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    each_seed(|seed| {
+        let ran = AtomicUsize::new(0);
+        let context = core::ptr::from_ref(&ran).cast_mut().cast();
+        let node = AfterAnswer::awaiting(count, context, Awaited::Room);
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf2),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let taken = Arc::new(AtomicUsize::new(0));
+        let (slot, count_taken) = (kept.clone(), taken.clone());
+        declare(&engine, "demo/room/**", move |engine, query, row| {
+            for _ in 0..REPLIES_AT_MOST {
+                if reply_own(engine, query, row, &[0x5a; 512]).is_err() {
+                    break;
+                }
+                count_taken.fetch_add(1, Ordering::SeqCst);
+            }
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::Query(5, "demo/room/a"));
+        sim.steps_until(&engine, 0, "the callback to run", || {
+            kept.lock().unwrap().is_some()
+        });
+        let row = kept.lock().unwrap().take().expect("the kept query");
+        // SAFETY: the node outlives the session, which runs it for each wait below.
+        let wait = || unsafe { engine.after_answer(row, core::ptr::NonNull::from(&node)) };
+        assert_eq!(wait(), Ok(()));
+        // A link that owes what it has no room for does not rest.
+        for _ in 0..8 {
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            sim.turn();
+        }
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "CONTROL: replies are held");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "they left");
+        reply_kept(&engine, row, "demo/room/a", b"rest").expect("room for a reply");
+        sim.withhold_room(STAND_IN_AT);
+        while reply_kept(&engine, row, "demo/room/a", &[0x5a; 512]).is_ok() {
+            taken.fetch_add(1, Ordering::SeqCst);
+        }
+        assert_eq!(wait(), Ok(()));
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "CONTROL: replies are held");
+        SessionDrive::close(&*engine);
+        assert_eq!(ran.load(Ordering::SeqCst), 2, "no room comes any more");
+    });
+}
+
+/// An answer its program leaves short takes no reply more and is sent no Final, and what waits for
+/// its end runs as it is let go of. The CONTROL is a query answered beside it, whose Final is sent.
+/// Turned red by a Final sent behind a part of an answer (`FinalHolds::give_up`).
+#[cfg(feature = "replay-cache")]
+#[test]
+fn an_answer_left_short_is_sent_no_final() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_capi_port::{AfterAnswer, Awaited};
+    unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
+        // SAFETY: the counter of the test, which outlives its session.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+    each_seed(|seed| {
+        let ran = AtomicUsize::new(0);
+        let context = core::ptr::from_ref(&ran).cast_mut().cast();
+        let node = AfterAnswer::awaiting(count, context, Awaited::OverShort);
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/short/**", move |engine, query, row| {
+            reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+            let held = engine.keep_query(row).expect("room to keep the query");
+            slot.lock()
+                .unwrap()
+                .push(held.expect("a query being answered"));
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(21, "demo/short/a"));
+        router.send(Command::Query(22, "demo/short/b"));
+        sim.steps_until(&engine, 0, "the callback to keep the queries", || {
+            kept.lock().unwrap().len() == 2
+        });
+        sim.rest(&engine);
+        let rows = core::mem::take(&mut *kept.lock().unwrap());
+        // SAFETY: the node outlives the session, which runs it for the answer below.
+        let waits = unsafe { engine.after_answer(rows[0], core::ptr::NonNull::from(&node)) };
+        assert_eq!(waits, Ok(()));
+        assert!(
+            reply_kept(&engine, rows[0], "demo/short/a", b"two").is_err(),
+            "given up"
+        );
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "the query is kept yet");
+        engine.release_query(rows[0]);
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "its answer is over");
+        engine.release_query(rows[1]);
+        sim.steps_until(&engine, 0, "the other's Final", || {
+            router.seen(|s| s.answers.contains(&"final"))
+        });
+        sim.rest(&engine);
+        let told: Vec<_> = router.seen(|s| {
+            let ids = s.answer_ids.iter().copied();
+            ids.zip(s.answers.iter().copied()).collect()
+        });
+        assert_eq!(told, [(21, "reply"), (22, "reply"), (22, "final")]);
     });
 }
 

@@ -634,6 +634,7 @@ impl PeerPoolRows {
     }
 
     /// The rows of the pool of the peers' aliases: past what a pool names where the sum is past it.
+    #[cfg(feature = "peer-row-pools")]
     const fn alias_rows(&self) -> usize {
         self.aliases.saturating_add(self.shared_aliases)
     }

@@ -103,7 +103,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (Some(reader), Some(set)) = (reader, held.read.set.clone()) else {
             return Some(false);
         };
-        if self.closed.load(Ordering::Acquire) || !set.hold(on, at, false) {
+        if self.shut().is_some() || !set.hold(on, at, false) {
             return Some(false);
         }
         self.owners.give(at, reader);

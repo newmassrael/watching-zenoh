@@ -1005,6 +1005,10 @@ pub unsafe extern "C" fn zext_close(
             Ok(elements) => elements,
             Err(code) => return code,
         };
+        // A close waits for what the frames below this call hold, so its steps are not begun.
+        if crate::session::is_in_program_call(session) {
+            return crate::result::Z_ERR_TRANSPORT_TX_FAILED;
+        }
         // Held until the session is closed or this call answers, so another call is refused
         // meanwhile. The hold marks the session closing as the line below does.
         #[cfg(feature = "close-keep-closing")]

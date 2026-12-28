@@ -286,11 +286,11 @@ impl<'h> Record<'h> {
         Ok(())
     }
 
-    /// The record of the publisher `filter` is of; `None` where none was made, and on a closed
-    /// session.
+    /// The record of the publisher `filter` is of; `None` where none was made, on a closed session,
+    /// and inside a call the session's links make into the program.
     pub(crate) fn of(filter: &'h WriteFilter, engine: &'h EngineHold) -> Option<Self> {
         let room = filter.room(engine)?;
-        let held = SessionValue::of(engine).settings();
+        let held = SessionValue::of(engine).ok()?.settings();
         // SAFETY: the room is the filter's, which stands while its owner lends `filter`, was zero
         // as it was made, and is asked for by [`Self::with_room`] alone.
         unsafe { Self::in_room(room, held) }
@@ -322,7 +322,7 @@ impl<'h> Record<'h> {
         engine: &'h EngineHold,
         room: MetadataRoom,
     ) -> Result<Self, ZResult> {
-        let held = SessionValue::of(engine).settings();
+        let held = SessionValue::of(engine)?.settings();
         let bytes = room.record_bytes().ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         let at = filter.keep_room(engine, bytes)?;
         // SAFETY: as in [`Self::of`].

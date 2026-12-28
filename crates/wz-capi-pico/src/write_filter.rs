@@ -484,7 +484,6 @@ impl WriteFilter {
     /// uses the filter no more.
     #[cfg(any(
         feature = "advanced",
-        feature = "publisher-metadata",
         all(test, feature = "peer", feature = "link-tcp")
     ))]
     pub(crate) fn retract(&self, engine: &crate::session::Engine) {
