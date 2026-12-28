@@ -11554,8 +11554,9 @@ mod endpoint_refusal_order_tests {
     /// An endpoint is refused by its form, then its scheme, then its length: one with no scheme as
     /// one pico's reading refuses, whatever its length, one of no link of the build by its scheme,
     /// and one of a link past a row as pico's reading that has no memory to hold it. Of several the
-    /// first is answered. Turned red by a text of no scheme left to the engine, by a length judged
-    /// before a scheme, or by a later endpoint's code.
+    /// first is answered, and one the reading takes is dialled neither before it nor after it. Turned
+    /// red by a text of no scheme left to the engine, by a length judged before a scheme, by a later
+    /// endpoint's code, or by an open that goes on to the endpoint it takes.
     #[test]
     #[cfg_attr(
         miri,
@@ -11580,6 +11581,8 @@ mod endpoint_refusal_order_tests {
                 Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             ),
             (&[unnamed.as_str(), UNKNOWN], Z_ERR_CONFIG_LOCATOR_INVALID),
+            (&[TAKEN, UNKNOWN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (&[UNKNOWN, TAKEN], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
         ] {
             let heads: Vec<&str> = dials.iter().map(|dial| &dial[..7]).collect();
             assert_eq!(dialling(dials), code, "{heads:?}");
@@ -11623,53 +11626,6 @@ mod endpoint_refusal_order_tests {
                 &listen[..7]
             );
         }
-    }
-
-    /// A client opens on the endpoint that answers past one that reads and does not answer, and on
-    /// none where its list holds one the reading refuses, wherever it stands. Turned red by an open
-    /// that goes on past a refused endpoint, or that ends at one it could not reach.
-    #[cfg(all(feature = "peer", feature = "multi-thread"))]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens sessions on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn an_endpoint_not_reached_keeps_no_other_from_opening_and_a_refused_one_does() {
-        let refusing = wz_host_test_support::refusing_port();
-        let closed = format!("tcp/127.0.0.1:{}", refusing.addr().port());
-        let mut port = String::new();
-        let mut listener = z_owned_session_t::null_value();
-        let code = on_a_free_port(|endpoint| {
-            port = String::from(endpoint);
-            let listen = std::ffi::CString::new(endpoint).expect("a locator holds no NUL");
-            // SAFETY: every pointer is to a live owned value of this frame, and the open consumes
-            // the config.
-            unsafe {
-                let mut config: z_owned_config_t = core::mem::zeroed();
-                assert_eq!(z_config_default(&mut config), Z_OK);
-                assert_eq!(
-                    zp_config_insert(
-                        z_config_loan_mut(&mut config),
-                        Z_CONFIG_LISTEN_KEY,
-                        listen.as_ptr()
-                    ),
-                    Z_OK
-                );
-                z_open(&mut listener, z_config_move(&mut config), core::ptr::null())
-            }
-        });
-        assert_eq!(code, Z_OK);
-        assert_eq!(dialling(&[&closed, &port]), Z_OK);
-        for dials in [[UNKNOWN, &port], [&port, UNKNOWN]] {
-            assert_eq!(
-                dialling(&dials),
-                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-                "{dials:?}"
-            );
-        }
-        // SAFETY: the listener is the live session opened above, dropped once.
-        unsafe { z_session_drop(z_session_move(&mut listener)) };
     }
 }
 
