@@ -322,12 +322,26 @@ mod port {
             link_report: &mut links,
             ..zext_put_options_t::default()
         };
+        // An endpoint's puts are for other nodes: the session's own subscribers, the endpoint's
+        // among them, are not handed them. A build whose options state no locality has no word
+        // for it, and hands them on where the session's `local-subscriber` says so.
+        #[cfg(feature = "locality-options-sub")]
+        let stated = {
+            let mut stated: crate::pubsub::z_put_options_t = core::mem::zeroed();
+            crate::pubsub::z_put_options_default(&mut stated);
+            stated.allowed_destination = crate::locality::Z_LOCALITY_REMOTE;
+            stated
+        };
+        #[cfg(feature = "locality-options-sub")]
+        let stated = core::ptr::from_ref(&stated);
+        #[cfg(not(feature = "locality-options-sub"))]
+        let stated = core::ptr::null();
         // What the put answers is the outcome it writes in `report`, a refusal's code said again.
         let _ = zext_put(
             session,
             z_view_keyexpr_loan(key),
             crate::bytes::z_bytes_move(&mut payload),
-            core::ptr::null(),
+            stated,
             &ext,
         );
         // A link past the named ones may be one that had no room: the next drive puts again, and a
