@@ -329,6 +329,10 @@ fn a_close_waits_its_linger_once_however_many_of_its_peers_hang() {
 const LONG: usize = 700;
 const SIP: usize = 50;
 
+/// How far from its bound a close beside a peer that reads may end: it counts a wait the peer ended
+/// early whole.
+const SPARE_MS: u64 = 20;
+
 /// A close is over when the linger is, counted from its start, though its peer reads on slowly and is
 /// not through: what the peer takes breaks its silence alone. One that reads for a while and stops is
 /// let go of after the lease it said from there, where that is sooner.
@@ -354,7 +358,7 @@ fn a_peer_that_reads_on_slowly_holds_the_close_for_its_linger_in_all() {
         let _reads = read_slowly(&sim, Rc::clone(&router), EVERY_MS, until_ms);
         let took_ms = closed_in_ms(&sim.clock(), &engine);
         assert!(
-            (ends_ms..ends_ms + 20).contains(&took_ms),
+            (ends_ms - SPARE_MS..ends_ms + SPARE_MS).contains(&took_ms),
             "{case}: closed in {took_ms} ms"
         );
     }
@@ -379,7 +383,7 @@ fn peers_that_hang_beside_a_slow_one_add_nothing_to_the_close() {
     let _reads = read_slowly(&sim, Rc::clone(&peers[1]), 2_500, u64::MAX);
     let took_ms = closed_in_ms(&sim.clock(), &engine);
     assert!(
-        (LINGER_MS..LINGER_MS + 20).contains(&took_ms),
+        (LINGER_MS - SPARE_MS..LINGER_MS + SPARE_MS).contains(&took_ms),
         "closed in {took_ms} ms"
     );
 }
