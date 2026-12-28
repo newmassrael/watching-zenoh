@@ -1,0 +1,23 @@
+title = "one read, step 5i4: a link's row is stepped and walked by one body"
+design = "docs/design/one-read.md"
+section = "6.1"
+status = "branch"
+branch = "rxs-run-end-1227"
+change = "I93e5262edf18007c012f54619e094b53f02d0b61"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# A step of the replacement one-read, judged where that is complete (note 6.1).
+# Asked by the frame of the pump under the chain that answers a query, and by the lines of a declaration received.
+# Judged with one-read-5i3 at 6d1f0925f4e, ship at 78b1d755120, two commits before its end. By body at 78b1d755120, pdef,
+# where hand_left was 117 bytes shorter:
+# walk_read 4,203 gone and row_step +4,697, hand_left +415, pump +59, step_group +45. Pump to walk stands 992 B deep
+# before and after. With one-read-5i the replacement owes pdef 2,400 bytes, and is complete where that is 0 or less.
+# No design pays it yet: of the bodies the note deletes, session_turn alone stands with a size of its own, and it is
+# the ports', the Scouts' and the bookkeeping's turn.
+# Not paid by turn_input: receive_placed, hold_input and let_go_input stand in none of nostd, pdef and api. Nor by one
+# walk for a group and a link: the group's body of 4,625 bytes and row_step have some 230 bytes of code alike.
+measured = ["nostd=-336", "pdef=+1168", "api=+1152", "ship=+1004"]
+deletes = ["the call from row_step to walk_read", "row_step inside a one-thread pump", "the Requests kept handed inside the step"]
+adds = ["StepFront", "StepStop", "Session::step_front"]
+after = ["one-read-5i3"]
