@@ -11897,6 +11897,24 @@
         "the scene's door and its test build in the forms this lane built; other forms without query were not built",
         "the sizes of the four images are owed to the coordinator"
       ]
+    },
+    "Round 8346": {
+      "decision_summary": "Two tests of the engine's session state what the session does since a link that crosses its own dial waits for that dial's end, and since the peers' pools may lie beside one another",
+      "changes_bullets": [
+        "The test that admissions take no memory of the heap wanted the link of the lower node to supersede the session's own dial at once. The rule is another one now: a link that crosses the session's dial waits for the end of that dial, and is taken or refused by it. The test's control states that rule, for both ends of the dial.",
+        "The test that a session which dials lays out more than one that does not counted the peers' pools as they lie. Where the pools lie beside one another the places past the shorter pool's rows are reserved and never written, so a session of fewer faces can span more there. The test counts the pools by their rows.",
+        "No code outside the two tests is changed."
+      ],
+      "verification_bullets": [
+        "The three tests of the two rules pass in the form that lays the pools beside one another.",
+        "The compiler's lints pass on the engine with every feature."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
