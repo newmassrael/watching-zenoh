@@ -461,6 +461,24 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
         self.mint_on(priority, reliable, ring)
     }
 
+    /// Take `sn`, read on the ring, for a frame of `(priority, reliable)`: the one after it is the
+    /// channel's next, and any between the channel's next and it is left out.
+    #[cfg(any(test, all(feature = "transport-fragmentation", wz_data_send)))]
+    #[inline(always)]
+    pub fn take(&mut self, priority: crate::qos::Priority, reliable: bool, sn: Sn) {
+        let left_out = sn.wrapping_sub(self.count(priority, reliable)) & self.ring;
+        let counts = self.counts.as_mut();
+        let row = Self::row(counts.len(), priority);
+        if let Some([best_effort, reliable_count]) = counts.get_mut(row) {
+            let count = if reliable {
+                reliable_count
+            } else {
+                best_effort
+            };
+            *count = count.wrapping_add(left_out).wrapping_add(1);
+        }
+    }
+
     /// Every conduit and channel's next frame numbered `sn`, read on the ring.
     pub fn start_at(&mut self, sn: Sn) {
         for row in self.counts.as_mut() {
@@ -1230,6 +1248,27 @@ mod tests {
         let unsized_form: &mut PlaceSn = &mut every;
         assert_eq!(unsized_form.mint(Priority::DEFAULT, false), 10);
         assert_eq!(every.count(Priority::DEFAULT, false), 11);
+    }
+
+    /// A number taken for a frame is behind the channel's next where one between was left out, on
+    /// a ring that turned or not, and the count is kept past the ring. Turned red by a count that
+    /// moves by one whatever was taken, by one cut to the ring, or by one that moves the other
+    /// channel's.
+    #[test]
+    fn a_number_taken_ahead_leaves_out_the_ones_before_it() {
+        use crate::qos::Priority;
+        let mut one = ConduitSn::new(0, 0x7F);
+        one.start_at(0x7F + 0x7F);
+        one.take(Priority::DEFAULT, true, 0x7E);
+        assert_eq!(one.next(Priority::DEFAULT, true), 0x7F, "the next one");
+        one.take(Priority::DEFAULT, true, 0);
+        assert_eq!(one.next(Priority::DEFAULT, true), 1, "one left out");
+        assert_eq!(one.count(Priority::DEFAULT, true), 0x7F + 0x7F + 3);
+        assert_eq!(
+            one.next(Priority::DEFAULT, false),
+            0x7E,
+            "the other channel"
+        );
     }
 
     /// A place of a conduit for each priority numbers each by its own row, whatever priorities the

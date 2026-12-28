@@ -1518,3 +1518,134 @@ fn the_first_step_that_cannot_listen_answers_as_the_open_would_have() {
     });
     world.end([listening]);
 }
+
+/// A program that opens a session that only listens and returns before its links
+/// (`link-activation` `at-first-run`) writes its history at once: every put of its replay publisher
+/// is taken and kept from the first on, before a step made the port listen, and a subscriber that
+/// comes later asks for its history and hears them all, in order. The CONTROL is a session that dials
+/// under the same policy, whose put before its first step no transport took. Turned red by a put
+/// refused while the port is not listening yet (`-100`, `transport_under` of the engine).
+#[cfg(all(
+    feature = "link-history-gate",
+    feature = "config-policy",
+    feature = "reconnect-pace"
+))]
+#[test]
+fn a_replay_publisher_keeps_every_put_made_before_its_port_listens() {
+    use crate::advanced::{
+        ze_advanced_publisher_loan, ze_advanced_publisher_move,
+        ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
+        ze_advanced_publisher_put, ze_advanced_subscriber_move,
+        ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
+        ze_declare_advanced_publisher, ze_declare_advanced_subscriber,
+        ze_owned_advanced_publisher_t, ze_owned_advanced_subscriber_t,
+        ze_undeclare_advanced_publisher, ze_undeclare_advanced_subscriber,
+    };
+
+    let heard: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let world = World::new();
+    world.peer_next_open();
+    policies_next_open(&world, &[(c"link-activation", c"at-first-run")]);
+    let listening = world.listening();
+    // SAFETY: the view is plain data the door writes, of this frame, and the text a C string.
+    let key = unsafe {
+        let mut key: z_view_keyexpr_t = core::mem::zeroed();
+        assert_eq!(
+            z_view_keyexpr_from_str(&mut key, c"demo/first".as_ptr()),
+            Z_OK
+        );
+        key
+    };
+    // SAFETY: every pointer is to a live value of this frame or the node's session, and the options
+    // are plain data their default fills.
+    let mut publisher = unsafe {
+        let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
+        ze_advanced_publisher_options_default(&mut options);
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 4;
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        assert_eq!(
+            ze_declare_advanced_publisher(
+                z_session_loan(listening.place()),
+                &mut publisher,
+                z_view_keyexpr_loan(&key),
+                &options,
+            ),
+            Z_OK
+        );
+        publisher
+    };
+    for byte in *b"abc" {
+        let mut owned = z_owned_bytes_t::null_value();
+        // SAFETY: the byte and the payload are this frame's, the put consumes the payload, and the
+        // publisher is declared.
+        let answered = unsafe {
+            assert_eq!(
+                crate::bytes::z_bytes_copy_from_buf(&mut owned, &byte, 1),
+                Z_OK
+            );
+            let mut payload = z_moved_bytes_t { _this: owned };
+            ze_advanced_publisher_put(
+                ze_advanced_publisher_loan(&publisher),
+                &mut payload,
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(answered, Z_OK, "the put of {}", char::from(byte));
+    }
+    assert_eq!(put(&listening), Z_OK, "a put of the session's too");
+    // Its first step, which begins its links: a world whose sessions owe nothing rests without it.
+    world.turn();
+
+    let dialling = world.dialling();
+    world.turns_until("the link to come up", || {
+        faces_up(&dialling) == 1 && faces_up(&listening) == 1
+    });
+    // SAFETY: as the publisher's; the context outlives the subscriber, undeclared below.
+    let mut subscriber = unsafe {
+        let mut options: ze_advanced_subscriber_options_t = core::mem::zeroed();
+        ze_advanced_subscriber_options_default(&mut options);
+        options.history.is_enabled = true;
+        let mut closure = crate::pubsub::z_moved_closure_sample_t {
+            _this: crate::pubsub::z_owned_closure_sample_t {
+                context: core::ptr::from_ref(&heard).cast_mut().cast(),
+                call: Some(keep_byte),
+                drop: None,
+            },
+        };
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        assert_eq!(
+            ze_declare_advanced_subscriber(
+                z_session_loan(dialling.place()),
+                &mut subscriber,
+                z_view_keyexpr_loan(&key),
+                &mut closure,
+                &mut options,
+            ),
+            Z_OK
+        );
+        subscriber
+    };
+    world.turns_until("the history", || {
+        *heard.lock().expect("the list") == *b"abc"
+    });
+    // SAFETY: both are live and owned here, and given up by these calls.
+    unsafe {
+        assert_eq!(
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber)),
+            Z_OK
+        );
+        assert_eq!(
+            ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+            Z_OK
+        );
+    }
+    policies_next_open(&world, &[(c"link-activation", c"at-first-run")]);
+    let dials_later = world.driven();
+    assert_eq!(
+        put(&dials_later),
+        crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+        "CONTROL: the link it dials is ahead"
+    );
+    world.end([dials_later, dialling, listening]);
+}

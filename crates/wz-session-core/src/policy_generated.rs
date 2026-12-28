@@ -1278,16 +1278,17 @@ impl Default for ZidDerivation {
 /// and closes the link with INVALID, as upstream does. `ignore` drops the message before
 /// anything is taken from it and the step goes on waiting, under the deadline it already
 /// had: nothing a peer sends extends an establishment. The message the step awaits, refused
-/// for what it carries (that OpenSyn, or an InitAck past what the InitSyn offered), ends
-/// the attempt under `ignore` too over a link that brings each message once (a stream),
-/// where its peer sends no other. Under `ignore` an Init or Open that reaches an
-/// established session is dropped as well, and is not counted as a sign of the peer's life
-/// for the lease, nor does it change anything the session negotiated. `ignore-and-replay`
-/// is `ignore`, and in addition a peer that repeats the step this node last answered (an
-/// InitSyn after the InitAck went out, an InitAck after the OpenSyn went out) is sent that
-/// answer again, the very bytes first sent, so its cookie is the one already issued. A
-/// build whose domain allows this value holds one answer per establishment in flight,
-/// released when the establishment ends; an answer longer than the hold is not sent again.
+/// for what it carries (that OpenSyn, an InitAck past what the InitSyn offered, or an Init
+/// whose stated batch size no Open fits in), ends the attempt under `ignore` too over a
+/// link that brings each message once (a stream), where its peer sends no other. Under
+/// `ignore` an Init or Open that reaches an established session is dropped as well, and is
+/// not counted as a sign of the peer's life for the lease, nor does it change anything the
+/// session negotiated. `ignore-and-replay` is `ignore`, and in addition a peer that repeats
+/// the step this node last answered (an InitSyn after the InitAck went out, an InitAck
+/// after the OpenSyn went out) is sent that answer again, the very bytes first sent, so its
+/// cookie is the one already issued. A build whose domain allows this value holds one
+/// answer per establishment in flight, released when the establishment ends; an answer
+/// longer than the hold is not sent again.
 /// Upstream: Ends a unicast establishment, closing the link with INVALID, on any message
 /// but the one its current step reads next and on an OpenSyn whose cookie its acceptor
 /// refuses, and drops an Init or Open that reaches an established session while counting it
@@ -2858,7 +2859,9 @@ impl Default for EstablishmentFailure {
 /// or a run of the program's answering what the open would have, and the time the config
 /// gives its connection counts from the first step. A session never stepped, as one whose
 /// task is withdrawn before it runs, has no link, and its close has none to end. What the
-/// program declared meanwhile goes out in each link's first replay.
+/// program declared meanwhile goes out in each link's first replay. A write made meanwhile
+/// is answered as on a session with no link where the session dials, and as on one whose
+/// listener waits for a peer where it only listens.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).

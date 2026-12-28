@@ -1003,6 +1003,100 @@ fn a_peers_interest_read_on_a_full_link_is_answered_whole_once_it_has_room() {
     });
 }
 
+/// A peer's Interest read while its link has no room for a declaration the peer is owed, and room
+/// still for the short answer, is answered after that declaration and those owed behind it, with
+/// no turns told: an entity declared last, which the Interest asks for, and gone before the link has
+/// room, is named to the peer by nothing its end does not follow. Of each kind an Interest asks
+/// for. CONTROL: every subscriber is told and the Interest answered to its end once the link has
+/// room. Turned red by an answer written where the face owes
+/// declarations still (`Session::step_link_answer`): its peer keeps what the answer named for as
+/// long as the link stands, as the tables hold it told to nobody.
+#[cfg(all(
+    feature = "listen",
+    feature = "interest-answer",
+    feature = "queryable",
+    feature = "liveliness"
+))]
+#[test]
+fn a_short_answer_passes_no_declaration_its_link_had_no_room_for() {
+    use super::link_interest::AskedKind;
+    /// The Interest asked on the full link.
+    const ASKED: u64 = 71;
+    /// Subscribers on long keys: their declarations are past what the link keeps.
+    const SUBSCRIBERS: usize = 24;
+    let asked_when_full = |seed: u64, kind: AskedKind| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in_announcing(
+            STAND_IN_AT,
+            ROUTER_ZID,
+            wz_session_core::WhatAmI::Peer,
+            CatchAll::None,
+        );
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                zid: config_zid(0xc6),
+                tx_queue: queue(true),
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+            .expect("a build carrying interest-answer admits it on");
+        let session = sim
+            .open_ip_keyed(
+                super::sim::SESSION_HOST,
+                config,
+                policy,
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the session opens");
+        sim.rest(&session);
+        sim.withhold_room(STAND_IN_AT);
+        let long = "k".repeat(200);
+        for n in 0..SUBSCRIBERS {
+            let _ = silent_subscriber(&session, &format!("demo/owed/{n:02}/{long}"));
+        }
+        let last = kind.declare(&session, "live/a");
+        let last_id = u64::from(session.entity_id_of(last).expect("the row stands"));
+        peer.send(Command::Ask(ASKED, kind.ask(), "live/*"));
+        let mut steps = 0;
+        sim.steps_until(&session, 0, "steps with the link taking no bytes", || {
+            steps += 1;
+            steps > 20
+        });
+        let _ = session.undeclare_entity(last);
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&session);
+        let owed = AskedKind::Subscriber
+            .told(&peer)
+            .into_iter()
+            .filter(|(_, id)| *id != last_id)
+            .count();
+        assert_eq!(
+            (
+                owed,
+                peer.seen(|seen| seen.interest_finals.contains(&ASKED))
+            ),
+            (SUBSCRIBERS, true),
+            "CONTROL: the declarations and the answer's end reach the peer (seed {seed:#x})"
+        );
+        assert_eq!(
+            kind.told(&peer).iter().any(|(_, id)| *id == last_id),
+            kind.gone(&peer).contains(&last_id),
+            "the peer hears the end of a {kind:?} it was told of (seed {seed:#x})"
+        );
+        assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    };
+    each_seed(|seed| {
+        for kind in AskedKind::EACH {
+            asked_when_full(seed, kind);
+        }
+    });
+}
+
 /// Two Interests of a peer, each in a frame of its own and both in the stream when the link has no
 /// room, are each answered whole once it has: the second, read while the rest of the first one's
 /// answer is owed, is kept owed in the rows of the peer's side and answered once nothing of the
