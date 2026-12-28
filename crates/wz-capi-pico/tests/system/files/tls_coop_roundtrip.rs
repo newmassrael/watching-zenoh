@@ -31,11 +31,12 @@ use std::ffi::{CStr, CString};
 
 use wz_capi_pico::result::Z_ERR_CONFIG_LOCATOR_INVALID;
 use wz_capi_pico::{
-    ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_ENABLE_MTLS_KEY,
-    Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
-    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
-    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
-    Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
+    ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
+    Z_CONFIG_TLS_ENABLE_MTLS_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+    Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
 };
 use wz_host_test_support::kept_port::KeptPort;
 use wz_host_test_support::{localhost_cert_key_pem, named_cert_key_pem};
@@ -571,6 +572,76 @@ fn a_dial_locator_of_long_material_paths_presents_its_client_certificate() {
     let time = ProgramTime::new();
     let long = "d".repeat(wz_session_core::caps::MAX_LOCATOR_LEN / 2);
     present_a_client_certificate_from(&time, &Scratch::new(&long));
+}
+
+/// A dial and a listener whose mutual TLS the sessions' configs alone state, every key before the
+/// endpoint and then every key after it, open and carry a put each way, and so does a dial that
+/// states `enable_mtls` as no to a listener that asks for no certificate. Turned red by a value of
+/// `Z_CONFIG_TLS_ENABLE_MTLS_KEY`, or of a key of the listen key's bucket, read as an endpoint.
+#[test]
+fn mutual_tls_of_the_sessions_keys_opens_whichever_of_them_and_the_endpoint_is_stated_first() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let (server, server_key) = localhost_cert_key_pem();
+    let (client, client_key) = localhost_cert_key_pem();
+    let mutual = |on: &CStr| (Z_CONFIG_TLS_ENABLE_MTLS_KEY, on.to_owned());
+    let listens = [
+        mutual(c"true"),
+        (
+            Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
+            base64_of(&client_key),
+        ),
+        (
+            Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+            base64_of(&server),
+        ),
+        (
+            Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+            base64_of(&server_key),
+        ),
+        roots(&client),
+    ];
+    let dials = [
+        mutual(c"true"),
+        (
+            Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
+            base64_of(&client),
+        ),
+        (
+            Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
+            base64_of(&client_key),
+        ),
+        roots(&server),
+        name_check(c"false"),
+    ];
+    let open = |endpoint: (u8, CString), keys: &[(u8, CString)], keys_first: bool| {
+        let mut entries = keys.to_vec();
+        entries.insert(if keys_first { keys.len() } else { 0 }, endpoint);
+        Opened::asked(config(&time, &entries))
+    };
+    for keys_first in [true, false] {
+        let port = KeptPort::take();
+        let at = format!("tls/127.0.0.1:{}", port.port());
+        let session = opened(
+            open((Z_CONFIG_LISTEN_KEY, value(&at)), &listens, keys_first),
+            "the listener of mutual TLS",
+        );
+        let listener = Listener { session, port };
+        let dialer = opened(
+            open((Z_CONFIG_CONNECT_KEY, value(&at)), &dials, keys_first),
+            "the dial of mutual TLS",
+        );
+        carries_each_way(&dialer, &listener);
+
+        let asks_none = listen(&time, &server, &server_key);
+        let at = asks_none.at("127.0.0.1");
+        let one_way = [mutual(c"false"), roots(&server), name_check(c"false")];
+        let dialer = opened(
+            open((Z_CONFIG_CONNECT_KEY, value(&at)), &one_way, keys_first),
+            "the dial that states mutual TLS as no",
+        );
+        carries(&dialer, &asks_none);
+    }
 }
 
 /// The text of a value this file made.

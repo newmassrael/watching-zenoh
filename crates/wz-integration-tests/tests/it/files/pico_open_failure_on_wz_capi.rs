@@ -29,13 +29,17 @@ use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 /// The probe: `mode`, then `listen`, `connect` or `scout` (the scouting locator an open looks
 /// up its peers by) and the endpoints the key is given, each inserted in turn, or `listen+connect`,
-/// the endpoint to listen on and those to connect to, then the code `z_open` returned; or `z_scout`, `locator` and the locator it scouts on, then the code
-/// `z_scout` returned.
+/// the endpoint to listen on and those to connect to, or `client-key+listen`, the file of a dialling
+/// side's private key and the endpoint to listen on, then the code `z_open` returned; or `z_scout`,
+/// `locator` and the locator it scouts on, then the code `z_scout` returned.
 const PROBE: &str = r#"#include <stdio.h>
 #include <string.h>
 #include "zenoh-pico.h"
 
 static uint8_t key_of(const char *key, int at) {
+    if (strcmp(key, "client-key+listen") == 0) {
+        return at == 0 ? Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY : Z_CONFIG_LISTEN_KEY;
+    }
     if (strcmp(key, "listen") == 0 || (at == 0 && strcmp(key, "listen+connect") == 0)) {
         return Z_CONFIG_LISTEN_KEY;
     }
@@ -293,6 +297,54 @@ fn an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone() {
             },
         );
     }
+}
+
+/// A peer whose config states the file of a dialling side's private key and then its one endpoint to
+/// listen on: zenoh-pico counts the file as a second endpoint and refuses the open,
+/// `_Z_ERR_CONFIG_LOCATOR_INVALID`, and wz opens on the endpoint, the cell
+/// `z_open 0 scene-a-key-of-the-listen-keys-bucket`. The host is a network of the test's own, so the
+/// listener's port is free. Turned red by a wz that reads a key's bucket for the key's values.
+///
+/// # Control
+///
+/// The listener alone opens on each library.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn a_key_of_the_listen_keys_bucket_is_an_endpoint_to_zenoh_pico_alone() {
+    if enter_network(
+        BASE_NETWORK,
+        &libtest_name!(a_key_of_the_listen_keys_bucket_is_an_endpoint_to_zenoh_pico_alone),
+        &[
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            PicoLibraryForm::stated().fixture(),
+        ],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    let listen = "tcp/127.0.0.1:7447".to_owned();
+    for exe in [&real, &wz] {
+        let code = open_code(exe, "peer", "listen", std::slice::from_ref(&listen));
+        assert_eq!(code, "rc=0", "CONTROL: {}", exe.display());
+    }
+    let stated = ["client-key.pem".to_owned(), listen];
+    let code = |exe| open_code(exe, "peer", "client-key+listen", &stated);
+    each_its_own(
+        &[JudgedCell::named(
+            "z_open 0 scene-a-key-of-the-listen-keys-bucket",
+        )],
+        Answer {
+            said: code(&real),
+            own: "rc=-91".to_owned(),
+        },
+        Answer {
+            said: code(&wz),
+            own: "rc=0".to_owned(),
+        },
+    );
 }
 
 /// `z_scout` on a locator no scout can ask on, one of a unicast scheme and one that does not read

@@ -2143,9 +2143,7 @@ fn read_asked<'cfg>(
         cold_path();
         return Err(OpenRefused::Group);
     }
-    // pico's open takes one locator to listen on, and refuses a second, which its read of the
-    // key's values hands it from a key of the listen key's bucket held before it
-    // (`crate::config::KeyValues`).
+    // pico's open takes one locator to listen on, and refuses a second.
     if open.listens > LISTENS_TAKEN {
         cold_path();
         return Err(OpenRefused::Listens);
@@ -2292,11 +2290,11 @@ pub(crate) fn read_open<'r, 'cfg>(
 }
 
 /// Every locator a config states to listen on, in the order the session binds them: the listen
-/// key's own values ([`crate::config::KeyValues::own`]), `listen` the first of them.
+/// key's values, `listen` the first of them.
 #[cfg(feature = "listen-set")]
 impl<'cfg> OpenConfig<'cfg> {
     pub(crate) fn listen_each(&self) -> impl Iterator<Item = &'cfg str> + Clone + 'cfg {
-        self.listen_list.own()
+        self.listen_list.iter()
     }
 }
 
@@ -2332,11 +2330,8 @@ pub(crate) struct OpenConfig<'cfg> {
     /// The link of the listen locator, a list's first, where it is a `udp/` one or a group's
     /// ([`listened_link`]); `None` in a client build, which refuses one.
     link: Option<UdpLink>,
-    /// How many listen locators pico's open reads, the first of them `listen`: a key of the
-    /// listen key's bucket held before it is read as a second ([`crate::config::KeyValues`]).
-    /// In a build with `listen-set`, the addresses of the listen list, which hold the listen key's
-    /// own values alone ([`crate::config::KeyValues::own`]). None in a client build, which refuses
-    /// the first.
+    /// How many listen locators the config states, the first of them `listen`. None in a client
+    /// build, which refuses the first.
     pub(crate) listens: usize,
     /// The listen key's values, the listen list of a build with `listen-set`
     /// ([`Self::listen_each`]).
@@ -2825,25 +2820,20 @@ pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> 
         Some("peer") => WhatAmI::Peer,
         Some(_) => return Err(crate::result::Z_ERR_CONFIG_INVALID_MODE),
     };
-    // The first address the open listens on.
-    #[cfg(feature = "listen-set")]
-    let first = cfg.values(Z_CONFIG_LISTEN_KEY).own().next();
-    #[cfg(not(feature = "listen-set"))]
-    let first = listen;
     // A client build links no reading of a listener.
     let link = if cfg!(feature = "peer") {
-        first.and_then(listened_link)
+        listen.and_then(listened_link)
     } else {
         None
     };
     #[cfg(all(feature = "app-transport", not(feature = "udp-listen")))]
     let udp_carried = cfg.transport.is_some() && {
         #[cfg(not(feature = "listen-set"))]
-        let carried = first.is_some_and(|listen| rides_transport(cfg, listen));
+        let carried = listen.is_some_and(|listen| rides_transport(cfg, listen));
         #[cfg(feature = "listen-set")]
         let carried = cfg
             .values(Z_CONFIG_LISTEN_KEY)
-            .own()
+            .iter()
             .filter(|listen| read_endpoint(listen).scheme == wz_session_core::endpoint::Scheme::Udp)
             .all(|listen| rides_transport(cfg, listen));
         carried
@@ -2854,14 +2844,11 @@ pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> 
         dials: connect.count(),
         listen,
         link,
-        #[cfg(not(feature = "listen-set"))]
         listens: if cfg!(feature = "peer") {
             cfg.values(Z_CONFIG_LISTEN_KEY).count()
         } else {
             0
         },
-        #[cfg(feature = "listen-set")]
-        listens: cfg.values(Z_CONFIG_LISTEN_KEY).own().count(),
         #[cfg(feature = "listen-set")]
         listen_list: cfg.values(Z_CONFIG_LISTEN_KEY),
         dial_whatami,
@@ -3551,10 +3538,9 @@ mod open_persistence_tests {
         );
     }
 
-    /// Without the peer role a second listen locator is never read; with it, a key of the listen
-    /// key's bucket held before the listen locator hands pico's open a second, which it refuses.
-    /// Turned red by a reading that counts the listen key's own value alone. A build with
-    /// `listen-set` reads the key's own values alone (`listen_set_open_tests`).
+    /// A second listen locator is refused, and a key of the listen key's bucket held before the one
+    /// or after it is none. Turned red by a listen key read as its last value alone, or by its
+    /// bucket. A build with `listen-set` takes a list (`listen_set_open_tests`).
     #[cfg(all(feature = "peer", not(feature = "listen-set")))]
     #[test]
     #[cfg(feature = "link-tcp")]
@@ -3562,14 +3548,20 @@ mod open_persistence_tests {
         // A key pico's open does not read, in the listen key's bucket.
         const MATE: u8 = 0x62;
         let mut stated = crate::config_limits::Stated::OPENING;
-        let two = config(&[(MATE, "x"), (Z_CONFIG_LISTEN_KEY, ALSO_GOOD)]);
+        let mut two = config(&[(Z_CONFIG_LISTEN_KEY, GOOD)]);
+        assert_eq!(
+            two.entries.push(Z_CONFIG_LISTEN_KEY, ALSO_GOOD),
+            crate::result::Z_OK
+        );
         let mut refused = |cfg: &ConfigState| {
             let mut endpoints = ReadEndpoints::unread();
             super::read_open(cfg, &open_config(cfg), &mut endpoints, stated.at()).err()
         };
         assert_eq!(refused(&two), Some(super::OpenRefused::Listens));
-        let one = config(&[(Z_CONFIG_LISTEN_KEY, ALSO_GOOD), (MATE, "x")]);
-        assert_eq!(refused(&one), None);
+        let listen = (Z_CONFIG_LISTEN_KEY, ALSO_GOOD);
+        for one in [[(MATE, "x"), listen], [listen, (MATE, "x")]] {
+            assert_eq!(refused(&config(&one)), None, "{one:?}");
+        }
     }
 }
 
@@ -3643,9 +3635,8 @@ mod listen_set_open_tests {
         );
     }
 
-    /// A key of the listen key's bucket is no address of the list, as it is pico's second listen
-    /// locator in a build without `listen-set`. Turned red by a reading of the key's bucket in
-    /// place of its own values.
+    /// A key of the listen key's bucket is no address of the list. Turned red by a reading of the
+    /// key's bucket in place of its own values.
     #[test]
     fn a_key_of_the_listen_keys_bucket_is_no_address() {
         let mut cfg = ConfigState::default();
