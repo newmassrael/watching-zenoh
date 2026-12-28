@@ -248,8 +248,15 @@ fn queryable(
 /// queries of another, on a thread of its own: a cancel that never returns fails the test. What
 /// `gets` holds stands past every call of the sessions.
 fn scene(scenario: fn(&World, &Node, &[Get; 2], Of), of: Of) {
+    // The gets' tokens lie in the process's pool, which another test counts or fills.
+    #[cfg(feature = "object-pool")]
+    let held = crate::cancellation::pool_of_tokens_held();
+    #[cfg(feature = "object-pool")]
+    let inside = held.on_a_thread_of_the_test();
     let (ended, told) = std::sync::mpsc::channel();
     let running = std::thread::spawn(move || {
+        #[cfg(feature = "object-pool")]
+        inside();
         let gets = [Get::new(), Get::new()];
         // SAFETY: a zeroed query is the null one.
         let mut kept: z_owned_query_t = unsafe { core::mem::zeroed() };
