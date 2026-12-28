@@ -661,3 +661,20 @@ one link, the rule of the room holds.
 - A reply that no link's read can stop before is still let go of where the hold is full, and its get told
   `Reply lost`: one of the session's own queryables or tokens, of a group's member, or passed on by the
   engine's router.
+
+### Left to do, in this order
+
+1. What waited is handed in turns with the links' reads (branch `waiting-in-turns-1229`). A value of
+   another link is heard late while one callback stands for seconds; nothing is lost.
+2. The pass behind an owed look at the session's own entries (`Session::looks_beside`, once in
+   `UNLOOKED_UNITS`) turns the links the wait named, and that wait names none: a link whose input its
+   socket alone holds is passed over that once, and read a round later. A pass whose wait named no link
+   is to turn every one (`every` in `Session::pump_wait`). Measured in the world, the worst lateness is
+   then two calls and not four, and the bound of
+   `a_third_nodes_value_is_heard_within_two_rounds_of_a_flooded_gets_calls` goes down to one round. A read
+   led by several threads gathers its wait elsewhere and is not looked at yet.
+3. A shared receive buffer is committed as a link first holds it (branch `rx-pool-late-1230`).
+
+Both branches are put over the main of that day first. Not checked for them: the bytes a Windows host
+commits at an open, which the third is for; the forms of one thread; the sizes of the images; the wide
+searches of the model.
