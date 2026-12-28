@@ -1272,11 +1272,11 @@ mod held {
                 std::ptr::null_mut(),
             );
             assert_eq!((put, own.heard.get()), (Z_OK, 0), "CONTROL: it is held");
-            zext_replay_publisher_drop(zext_replay_publisher_move(own.cache));
-            assert_eq!(own.heard.get(), 1, "handed it by the drop");
             for (at, _) in &nodes {
                 streams.stop_reading(answers, *at, false);
             }
+            zext_replay_publisher_drop(zext_replay_publisher_move(own.cache));
+            assert_eq!(own.heard.get(), 1, "handed it by the drop");
             world.until("the gets to end", || {
                 gets.iter().all(|asked| asked.lock().unwrap().done)
             });
