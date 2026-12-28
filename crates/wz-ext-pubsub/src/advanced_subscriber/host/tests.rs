@@ -168,6 +168,8 @@ pub(crate) struct Script {
     /// Whether the session reaches no node, whose gets have no leg, and tells its columns once it
     /// does.
     lone: AtomicBool,
+    /// Whether a peer of the session is still telling what it declares.
+    telling: AtomicBool,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
     cancels: Mutex<Vec<bool>>,
     /// What was declared and retracted, in order.
@@ -792,6 +794,10 @@ impl wz_capi_port::SessionApi for Script {
 
     fn awaits_node(&self) -> bool {
         self.lone.load(Ordering::SeqCst)
+    }
+
+    fn peer_declares(&self) -> bool {
+        self.telling.load(Ordering::SeqCst)
     }
 
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
@@ -3857,6 +3863,65 @@ fn a_lone_sessions_own_samples_are_not_held_for_a_history() {
     }
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
     assert_eq!(script.get_count(), 1, "the startup get alone");
+}
+
+/// The first live sample of a numbered source, while a peer still tells what it declares, asks the
+/// source's cache and is held for what it answers, as its publisher's token would have it; what
+/// follows goes on as it comes and asks nothing. Turned red by a first sample handed on ahead of
+/// the token, past which every older value is a duplicate (`State::stops_at_first`), or by one lost
+/// or admitted twice.
+#[test]
+fn the_first_sample_of_a_source_asks_its_cache_while_a_peer_declares() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = told_of_room(&script);
+    script.end_leg(0, 0);
+    script.telling.store(true, Ordering::SeqCst);
+    let live = script.callback(0);
+    live(&sample(5, 15).record());
+    let asked = keys_asked(&script);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        asked[1].starts_with(&format!("demo/data/@adv/pub/{}/7/", publisher_hex())),
+        "{asked:?}"
+    );
+    live(&sample(6, 16).record());
+    assert!(delivered.lock().unwrap().is_empty(), "held for its history");
+    for sn in 2..=5 {
+        script.reply(1, 0, &reply(sn, 10 + sn as u8));
+    }
+    script.end_leg(1, 0);
+    live(&sample(7, 17).record());
+    assert_eq!(*delivered.lock().unwrap(), [12, 13, 14, 15, 16, 17]);
+    assert!(misses.lock().unwrap().is_empty());
+    assert_eq!(script.get_count(), 2, "asked once");
+}
+
+/// A first sample asks nothing and goes on at once where every peer told what it declares, where the
+/// subscriber detects no late publisher, and of a publisher of this session. Turned red by a get
+/// asked for any of the three, or by one of them held.
+#[test]
+fn a_first_sample_asks_nothing_where_no_token_can_be_on_its_way() {
+    let recovers = || AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+    let detects = || recovers().with_history(HistoryConfig::new().detect_late_publishers());
+    let mut own = sample(5, 15);
+    own.source_info = Some(SourceInfo::new(&ZID, 7, 5));
+    for (options, telling, first) in [
+        (detects(), false, sample(5, 15)),
+        (
+            recovers().with_history(HistoryConfig::new()),
+            true,
+            sample(5, 15),
+        ),
+        (detects(), true, own),
+    ] {
+        let script = Script::new(1);
+        let (_subscriber, delivered, _misses) = recording(&script, options);
+        script.end_leg(0, 0);
+        script.telling.store(telling, Ordering::SeqCst);
+        script.callback(0)(&first.record());
+        assert_eq!(script.get_count(), 1, "the startup get alone");
+        assert_eq!(*delivered.lock().unwrap(), [15]);
+    }
 }
 
 /// A subscriber that asks for no history, or asks its own session alone, waits for no node. Turned

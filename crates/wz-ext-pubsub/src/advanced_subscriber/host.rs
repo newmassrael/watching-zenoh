@@ -1713,6 +1713,17 @@ unsafe fn write_shared_part<E: SubscriberHost>(
                 if history.is_some() {
                     state.owe_history(false);
                 }
+                // The gate of each link that comes up asks its node's history.
+                #[cfg(feature = "link-history-gate")]
+                let detects = !options.link_history;
+                #[cfg(not(feature = "link-history-gate"))]
+                let detects = true;
+                if detects
+                    && options.get_locality.allows_remote()
+                    && history.is_some_and(|h| h.detect_late_publishers)
+                {
+                    state.stop_at_first();
+                }
                 state
             },
             callbacks.on_sample,
@@ -2086,6 +2097,40 @@ unsafe fn walk_late_publisher<E: SubscriberHost>(
     unsafe { ask_history(shared, on, finish, false) };
 }
 
+/// Admit `view`, the first live sample of a numbered source nothing was asked of. While a peer
+/// still tells what it declares the source's publisher may have declared its token and its cache
+/// earlier than the sample, so its history is asked for here, as its token would have it asked
+/// ([`walk_late_publisher`]), and the sample is held for it. A publisher of this session told both
+/// as it declared them.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn admit_first<E: SubscriberHost>(
+    shared: &Shared<E>,
+    view: &SampleRef<'_>,
+    now: u64,
+) -> Run {
+    let source = view.source_info.map(|info| info.source_id());
+    let engine = E::upgrade(&shared.engine);
+    if let Some(source) = source.filter(|source| {
+        engine.is_some_and(|engine| {
+            source.zid() != engine.session_zid().as_slice() && engine.peer_declares()
+        })
+    }) {
+        let key = SourceKey::Sequenced(source);
+        // SAFETY: the caller's.
+        if let Some(tag) = unsafe { decide(shared, |state| state.late_source(&key, now)) } {
+            let on = GetOn::Source(source.zid(), source.eid());
+            // SAFETY: the caller's.
+            unsafe { ask_history(shared, on, Finish::Source(tag), false) };
+        }
+    }
+    // SAFETY: the caller's.
+    unsafe { decide(shared, |state| state.admit_first(Delivery::of(view), now)) }
+}
+
 /// Mark the publisher `source` alive or gone, as its liveliness token says, for the sweep that
 /// spares a live source. A build without the sweep (`advanced-retention`) reads no such word.
 fn mark_alive(state: &mut State, source: &AdvPublisherSource, alive: bool) {
@@ -2270,7 +2315,12 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     match entry {
         Entry::Sample(view) => {
             // SAFETY: as above.
-            let run = unsafe { decide(shared, |state| state.admit(Delivery::of(view), true, now)) };
+            let mut run =
+                unsafe { decide(shared, |state| state.admit(Delivery::of(view), true, now)) };
+            if run.stopped_at_first() {
+                // SAFETY: as above.
+                run = unsafe { admit_first(shared, view, now) };
+            }
             // SAFETY: as above.
             unsafe { hand_run(shared, run, Some(Delivery::of(view)), now) };
         }

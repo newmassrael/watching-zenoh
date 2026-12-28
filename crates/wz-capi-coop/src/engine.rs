@@ -29246,6 +29246,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !reaches
     }
 
+    /// The session's [`SessionApi::peer_declares`]: a link that is up joins it to another peer whose
+    /// initial declarations did not end ([`told_whole`]).
+    #[cfg(all(
+        feature = "advanced",
+        feature = "query",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn peer_declares(&self) -> bool {
+        self.live().is_some_and(|held| {
+            held.0.faces.placed().any(|(_, face)| {
+                FaceRec::up_wire(face).is_some()
+                    && FaceRec::facts(face).is_some_and(UpFacts::meets_as_peers)
+                    && !told_whole(face)
+            })
+        })
+    }
+
     /// The session's [`SessionApi::cancel_gets_of`].
     // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
     // left to its call's end is let go of by the session's walk of its tables.
@@ -30526,6 +30545,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn awaits_node(&self) -> bool {
         Session::awaits_node(self)
+    }
+
+    #[cfg(all(
+        feature = "advanced",
+        feature = "query",
+        any(feature = "listen", feature = "group")
+    ))]
+    #[inline(always)]
+    fn peer_declares(&self) -> bool {
+        Session::peer_declares(self)
     }
 
     #[cfg(feature = "query")]

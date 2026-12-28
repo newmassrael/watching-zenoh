@@ -120,6 +120,19 @@ const ASKED: usize = 20;
 /// The values put before the subscriber's node opens.
 const BEFORE: u32 = 30;
 
+/// How the two nodes meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Meet {
+    /// The subscriber's node dials the publisher's, and declares its subscriber some time after its
+    /// open.
+    Dials(u64),
+    /// The publisher's node dials the subscriber's, which declares its subscriber this many turns
+    /// after that node's open, or before it for none.
+    Dialled(Option<u32>),
+    /// As `Dialled(None)`, past another publisher's node, which stands linked.
+    Second,
+}
+
 /// One order of a publisher's node and a late subscriber's.
 #[derive(Clone, Copy, Debug)]
 struct Case {
@@ -129,8 +142,7 @@ struct Case {
     hears: Option<usize>,
     /// How many other subscribers each node declares.
     extra: usize,
-    /// How long after its open the subscriber's node declares it.
-    after_ms: u64,
+    meet: Meet,
     /// The values put from the declaration on, one a turn.
     puts: u32,
     detects: bool,
@@ -147,6 +159,8 @@ unsafe fn publisher(
     options.cache.max_samples = 200;
     options.cache.congestion_control = CONGESTION_BLOCK;
     options.sample_miss_detection.is_enabled = true;
+    options.sample_miss_detection.heartbeat_mode = ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC;
+    options.sample_miss_detection.heartbeat_period_ms = 200;
     options.publisher_detection = true;
     let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
     let declared = ze_declare_advanced_publisher(
@@ -209,28 +223,84 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
     let told = Told::default();
     let world = World::new();
     let streams = Streams::new();
-    let writes = streams.open_listening(&world, &mut config(case.writes));
-    let mut held = others(&writes, "w", case.extra);
     let key = key_of(c"demo/adv/late");
-    let publisher = publisher(&writes, &key);
-    for _ in 0..BEFORE {
-        put(&publisher);
-    }
-    world.for_ms(100);
-    let hears = streams.open_dialling(&world, &mut config(case.hears));
-    world.for_ms(case.after_ms);
-    held.extend(others(&hears, "h", case.extra));
-    let subscriber = subscriber(&hears, &key, case.detects, &told);
-    for _ in 0..case.puts {
-        put(&publisher);
-        world.turn();
+    let begun = |writes: &z_owned_session_t| {
+        let held = others(writes, "w", case.extra);
+        let publisher = publisher(writes, &key);
+        for _ in 0..BEFORE {
+            put(&publisher);
+        }
+        (held, publisher)
+    };
+    let joins = |hears: &z_owned_session_t| {
+        let held = others(hears, "h", case.extra);
+        (held, subscriber(hears, &key, case.detects, &told))
+    };
+    let put_on = |publisher: &_, turns: u32| {
+        for _ in 0..turns {
+            put(publisher);
+            world.turn();
+        }
+    };
+    let mut held;
+    let (publisher, subscriber, nodes);
+    match case.meet {
+        Meet::Dials(after_ms) => {
+            let writes = streams.open_listening(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            world.for_ms(100);
+            let hears = streams.open_dialling(&world, &mut config(case.hears));
+            world.for_ms(after_ms);
+            let joined = joins(&hears);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            put_on(&publisher, case.puts);
+            nodes = vec![hears, writes];
+        }
+        Meet::Dialled(turns) => {
+            let hears = streams.open_listening(&world, &mut config(case.hears));
+            let before = turns.is_none().then(|| joins(&hears));
+            world.for_ms(100);
+            let writes = streams.open_dialling(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            let turns = turns.unwrap_or(0).min(case.puts);
+            put_on(&publisher, turns);
+            let joined = before.unwrap_or_else(|| joins(&hears));
+            held.extend(joined.0);
+            subscriber = joined.1;
+            put_on(&publisher, case.puts - turns);
+            nodes = vec![writes, hears];
+        }
+        Meet::Second => {
+            let hears = streams.open_listening(&world, &mut config(case.hears));
+            let joined = joins(&hears);
+            let first = streams.open_dialling(&world, &mut config(case.writes));
+            let idle = self::publisher(&first, &key);
+            world.for_ms(5_000);
+            let writes = streams.open_dialling(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            put_on(&publisher, case.puts);
+            world.for_ms(15_000);
+            let handed = told.lock().unwrap().clone();
+            retract(subscriber, publisher, held);
+            let mut idle = idle;
+            let retracted = ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut idle));
+            assert_eq!(retracted, Z_OK);
+            for node in [writes, first, hears] {
+                world.close(node);
+            }
+            return handed;
+        }
     }
     // Past the end of every get.
     world.for_ms(15_000);
     let handed = told.lock().unwrap().clone();
     retract(subscriber, publisher, held);
-    world.close(hears);
-    world.close(writes);
+    for node in nodes {
+        world.close(node);
+    }
     handed
 }
 
@@ -241,35 +311,36 @@ fn whole(handed: &[u32], put: u32) -> bool {
     handed.iter().copied().eq(first..put) && first + ASKED as u32 <= put
 }
 
-/// A subscriber that joins late is handed the values its publisher's cache holds, whatever the pace
-/// of either node, whatever else they declare, whether or not its link stood as it was declared and
-/// whether or not the publisher puts on: detecting late publishers or not. Turned red by a history
-/// that asked nobody and is taken for one that was answered (`Session::awaits_node` answering no,
-/// `State::await_node` noting nothing).
-#[test]
-fn a_late_subscriber_is_handed_the_cache_at_any_pace() {
+/// The paces of the two nodes each case is run at.
+const PACES: [(Option<usize>, Option<usize>); 5] = [
+    (None, None),
+    (Some(1), None),
+    (None, Some(1)),
+    (Some(1), Some(1)),
+    (Some(25), Some(25)),
+];
+
+/// Run every pace, with and without other declarations, of the cases `forms` names, and fail with
+/// each a subscriber was not handed whole.
+fn all_whole(forms: &[(Meet, u32, bool)]) {
     let _program = crate::programs::admit();
     let mut short = Vec::new();
-    for (writes, hears) in [
-        (None, None),
-        (Some(1), None),
-        (None, Some(1)),
-        (Some(1), Some(1)),
-        (Some(25), Some(25)),
-    ] {
-        for form in 0..24 {
-            let case = Case {
-                writes,
-                hears,
-                extra: if form & 1 == 1 { 40 } else { 0 },
-                puts: if form & 2 == 2 { 10 } else { 0 },
-                detects: form & 4 == 4,
-                after_ms: [0, 5, 1_000][form >> 3],
-            };
-            // SAFETY: every value is a live local of the call, let go of once.
-            let handed = unsafe { joined_late(case) };
-            if !whole(&handed, BEFORE + case.puts) {
-                short.push(format!("{case:?}: {handed:?}"));
+    for (writes, hears) in PACES {
+        for extra in [0, 40] {
+            for &(meet, puts, detects) in forms {
+                let case = Case {
+                    writes,
+                    hears,
+                    extra,
+                    meet,
+                    puts,
+                    detects,
+                };
+                // SAFETY: every value is a live local of the call, let go of once.
+                let handed = unsafe { joined_late(case) };
+                if !whole(&handed, BEFORE + puts) {
+                    short.push(format!("{case:?}: {handed:?}"));
+                }
             }
         }
     }
@@ -279,4 +350,44 @@ fn a_late_subscriber_is_handed_the_cache_at_any_pace() {
         short.len(),
         short.join("\n")
     );
+}
+
+/// A subscriber whose node dials the publisher's is handed the values its cache holds, whether or
+/// not its link stood as it was declared, whether or not the publisher puts on, and detecting late
+/// publishers or not. Turned red by a history that asked nobody and is taken for one that was
+/// answered (`Session::awaits_node` answering no, `State::await_node` noting nothing).
+#[test]
+fn a_late_subscriber_is_handed_the_cache_at_any_pace() {
+    let mut forms = Vec::new();
+    for after_ms in [0, 5, 1_000] {
+        for puts in [0, 10] {
+            for detects in [false, true] {
+                forms.push((Meet::Dials(after_ms), puts, detects));
+            }
+        }
+    }
+    all_whole(&forms);
+}
+
+/// A subscriber whose node is dialled by the publisher's is handed the same, declared before that
+/// node came or at any turn of the first of its link. Turned red as the test above is.
+#[test]
+fn a_subscriber_dialled_by_a_late_publisher_is_handed_the_cache_at_any_pace() {
+    let mut forms = Vec::new();
+    for detects in [false, true] {
+        forms.push((Meet::Dialled(None), 0, detects));
+        forms.push((Meet::Dialled(None), 60, detects));
+        for turns in 0..12 {
+            forms.push((Meet::Dialled(Some(turns)), 60, detects));
+        }
+    }
+    all_whole(&forms);
+}
+
+/// A subscriber that detects late publishers is handed the cache of one whose node comes second,
+/// though its values come before word of its cache. Turned red by a first sample handed on while its
+/// node still declares (`Session::peer_declares` answering no).
+#[test]
+fn a_second_late_publishers_cache_is_handed_on_before_what_it_puts() {
+    all_whole(&[(Meet::Second, 0, true), (Meet::Second, 60, true)]);
 }

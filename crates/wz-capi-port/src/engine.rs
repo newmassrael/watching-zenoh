@@ -1076,6 +1076,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         false
     }
 
+    /// Whether a peer of the session is still telling what it declares, so a sample of it may come
+    /// before word of what it declared earlier. The provided answer is no, for an engine that knows
+    /// no end of its peers' declarations.
+    fn peer_declares(&self) -> bool {
+        false
+    }
+
     /// End every get asked for `owner` (`QueryAsk::owner`) that is still in flight, as
     /// a cancellation of each does: no reply of it is handed after, and each ends once, its
     /// callback let go of with the tag it kept. With `wait`, returns only once no call of them

@@ -1332,6 +1332,10 @@ enum Handed {
     /// It does if [`goes`] admits it in the row `tag` names at `key` once the records before it
     /// went on: a sample the hold-back had no room for ([`Hold::Overflowed`]).
     IfGoes(SourceTag, u64),
+    /// Nothing is decided of it: it is the first of a source whose history may be asked for before
+    /// it is admitted again ([`State::stops_at_first`]).
+    #[cfg(feature = "engine-host")]
+    First,
 }
 
 #[cfg(feature = "advanced-recovery")]
@@ -1368,6 +1372,13 @@ impl Run {
     /// The records this step hands on after its sample.
     pub(crate) fn then(&mut self) -> Option<Drain> {
         self.then.take()
+    }
+
+    /// Whether the step stopped at the first sample of a source, to be admitted again
+    /// ([`State::admit_first`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn stopped_at_first(&self) -> bool {
+        matches!(self.lent, Handed::First)
     }
 
     /// The source whose recovery is read once the step handed on what it hands
@@ -1682,6 +1693,10 @@ pub struct State {
     /// this node's own.
     #[cfg(feature = "engine-host")]
     history_awaits_node: bool,
+    /// Whether the first live sample of a numbered source no get was asked of stops for its host
+    /// ([`Handed::First`]), as its publisher's token may still be on its way.
+    #[cfg(feature = "engine-host")]
+    stops_at_first: bool,
     /// Whether a source's recovery get is owed ([`Self::owe_recovery`]), and the low bits of the
     /// millisecond the first of them is given up at.
     #[cfg(feature = "engine-host")]
@@ -1780,6 +1795,8 @@ impl State {
             #[cfg(feature = "engine-host")]
             history_awaits_node: false,
             #[cfg(feature = "engine-host")]
+            stops_at_first: false,
+            #[cfg(feature = "engine-host")]
             recoveries_owed: None,
             #[cfg(feature = "advanced-history")]
             max_history_depth: usize::MAX,
@@ -1874,6 +1891,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
             left_empty(core::ptr::addr_of_mut!((*at).history_owed));
             left_empty(core::ptr::addr_of_mut!((*at).history_awaits_node));
+            left_empty(core::ptr::addr_of_mut!((*at).stops_at_first));
             core::ptr::addr_of_mut!((*at).recoveries_owed).write(None);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
             core::ptr::addr_of_mut!((*at).source_jobs).write(source_jobs);
@@ -1900,6 +1918,7 @@ impl State {
                 global_pending_queries: _,
                 history_owed: _,
                 history_awaits_node: _,
+                stops_at_first: _,
                 recoveries_owed: _,
                 max_history_depth: _,
                 source_jobs: _,
@@ -1998,6 +2017,8 @@ impl State {
     pub(crate) fn lent_goes(&mut self, run: &Run) -> Option<Option<Miss>> {
         match run.lent {
             Handed::No => None,
+            #[cfg(feature = "engine-host")]
+            Handed::First => None,
             Handed::Now(miss) => Some(miss),
             Handed::IfGoes(tag, key) => {
                 let (source, state) = self.sources.tagged_mut(tag)?;
@@ -2257,6 +2278,8 @@ impl State {
         let held_for_history = self.global_pending_queries != 0;
         #[cfg(not(feature = "advanced-history"))]
         let held_for_history = false;
+        #[cfg(feature = "engine-host")]
+        let stops_at_first = live && self.stops_at_first && !held_for_history;
         #[cfg(feature = "advanced-history")]
         let max_history_depth = self.max_history_depth;
         // With no history config there is no bound, which is upstream's answer (below).
@@ -2280,6 +2303,20 @@ impl State {
         // R2621 — delivery is activity.
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
+        #[cfg(feature = "engine-host")]
+        if stops_at_first
+            && matches!(source, SourceKey::Sequenced(_))
+            && state.last_sn().is_none()
+            && state.pending_queries == 0
+        {
+            if made {
+                out.start_job(state, tag);
+            }
+            return Run {
+                lent: Handed::First,
+                ..Run::NONE
+            };
+        }
 
         // How many held samples spill, where the sample is held back.
         //
@@ -2872,6 +2909,22 @@ impl State {
             self.global_pending_queries = 2;
         }
         takes
+    }
+
+    /// Stop at the first live sample of each numbered source from here on ([`Self::admit_first`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn stop_at_first(&mut self) {
+        self.stops_at_first = true;
+    }
+
+    /// Admit a live sample a step stopped at ([`Run::stopped_at_first`]), its source's history asked
+    /// for by now or not to be.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn admit_first(&mut self, sample: Delivery<'_>, now_ms: u64) -> Run {
+        let stops = core::mem::take(&mut self.stops_at_first);
+        let run = self.admit(sample, true, now_ms);
+        self.stops_at_first = stops;
+        run
     }
 
     /// The get of every publisher's history about to be asked finds no node: it is asked again once
