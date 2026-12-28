@@ -94,6 +94,11 @@ pub unsafe extern "C" fn wz_capi_c_snapshot_poll(session: *const z_loaned_sessio
         let Some(handle) = (unsafe { session_handle(session) }) else {
             return Z_ENULL;
         };
+        // The counts are read under the session's lock, which the frames below a call of its own
+        // transport may hold.
+        if handle.engine_ref().is_in_program_call() {
+            return crate::result::Z_EGENERIC;
+        }
         // What the receive paths of the session's faces have counted, as its engine reads them.
         ZResult::from(snapshot::poll(|| handle.message_reading()))
     })

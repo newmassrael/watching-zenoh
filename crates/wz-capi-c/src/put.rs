@@ -423,8 +423,11 @@ pub(crate) unsafe fn put_published(
         // (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's put
         // names (`zenoh-c/src/put.rs` @
         // `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`).
-        if held.engine_ref().is_closed() {
-            return Err(crate::result::Z_ESESSION_CLOSED);
+        match held.engine_ref().shut() {
+            None => {}
+            Some(wz_capi_coop::Shut::Closed) => return Err(crate::result::Z_ESESSION_CLOSED),
+            // Inside a call of the session's own transport it is not closed, and sends nothing.
+            Some(wz_capi_coop::Shut::InCall) => return Err(crate::result::Z_EGENERIC),
         }
         // The QoS the configuration gives the key, over what the call states, and what the call
         // states beside it. An engine that does not carry a statement (a node, which writes to its

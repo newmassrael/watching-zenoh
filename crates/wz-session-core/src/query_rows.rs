@@ -95,7 +95,7 @@ impl Marks {
     const HELD: u8 = 1 << 5;
     /// A reply of the query told as sent was in a frame its link let go of: the query is ended with no
     /// Final, so its requester waits out its get rather than take the answer for whole
-    /// ([`FinalHolds::end_held`], [`FinalHolds::fall_short`]).
+    /// ([`FinalHolds::end_held`], [`FinalHolds::fall_short`]), or its program gave its answer up.
     const SHORT: u8 = 1 << 6;
 
     const fn has(self, bit: u8) -> bool {
@@ -472,6 +472,16 @@ impl<P: Storage> FinalHolds<P> {
         }
     }
 
+    /// The program gave up the answer to the query of `rid` on link `generation` before its end: as
+    /// after a reply lost (`Self::fall_short`), the query takes no other reply and is sent no Final. A
+    /// query that holds no row is left as it is.
+    #[cfg(feature = "replay-cache")]
+    pub fn give_up(&mut self, generation: u64, rid: RequestId) {
+        if let Some(row) = self.row(generation, rid) {
+            row.marks.set(Marks::SHORT, true);
+        }
+    }
+
     /// Whether the query `of` names lost a reply its program was told went (`Self::fall_short`).
     pub fn is_short(&self, of: &UnsentFinal) -> bool {
         self.holds
@@ -756,7 +766,7 @@ impl<P: Storage> FinalHolds<P> {
             return None;
         }
         let due = hold.owed();
-        #[cfg(feature = "query-replies-with-final")]
+        #[cfg(any(feature = "query-replies-with-final", feature = "replay-cache"))]
         let due = due.filter(|_| !hold.marks.has(Marks::SHORT));
         if keeps && due.is_some() {
             hold.marks.set(Marks::UNSENT, true);

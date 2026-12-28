@@ -315,7 +315,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     ))]
     engine.push(("followers", offset_of!(Engine, followers)));
     engine.push(("zid", offset_of!(Engine, zid)));
-    engine.push(("closed", offset_of!(Engine, closed)));
+    engine.push(("standing", offset_of!(Engine, standing)));
     engine.push(("closing", offset_of!(Engine, closing)));
     engine.push(("dial_opened", offset_of!(Engine, dial_opened)));
     #[cfg(wz_joins_apart)]

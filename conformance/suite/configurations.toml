@@ -76,6 +76,13 @@ selection = "T-MCAST"
 lower = [{ name = "lt", role = "peer", link = "multicast", end = "group" }]
 
 [[configuration]]
+id = "CF-ROUTER-ONE"
+summary = "One lower tester component dials the implementation, which routes, as a client."
+iut = "router"
+selection = "T-ROLE-ROUTER and T-UNICAST and T-ACCEPTOR and T-STREAM-LINK"
+lower = [{ name = "lt", role = "client", link = "stream", end = "dials" }]
+
+[[configuration]]
 id = "CF-ROUTER-TWO"
 summary = "Two lower tester components dial the implementation, which routes, as two clients."
 iut = "router"

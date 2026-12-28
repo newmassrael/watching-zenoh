@@ -1753,7 +1753,9 @@ pub struct LinkState<R: SessionRuntime> {
     /// installs before the handshake ([`SessionLinkActions::install_link_admission`]) and asks while
     /// the link is still being established. `None` for a node that decides the question after the
     /// link is up, or that holds one link in any case. On the LINK, as the handshake it guards
-    /// is. Only a build that admits its links (`link-admission`) has one.
+    /// is. Only a build that admits its links (`link-admission`) has one. The turn that reads this
+    /// link takes it and no other: the runtime's mutex may lock nothing, so a thread that turns
+    /// another link asks through [`SessionLinkActions::ask_admission_again`].
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
     pub(crate) link_lease: R::Mutex<Option<crate::link_admission::LinkLease>>,
     /// The reliability class this link declared and negotiated, zenoh's `link.config.reliability`,
@@ -2467,6 +2469,22 @@ impl<R: SessionRuntime> LinkState<R> {
                 }
             })
         })
+    }
+
+    /// Whether the link brings each message its peer sends once: a stream, by the length its
+    /// batches are written behind, or a link whose protocol delivers reliably. A driver that says
+    /// neither may lose a message or bring it again.
+    #[cfg(all(
+        wz_frame_admission,
+        any(
+            feature = "codec-init-body",
+            all(feature = "session-unicast-accept", feature = "codec-open-body")
+        )
+    ))]
+    pub(crate) fn brings_each_once(&self) -> bool {
+        let facts = self.tx.facts();
+        facts.length_prefixed_for(crate::reliability::Reliability::Reliable)
+            || facts.kind().is_some_and(|kind| kind.is_reliable())
     }
 
     /// R3111 -- whether this link is reliable BY ITS PROTOCOL, which is the fact upstream hands
@@ -11481,26 +11499,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Whether this link, which its node did not admit, waits for the end of a link the node
     /// dialled to the same node in place of being refused; `false` for a link the node does not
     /// guard. See [`crate::link_admission::LinkAdmission::waits`].
-    #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
-    pub fn link_waits(&self) -> bool {
+    // Called from the link's own turn alone (`drive::decide_admitted`, `Self::take_admission_ask`):
+    // the lease is that turn's.
+    #[cfg(all(
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        wz_frame_admission
+    ))]
+    pub(crate) fn link_waits(&self) -> bool {
         R::with_mutex_mut(&self.link.link_lease, |slot| {
             slot.as_ref()
                 .is_some_and(crate::link_admission::LinkLease::waits)
         })
     }
 
-    /// A link the node dialled was confirmed or left its admission: where this link waits for one
-    /// ([`Self::link_waits`]), have its loop ask the node again. Whether it does, for the engine to
-    /// have the link stepped. Staged, not raised, as [`Self::request_congestion_close`] is: the
-    /// caller drives another link.
+    /// A link the node dialled was confirmed or left its admission: have the loop of this one, where
+    /// it is a link the node took off a port, ask the node again if it waits for one. Whether it is
+    /// such a link, for the engine to have it stepped. Staged, not raised, as
+    /// [`Self::request_congestion_close`] is: the caller drives another link, on another thread than
+    /// this one's perhaps, so it reads nothing of the lease, which the link's own turn holds with no
+    /// lock. That turn says whether the link waits, as it takes the request.
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
     pub fn ask_admission_again(&self) -> bool {
-        let waits = self.link_waits();
-        if waits {
+        let accepted = self.link_accepted();
+        if accepted {
             self.core.out_of_band.raise(|s| s.admission_asked = true);
             self.owe_request();
         }
-        waits
+        accepted
     }
 
     /// Take the request [`Self::ask_admission_again`] staged, if one stands and the link waits
@@ -12044,23 +12071,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// How the handshake of the session's link ended, read off the one record of why its link
     /// ended (`Self::note_end`): as the end was told, its link lost where it was told a cause
-    /// alone, and unanswered where nothing was told, as nothing ended it before the deadline it was
-    /// given up at.
-    pub fn handshake_loss(&self) -> crate::transport_refusal::HandshakeLoss {
+    /// alone; `None` where nothing was told.
+    pub fn handshake_loss(&self) -> Option<crate::transport_refusal::HandshakeLoss> {
         use crate::transport_refusal::HandshakeLoss;
         const CLOSED_BY_PEER: u8 = HandshakeLoss::ClosedByPeer as u8;
         const SIZES_REFUSED: u8 = HandshakeLoss::SizesRefused as u8;
         const MESSAGE_REFUSED: u8 = HandshakeLoss::MessageRefused as u8;
+        const PATCH_REFUSED: u8 = HandshakeLoss::PatchRefused as u8;
+        const UNANSWERED: u8 = HandshakeLoss::Unanswered as u8;
         let word = self.end_cause.load(Ordering::Acquire);
         if word == 0 {
-            return HandshakeLoss::Unanswered;
+            return None;
         }
-        match ((word & HANDSHAKE_LOSS_MASK) >> HANDSHAKE_LOSS_SHIFT) as u8 {
-            CLOSED_BY_PEER => HandshakeLoss::ClosedByPeer,
-            SIZES_REFUSED => HandshakeLoss::SizesRefused,
-            MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
-            _ => HandshakeLoss::LinkLost,
-        }
+        Some(
+            match ((word & HANDSHAKE_LOSS_MASK) >> HANDSHAKE_LOSS_SHIFT) as u8 {
+                CLOSED_BY_PEER => HandshakeLoss::ClosedByPeer,
+                UNANSWERED => HandshakeLoss::Unanswered,
+                SIZES_REFUSED => HandshakeLoss::SizesRefused,
+                MESSAGE_REFUSED => HandshakeLoss::MessageRefused,
+                PATCH_REFUSED => HandshakeLoss::PatchRefused,
+                _ => HandshakeLoss::LinkLost,
+            },
+        )
     }
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the

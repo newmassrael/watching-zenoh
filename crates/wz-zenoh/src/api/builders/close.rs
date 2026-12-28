@@ -115,8 +115,10 @@ impl<TCloseable: Closeable> IntoFuture for CloseBuilder<TCloseable> {
     type IntoFuture = Pin<Box<dyn Future<Output = <Self as IntoFuture>::Output> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
+        let asked = self.closee.may_wait();
         Box::pin(
             async move {
+                asked?;
                 if tokio::time::timeout(self.timeout, self.closee.close_inner(self.close_args))
                     .await
                     .is_err()
@@ -239,6 +241,11 @@ impl<TOutput: Send + 'static> IntoFuture for NolocalJoinHandle<TOutput> {
 #[async_trait]
 pub(crate) trait Closee: Send + Sync + 'static {
     type CloseArgs: Default + Send + Sync;
+    /// Refuse a close the calling thread would wait for itself in; asked on the thread that asks for
+    /// the close, before anything is closed.
+    fn may_wait(&self) -> ZResult<()> {
+        Ok(())
+    }
     async fn close_inner(&self, close_arg: Self::CloseArgs);
 }
 

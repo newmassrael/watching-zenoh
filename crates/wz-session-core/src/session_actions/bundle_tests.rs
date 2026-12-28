@@ -13978,7 +13978,7 @@ mod unicast_transport {
     /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
     /// as the peer's ending the link, the handshake's end as the peer's Close, and a cause told
     /// before the Close keeps its place, a handshake's end then read as its link lost; with none
-    /// told it reads as unanswered. Turned red by a Close that is not marked (the mark
+    /// told it reads as none. Turned red by a Close that is not marked (the mark
     /// `step_session` writes for `PeerClose`), a cause that reads the mark into itself, a Close
     /// told over an earlier cause, or a told cause read as no end.
     #[cfg(all(feature = "alloc", feature = "codec-close", feature = "rx-in-place"))]
@@ -13990,11 +13990,7 @@ mod unicast_transport {
         for reason in [crate::close_reason::CloseReason::MaxSessions as u8, 0x42] {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, DIALLED);
-            assert_eq!(
-                actions.handshake_loss(),
-                HandshakeLoss::Unanswered,
-                "CONTROL: none told"
-            );
+            assert_eq!(actions.handshake_loss(), None, "CONTROL: none told");
             let close = [wz_codecs::wire_const::T_MID_CLOSE, reason];
             let mut reader = crate::drive::DatagramReader::new();
             let _ = crate::drive::dispatch_datagram(
@@ -14007,7 +14003,7 @@ mod unicast_transport {
             );
             assert_eq!(
                 actions.handshake_loss(),
-                HandshakeLoss::ClosedByPeer,
+                Some(HandshakeLoss::ClosedByPeer),
                 "{reason}"
             );
             assert_eq!(
@@ -14030,7 +14026,7 @@ mod unicast_transport {
         );
         assert_eq!(
             actions.handshake_loss(),
-            HandshakeLoss::LinkLost,
+            Some(HandshakeLoss::LinkLost),
             "the first cause is kept"
         );
         assert_eq!(
@@ -14080,7 +14076,7 @@ mod unicast_transport {
             here,
             "the peer's answer reads as no close of its"
         );
-        assert_ne!(actions.handshake_loss(), HandshakeLoss::ClosedByPeer);
+        assert_ne!(actions.handshake_loss(), Some(HandshakeLoss::ClosedByPeer));
 
         let (actions, _link) = bundle();
         let _machine = engine(&actions, OPEN);
@@ -14117,7 +14113,7 @@ mod unicast_transport {
             LinkCause::UNSTATED,
             "a handshake's Close is not its link's end"
         );
-        assert_eq!(actions.handshake_loss(), HandshakeLoss::Unanswered);
+        assert_eq!(actions.handshake_loss(), None);
     }
 
     /// Under the `reliable-gap-reconnect` that ends a link at every jump of its reliable channel,
@@ -14529,7 +14525,9 @@ mod unicast_transport {
     /// (what `LentRecords::asked_read` answers), by one that goes on inside a `Frame` it read to its
     /// end (`unit_walk::walk_units`, which would tell of an empty frame), and by a Query left off a
     /// datagram that is not kept (`LentRecords::asked_read`). A reply and the end of a request's
-    /// replies are left as a Query is, by a build that hands them so.
+    /// replies are left as a Query is, by a build that hands them so. What is left outlives its place
+    /// (`AskPlace::leave_lying`) and is handed once by the next one (`AskPlace::left_in`): turned red
+    /// by a place that lets go of it, or by one made that holds nothing.
     #[cfg(all(
         wz_asked_requests,
         feature = "rx-in-place",
@@ -14641,10 +14639,11 @@ mod unicast_transport {
                 })
                 .expect("built");
             let mut room = AskRoom::new();
+            let room = core::ptr::NonNull::from(&mut room);
             let mut host = Later {
                 // SAFETY: `datagram` outlives the host and is written by nothing, as `room` is by
                 // nothing but the place, and `hand_asked` hands what is left.
-                place: Some(unsafe { AskPlace::after_take(core::ptr::NonNull::from(&mut room)) }),
+                place: Some(unsafe { AskPlace::after_take(room) }),
                 handed: Vec::new(),
                 events: 0,
                 lent: false,
@@ -14670,7 +14669,17 @@ mod unicast_transport {
                 );
                 host.lent = false;
                 made += 1;
-                host.hand_asked();
+                // Where a record was left, the place it was left through is gone before one made of
+                // the room hands it, as the turn of a link's row has it handed.
+                if let Some(place) = host.place.take_if(|place| place.holds()) {
+                    place.leave_lying();
+                    // SAFETY: the record lies in `room` still, and no place is over it.
+                    host.place = Some(unsafe { AskPlace::left_in(room) });
+                    host.hand_asked();
+                    drop(host.place.take());
+                    // SAFETY: as the first, which nothing is left of.
+                    host.place = Some(unsafe { AskPlace::after_take(room) });
+                }
                 if !resumes || ended {
                     break;
                 }
