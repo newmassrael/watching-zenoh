@@ -54,8 +54,9 @@
 # Every image of both sides is asked of bx at once, each a wait of its own in the fleet's queue: one
 # asked after the other ended waited there again, some half an hour for two minutes of building, eight
 # times in a row. bx answers a kept product at once and makes the rest once each. An image is judged
-# and printed as soon as its two sides are laid, whatever the others still wait for; one that could not
-# be measured is said when that is known, the others are judged all the same, and the exit is 2. A
+# and printed as soon as its two sides are laid, whatever the others still wait for; one with a side bx
+# laid no product of is said when that is known, by why (`lay`), and the others are judged all the
+# same: a side whose build failed is its commit's fault (exit 3), any other the machine's (exit 2). A
 # verdict that is stopped (INT, TERM, HUP) gives back what it asked for: it ends each of its calls of
 # bx and waits for them, and bx ends a call's run with the call (bx docs/rfc/0105, 18).
 #
@@ -74,7 +75,7 @@
 # is disassembled.
 # Exit: 0 no image grew; 1 an image grew; 2 a measurement could not be made, or its pair was built by
 # different tools, whatever the images measured say, or HEAD has more than one merge base with origin
-# main; 129, 130 or 143 it was stopped.
+# main; 3 an image of a side did not build, whatever the others say; 129, 130 or 143 it was stopped.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -89,6 +90,9 @@ die() { echo "size-verdict: $*" >&2; exit 2; }
 # fault <why>: an image that is not measured. It is said and the others are judged.
 faulted=0
 fault() { echo "size-verdict: $*" >&2; faulted=1; }
+# unbuilt <why>: an image a commit does not build. It is said and the others are judged.
+broken=0
+unbuilt() { echo "size-verdict: $*" >&2; broken=1; }
 
 # The calls of bx that run, each the process of one and the product it asks for.
 declare -A RUNS=()
@@ -186,16 +190,25 @@ ended() { [ -n "${ENDED[$1 ${PROJECTED[$2]} $3]:-}" ]; }
 
 # lay <image> <commit> <toolchain commit>: the receipt of the product ask called for, kept under <commit>'s
 # tree; its path in $kept, and the image the product holds beside it in $laid (empty when it holds
-# none). A product bx could not make or lay is a fault, with what bx said.
+# none). A product bx laid none of is said with what bx said, by the end of its call (bx docs/rfc/0105,
+# 18): 1, the run that makes it failed, which is the commit's build and is said with where the run's
+# whole output is; 3, none is kept and none was made; 2 or any other, it could not be measured.
 kept=""
 laid=""
 lay() {
-    local c="$1" rev="$2" tc="$3" product at rc rec tree made img
+    local c="$1" rev="$2" tc="$3" product at rc rec tree made img of whole
     product="$c ${PROJECTED[$rev]} $tc"
     at="${ASKED[$product]}"
     rc="${ENDED[$product]}"
     if [ "$rc" -ne 0 ]; then
-        fault "$c of $(git rev-parse --short=10 "$rev") could not be measured (bx exit $rc), built from its projection ${PROJECTED[$rev]} (scripts/lib/size_inputs.py):"
+        of="built from its projection ${PROJECTED[$rev]} (scripts/lib/size_inputs.py)"
+        case "$rc" in
+            1)
+                whole="$(sed -nE 's/.*its whole output: ([^)]+).*/\1/p' "$at/said" | tail -n 1)"
+                unbuilt "$c of $(git rev-parse --short=10 "$rev") did not build (bx exit 1), $of; the build's whole output: ${whole:-bx named none}:" ;;
+            3) fault "$c of $(git rev-parse --short=10 "$rev") is not kept and was not made (bx exit 3), $of:" ;;
+            *) fault "$c of $(git rev-parse --short=10 "$rev") could not be measured (bx exit $rc), $of:" ;;
+        esac
         tail -n 8 "$at/said" >&2
         return 1
     fi
@@ -326,5 +339,6 @@ while :; do
     sleep "$nap"
     case "$nap" in 0.1) nap=0.2 ;; 0.2) nap=0.5 ;; 0.5) nap=1 ;; *) nap=2 ;; esac
 done
+[ "$broken" -eq 0 ] || exit 3
 [ "$faulted" -eq 0 ] || exit 2
 exit "$grew"

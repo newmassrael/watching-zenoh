@@ -722,10 +722,11 @@ def selftest() -> int:
 #: A bx for a verdict of the selftest. `--explain-toolchain` says the toolchain of the file chosen beside
 #: it, when there is one. `--product` makes the product of the action it names from the commits its
 #: sources name, as the repository's file bytes says and with the compiler its rust-toolchain.toml
-#: names; it fails when the file fail is beside it and names its action or none, and the cc of its fingerprint is the
-#: file cc's, or another one for each commit measured when that file says `each`. Each call is a line of the file calls:
-#: its words but the directory it lays in, and the toolchain it is bound to. Beside the receipt it lays the image, a file
-#: that names the commit measured, unless the file noimage is beside it.
+#: names; with the file fail beside it, `<end>` or `<end> <action>`, each product, or the one it names, ends with that
+#: status and what the bx that ended so says; the cc of its fingerprint is the file cc's, or another one for each commit
+#: measured when that file says `each`. Each call is a line of the file calls: its words but the directory it lays in,
+#: and the toolchain it is bound to. Beside the receipt it lays the image, a file that names the commit measured,
+#: unless the file noimage is beside it.
 #: Three files hold a call back, a minute at most, so that a verdict that waits for what never comes is one that fails:
 #: `together`, until as many calls run as it says; `late`, one of the action it names first until the image it names
 #: second has been judged; `held`, until it is ended, which it notes beside the note of its start.
@@ -753,8 +754,14 @@ if argv == ["--explain-toolchain"]:
 if argv[:1] != ["--product"]:
     sys.exit("bx: this bx makes products alone")
 action, into = argv[1], pathlib.Path(argv[argv.index("--into") + 1])
-if (here / "fail").is_file() and (here / "fail").read_text() in ("", action):
-    sys.exit("bx: the run of the action failed")
+if (here / "fail").is_file():
+    end, _, which = (here / "fail").read_text().partition(" ")
+    if which in ("", action):
+        print({"1": f"bx: --product {action}: commit c: not run: it uses the products of action `{action}`, and the run of "
+                    f"action `{action}` failed (exit 101; its whole output: /logs/{action}.whole)",
+               "2": "bx: no machine had its tools",
+               "3": "bx: no realisation of its products is kept"}[end], file=sys.stderr)
+        sys.exit(int(end))
 if (here / "together").is_file():
     (here / f"began-{os.getpid()}").write_text("")
     until(lambda: len(list(here.glob("began-*"))) >= int((here / "together").read_text()))
@@ -938,13 +945,23 @@ def selftest_script(expect: Callable[..., None]) -> None:
         rc, said, calls, _ = _script_verdict(root, "unbound", ["nostd"], chosen=None)
         expect("a fleet that records no toolchain leaves the builds unbound",
                rc == 0 and calls[1].endswith("bound=-") and "every build bound to toolchain none" in said, (rc, calls))
-        rc, said, calls, _ = _script_verdict(root, "failed", ["nostd"], beside={"fail": ""})
+        # Red if a commit whose image does not build is read as a machine that could not measure it.
+        rc, said, calls, _ = _script_verdict(root, "unbuilt", ["nostd"], beside={"fail": "1"})
+        expect("a side whose build failed is exit 3 and said not to build, with where its whole output is",
+               rc == 3 and said.count("did not build (bx exit 1)") == 2 and "could not be measured" not in said
+               and said.count("the build's whole output: /logs/size-nostd.whole:") == 2
+               and "delta" not in said and len(calls) == 3, (rc, said))
+        rc, said, _, _ = _script_verdict(root, "unmeasured", ["nostd"], beside={"fail": "2"})
         expect("a product bx could not make is exit 2, with what bx said of each side",
-               rc == 2 and said.count("could not be measured (bx exit 1)") == 2
-               and said.count("the run of the action failed") == 2 and "delta" not in said and len(calls) == 3, (rc, said))
-        rc, said, _, _ = _script_verdict(root, "one-failed", ["nostd", "api"], beside={"fail": "size-nostd"})
+               rc == 2 and said.count("could not be measured (bx exit 2)") == 2 and "did not build" not in said
+               and said.count("bx: no machine had its tools") == 2 and "delta" not in said, (rc, said))
+        rc, said, _, _ = _script_verdict(root, "none-kept", ["nostd"], beside={"fail": "3"})
+        expect("a product none is kept of is exit 2, and said so",
+               rc == 2 and said.count("is not kept and was not made (bx exit 3)") == 2 and "did not build" not in said
+               and "could not be measured" not in said, (rc, said))
+        rc, said, _, _ = _script_verdict(root, "one-failed", ["nostd", "api"], beside={"fail": "1 size-nostd"})
         expect("... and the other images are judged all the same",
-               rc == 2 and said.count("could not be measured") == 2 and said.count("delta -96") == 1,
+               rc == 3 and said.count("did not build") == 2 and said.count("delta -96") == 1,
                (rc, said))
         rc, said, calls, _ = _script_verdict(root, "together", ["nostd", "api"], beside={"together": "4"})
         expect("both sides of every image are asked for at once",
