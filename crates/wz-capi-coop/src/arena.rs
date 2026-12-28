@@ -5025,7 +5025,7 @@ pub(crate) const GROUP_MEMBERS: usize = MADE_MEMBERS
 /// The rows of a group's member table made with it: none where each is made as a member takes it.
 #[cfg(any(feature = "group", feature = "link-settings"))]
 pub(crate) const MADE_MEMBERS: usize =
-    if <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::SPARE > 0 {
+    if <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::SPARE != 0 {
         0
     } else {
         caps::INLINE_GROUP_MEMBERS
