@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A get its program closed answers the close as zenoh-pico does
+'''
+changes = '''
+- A peer answered a get cut by its own program's close as unheard
+- A callback told of nothing leaves the call to say the get was cut
+- A get and a liveliness get of a closed session have rows with pico
+- A full link's snapshot is asked over a stream and of its own link
+- A one-thread session reads its link's end before the test asks
+'''
+verification = '''
+- 85 and 115 tests of the get forms and 62 of the one-thread form
+- The own-queryable test is red with the answer from before the fix
+- The program on both pico libraries prints the same five lines
+- Clippy of the engine in four forms and of the integration tests
+'''
+carry = '''
+- A close on another thread inside a get is compared on wz alone
+'''
