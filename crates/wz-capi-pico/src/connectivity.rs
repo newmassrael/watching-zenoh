@@ -2676,8 +2676,8 @@ pub(crate) unsafe fn declare_transport_listener_row(
     let Some(handle) = session_handle(zs) else {
         return Err(Z_ERR_SESSION_CLOSED);
     };
-    if handle.drive.is_closed() {
-        return Err(Z_ERR_SESSION_CLOSED);
+    if let Some(code) = crate::session::shut_code(handle.drive.engine_ref()) {
+        return Err(code);
     }
     let history = transport_listener_history(options.cast());
     let engine = engine_held(handle);
@@ -2745,8 +2745,8 @@ pub(crate) unsafe fn declare_link_listener_row(
         return Err(Z_ERR_SESSION_CLOSED);
     };
     let filter = filter?;
-    if handle.drive.is_closed() {
-        return Err(Z_ERR_SESSION_CLOSED);
+    if let Some(code) = crate::session::shut_code(handle.drive.engine_ref()) {
+        return Err(code);
     }
     let engine = engine_held(handle);
     let (plane, shape) = (ListenerPlane::Links, EventShape::Pico);
@@ -2785,8 +2785,8 @@ pub(crate) unsafe fn declare_zext_link_listener_row(
     };
     let (history, transport) = link_listener_asks(options.cast());
     let filter = take_filter(transport).map_err(|()| Z_EINVAL)?;
-    if handle.drive.is_closed() {
-        return Err(Z_ERR_SESSION_CLOSED);
+    if let Some(code) = crate::session::shut_code(handle.drive.engine_ref()) {
+        return Err(code);
     }
     let engine = engine_held(handle);
     let (plane, shape) = (ListenerPlane::Links, EventShape::WithCause);

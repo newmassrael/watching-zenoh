@@ -1003,14 +1003,22 @@ pub trait LinkWaits: Send + Sync {
         0
     }
 
-    /// Whether the calling thread is inside a call this stack makes into the program, whose caller
-    /// holds what that call is made under: the session's lock, a face's place, the link's own
-    /// transmit half. A stack that cannot tell the thread of such a call answers `false`; with
-    /// `alone`, a build whose sessions one thread runs, the call is that thread's. The provided form
+    /// Whether the calling thread is inside a call this stack makes into the program for the session
+    /// whose links' calls `calls_at` counts, asked once that count holds one: whoever made the call
+    /// holds what it is made under, the session's lock, a face's place or the link's own transmit
+    /// half. A stack that cannot tell the thread of such a call answers `false`. The provided form
     /// calls no program.
-    fn calls_program_here(&self, alone: bool) -> bool {
-        let _ = alone;
+    #[cfg(feature = "app-link")]
+    fn calls_program_for(&self, calls_at: wz_session_core::app_link_table::CallsAt) -> bool {
+        let _ = calls_at;
         false
+    }
+
+    /// Run `write`, which writes the session's word beside the calls counted in it
+    /// ([`SessionLinks::lend_word`]), with none counted meanwhile. The provided form counts none.
+    #[cfg(feature = "app-link")]
+    fn between_calls(&self, write: &mut dyn FnMut()) {
+        write();
     }
 
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
@@ -3579,6 +3587,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     unsafe fn lend_wake(&mut self, place: WakePlace) -> Result<(), usize> {
         let _ = place;
         Ok(())
+    }
+
+    /// The session's word, in which the stack counts the calls into the program each link it opens
+    /// from now on makes ([`LinkWaits::calls_program_for`]). The default counts none, as a stack that
+    /// calls no program does.
+    ///
+    /// # Safety
+    /// `word` stays where it is, valid for reads and writes as an atomic, until the stack and every
+    /// link it opened are dropped.
+    #[cfg(feature = "app-link")]
+    unsafe fn lend_word(
+        &mut self,
+        word: core::ptr::NonNull<wz_session_core::app_link_table::LinkCallsWord>,
+    ) {
+        let _ = word;
     }
 
     /// Make the stack's wake of the heap, as [`Self::lend_wake`] makes it in a place: the wake of
