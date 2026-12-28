@@ -421,7 +421,7 @@ mod held {
     /// Live samples, their frames' bytes one behind the other.
     type Live = Mutex<Vec<u8>>;
 
-    unsafe extern "C" fn on_live(sample: *mut z_loaned_sample_t, context: *mut c_void) {
+    unsafe extern "C" fn on_live(sample: *const z_loaned_sample_t, context: *mut c_void) {
         let mut slice: z_owned_slice_t = std::mem::zeroed();
         assert_eq!(z_bytes_to_slice(z_sample_payload(sample), &mut slice), Z_OK);
         let loan = z_slice_loan(&slice);
