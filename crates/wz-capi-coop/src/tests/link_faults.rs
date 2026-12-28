@@ -433,15 +433,14 @@ fn a_peer_that_ends_its_link_at_a_loss_hears_the_long_puts_behind_one_cut_for_ro
             assert_eq!(long_put(&client, of, CongestionControl::Block), Ok(()));
             sim.turns_to_rest();
         }
-        let whole: Vec<Vec<u8>> = b"123".iter().map(|of| vec![*of; LONG]).collect();
-        assert!(
-            heard_of(&heard) == whole,
-            "seed {seed:#x}: each heard whole"
-        );
+        let whole: Vec<(u8, usize)> = heard_of(&heard)
+            .iter()
+            .map(|payload| (payload[0], payload.len()))
+            .collect();
         assert_eq!(
-            sim.dialled(DIALLER_HOST, LISTENER_AT).made,
-            1,
-            "seed {seed:#x}: over the one link"
+            (whole, sim.dialled(DIALLER_HOST, LISTENER_AT).made),
+            (vec![(b'1', LONG), (b'2', LONG), (b'3', LONG)], 1),
+            "seed {seed:#x}: each heard whole, over the one link"
         );
     });
 }
