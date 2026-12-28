@@ -13846,6 +13846,48 @@
       "carry_forward_bullets": [
         "A build that lists snapshots with neither told-link-facts nor link-accessors still lists default facts for a link held at that moment; no shipped door builds that form."
       ]
+    },
+    "Round 8436": {
+      "decision_summary": "A queryable of the zenoh crate that answers a query with an error is told when the session refused it: reply_err answers the refusal, as reply and reply_del do. It answered Ok with nothing sent.",
+      "changes_bullets": [
+        "crates/wz-zenoh/src/api/session/query_glue.rs: write_answer hands on what the engine's send_err answered, the refusal the error's source",
+        "crates/wz-zenoh/src/api/session/query_glue.rs: an_answer_the_engine_refuses_is_an_error_to_its_maker hands both kinds of answer to a responder that refuses",
+        "docs/design/reader-stops-for-room.md: how a reply longer than the store of the replies held is to wait for its link's room in its call; not built"
+      ],
+      "verification_bullets": [
+        "zenoh answer_tests with unstable and internal at 604ab2266f4: 1 passed, 0 failed",
+        "turned red: with the refusal dropped again (a branch of its own, never to land), the same test: 0 passed, 1 failed, the error reply answered Ok",
+        "cargo clippy of zenoh, default features, all targets, warnings denied, at 604ab2266f4: rc 0",
+        "land_preflight rc 0 at the tip; the commit after 604ab2266f4 is the design's text alone",
+        "shown and not mended: in the simulated world a callback's reply of 100,000 bytes on a stream that holds 4,096 is told NoRoom and the asker hears no reply, with a reply of 512 bytes taken as its control; the test is kept on a branch of its own, red",
+        "not run: the upstream session tests, any other form"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A reply longer than the store of the replies held, made on the reader while its link has no room, is refused to its callback, and the asker is sent the Final alone; the wait that mends it is designed and not built."
+      ]
+    },
+    "Round 8437": {
+      "decision_summary": "zenoh-pico's advanced pubsub test drops a link's bytes for eight seconds and expects its two peers to go on over the same link. The last byte the subscriber heard is older than the drop, and the KeepAlives that would follow skip each period another message was sent in, so the subscriber hears nothing for 12.7 seconds of a 10 second lease. zenoh-pico looks at a peer once a lease and holds it, wz ends the link at the lease, and a peer of neither library dials a lost link again. wz stays as it is, and the test's five cases with a drop wait a second where upstream waits four, which keeps the silence under 8.7 seconds; every case and every assert is upstream's.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs: the advanced pubsub test carries two replacements, the wait of the cases with a drop and its return to upstream's after them",
+        "scripts/lib/pico_upstream_programs.py: the runner of the packages carries the same two, with a selftest arm"
+      ],
+      "verification_bullets": [
+        "the advanced pubsub test as upstream wrote it, on wz at dfec48750c6: red, the first sample after the drop does not come",
+        "the same test with the drop lengthened to 29 seconds, on zenoh-pico: the peers lose the link and do not dial it again",
+        "the advanced pubsub test with the replacements, beside a zenohd: passes on wz and on zenoh-pico",
+        "pico_upstream_programs selftest: 535 of 535",
+        "clippy of wz-integration-tests, all targets: exit 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
