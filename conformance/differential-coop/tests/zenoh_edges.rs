@@ -17,7 +17,8 @@
 //!   ends the get by the get's timeout with upstream's `Timeout` error; and three replies on one
 //!   key, sent out of the order of their timestamps, are handed as each of the four modes says.
 //! * A get in flight when a session closes, the asker's own or the queryable's holding the query:
-//!   whether the get ends at the close, and with what.
+//!   whether the get ends at the close, and with what. A wz asker is told before the end that its
+//!   answer was cut by the queryable's close, which upstream's is not (`get-tells-cut-short`).
 //!
 //! Each transcript is said in words that do not name the crates, so a line of the cooperative
 //! engine's that differs from upstream's is a difference of behaviour, named by the line.
@@ -683,8 +684,29 @@ const CLOSING_LINES: [&str; 2] = [
     "the queryable's session closed, the get ended in time, handed []",
 ];
 
+/// What a wz asker is told where the queryable's session closed: that its answer was cut, then the
+/// end upstream's asker is told alone.
+const CLOSING_TOLD: &str =
+    "the queryable's session closed, the get ended in time, handed [error Link lost]";
+
+/// A get in flight ends at the close of either session, whichever crate each is of, and a wz asker is
+/// told first that the link it asked on was lost (`get-tells-cut-short`, as a wz session opens). Turned
+/// red by a get left to its deadline, by a wz asker told nothing of the queryable's close, and by one
+/// told of its own.
 #[test]
 fn a_get_in_flight_ends_at_a_close_as_upstreams_does() {
     let _g = serial();
-    held_to_upstream("a get across a close", &CLOSING_LINES, closing);
+    let [asker, queryable] = CLOSING_LINES;
+    for (listener, dialler) in &PAIRS {
+        let tag = format!("{listener:?}-{dialler:?}").to_lowercase();
+        let queryable = match dialler {
+            Crate::Up => queryable,
+            Crate::Wz => CLOSING_TOLD,
+        };
+        assert_eq!(
+            closing(*listener, *dialler, &tag),
+            [asker, queryable],
+            "a get across a close: {listener:?} listening, {dialler:?} dialling"
+        );
+    }
 }

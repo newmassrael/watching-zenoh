@@ -2008,12 +2008,19 @@ fn a_message_of_no_plan_has_its_one_row_found_by_a_walk_to_the_second() {
             .declare_subscriber(key, Locality::Any, KeyForm::default(), latched(n))
             .unwrap();
     }
+    // A build with no wildcard matches `a/*` as the text it is: its row hears neither key, and the
+    // second of `a/b` is the row after.
+    let (wild, second, both) = if cfg!(feature = "keyexpr-wildcard-single") {
+        (Some(2), 4, std::vec![2, 4, 5])
+    } else {
+        (None, 5, std::vec![4, 5])
+    };
     for (key, one, walked, pinned) in [
         // The rows walked: every one and the table's end, or as many as the second one's place.
         ("y", Some(3), 6, std::vec![]),
-        ("a/c", Some(2), 6, std::vec![]),
+        ("a/c", wild, 6, std::vec![]),
         ("none", None, 6, std::vec![]),
-        ("a/b", None, 4, std::vec![2, 4, 5]),
+        ("a/b", None, second, both),
     ] {
         let mut fan = PinnedFanOut::new(key, None).through(PEER_LINK);
         let before = plans::WALKED.with(|count| count.get());
