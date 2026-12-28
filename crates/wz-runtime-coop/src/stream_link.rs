@@ -6209,11 +6209,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn may_hold_unread(&self) -> bool {
-        let unread = self.starved();
+        let starved = self.starved();
         #[cfg(feature = "udp-listen")]
-        let unread =
-            unread || (self.datagram().is_some() && self.datagram_socket().may_hold_unread());
-        unread
+        if self.datagram().is_some() {
+            return self.datagram_socket().may_hold_unread(starved);
+        }
+        starved
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -6395,8 +6396,9 @@ mod tests {
         let parts: &[usize] = &[
             size_of::<StreamFraming>(),
             size_of::<Lost>(),
-            // How long the close waits and when it gives up, whether it began and ended the stream.
-            2 * size_of::<Word>(),
+            // How long the close waits, when it gives up and how long it listens to a silent peer,
+            // whether it began and ended the stream.
+            3 * size_of::<Word>(),
             2 * size_of::<Cell<bool>>(),
             #[cfg(feature = "handshake-sieve")]
             size_of::<ReadingThrough>(),

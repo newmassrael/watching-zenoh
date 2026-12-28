@@ -6900,8 +6900,8 @@ mod tests {
         assert_eq!(replay.budget(0, pace), Some(usize::MAX), "CONTROL");
         replay.start(100);
         assert!(!replay.finished());
-        // A build that reaches no pace has no turn to time (`Replay::next_turn_ms`).
-        if !ReplayPacing::REACHABLE {
+        // A build whose replays wait for no time has no turn to time.
+        if !Replay::TIMED {
             assert_eq!(replay.budget(99, None), Some(usize::MAX), "one turn");
             assert!(!replay.turn_due(u64::MAX));
             return;
@@ -6909,11 +6909,16 @@ mod tests {
         assert_eq!(replay.budget(99, pace), None, "not before its time");
         assert!(!replay.turn_due(99));
         assert!(replay.turn_due(100), "the first turn is due at once");
-        assert_eq!(replay.budget(100, pace), Some(2), "a burst");
+        // A build that reaches no pace times the beginning alone: its one turn tells everything, and
+        // what the link had no room for waits for the room.
+        let paced = ReplayPacing::REACHABLE;
+        let burst = if paced { 2 } else { usize::MAX };
+        let pace = pace.filter(|_| paced);
+        assert_eq!(replay.budget(100, pace), Some(burst), "a burst");
         replay.goes_on(true, 100, pace);
-        assert_eq!(replay.next_turn_ms(), Some(110));
+        assert_eq!(replay.next_turn_ms(), paced.then_some(110));
         assert!(!replay.turn_due(109), "the next turn waits the interval");
-        assert!(replay.turn_due(110));
+        assert_eq!(replay.turn_due(110), paced);
         replay.finish();
         assert!(replay.finished() && !replay.turn_due(u64::MAX));
         assert_eq!(replay.budget(110, pace), Some(usize::MAX));
