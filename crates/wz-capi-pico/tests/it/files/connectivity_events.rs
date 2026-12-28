@@ -571,7 +571,7 @@ fn a_peer_is_listed_before_its_open_returns_and_told_once_it_stands() {
         assert_eq!(rc, Z_OK);
 
         let (inside, history) = (sink(), sink());
-        let at = core::ptr::from_ref::<z_owned_session_t>(&session) as usize;
+        let at = core::ptr::from_ref::<z_owned_session_t>(&*session) as usize;
         let net = Arc::downgrade(&streams);
         let sends = AtomicUsize::new(0);
         streams.before_each_send(move |_| {
