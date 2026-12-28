@@ -48,6 +48,11 @@ const CONNECTION: TcpConnection = TcpConnection {
     mss: TcpMss::Read(32_768),
 };
 
+/// What the test's stream counts of its peer.
+#[cfg(feature = "keeps-rest")]
+const COUNTED: crate::session_drive::PeerCounts =
+    crate::session_drive::PeerCounts { acked: 7, came: 9 };
+
 /// The host's number a failure of the test's sockets carries.
 const BROKEN_NUMBER: i32 = 104;
 
@@ -223,6 +228,11 @@ impl StreamSocket for Stream {
     fn tcp_connection(&self) -> Option<TcpConnection> {
         Some(CONNECTION)
     }
+
+    #[cfg(feature = "keeps-rest")]
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        Some(COUNTED)
+    }
 }
 
 /// The datagram link over `wire` to `PEER`, written in `place`.
@@ -302,6 +312,27 @@ fn a_datagram_link_written_where_it_lies_answers_as_its_flow() {
     assert_eq!(received(link), None, "nothing more");
     assert_eq!(link.error(), None, "no read failed");
     // SAFETY: `datagram_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
+/// A datagram link tells nothing its stack counts of its peer: no datagram is acknowledged. The
+/// CONTROL is a stream link, which answers what its stream does. Turned red by a datagram link whose
+/// socket is read as the stream's.
+#[cfg(feature = "keeps-rest")]
+#[test]
+fn a_datagram_link_tells_no_counts_of_its_peer() {
+    let wire = Rc::new(Wire::default());
+    let mut place = MaybeUninit::<LinkBody>::uninit();
+    assert_eq!(datagram_in(&mut place, &wire).peer_counts(), None);
+    // SAFETY: `datagram_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
+    let mut place = MaybeUninit::<LinkBody>::uninit();
+    assert_eq!(
+        stream_in(&mut place, &wire).peer_counts(),
+        Some(COUNTED),
+        "CONTROL"
+    );
+    // SAFETY: `stream_in` wrote the link whole in `place`, dropped once, here.
     unsafe { place.assume_init_drop() };
 }
 

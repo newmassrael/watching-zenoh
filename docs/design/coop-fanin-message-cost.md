@@ -183,7 +183,7 @@ each face's lane keeps an open batch that a put appends to while the link wrote 
 quiet floor, the rule the tokio writer queue states (`writer_queue.rs:539`), written once in
 `wz-runtime-coop`'s stream link; the open batch is written by the next put past the floor, by a
 full batch, or at the batching time limit by the thread that already sends the session's
-keep-alives beside its read (`lease-beside-read`, `engine/lease_task.rs`). Upstream's pipeline
+keep-alives beside its read (`paced-window`, `engine/lease_task.rs`). Upstream's pipeline
 batches the same way, so this is the preset's behaviour, not a wz addition. A build of one
 thread and no lease task keeps writing each put at once, as zenoh-pico does.
 
@@ -205,7 +205,7 @@ Whether arm W's programs are paced, followed through the code from `z_open`:
   keep-alives beside the read whatever the document says (`open_keeping(.., Some(LeaseBesideRead))`,
   `crates/wz-capi-c/src/session/coop_engine.rs`), so `CoopChoices::lease_beside_read` is set and
   the open starts the lease task (`drive.start_lease_task()`); the build carries it (`os-host`
-  pulls in `wz-capi-coop/lease-beside-read`, `crates/wz-capi-c/Cargo.toml`).
+  pulls in `wz-capi-coop/paced-window`, `crates/wz-capi-c/Cargo.toml`).
 - `pace_batches` paces nothing where the read sends the keep-alives (`LeaseTurnRefused::InRead`)
   or where the queue does not batch. The queue is the document's keys laid over the ABI's choice
   (`plan.tx_queue.over(choices.tx_queue)`, `crates/wz-capi-coop/src/open_plan.rs`); the choice
@@ -585,7 +585,7 @@ are of samples, not times.
   (`wz-session-core`), which reads a count of the transport messages the link received
   (`SessionLinkActions::stamp_rx_activity`) against the count the last write took, and the limit
   from the session's queue. The window, its count and every send's question whether it is paced
-  are the feature `paced-window`'s, which only the coop engine's `lease-beside-read` carries, so
+  are the feature `paced-window`'s, which only the coop engine's feature of that name carries, so
   a pico build holds none of them.
 - **R3, the pass keeps its claims.** `Claims` and the ready run held by the seat across passes
   (`ReaderOwn`), cleared by length, lent by reference to the turn and the give-back, as the ready

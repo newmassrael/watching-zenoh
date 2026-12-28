@@ -639,4 +639,9 @@ fn a_put_is_settled_by_what_the_fan_out_answered() {
     ] {
         assert_eq!(outcome_of(Err(refused)), Outcome::Unreachable);
     }
+    assert_eq!(
+        outcome_of(Err(FanoutError::TookInPart)),
+        Outcome::Sent,
+        "put again, the receivers that took it would be sent it twice"
+    );
 }

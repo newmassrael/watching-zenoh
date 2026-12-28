@@ -1302,7 +1302,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
     }
 
     /// Write `bytes` after the writer's (pico `z_bytes_writer_write_all`): into its last piece
-    /// as far as its room goes, then into a piece opened after it ([`Self::open`]), until every
+    /// as far as its room goes, then into a piece opened after it (`Self::open`), until every
     /// byte is written, as zenoh-pico's loop of `_z_bytes_writer_ensure_cache` and `memcpy` does.
     /// Refused for a block, the writer's bytes are as they were (`Self::cut_back`), where
     /// zenoh-pico's keeps what it wrote before the refusal. The one body every door that writes
@@ -1445,7 +1445,7 @@ impl<M: PayloadMemory> ChainWriter<M> {
 
     /// Append another payload's pieces after the writer's (pico `z_bytes_writer_append`, which
     /// moves the source's slices in): each piece itself, with no holder counted and no byte copied
-    /// ([`Block::take_in`]), and the whole payload where the writer holds nothing yet, which takes
+    /// (`Block::take_in`), and the whole payload where the writer holds nothing yet, which takes
     /// no table. The next write opens a piece of its own, as zenoh-pico's append drops its writer's
     /// cache. Its pieces are of any number, as zenoh-pico's vector of slices is: refused only where
     /// there is no block for its table, the writer as it was and the payload let go. `other` is a

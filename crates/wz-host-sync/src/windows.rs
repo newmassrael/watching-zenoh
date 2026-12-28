@@ -526,7 +526,7 @@ unsafe fn spawn_with(
 ///
 /// # Safety
 /// As [`spawn`].
-#[cfg(feature = "thread-attributes")]
+#[cfg(feature = "thread-stacks")]
 pub(crate) unsafe fn spawn_sized(arg: *mut c_void, stack_bytes: usize) -> Option<(Thread, usize)> {
     // SAFETY: the caller's contract.
     unsafe { spawn_with(arg, Lent::bound, stack_bytes) }

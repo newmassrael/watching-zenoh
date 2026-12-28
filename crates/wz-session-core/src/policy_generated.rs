@@ -1684,12 +1684,12 @@ impl Default for WriteFilterScope {
 /// that asks no aggregated answer counts them, so a peer that declares a wider key and
 /// answers no Interest opens it; an answer a router aggregated for another filter of the
 /// session whose key meets this one's opens it too. `equals`, as zenoh-pico reads a
-/// router's answer: of a peer that answers the session's Interests, only a declaration on
-/// the filter's own key, which is the key a router's aggregated answer names; a peer that
-/// answers no Interest aggregates nothing, so each declaration it pushes opens the filter
-/// where its key meets the filter's, where zenoh-pico's filter stays closed and holds every
-/// write back. A filter that asks no aggregated answer is counted the same under either
-/// value.
+/// router's answer: of a peer that ended its answer to the filter's own Interest, only a
+/// declaration on the filter's own key, which is the key a router's aggregated answer
+/// names; until then, and always of a peer that answers no Interest, each declaration opens
+/// the filter where its key meets the filter's, where zenoh-pico's filter stays closed and
+/// holds every write back. A filter that asks no aggregated answer is counted the same
+/// under either value.
 /// Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a querier's
 /// Interest are never aggregate (`zenoh/src/api/session.rs` @
 /// `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a declaration
@@ -2722,7 +2722,9 @@ impl Default for InitialPushInterestId {
 /// meets them, the push the DeclareFinal of the initial interest ends. `any-role`, as
 /// zenoh-pico, pushes to every peer link it adds, whatever role the remote announced: a
 /// router and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
-/// meets as a north-bound peer. Which of the session's links the push goes to at all is its
+/// meets as a north-bound peer. A client that is pushed to is told every subscriber and the
+/// end, and its Interests are answered beside them where the session answers any
+/// (interest-answer). Which of the session's links the push goes to at all is its
 /// initial-final-every-peer-link policy; a client session pushes to none under either
 /// value. A build without the zenoh-session-rules capability has only any-role.
 /// Upstream: A peer pushes what it declares to a new face and ends the push with the
@@ -3976,6 +3978,12 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
     /// `if (!ztu->_common._transmitted) {`).
     keep_alive_pace: KeepAlivePaceBound,
+    /// `lease-beside-read`. Upstream: zenoh-pico's read, lease and keep-alive are futures
+    /// of one executor, whose one thread runs the callbacks too
+    /// (`vendor/zenoh-pico/src/api/api.c` @
+    /// `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`,
+    /// a no-op).
+    lease_beside_read: LeaseBesideReadBound,
 }
 
 impl SessionPolicy {
@@ -4100,6 +4108,7 @@ impl SessionPolicy {
             peer_asks_peers_entities: Bound::build_default(),
             peer_ends_asks_on_peers: Bound::build_default(),
             keep_alive_pace: Bound::build_default(),
+            lease_beside_read: Bound::build_default(),
         }
     }
 
@@ -5992,6 +6001,20 @@ impl SessionPolicy {
         value: KeepAlivePace,
     ) -> Result<(), OutsideDomain<KeepAlivePace>> {
         self.keep_alive_pace = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `lease-beside-read` as this snapshot holds it: `true` for `on`.
+    pub const fn lease_beside_read(&self) -> bool {
+        self.lease_beside_read.get().is_on()
+    }
+
+    /// Selects `lease-beside-read`, when the build's domain holds `value`.
+    pub fn select_lease_beside_read(
+        &mut self,
+        value: LeaseBesideRead,
+    ) -> Result<(), OutsideDomain<LeaseBesideRead>> {
+        self.lease_beside_read = Bound::select(value)?;
         Ok(())
     }
 }
@@ -18570,9 +18593,134 @@ impl PolicyField for KeepAlivePace {
     }
 }
 
+/// `lease-beside-read` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseBesideRead {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl LeaseBesideRead {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_LEASE_BESIDE_READ");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for LeaseBesideRead {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<LeaseBesideRead> for bool {
+    fn from(value: LeaseBesideRead) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for LeaseBesideRead {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `lease-beside-read` is held: in no byte when its domain is one value.
+type LeaseBesideReadBound = Bound<LeaseBesideRead, { LeaseBesideRead::HELD }>;
+
+impl PolicyValue for LeaseBesideRead {
+    const POLICY: &'static str = "lease-beside-read";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "lease-beside-read\x03off\x02on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-lease-beside-read"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LeaseBesideRead {
+    /// The domain the build states of `lease-beside-read`, read as though it carried
+    /// `carries-lease-beside-read`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    LeaseBesideRead::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LeaseBesideRead>(LeaseBesideRead::DEFAULT as usize),
+    "the default of lease-beside-read is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-lease-beside-read")]
+impl PolicyField for LeaseBesideRead {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LeaseBesideRead);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_lease_beside_read(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.lease_beside_read.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 50] = [
+const CARRIED: [bool; 51] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -18623,6 +18771,7 @@ const CARRIED: [bool; 50] = [
     cfg!(feature = "carries-initial-final-every-peer-link"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-keep-alive-after-send"),
+    cfg!(feature = "carries-lease-beside-read"),
 ];
 
 /// How many of `flags` are set.
@@ -18810,6 +18959,8 @@ pub enum SnapshotField {
     PeerEndsAsksOnPeers,
     #[cfg(feature = "carries-keep-alive-after-send")]
     KeepAlivePace,
+    #[cfg(feature = "carries-lease-beside-read")]
+    LeaseBesideRead,
 }
 
 impl SnapshotField {
@@ -19000,6 +19151,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(PeerEndsAsksOnPeers, peer_ends_asks_on_peers),
     #[cfg(feature = "carries-keep-alive-after-send")]
     field_held!(KeepAlivePace, keep_alive_pace),
+    #[cfg(feature = "carries-lease-beside-read")]
+    field_held!(LeaseBesideRead, lease_beside_read),
 ];
 
 /// The values of each policy a session may run and become a node, a bit for each by its place
@@ -19173,6 +19326,8 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b11,
     #[cfg(feature = "carries-keep-alive-after-send")]
+    0b11,
+    #[cfg(feature = "carries-lease-beside-read")]
     0b11,
 ];
 
@@ -19349,6 +19504,8 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     PeerEndsAsksOnPeers::NAMES,
     #[cfg(feature = "carries-keep-alive-after-send")]
     KeepAlivePace::NAMES,
+    #[cfg(feature = "carries-lease-beside-read")]
+    LeaseBesideRead::NAMES,
 ];
 
 /// The names of every policy of the build in one text, each followed by a NUL, which
@@ -19536,6 +19693,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<PeerEndsAsksOnPeers>(),
     #[cfg(feature = "carries-keep-alive-after-send")]
     PolicyEntry::of::<KeepAlivePace>(),
+    #[cfg(feature = "carries-lease-beside-read")]
+    PolicyEntry::of::<LeaseBesideRead>(),
 ];
 
 /// The names of every policy a profile or a document may state, whether or not the build
@@ -19543,7 +19702,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 113] = [
+pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -19657,6 +19816,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 113] = [
     PeerAsksPeersEntities::NAMES,
     PeerEndsAsksOnPeers::NAMES,
     KeepAlivePace::NAMES,
+    LeaseBesideRead::NAMES,
 ];
 
 /// The profile `standard`: Every policy at its default, zenoh-pico's own value, stated
@@ -19829,6 +19989,8 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
         Statement::new("keep-alive-pace", "tick"),
+        #[cfg(feature = "carries-lease-beside-read")]
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 
@@ -20004,6 +20166,8 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
         Statement::new("keep-alive-pace", "tick"),
+        #[cfg(feature = "carries-lease-beside-read")]
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 
@@ -20015,7 +20179,7 @@ pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_E
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 117] = [
+const OWN_ZENOH_PICO: [OwnValue; 118] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20597,6 +20761,11 @@ const OWN_ZENOH_PICO: [OwnValue; 117] = [
         "tick",
         <KeepAlivePace as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "lease-beside-read",
+        "off",
+        <LeaseBesideRead as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
@@ -20717,12 +20886,13 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         Statement::new("keep-alive-pace", "tick"),
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 117] = [
+const OWN_ZENOH_C: [OwnValue; 118] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21304,6 +21474,11 @@ const OWN_ZENOH_C: [OwnValue; 117] = [
         "after-last-send",
         <KeepAlivePace as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "lease-beside-read",
+        "off",
+        <LeaseBesideRead as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-c`: every policy a document may state at `zenoh-c`'s own value, so a
@@ -21424,12 +21599,13 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "never"),
         Statement::new("peer-ends-asks-on-peers", "never"),
         Statement::new("keep-alive-pace", "after-last-send"),
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 117] = [
+const OWN_ZENOH: [OwnValue; 118] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22011,6 +22187,11 @@ const OWN_ZENOH: [OwnValue; 117] = [
         "after-last-send",
         <KeepAlivePace as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "lease-beside-read",
+        "off",
+        <LeaseBesideRead as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh`: every policy a document may state at `zenoh`'s own value, so a
@@ -22131,6 +22312,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "never"),
         Statement::new("peer-ends-asks-on-peers", "never"),
         Statement::new("keep-alive-pace", "after-last-send"),
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 

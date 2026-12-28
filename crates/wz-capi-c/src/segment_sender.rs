@@ -45,6 +45,7 @@
 
 #![allow(non_camel_case_types)]
 
+use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr};
 use wz_host_sync::{Mutex, MutexGuard};
 
@@ -55,10 +56,8 @@ use crate::abi::{
 };
 use crate::ffi::guarded;
 use crate::option_defaults::{defaults, write_defaults, Defaults};
-use crate::publisher::{
-    z_publisher_put, z_publisher_put_options_default, z_publisher_put_options_t,
-};
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
+use crate::publisher::{put_answering, z_publisher_put_options_default, z_publisher_put_options_t};
+use crate::result::{publish_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::{clear_refusal, write_refusal};
 use crate::timestamp::z_timestamp_t;
 
@@ -345,7 +344,8 @@ unsafe fn split_reporting(
 /// Returns `Z_OK` when every piece was put; `Z_EINVAL` when the message was
 /// refused before any piece (`refusal` says why, and no transfer number was
 /// used); the code of the put that failed, after `result.sent` pieces, when one
-/// did (the transfer number is used); `Z_ENULL` for a null sender, publisher, or
+/// did (the transfer number is used); the code of the first piece a peer missed
+/// that another took, every piece having been put; `Z_ENULL` for a null sender, publisher, or
 /// message with a length.
 ///
 /// # Safety
@@ -376,6 +376,10 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_put(
             // SAFETY: the caller's contract.
             unsafe { (*options).timestamp }
         };
+        // A piece that a peer took and another missed is no reason to stop, as the peer that took it
+        // joins the message only from every piece: the first such piece's code is the answer once
+        // every one was put.
+        let missed = Cell::new(Z_OK);
         let put = |piece: &[u8]| -> Result<(), ZResult> {
             let mut payload = z_owned_bytes_t::null_value();
             // SAFETY: `piece` is a live slice; `payload` is a local owned slot.
@@ -395,13 +399,32 @@ pub unsafe extern "C" fn wz_capi_c_segment_sender_put(
             opts.timestamp = timestamp.cast::<c_void>();
             // SAFETY: the caller's contract for `publisher` and the timestamp; the
             // payload is moved into the put on every path.
-            match unsafe { z_publisher_put(publisher, &mut moved, &mut opts) } {
+            let put = unsafe {
+                put_answering(publisher, &mut moved, &mut opts, |why| {
+                    let in_part = matches!(why, wz_capi_port::FanoutError::TookInPart);
+                    let code = publish_refusal(why);
+                    if !in_part {
+                        return code;
+                    }
+                    if missed.get() == Z_OK {
+                        missed.set(code);
+                    }
+                    Z_OK
+                })
+            };
+            match put {
                 Z_OK => Ok(()),
                 code => Err(code),
             }
         };
         // SAFETY: the caller's contract.
-        unsafe { split_reporting(this_, message, len, chunk_bytes, result, refusal, put) }
+        let code =
+            unsafe { split_reporting(this_, message, len, chunk_bytes, result, refusal, put) };
+        if code == Z_OK {
+            missed.get()
+        } else {
+            code
+        }
     })
 }
 

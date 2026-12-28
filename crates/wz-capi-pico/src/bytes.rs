@@ -2657,7 +2657,7 @@ pub(crate) mod block_tests {
     #[test]
     fn a_copy_past_the_largest_block_is_taken_and_one_past_the_arena_refused() {
         use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        let bytes = crate::process_pool::built_arena_bytes();
+        let bytes = crate::process_pool::least_arena_bytes();
         // SAFETY: each pointer handed over points at a live value of its type, which outlives
         // the call, and each owned value is dropped once.
         blocks_of_an_arena(bytes, |room| unsafe {

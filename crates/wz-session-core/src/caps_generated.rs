@@ -161,13 +161,18 @@ pub(super) const CALLBACK_THREADS: usize = limit(option_env!("WZ_LIMIT_CALLBACK_
 pub(super) const ENGINE_ROWS: usize = limit(option_env!("WZ_LIMIT_ENGINE_ROWS"), 256);
 pub(super) const HELD_COMMITTED_SLOTS: usize =
     limit(option_env!("WZ_LIMIT_HELD_COMMITTED_SLOTS"), 4294967295);
-pub(super) const HELD_SAMPLES: usize = limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), 18);
-pub(super) const HELD_REPLIES: usize = limit(option_env!("WZ_LIMIT_HELD_REPLIES"), 18);
-pub(super) const HELD_QUERIES: usize = limit(option_env!("WZ_LIMIT_HELD_QUERIES"), 18);
+pub(super) const HELD_SAMPLES: usize =
+    limit(option_env!("WZ_LIMIT_HELD_SAMPLES"), no_os_or(18, 16384));
+pub(super) const HELD_REPLIES: usize =
+    limit(option_env!("WZ_LIMIT_HELD_REPLIES"), no_os_or(18, 16384));
+pub(super) const HELD_QUERIES: usize =
+    limit(option_env!("WZ_LIMIT_HELD_QUERIES"), no_os_or(18, 16384));
 pub(super) const HELD_CONFIGS: usize = limit(option_env!("WZ_LIMIT_HELD_CONFIGS"), 8);
 pub(super) const HELD_HELLOS: usize = limit(option_env!("WZ_LIMIT_HELD_HELLOS"), 16);
-pub(super) const HELD_PAYLOAD_BYTES: usize =
-    limit(option_env!("WZ_LIMIT_HELD_PAYLOAD_BYTES"), 137024);
+pub(super) const HELD_PAYLOAD_BYTES: usize = limit(
+    option_env!("WZ_LIMIT_HELD_PAYLOAD_BYTES"),
+    no_os_or(137024, 67108864),
+);
 pub(super) const HELD_ENCODINGS: usize = limit(option_env!("WZ_LIMIT_HELD_ENCODINGS"), 16);
 pub(super) const MAX_ENCODING_SCHEMA_BYTES: usize =
     limit(option_env!("WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES"), 255);
@@ -181,8 +186,10 @@ pub(super) const SCOUT_RECORD_BYTES: usize = limit(
 pub(super) const CONFIG_DOCUMENT_DEPTH: usize =
     limit(option_env!("WZ_LIMIT_CONFIG_DOCUMENT_DEPTH"), 16);
 pub(super) const CONFIG_TEXT_BYTES: usize = limit(option_env!("WZ_LIMIT_CONFIG_TEXT_BYTES"), 16384);
-pub(super) const MAX_INBOUND_SUB_INTERESTS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"), 16);
+pub(super) const MAX_INBOUND_SUB_INTERESTS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS"),
+    no_os_or(16, 4096),
+);
 #[cfg(feature = "keyexpr-declare-on-interest")]
 pub(super) const MAX_INBOUND_KEY_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS"), 16);
@@ -260,8 +267,10 @@ pub(super) const MAX_GROUP_MEMBERS: usize = limit(
     no_os_or(32, 1000),
 );
 pub(super) const MAX_SESSION_GROUPS: usize = limit(option_env!("WZ_LIMIT_MAX_SESSION_GROUPS"), 4);
-pub(super) const MAX_MEMBER_KEYEXPRS: usize =
-    limit(option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"), 16);
+pub(super) const MAX_MEMBER_KEYEXPRS: usize = limit(
+    option_env!("WZ_LIMIT_MAX_MEMBER_KEYEXPRS"),
+    no_os_or(16, 65535),
+);
 pub(super) const MAX_GOSSIP_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_NODES"), 16);
 pub(super) const MAX_GOSSIP_LOCATORS: usize = limit(option_env!("WZ_LIMIT_MAX_GOSSIP_LOCATORS"), 4);
 pub(super) const MAX_SCOUT_INTERFACES: usize =
@@ -285,7 +294,7 @@ pub(super) const ROUTER_MAX_TOKENS: usize = limit(option_env!("WZ_LIMIT_ROUTER_M
 pub(super) const ROUTER_MAX_INTERESTS: usize =
     limit(option_env!("WZ_LIMIT_ROUTER_MAX_INTERESTS"), 64);
 pub(super) const RX_POOL_BUFFERS: usize =
-    limit(option_env!("WZ_LIMIT_RX_POOL_BUFFERS"), pico_or(2, 4));
+    limit(option_env!("WZ_LIMIT_RX_POOL_BUFFERS"), no_os_or(2, 1000));
 pub(super) const REASSEMBLY_CHAINS: usize = limit(option_env!("WZ_LIMIT_REASSEMBLY_CHAINS"), 3);
 pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES"),
@@ -297,7 +306,7 @@ pub(super) const SESSION_MAX_REMOTE_DECLS: usize = limit(
 );
 pub(super) const SESSION_MAX_INBOUND_SUB_INTERESTS: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS"),
-    16016,
+    no_os_or(16016, 65535),
 );
 pub(super) const QUERIER_MAX_PENDING_QUERIES: usize =
     limit(option_env!("WZ_LIMIT_QUERIER_MAX_PENDING_QUERIES"), 0);

@@ -1108,107 +1108,121 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *mut z_publisher_put_options_t,
 ) -> ZResult {
-    guarded(|| {
-        // Taken FIRST and unconditionally — see the doc note. The options'
-        // owned fields go the same way, and for the same reason, which is why
-        // `apply_publisher_put_options` runs before the null check below.
-        // SAFETY: the caller's contract.
-        let payload = unsafe { crate::bytes::take_outbound(payload) };
-        // SAFETY: the caller's contract for the options struct.
-        let overrides = unsafe { PutOverrides::take(options) };
-        // SAFETY: the caller's contract.
-        let (Some(held), Some(payload)) = (unsafe { publisher_handle(this_) }, payload) else {
-            return Z_ENULL;
+    // SAFETY: the caller's contract.
+    guarded(|| unsafe { put_answering(this_, payload, options, publish_refusal) })
+}
+
+/// [`z_publisher_put`], a put the engine refused answered as `refused` says: the caller that puts the
+/// pieces of one message goes on past one that a peer took and another missed.
+///
+/// # Safety
+/// As [`z_publisher_put`]'s, inside a panic guard.
+#[inline(always)]
+pub(crate) unsafe fn put_answering(
+    this_: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+    options: *mut z_publisher_put_options_t,
+    refused: impl Fn(wz_capi_port::FanoutError) -> ZResult,
+) -> ZResult {
+    // Taken FIRST and unconditionally — see the doc note. The options'
+    // owned fields go the same way, and for the same reason, which is why
+    // `apply_publisher_put_options` runs before the null check below.
+    // SAFETY: the caller's contract.
+    let payload = unsafe { crate::bytes::take_outbound(payload) };
+    // SAFETY: the caller's contract for the options struct.
+    let overrides = unsafe { PutOverrides::take(options) };
+    // SAFETY: the caller's contract.
+    let (Some(held), Some(payload)) = (unsafe { publisher_handle(this_) }, payload) else {
+        return Z_ENULL;
+    };
+    let state = held;
+    // A publisher of a closed session sends nothing: zenoh's put finds no primitives to send
+    // through (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's
+    // publisher put names (`zenoh-c/src/publisher.rs` @
+    // `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`).
+    let Some((loan, facts)) = state.row() else {
+        return crate::result::Z_ESESSION_CLOSED;
+    };
+    if let Err(untimed) = state.admits_time(overrides.timestamp.is_some()) {
+        return untimed;
+    }
+    // The loan names the key a shared-memory put is sent on.
+    #[cfg(not(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    )))]
+    let _ = loan;
+    // A large plain payload the session copies into its provider, as a put made on the
+    // session itself is. Asked before the plain lane, which sends bytes.
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    if let Some(handle) = state.promotion.as_ref().and_then(|promotion| {
+        promotion.promote(
+            wz_open_plan::session_defaults::PromotedMessage::Put,
+            &payload,
+        )
+    }) {
+        let Some(key) = loan.text() else {
+            return Z_EGENERIC;
         };
-        let state = held;
-        // A publisher of a closed session sends nothing: zenoh's put finds no primitives to send
-        // through (`zenoh/src/api/session.rs` @ `.ok_or(SessionClosedError)?;`), which zenoh-c's
-        // publisher put names (`zenoh-c/src/publisher.rs` @
-        // `Err(e) if e.downcast_ref::<SessionClosedError>().is_some() => result::Z_ESESSION_CLOSED,`).
-        let Some((loan, facts)) = state.row() else {
-            return crate::result::Z_ESESSION_CLOSED;
+        let publish = overrides.apply(state.options(facts, SampleKind::Put));
+        return match crate::put::publish_promoted(
+            state.engine.as_ref(),
+            key,
+            &crate::bytes::wire_key(loan.own),
+            handle,
+            &publish,
+        ) {
+            Ok(_) => Z_OK,
+            Err(why) => refused(why),
         };
-        if let Err(refused) = state.admits_time(overrides.timestamp.is_some()) {
-            return refused;
+    }
+    // A put that brings nothing of its own goes the plain way its filter's row keeps, and with
+    // options, as any other, where it is not plain on this session.
+    let bare = match &payload {
+        crate::bytes::Outbound::Bytes(bytes) => {
+            (overrides.is_empty() && state.rides_bare(facts)).then_some(bytes)
         }
-        // The loan names the key a shared-memory put is sent on.
-        #[cfg(not(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        )))]
-        let _ = loan;
-        // A large plain payload the session copies into its provider, as a put made on the
-        // session itself is. Asked before the plain lane, which sends bytes.
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
-        if let Some(handle) = state.promotion.as_ref().and_then(|promotion| {
-            promotion.promote(
-                wz_open_plan::session_defaults::PromotedMessage::Put,
-                &payload,
-            )
-        }) {
-            let Some(key) = loan.text() else {
-                return Z_EGENERIC;
-            };
-            let publish = overrides.apply(state.options(facts, SampleKind::Put));
-            return match crate::put::publish_promoted(
+        crate::bytes::Outbound::Chunk(_) => None,
+    };
+    if let Some(sent) = bare.and_then(|bytes| state.put_bare(bytes, facts)) {
+        return match sent {
+            Ok(_) => Z_OK,
+            Err(why) => refused(why),
+        };
+    }
+    // What the publisher's row keeps is the base; the per-put options taken above override
+    // it field by field.
+    let publish = overrides.apply(state.options(facts, SampleKind::Put));
+    let sent = match payload {
+        crate::bytes::Outbound::Bytes(bytes) => state.publish(&bytes, &publish),
+        // A payload that is a chunk of shared memory goes out as its descriptor on either key
+        // (R3059), named as the row names it.
+        #[cfg(all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        ))]
+        chunk @ crate::bytes::Outbound::Chunk(_) => match loan.text() {
+            Some(key) => crate::bytes::publish_outbound(
                 state.engine.as_ref(),
                 key,
                 &crate::bytes::wire_key(loan.own),
-                handle,
+                chunk,
                 &publish,
-            ) {
-                Ok(_) => Z_OK,
-                Err(why) => publish_refusal(why),
-            };
-        }
-        // A put that brings nothing of its own goes the plain way its filter's row keeps, and with
-        // options, as any other, where it is not plain on this session.
-        let bare = match &payload {
-            crate::bytes::Outbound::Bytes(bytes) => {
-                (overrides.is_empty() && state.rides_bare(facts)).then_some(bytes)
-            }
-            #[cfg(all(
-                feature = "zenoh-c-shared-memory",
-                not(feature = "zenoh-c-no-unstable-api")
-            ))]
-            crate::bytes::Outbound::Chunk(_) => None,
-        };
-        if let Some(sent) = bare.and_then(|bytes| state.put_bare(bytes, facts)) {
-            return match sent {
-                Ok(_) => Z_OK,
-                Err(why) => publish_refusal(why),
-            };
-        }
-        // What the publisher's row keeps is the base; the per-put options taken above override
-        // it field by field.
-        let publish = overrides.apply(state.options(facts, SampleKind::Put));
-        let sent = match payload {
-            crate::bytes::Outbound::Bytes(bytes) => state.publish(&bytes, &publish),
-            // A payload that is a chunk of shared memory goes out as its descriptor on either key
-            // (R3059), named as the row names it.
-            #[cfg(all(
-                feature = "zenoh-c-shared-memory",
-                not(feature = "zenoh-c-no-unstable-api")
-            ))]
-            chunk @ crate::bytes::Outbound::Chunk(_) => match loan.text() {
-                Some(key) => crate::bytes::publish_outbound(
-                    state.engine.as_ref(),
-                    key,
-                    &crate::bytes::wire_key(loan.own),
-                    chunk,
-                    &publish,
-                ),
-                None => return Z_EGENERIC,
-            },
-        };
-        match sent {
-            Ok(_) => Z_OK,
-            Err(why) => publish_refusal(why),
-        }
-    })
+            ),
+            None => return Z_EGENERIC,
+        },
+    };
+    match sent {
+        Ok(_) => Z_OK,
+        Err(why) => refused(why),
+    }
 }
 
 /// Publish a Del on a declared publisher's keyexpr (zenoh-c

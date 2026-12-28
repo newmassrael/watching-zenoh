@@ -708,6 +708,15 @@ enum Command {
     /// carries the replies, with no Final after them.
     #[cfg(feature = "query")]
     ReplyBatch(wz_session_core::wire_id::RequestId, &'static str, u8),
+    /// Reply once to request `.0` on the key `.1` and end its replies, both in one frame.
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "listen",
+        feature = "push",
+        feature = "threads"
+    ))]
+    ReplyAndEnd(wz_session_core::wire_id::RequestId, &'static str),
     /// End the replies to request `.0`, asked or not.
     #[cfg(feature = "query")]
     EndReplies(wz_session_core::wire_id::RequestId),
@@ -718,6 +727,34 @@ enum Command {
         all(feature = "std", feature = "push", feature = "declare")
     ))]
     MuteInterests,
+    /// End the answer to Interest `.0`, and answer Interest `.1` whole with a token on the key `.2`, all
+    /// in one frame.
+    #[cfg(all(
+        feature = "liveliness-get",
+        feature = "queryable",
+        feature = "listen",
+        feature = "threads"
+    ))]
+    EndAndAnswer(u64, u64, &'static str),
+    /// Answer Interest `.0` with a token on the key `.1` and no DeclFinal.
+    #[cfg(all(
+        feature = "liveliness-get",
+        feature = "queryable",
+        feature = "listen",
+        feature = "push",
+        feature = "threads"
+    ))]
+    AnswerToken(u64, &'static str),
+    /// Answer Interest `.0` whole with a token on the key `.2` and Interest `.1` with the same token, then
+    /// put on the key `.3`, all in one frame.
+    #[cfg(all(
+        feature = "liveliness-get",
+        feature = "queryable",
+        feature = "listen",
+        feature = "push",
+        feature = "threads"
+    ))]
+    AnswerBothAndPut(u64, u64, &'static str, &'static str),
     /// End the answer to Interest `.0`, as a router does once it told what it holds of it.
     #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
     EndAnswer(u64),
@@ -1090,6 +1127,10 @@ struct Seen {
     /// and its id, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
     queryables_told: Vec<(Option<u64>, u64)>,
+    /// Each queryable's declaration (`true`) and retraction (`false`) the router was told, by id, in
+    /// the one order they arrived in (`tests::link_interest` reads it).
+    #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
+    queryable_changes: Vec<(bool, u64)>,
     /// Each token declaration the router was told: the Interest it answers (`None` for none) and
     /// its id, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(
@@ -1156,6 +1197,10 @@ struct Seen {
     /// `None` for a reply.
     #[cfg(feature = "queryable")]
     responses: Vec<Option<Vec<u8>>>,
+    /// The request id and the payload of each reply with a value, in the order they arrived
+    /// (`tests::held_puts::answers` reads it).
+    #[cfg(all(wz_answers_go_on, feature = "listen"))]
+    replies: Vec<(u32, Vec<u8>)>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
     /// extension, the QoS of the query it ends, follows.
     #[cfg(feature = "queryable")]
@@ -1893,6 +1938,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 #[cfg(all(feature = "listen", feature = "interest-answer"))]
                                 seen.queryables_told
                                     .push((declare.interest_id.as_option().copied(), queryable.id));
+                                #[cfg(all(feature = "listen", feature = "interest-answer"))]
+                                seen.queryable_changes.push((true, queryable.id));
                             }
                             #[cfg(any(
                                 all(
@@ -1912,6 +1959,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 gone,
                             ) => {
                                 seen.undeclared_queryables.push(gone.id);
+                                #[cfg(all(feature = "listen", feature = "interest-answer"))]
+                                seen.queryable_changes.push((false, gone.id));
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
@@ -2061,6 +2110,23 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         ))]
                         seen.answer_sns.push(record.sn());
                         seen.answer_ids.push(response.request_id);
+                        #[cfg(all(wz_answers_go_on, feature = "listen"))]
+                        if let wz_codecs::response::ResponseViewVariant::CodecZenohReply(reply) =
+                            &response.body
+                        {
+                            if let wz_codecs::reply::ReplyViewVariant::CodecZenohMsgPut(put) =
+                                &reply.body
+                            {
+                                if let wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
+                                    payload,
+                                    ..
+                                } = &put.extensions_has_0x12
+                                {
+                                    let payload = payload.into_inner().to_vec();
+                                    seen.replies.push((response.request_id, payload));
+                                }
+                            }
+                        }
                         seen.responses.push(match &response.body {
                             wz_codecs::response::ResponseViewVariant::CodecZenohErr(err) => {
                                 Some(err.payload.into_inner().to_vec())
@@ -2397,6 +2463,47 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 {
                     self.seen.lock().unwrap().settled = true;
                 }
+            }
+            #[cfg(all(
+                feature = "liveliness-get",
+                feature = "queryable",
+                feature = "listen",
+                feature = "push",
+                feature = "threads"
+            ))]
+            Command::AnswerToken(answered, key) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.send_declare_token_reply(8, key, answered);
+            }
+            #[cfg(all(
+                feature = "liveliness-get",
+                feature = "queryable",
+                feature = "listen",
+                feature = "push",
+                feature = "threads"
+            ))]
+            Command::AnswerBothAndPut(whole, begun, key, put) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.batch_start();
+                let _ = self.actions.send_declare_token_reply(7, key, whole);
+                let _ = self.actions.send_declare_final_reply(whole);
+                let _ = self.actions.send_declare_token_reply(7, key, begun);
+                let _ = self.actions.send_push_literal(put, b"v", true);
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(all(
+                feature = "liveliness-get",
+                feature = "queryable",
+                feature = "listen",
+                feature = "threads"
+            ))]
+            Command::EndAndAnswer(ended, answered, key) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.batch_start();
+                let _ = self.actions.send_declare_final_reply(ended);
+                let _ = self.actions.send_declare_token_reply(7, key, answered);
+                let _ = self.actions.send_declare_final_reply(answered);
+                let _ = self.actions.batch_stop();
             }
             #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
             Command::EndAnswer(id) => {
@@ -2992,6 +3099,29 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.batch_start();
                 self.apply(Command::TellTimeout(first));
                 self.apply(Command::TellTimeout(second));
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(all(
+                feature = "query",
+                feature = "queryable",
+                feature = "listen",
+                feature = "push",
+                feature = "threads"
+            ))]
+            Command::ReplyAndEnd(rid, key) => {
+                let reply = wz_session_core::response_build::build_response_reply(
+                    rid,
+                    wz_session_core::wire_key::WireKey::literal(key).expect("a literal key"),
+                    b"v",
+                )
+                .expect("a reply of a few bytes");
+                let _ = self.actions.batch_start();
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Response(Box::new(reply)),
+                    true,
+                    false,
+                );
+                self.apply(Command::EndReplies(rid));
                 let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "query")]
@@ -8207,12 +8337,30 @@ mod held_close;
     feature = "connectivity"
 ))]
 mod heard_to_end;
+// The callbacks of what one read holds let no link's lease run out.
+#[cfg(all(
+    wz_keeps_between,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "connectivity"
+))]
+mod keeps_between;
 // The keep-alives of a session sent beside its read.
-#[cfg(all(feature = "push", feature = "lease-beside-read"))]
+#[cfg(all(feature = "push", feature = "paced-window"))]
 mod lease_turn;
 // The timers of a transport row as the wire shows them, for every preset's rule.
 #[cfg(feature = "push")]
 mod row_timers;
+// The keep-alives of every link sent by the session's own lease task.
+#[cfg(all(
+    feature = "push",
+    feature = "listen",
+    feature = "lease-beside-read",
+    feature = "model"
+))]
+mod own_lease;
 // The keep-alives of a path's links sent by its lease task.
 #[cfg(feature = "link-tasks")]
 mod path_lease;
@@ -8284,6 +8432,9 @@ mod promised_put_heap;
 // What a session allocates when it listens on a port again after its open.
 #[cfg(all(feature = "listen", feature = "listen-in-background"))]
 mod relisten_heap;
+// What the log says of a port the session goes on without.
+#[cfg(all(feature = "push", feature = "listen-in-background"))]
+mod listener_refused;
 // The transport a session's links offer, and the modes a build refuses.
 #[cfg(feature = "push")]
 mod transport_mode;
@@ -8673,6 +8824,17 @@ mod close_tells;
 mod close_beside;
 #[cfg(feature = "push")]
 mod close_drain;
+// How long a session's close listens to a peer whose stack throws away at a reset what it had.
+#[cfg(all(feature = "listen", feature = "push"))]
+mod close_quiet;
+// What a session's close does with what it took and its links' full streams have not.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+mod close_rest;
 #[cfg(all(
     feature = "listen",
     feature = "push",
@@ -8802,6 +8964,14 @@ mod lost_in_a_wait;
 // The sends of a build whose reader waits, each ended in the call that makes it.
 #[cfg(all(feature = "queryable", feature = "push", wz_in_place))]
 mod ends_in_the_call;
+// A get of two peers whose link to one takes no request.
+#[cfg(all(
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable"
+))]
+mod unasked;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;
@@ -8880,6 +9050,17 @@ mod let_go;
 // What a write filter lets through before its peers have told all they hold.
 #[cfg(all(feature = "std", feature = "push", feature = "declare"))]
 mod untold;
+// What a publisher of a client that asks its peer one Interest at a time puts before each answer.
+#[cfg(all(
+    feature = "std",
+    feature = "push",
+    feature = "listen",
+    feature = "interest-answer",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod first_values;
 // A put's key named by the id of the build's key table, where the link agreed the table.
 #[cfg(all(feature = "push", feature = "static-key-ids"))]
 mod key_table;
@@ -8960,11 +9141,7 @@ mod stats_registry;
 #[cfg(feature = "push")]
 mod step;
 // The session's warnings and its links', as the tests that read them do.
-#[cfg(any(
-    feature = "push",
-    feature = "query",
-    all(feature = "liveliness-get", feature = "open-plan")
-))]
+#[cfg(any(feature = "push", feature = "query", feature = "liveliness"))]
 mod warnings;
 // Two threads of the host step one session at once.
 #[cfg(all(feature = "push", feature = "threads"))]
@@ -8979,6 +9156,15 @@ mod transmit_hold;
 // nothing of the session held.
 #[cfg(all(feature = "push", feature = "listen", wz_runtime_link_owes))]
 mod tx_pool;
+// A write some of its links took and another that stands did not.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[cfg(feature = "push")]
+mod took_in_part;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "push")]
 mod tx_expiry;

@@ -264,7 +264,7 @@ pub struct KeyStated {
     /// Whether the entity is announced on the key the caller handed, or on its own declaration.
     pub announced: bool,
     /// Whether the session's closed key gate admits the key in the entity's role first
-    /// ([`RowAsk::gated_kind`]).
+    /// (`RowAsk::gated_kind`).
     pub gated: bool,
     /// Whether the declaration is refused while the session's links are lost and it refuses a
     /// write to them, which the caller of [`SessionTables::declare`] judges under its take: for an
@@ -381,7 +381,7 @@ pub struct FilterAsk<'k> {
     /// The schema of its entity's encoding.
     pub schema: Option<&'k [u8]>,
     /// Whether a write of its entity that brings nothing of its own is sent plain, the way made as
-    /// the row is written ([`PlainWay::of`](super::PlainWay::of)): kept where the entity's own
+    /// the row is written (`PlainWay::of`): kept where the entity's own
     /// declaration names its key and it is addressed to no one node.
     #[cfg(feature = "alloc")]
     pub plain: bool,

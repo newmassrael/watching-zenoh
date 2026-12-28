@@ -433,6 +433,10 @@ fn a_peer_that_ends_its_link_at_a_loss_hears_the_long_puts_behind_one_cut_for_ro
         let whole = fragments();
 
         sim.withhold_room(LISTENER_AT);
+        // A send that ends in its call leaves no fragment with a link whose stream takes none: the
+        // chain begins with the one write the stream takes.
+        #[cfg(wz_in_place)]
+        super::sim::room_for_one_write(LISTENER_AT);
         let _ = long_put(&client, b'c', CongestionControl::Drop);
         sim.give_room(LISTENER_AT);
         sim.turns_to_rest();

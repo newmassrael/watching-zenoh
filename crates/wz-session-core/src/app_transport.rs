@@ -27,7 +27,7 @@
 //! may not do there is let go of anything counted ([`ONE_THREAD_LETS_GO`]): the counts are the
 //! library's calls' alone, and the last one of a session gives its memory back. So the waiter is
 //! woken with the table's lock held, by the waker its row keeps, and a run of rows the call
-//! retired stays in the table for the library's next ([`Performer::Program`]).
+//! retired stays in the table for the library's next (`Performer::Program`).
 //!
 //! # The drive thread
 //!

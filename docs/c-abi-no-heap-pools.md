@@ -644,7 +644,8 @@ suites (C1co, Layer Z) unchanged.
     as zenoh-pico allocates only for a schema, and a kept sample, reply or query copies its schema
     into the payloads' area with its other bytes.
     The bytes of payloads, strings and slices are blocks of one arena beside them, of
-    `HELD_PAYLOAD_BYTES` bytes, its allocator's control among them (a TLSF allocator, each payload a
+    `HELD_PAYLOAD_BYTES` bytes (at the default, which a host's pages alone hold, memory taken whole
+    reserves the bytes of a full channel instead), its allocator's control among them (a TLSF allocator, each payload a
     block of its own bytes, refused only when no free block holds it; `bytes.rs` `Block` with its
     count in its head in place of `Arc<Backing>`; docs/size/steps/payload-arena.md); every constructor and copy is fallible and answers
     `_Z_ERR_SYSTEM_OUT_OF_MEMORY` with its output null, an alias's release run at once. A reply's and
@@ -741,14 +742,17 @@ suites (C1co, Layer Z) unchanged.
       follows those units; a liveliness get copies its key twice (`ke.to_owned()` and the gate's
       `clone`), once of which goes with U8's gate.
     - History and replay: done for the answer. The program's storage, sized by
-      `zext_replay_publisher_storage_size`, holds past the rings an answer area (`AnswerArea`:
-      the order of the cells, each frame's length, a copy of every frame and one frame's room for
-      the release), aligned wherever the storage starts; one answer at a time copies into it under
-      the cache's lock and replies after it, so an answer allocates nothing. zenoh-pico answers
-      its cache the same way (one outbox held for the whole answer, the cache's lock only for the
-      copy); zenoh-ext replies under a read lock of its cache, so its answers run side by side and
-      a send waits for them. A query asked of the cache from inside a callback of its own answer,
-      on the answering thread, would wait on that answer. The `replay` row's rounds put and do not answer, so the row does not move with it.
+      `zext_replay_publisher_storage_size`, holds past the rings the frames they gave up before an
+      answer sent them and two frames' room, one an answer's frame is copied into under the cache's
+      lock and sent from after it, one for the release, so an answer allocates nothing. Each frame
+      carries a bit for each of the 32 answers that still needs it, so answers of several links go
+      on side by side with no copy of the rings each. zenoh-pico answers its cache one query at a
+      time (one outbox held for the whole answer); zenoh-ext replies under a read lock of its cache,
+      so its answers run side by side and a send waits for them. A send here goes at once to every
+      link but those that are answered, each of which is owed it behind its own answer by a bit of
+      the same rows, and the session passes such a link over by the number of the answer it began
+      with, so a value goes to a link once and a peer that stops reading holds up its own link alone. The `replay` row's rounds put and
+      do not answer, so the row does not move with it.
     - End-to-end and catalogs: the supervision's streams and the catalogs' entries are lent under
       the process's rows already (`ProcessRows`). In this crate their doors allocate the state's
       `Box<Mutex<..>>` when it is made (U9) and a refusal's text (`format!` and `to_string`
@@ -897,7 +901,7 @@ The limits zenoh-pico has a constant for already default to it (`PICO_UNICAST_BA
 `MAX_KEYEXPR_BYTES` keeps 256: zenoh-pico bounds no key, and a shorter bound would refuse keys a
 router declares and samples it delivers that zenoh-pico takes. The limits of what the peer writes
 (`MAX_INBOUND_SUB_INTERESTS`, `MAX_REMOTE_DECLS`, `MAX_PEER_KEYEXPR_ALIASES`, and
-`MAX_MEMBER_KEYEXPRS`, one group member's own keyexprs, whose default is one peer's 16) keep theirs too: the
+`MAX_MEMBER_KEYEXPRS`, one group member's own keyexprs, whose default is one peer's) keep theirs too: the
 peer, not the program, decides how many it sends, and zenoh-pico allocates each as it comes with no
 bound, so a lower preset would refuse declarations zenoh-pico accepts. Their memory is cut by the
 form of their rows instead: one pool of each kind the faces share, bounded by what the session's
@@ -1342,7 +1346,7 @@ that hold it, read against the features each image turns on in `wz-capi-coop`
 | none of the four | 456 |
 
 None of the four turns on `std`, `router`, `open-plan`, `admin-space`, `transport-shm`,
-`gossip`, `read-team`, `lease-beside-read`, `driven-reader`, `interceptors`, `link-tasks`
+`gossip`, `read-team`, `paced-window`, `driven-reader`, `interceptors`, `link-tasks`
 or `tls-rustls`; `wz_owners` (`build.rs`) needs `read-team` and is off in all four.
 
 ### 10.2 The classes

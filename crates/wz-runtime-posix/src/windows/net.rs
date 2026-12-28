@@ -28,7 +28,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use windows_sys::Win32::Networking::WinSock as ws;
 use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::GroupInterface;
-use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
+use wz_runtime_coop::udp_link::{DatagramSocket, ReceiveRoom, Received, SERVICE_WAIT_MS};
 
 #[cfg(feature = "host-multicast")]
 use crate::group::Arrival;
@@ -633,6 +633,10 @@ impl DatagramSocket for WindowsUdpSocket {
         *error == WindowsNetError::Bind(ws::WSAEADDRINUSE)
     }
 
+    fn error_code(error: &WindowsNetError) -> Option<i32> {
+        crate::group::CallFailure::code(error)
+    }
+
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = super::WindowsWaits;
 
@@ -646,6 +650,26 @@ impl DatagramSocket for WindowsUdpSocket {
         match *error {
             WindowsNetError::Send(_, code) => crate::datagram_loss::ended_by(code),
             _ => None,
+        }
+    }
+
+    // Winsock's buffer counts the datagrams' bytes.
+    fn receive_room(&self) -> ReceiveRoom {
+        let mut bytes: i32 = 0;
+        let mut len = core::mem::size_of::<i32>() as i32;
+        // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`' size.
+        let rc = unsafe {
+            ws::getsockopt(
+                self.socket,
+                ws::SOL_SOCKET,
+                ws::SO_RCVBUF,
+                (&mut bytes as *mut i32).cast(),
+                &mut len,
+            )
+        };
+        match u32::try_from(bytes) {
+            Ok(bytes) if rc == 0 && bytes > 0 => ReceiveRoom { bytes, beside: 1 },
+            _ => ReceiveRoom::UNTOLD,
         }
     }
 

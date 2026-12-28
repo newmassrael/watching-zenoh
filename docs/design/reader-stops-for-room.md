@@ -136,10 +136,39 @@ inside a unit counts such a Final with the replies the store had no place for
 ### The expiry
 
 A face records when its read stopped (`DirectFace::owed_since_us`), and its walk is due again
-when the wait ends. Past `wait_before_close` (never past the lease) the session's
+when the wait ends. Past `wait_before_close` the session's
 `tx-expiry-keeps-session` policy settles it as a blocking message's expiry: off, the link is
 closed, as zenoh closes the transport; on, what the face holds is dropped, counted, and the read
-goes on.
+goes on. The lease does not bound this wait, as it bounds a send that waits in its call: nothing is
+held while it runs, so the link's KeepAlive and every other link's work go on.
+
+The wait begins again with each byte the link takes of what it owes. A stack that filled takes none
+until a part of what it holds went, however evenly its peer reads (Linux tells of room once a third
+of the send buffer is free), so a wait that ends asks the stack once more what the peer acknowledged
+(`StreamSocket::acked_by_peer`): where that moved since the wait began, the peer reads, and the wait
+begins again. It is asked as a wait begins and as it ends, never by a send.
+
+| Link | What says that the peer reads |
+|---|---|
+| TCP and TLS on Linux and Android | `tcpi_bytes_acked` of `TCP_INFO` |
+| TCP and TLS on Windows | `BytesOut` less `BytesInFlight` of `SIO_TCP_INFO` |
+| any other (macOS, lwIP, Zephyr, a Unix-domain socket, vsock, WebSocket, QUIC, a program's transport) | the bytes the link takes alone: a peer that leaves it no room for `wait_before_close` is one that reads nothing |
+
+The lease of a link whose read stopped is judged by the peer's bytes. What the peer sends meanwhile, its
+KeepAlives among it, lies unread in the stream, so nothing the session reads says that it lives; and
+that something lies there says it of no one, as a peer that stopped leaves its last bytes there for
+good. Where the lease ends, and only there, the stack is asked what it counts of the peer
+(`StreamSocket::peer_counts`): the bytes that came, read or not, and those it acknowledged. The peer is
+heard where they moved since a lease of the link last ended, so a peer that lives keeps its link for as
+long as the read stands still, and one that stopped has at most one lease more. A peer whose stream is
+full both ways moves neither, and the lease ends its link: two sessions that stop each other's read
+have that end or the spent wait above, whichever comes first.
+
+| Link | What says that the peer lives |
+|---|---|
+| TCP and TLS on Linux and Android | `tcpi_bytes_received` and `tcpi_bytes_acked` of `TCP_INFO` |
+| TCP and TLS on Windows | `BytesIn`, and `BytesOut` less `BytesInFlight`, of `SIO_TCP_INFO` |
+| any other | what the session reads alone: a read that stands still for a lease ends the link |
 
 ## 5. The read stops past a batch
 
@@ -166,8 +195,8 @@ its peer's read: a reader that stops at its first owed answer makes its own room
 
 A link that owes answers is read on while the Requests read past them fit one batch. Every record
 but a Request is handed as it is read: a peer's answers to this session's gets, its declarations,
-its Interests, its data. None of them makes an answer this link is owed, so none waits for room,
-and none is dropped. A Request read while its link owes, or while Requests read before it are still
+its Interests, its data. None of them makes an answer this link is owed, so none waits for the link's
+room, and none is dropped; an answer to a get may wait for the program instead (section 8). A Request read while its link owes, or while Requests read before it are still
 kept, is kept undispatched (`KeptRequests`, `crates/wz-capi-coop/src/engine/parked.rs`): its bytes
 as the frame held them, its key resolved as it was read, and the channel and priority of its frame.
 Once the link owes nothing its walk hands the kept Requests in the order they came, before it reads
@@ -235,7 +264,8 @@ The record it would read next stays where the link holds it, in its stream or in
 receive keeps (`UnicastRx::resumes_datagram`). The face is told so (`ReadFacts::reads_stopped`)
 and waited on for its room alone (`LinkWait::room`): its input is left unread, and a wait on it
 would end at once. Its own time is served as a face whose input is held back is
-(`ThroughInput::Serve`), so its lease and its wait for room are judged.
+(`ThroughInput::Serve`), so its lease, by what the stack counts of the peer (section 4, "The expiry"),
+and its wait for room are judged.
 
 The store is one per session, fixed when it opens: the batch, and room past it for one Request of
 the most bytes the session reads (a head, the longest key, `caps::MAX_KEYEXPR_BYTES`, and the
@@ -249,7 +279,7 @@ shared by every face; a Request longer than that, which a build whose chains gro
 `transport/link/rx/max_message_size` may rejoin (`growing-chains`), is kept nowhere: while its link
 owes answers, or Requests read before it are kept, its last fragment stays in the stream
 (`EventSink::leaves_long_request`) and the fragments before it in their chain, and it is handed whole
-in its turn. Only a Request is left so, known by the first byte of its chain, so the read of the
+in its turn. Only a Request is left for the link's room, known by the first byte of its chain, so the read of the
 peer's answers goes on past one of any length. zenoh waits in the same place, its receive task in
 the send of the answer before the Request (section 2), and its requester is answered late and not
 with nothing. The store holds each kept Request with its face's link (`FaceGate::link`), and one
@@ -278,8 +308,8 @@ session's read now waits for room only once it has read a batch of Requests it c
 two sessions that each send the other a few gets drain each other's streams and both finish. Two
 that each send the other more than a batch of Requests whose answers fill the stream both stop, and
 neither reads the other's answers: the cycle is the one upstream has, and it ends as upstream ends
-it. Each link's wait for room is spent after `wait_before_close` (`owed_wait_us`, never past the
-lease); what it owes is then sent as a send whose wait was spent (`RoomAsk::Spent`), which the
+it. Each link's wait for room is spent after `wait_before_close` (`owed_wait_us`) in which its peer
+read nothing; what it owes is then sent as a send whose wait was spent (`RoomAsk::Spent`), which the
 session's expiry policy settles, closing the link where the policy closes (section 4, "The
 expiry"). No step waits in between: a stopped face is waited on for its room and its due.
 
@@ -420,8 +450,8 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
 
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
-in all of this: a link that stays full for `wait_before_close` (never past the lease,
-`owed_wait_us`) has what it owes sent once more as a send whose wait was spent
+in all of this: a link that stays full for `wait_before_close` (`owed_wait_us`), its peer reading
+nothing, has what it owes sent once more as a send whose wait was spent
 (`RoomAsk::Spent`), which the session's expiry policy settles (section 4, "The expiry").
 
 ### The least store
@@ -484,7 +514,9 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
    read task, or a callback on it. Nothing is kept for a later step to send: no reply, no Final, no
    Request, no record of what a peer was told, no retraction.
 2. The wait has a bound: `wait_before_close`, never past the lease (`wait_within_lease_us`), the bound a
-   put has in every build. A spent wait is an expiry, which the session's policy settles
+   put has in every build, since the call may hold up the read that hears the peer and the KeepAlive the
+   peer waits for. What a build with `reader-never-waits` keeps for a later step holds up neither, and
+   the lease does not bound its wait (section 4, "The expiry"). A spent wait is an expiry, which the session's policy settles
    (`tx-expiry-keeps-session`): off, the link is closed; on, the message is dropped and counted, as
    zenoh-pico's client leaves its session open past a send its socket failed. A stream that took
    nothing for its wait is asked once by each send behind, with no wait, until it takes a byte, which
@@ -513,7 +545,7 @@ zenoh-pico's. It is the build without `reader-never-waits` (`wz-capi-coop`'s fea
 | | zenoh-pico (the pinned version) | this build |
 |---|---|---|
 | A client's link with no room | the socket blocks and the write waits in it (`vendor/zenoh-pico/src/link/link.c` @ `size_t wb = link->_write_f(link, bs.start, n, socket);`), no send timeout being set on it; the read task waits so for a reply it makes | the same wait, in the send |
-| Its bound | none: the write waits as long as the other end does not read. Two zenoh-pico sessions do not wait on each other, since the listener's accepted sockets do not block (next row) | `wait_before_close`, never past the lease, then the close of clause 2 |
+| Its bound | none: the write waits as long as the other end does not read. Two zenoh-pico sessions do not wait on each other, since the listener's accepted sockets do not block (next row) | `wait_before_close`, never past the lease, as every wait in a call is, then the close of clause 2 |
 | A link to a peer with no room | the socket does not block (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`); the write that took a part or nothing is a failure (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`) the send to the peers does not read, so the message is lost with no word and the next batch follows a torn one on the stream | the wait of a client's link |
 | A sender behind another | a blocking one waits for the transmit lock, a droppable one tries it (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) | clause 4 and clause 5 |
 
@@ -568,3 +600,66 @@ losing what it answered as sent. Under this load clause 6 is what this build doe
 (`atomic-tx`, `publish-targets`) turn it on: a face's own place is there so that one face's wait holds
 no other, a program's own transport makes its room in the program's own steps, and a promise of room on
 every face is asked with no face waited for.
+
+## 8. The read of a link stops behind a get's callback
+
+### The defect
+
+The calls of one get never overlap. A reply another link brings while one runs waits in the session's
+hold of replies (`MAX_PENDING_REPLIES` rows, and the bytes of the key arena), and one that found no
+room there was let go of: two peers answering faster than the callback takes them lost what the hold
+could not keep. zenoh waits in that place, its receive task inside the callback of the reply before.
+
+### The invariant
+
+What an answer is handed or kept by is taken before the answer is read, in the one hold of the
+session's lock that asks for it (`SessionTables::place_answer`): the call of its get, where none runs
+and none is waited for, or a place in the hold. Where there is neither, the read of THAT LINK stops
+before the answer (`EventSink::leaves_answer`, `crates/wz-capi-coop/src/engine/direct/left.rs`): the
+record stays where the link holds it, the link's stream holds its peer back, and the thread reads its
+other links. A thread never waits. The last fragment of a long answer is left so, the fragments before
+it staying joined. A call or a place taken and not used (a reply consolidated away, or of a get that
+ended) is given back once the reply is handled.
+
+Only a reply whose get may be answered from more than one place asks: while every get of a session was
+asked of one link alone, its answers come one after the other and nothing is taken for them.
+
+### What waited is handed one by one, by a thread that holds no link
+
+The end of a call says whether something waits for it. A link's step that is told so notes it, lets go
+of the link and only then hands what waited (`Session::hand_waited`), one reply in each call, its room
+given back after each and given to one link left behind, in rotation over the links. An owner of the
+pool is marked blocked for that time, so its links are read by another, and the seat gives the calls to
+an owner as it gives the ends of gets. A step that made such a call reads no other
+record, of any kind, before it lets go of the link: a slow subscriber's Push behind the answer would hold
+up what waited. Nor does a step go on past a call that returns ten milliseconds or more after it began.
+So where a thread reads several links, each waits for one call of every link that answers, one round of
+them, and not for those of a batch, however the answers lie in their frames.
+
+A link left behind keeps its receive buffer. So a host's session has a buffer for each link
+(`RX_POOL_BUFFERS`); an image for no operating system has two by default, and there a link that finds
+none free is read late, not lost.
+
+### Its ends, and its lease
+
+A get that ends (its deadline, its cancellation, its querier's undeclaration, the session's close) has
+every link left read on at once, whether the call that runs has returned or not
+(`Session::read_left_links`). A link stopped here waits for the program and not for its peer, so what
+its peer sent and nobody read counts as heard at each look at its lease
+(`LinkPump::hear_unread`), and the link's own KeepAlives leave meanwhile. This is not the rule of a
+read stopped for the link's room (sections 4 to 6), which leaves the link to its lease. Where both stop
+one link, the rule of the room holds.
+
+### What it leaves
+
+- Everything else a stopped link carries waits behind the answer: its peer's values, its answers to
+  other gets, its declarations and its Close. A peer that dies meanwhile is found once the link is read
+  on.
+- A callback that itself waits for something a stopped link is yet to bring waits till its get's
+  deadline. Where as many callbacks as reading threads stand, no link is read.
+- A peer whose answers are taken so slowly that its link has no room for the length of a send's wait is
+  refused by its own session. One batch of many short replies may take longer to hand than that.
+- A datagram link holds nobody back: what its socket has no room for is lost.
+- A reply that no link's read can stop before is still let go of where the hold is full, and its get told
+  `Reply lost`: one of the session's own queryables or tokens, of a group's member, or passed on by the
+  engine's router.

@@ -873,7 +873,7 @@ pub(crate) fn dials_behind(plan: &OpenPlan) -> bool {
 }
 
 /// `plan` with the endpoints its open tries once before those it connects behind it
-/// ([`dialled_behind`]), each in the order stated: the engine dials one endpoint at a time until a
+/// (`dialled_behind`), each in the order stated: the engine dials one endpoint at a time until a
 /// link is up, and zenoh's open tries the first whatever becomes of the others, which it connects on
 /// tasks of their own (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `self.spawn_peer_connector(endpoint.clone()).await`). The material an endpoint states goes with
@@ -1714,9 +1714,11 @@ pub(crate) mod tests {
             dropped_unless(cfg!(feature = "quic"), "initial_mtu")
                 .map_or_else(|| Ok(vec![String::from(sized)]), Err)
         );
+        // A build with no TLS link has nothing that acts on the key it reads first.
+        let tls = cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls"));
         assert_eq!(
             listened("tls/127.0.0.1:0#none=lo;enable_mtls=true"),
-            Err(PlanNotOpened::EndpointKeyUnread)
+            Err(dropped_unless(tls, "enable_mtls").unwrap_or(PlanNotOpened::EndpointKeyUnread))
         );
         assert_eq!(
             listened("tcp/127.0.0.1:0#none=lo;so_sndbuf=4096"),
@@ -1772,7 +1774,7 @@ pub(crate) mod tests {
     fn the_abis_choice_of_the_keep_alives_reaches_the_config() {
         let left = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);
         assert_eq!(left.config.lease_beside_read, None);
-        #[cfg(feature = "lease-beside-read")]
+        #[cfg(feature = "paced-window")]
         {
             let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
                 .expect("a document this engine reads");

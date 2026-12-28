@@ -7083,7 +7083,9 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             usrpwd: None,
             // zenoh-pico's read, lease and keep-alive are futures of one executor, so a
             // callback that blocks stops its keep-alives too (`vendor/zenoh-pico/src/api/api.c`
-            // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start).
+            // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start). A session
+            // whose `lease-beside-read` policy is on sends them from a task of the engine's own,
+            // not by turns of this ABI's, which is what this asks.
             lease_beside_read: None,
             pubkey: None,
             // zenoh-pico names no region.
@@ -7490,10 +7492,10 @@ unsafe fn place_in<'a>(
     let room = room.assume_init_mut();
     let limits: &mut SessionLimits = limits_at.write(opening_limits());
     #[cfg(feature = "config-limits")]
-    let mut held = crate::process_pool::Held::BUILD;
+    let mut held = crate::process_pool::Held::LEAST;
     // No config of a build without `config-limits` states a held value.
     #[cfg(not(feature = "config-limits"))]
-    let held = crate::process_pool::Held::BUILD;
+    let held = crate::process_pool::Held::LEAST;
     let mut endpoints =
         ValuePlace::new(place_within(&mut room.endpoints)).write(ReadEndpoints::unread());
     let read = read_open_in(
@@ -8022,9 +8024,8 @@ unsafe fn assemble_stated<'a>(
     // stated on the session here, where the policy is at hand, and read off it by the open's step
     // that would open them (`open_session_links`): a build whose domain leaves the value out holds
     // neither. One the application drives is one before that step.
-    let activation = policy.link_activation();
-    let at_first_run = activation == LinkActivation::AtFirstRun;
-    if activation != LinkActivation::AtOpen {
+    let at_first_run = policy.link_activation() == LinkActivation::AtFirstRun;
+    if policy.link_activation() != LinkActivation::AtOpen {
         #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         if *app_driven {
             prepared.driven_by_program();
@@ -9746,7 +9747,10 @@ pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResu
 
 /// pico `zp_start_lease_task`: starts nothing, as pico's does not, the lease being checked by the
 /// executor `zp_start_read_task` starts. No session, and a closed one, are refused as that start
-/// refuses them (cell `zp_start_lease_task 1 live-empty`).
+/// refuses them (cell `zp_start_lease_task 1 live-empty`). A session whose `lease-beside-read`
+/// policy is on has a lease task, which the read task's start starts: there this starts the one
+/// [`zp_stop_lease_task`] ended while the read task runs, answering a host that gives it no thread
+/// as that start does, and nothing beside one that runs, or with no read task running.
 ///
 /// # Safety
 /// `zs` must be null or a live loaned session.
@@ -9758,15 +9762,30 @@ pub unsafe extern "C" fn zp_start_lease_task(
 ) -> ZResult {
     match session_of(zs) {
         Ok(handle) if handle.drive.is_closed() => Z_ERR_SESSION_CLOSED,
+        #[cfg(feature = "lease-beside-read")]
+        Ok(handle) => read_task_start_code(handle.drive.start_own_lease_task()),
+        #[cfg(not(feature = "lease-beside-read"))]
         Ok(_) => Z_OK,
         Err(refused) => refused,
     }
 }
 
-/// pico `zp_stop_lease_task` — a no-op in pico 1.10.1 too.
+/// pico `zp_stop_lease_task` — a no-op in pico 1.10.1 too. A session whose `lease-beside-read`
+/// policy is on has its lease task ended once this returns, its read task left running, which sends
+/// the keep-alives between its callbacks until [`zp_start_lease_task`] or the next start of the read
+/// task. It may be called from a callback of the session. `Z_OK` whatever the session.
+///
+/// # Safety
+/// `zs` must be null or a live loaned session.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
-pub unsafe extern "C" fn zp_stop_lease_task(_zs: *mut z_loaned_session_t) -> ZResult {
+pub unsafe extern "C" fn zp_stop_lease_task(zs: *mut z_loaned_session_t) -> ZResult {
+    #[cfg(feature = "lease-beside-read")]
+    if let Ok(handle) = session_of(zs) {
+        handle.drive.stop_own_lease_task();
+    }
+    #[cfg(not(feature = "lease-beside-read"))]
+    let _ = zs;
     Z_OK
 }
 
@@ -10750,13 +10769,18 @@ pub unsafe extern "C" fn zp_read_task_is_running(zs: *const z_loaned_session_t) 
 }
 
 /// Whether the session's LEASE task is running (pico
-/// `zp_lease_task_is_running`). See [`zp_read_task_is_running`].
+/// `zp_lease_task_is_running`). See [`zp_read_task_is_running`]; the session's own lease task where
+/// its `lease-beside-read` policy is on.
 ///
 /// # Safety
 /// `zs` must be null or a live loaned session.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_lease_task_is_running(zs: *const z_loaned_session_t) -> bool {
+    #[cfg(feature = "lease-beside-read")]
+    if let Some(runs) = session_handle(zs).and_then(|handle| handle.drive.own_lease_task_runs()) {
+        return runs;
+    }
     zp_read_task_is_running(zs)
 }
 

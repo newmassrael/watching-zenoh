@@ -4,9 +4,9 @@
 //! What a session's close does with the reliable puts it accepted and its link has not written:
 //! each link writes what it holds before its stream ends, whether or not the close is told to its
 //! peer (`TxQueueConf::tells_its_end`), which decides only whether a Close goes behind it. The
-//! close waits for the stream's room within the link's close window, the keep-alive interval,
-//! given again each turn the stream takes bytes, so a peer that reads slowly still has it all and
-//! one that reads nothing holds the close no longer than that window. The tests run in the
+//! close waits for the stream's room for as long as it lets its peer be silent, the lease the peer
+//! said, and for its linger in all, so a peer that reads slowly still has it all and
+//! one that reads nothing holds the close no longer than that. The tests run in the
 //! simulated world (`tests::sim`) under each seed of its list, the session dialling the world's
 //! stand-in over a stream whose room the test withholds and gives.
 
@@ -27,6 +27,8 @@ use crate::{CoopConfig, EngineHold};
 const PUTS: usize = 4;
 
 const KEY: &str = "demo/close";
+
+const LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
 /// The cases of a close: told to its peer or not, as a client and as a peer that dialled the
 /// stand-in.
@@ -125,8 +127,7 @@ fn a_close_writes_the_puts_it_accepted_told_or_not() {
     });
 }
 
-/// A close whose stream never has room again ends within the link's close window, which is below
-/// the session's lease, told or not: the close waits for a slow peer and not for one that
+/// A close whose stream never has room again ends within the link's linger, told or not: the close waits for a slow peer and not for one that
 /// reads nothing, and what the stream did not take is not written. A close with nothing to write, no
 /// put owed and no Close to tell, waits for no room. The CONTROL is the put the stream owes
 /// before the close, where a link keeps a rest. Turned red by a close that waits without bound on a stream that
@@ -137,7 +138,6 @@ fn a_close_on_a_stream_that_takes_nothing_ends_within_its_window() {
     each_seed(|seed| {
         for (tells, whatami) in CASES {
             let sim = Sim::new(seed);
-            let lease_us = sim.config().lease_ms * 1000;
             let (router, engine) = opened(&sim, tells, whatami);
             sim.withhold_room(STAND_IN_AT);
             if KEEPS_REST {
@@ -157,8 +157,8 @@ fn a_close_on_a_stream_that_takes_nothing_ends_within_its_window() {
                 "told {tells} as {whatami:?}: whether the close waited for the stream's room"
             );
             assert!(
-                waited_us < lease_us,
-                "told {tells} as {whatami:?}: within its window, {waited_us} us of a {lease_us} us lease"
+                waited_us <= LINGER_US,
+                "told {tells} as {whatami:?}: within its linger, {waited_us} us"
             );
             assert!(
                 SessionDrive::is_closed(&*engine),
@@ -293,7 +293,7 @@ fn a_close_waits_for_room_with_nothing_held_and_a_read_beside_it_lets_go_of_no_l
                 // A read beside the wait finds the session closed, and one past that look, at its
                 // rows as the close began, leaves the link to the close.
                 let read = SessionDrive::step_once(&*reads, 0);
-                let let_go = reads.let_go_links(&mut crate::engine::HoldersWait::new());
+                let let_go = reads.let_go_links(u64::MAX, &mut crate::engine::HoldersWait::new());
                 left.set((read.is_err() && !let_go, reads.links_held()));
             }
             room_again(STAND_IN_AT);

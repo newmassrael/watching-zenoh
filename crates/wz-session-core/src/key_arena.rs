@@ -25,9 +25,9 @@
 //!
 //! # Near and far blocks
 //!
-//! Those are the near blocks, the first [`NEAR_KEY_BYTES`](far::NEAR_KEY_BYTES) of an arena, whose
+//! Those are the near blocks, the first `far::NEAR_KEY_BYTES` of an arena, whose
 //! every step is a walk. An arena of more, which a host's session may reserve the addresses of, keeps a
-//! key no near block holds among its far blocks ([`far`]), whose steps do not grow with what it holds.
+//! key no near block holds among its far blocks (`far`), whose steps do not grow with what it holds.
 //!
 //! # Sharing
 //!
@@ -940,7 +940,7 @@ impl<'a> KeysLocked<'a> {
 /// The state of a key space whose blocks lie apart from it: the field a region of the build's shape
 /// keeps among the fields its open writes, the space's blocks a row of the session's arena past
 /// every row the open writes, so the keys' bytes are written as keys are made and the open writes
-/// none of them ([`KeySpace::over`]).
+/// none of them (`KeySpace::over`).
 ///
 /// All zero bytes are a space not yet opened ([`ZeroEmpty`]): its state is written once, by
 /// [`Self::space_at`], when the session that holds it opens, and every key is made after.

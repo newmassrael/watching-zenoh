@@ -451,6 +451,8 @@ struct CountingLink {
     rx_pools: std::sync::Mutex<alloc::vec::Vec<crate::link::RxPoolShape>>,
     /// Each outbound queue's shape the session told the link to take, in order.
     tx_shapes: std::sync::Mutex<alloc::vec::Vec<crate::link::TxQueueShape>>,
+    /// The lease the session told the link last.
+    lease_ms: core::sync::atomic::AtomicU64,
     /// The longest best-effort frame the link carries apart from its reliable ones; none for a
     /// link that carries both alike. Read once, where the session is made over the link.
     apart: Option<usize>,
@@ -548,6 +550,10 @@ impl BoxedLinkDriver for CountingLink {
             .lock()
             .expect("no shape panicked")
             .push(shape);
+    }
+
+    fn set_lease(&self, lease_ms: u64) {
+        self.lease_ms.store(lease_ms, Ordering::SeqCst);
     }
 
     fn batch_length_prefixed(&self) -> bool {
@@ -2672,6 +2678,36 @@ fn an_established_links_queue_is_shaped_over_its_reliable_batch() {
     let shapes = told();
     assert_eq!(shapes, vec![actions.tx_queue_shape()]);
     assert_eq!(shapes[0].batch_bytes, 1024);
+}
+
+/// An established link is told the lease the session adopted, which its close listens to the peer
+/// for, whatever the peer calls itself and whichever end dialled. The CONTROL is the link before,
+/// told none. Turned red by an Established that tells a link no lease, or not one of a peer that
+/// dialled (`SessionLinkActions::enter_established`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-init-body",
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
+))]
+#[test]
+fn an_established_link_is_told_the_lease_whichever_end_dialled() {
+    use crate::WhatAmI;
+    for accepted in [true, false] {
+        for role in [WhatAmI::Peer, WhatAmI::Client, WhatAmI::Router] {
+            let (actions, link) = bundle();
+            actions.note_link_role(accepted);
+            actions.fact_peer_whatami(|slot| *slot = Some(role.to_wire()));
+            let told = || link.lease_ms.load(Ordering::SeqCst);
+            assert_eq!(told(), 0, "CONTROL: no lease before Established");
+            actions.enter_established();
+            assert_ne!(told(), 0, "accepted {accepted}, the peer said {role:?}");
+            assert_eq!(
+                told(),
+                actions.adopted_lease_ms(),
+                "accepted {accepted}, the peer said {role:?}"
+            );
+        }
+    }
 }
 
 /// An established link is told the receive pool upstream's receive task keeps: the configured
@@ -22436,7 +22472,7 @@ mod retraction_naming {
     fn a_pair_a_session_holds_back_is_two_messages_lost() {
         let named = crate::named_key::NamedKey::literal("lab/six").expect("a key");
         for (beside, lost) in [(None, 1), (KeyBeside::declared(6, "lab/six", None), 2)] {
-            // An expiry that keeps the session tells the sender instead, and loses nothing.
+            // An expiry that keeps the session tells the sender of it.
             let mut params = params();
             params.tx_queue.expiry_keeps_session = false;
             let link = Arc::new(KeptLink::default());
