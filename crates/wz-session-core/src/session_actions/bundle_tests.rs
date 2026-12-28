@@ -11787,6 +11787,48 @@ mod link_stamps {
         );
     }
 
+    /// A link whose writer ended under its session is due at once until a step of its loop read it,
+    /// whoever reads the deadlines meanwhile, and the step after holds the lease's wake again, so a
+    /// link that never tells its loss is not read without end. The CONTROL is the lease's wake a
+    /// waiter's reading holds while the sends are open. Turned red by a waiter's reading that holds
+    /// the lease's wake over the end (`TransportTimers::read_due`), or by a step that leaves the due
+    /// at once.
+    #[test]
+    fn a_link_that_ended_under_its_session_is_due_at_once_until_a_step_reads_it() {
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        establish(&actions.link);
+        actions.link.fact_established_at(|slot| *slot = Some(100));
+        let wake = crate::drive::lease_wake_deadline(&*actions);
+        assert!(
+            wake.is_some_and(|wake| wake > 100),
+            "CONTROL: the lease wakes"
+        );
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        actions.link.tx.transport_available.open();
+        assert_eq!(
+            timers.due_ms(&mut engine, &actions, 100),
+            wake,
+            "CONTROL: a waiter's reading holds the lease's wake"
+        );
+        actions.link.tx.transport_available.close();
+        actions.link.rearm();
+        let read = timers.due_ms(&mut engine, &actions, 100);
+        assert!(
+            read.is_some_and(|due| due <= 100) && actions.link.held_due_ms().is_none(),
+            "a waiter's reading leaves it to the step: {read:?}"
+        );
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert!(
+            actions.link.held_due_ms().is_none_or(|due| due > 100)
+                && crate::transport_timers::due_ms(&*actions, 100) != Some(100),
+            "the step read it"
+        );
+    }
+
     /// A peer is lost a whole lease after its last receipt, and not before, whenever the receipt
     /// came: the held due comes, the deadlines are read again and the time left is held. Turned red by a check that judges the due it held without reading the receipt, or
     /// that expires the peer a millisecond before its time.

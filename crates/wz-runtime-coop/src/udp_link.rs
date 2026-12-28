@@ -4796,6 +4796,7 @@ mod tests {
             "the link goes on after a datagram the host refused"
         );
         assert_eq!(link.lost(), None, "CONTROL: the link stands");
+        assert!(!link.holds_input(), "CONTROL: nothing waits to be read");
         link.looped().refusing.set(Some(Refused::Failed));
         assert_eq!(
             link.send_blocking(b"failed", Reliability::Reliable),
@@ -4806,6 +4807,7 @@ mod tests {
             Some(LostCause::OsError(0)),
             "a link that writes nothing more has ended"
         );
+        assert!(link.holds_input(), "its end is read without a wait");
         let sent: Vec<Vec<u8>> = link
             .looped()
             .sent
