@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put to two nodes that waits for the room of one link, whose connection is then reset, answered that the transport did not send it, though the other node's link had taken it. A caller told so sends it again, and the node that has it receives it twice. A put to a set whose links were all lost while it waited read the lost link before the set, and the next put to the same set was answered another way.
+
+What several links answered one message is now folded in one place, folded(): sent where a link took it, whichever others failed, and the failure where none did. The sends to the faces, the put to a set of nodes, the all-or-none put and the rows of the groups read it. A put to a set of nodes that none took, their links lost, is answered that the nodes are unreached, as the next put to them is.
+
+A peer whose only link had ended answered the put made at that moment as not sent and the next one as sent. A peer's transport stands without a link, so both are now answered as made with none up: Z_OK, and no route where the links are reported. A put that waited in the link keeps the failure, since its caller knows it was made before the end, and a client keeps it for every put, its link being its transport.
+'''
+changes = '''
+- wz-capi-coop: folded() is the one fold of several links' answers; deleted the bodies of it SendWait::answer and GroupsSent::answer each held
+- wz-capi-coop: nodes_answer answers a set whose links were all lost in the put's wait as unreached
+- wz-session-core, wz-runtime-coop: a link says whether it ended as a send waited in it (ended_a_wait), and a write asks whether its session fails without the link (fails_unlinked)
+- the policy send-without-link says what a peer's write at the end of its last link is answered
+'''
+verification = '''
+- wz-capi-coop, the tests of the put to a set, a send lost in a wait, a call beside a loss, the room's wait and the all-or-none put: 43 green in the shipped library's features, 30 green with one lock (WZ_COOP_VALUE_LOCKS=off), where a_put_to_a_set_whose_link_is_lost_is_answered_as_one_after is one of them
+- the same without threads: 22 green and one red, a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent, which is red on main without this change too
+- wz-capi-pico, three_peers_dial_once: 6 green
+- clippy of wz-capi-coop in its default form green; the landing preflight answers 0
+'''
+carry = '''
+- A build of the shipped features without threads finds a peer that left in a call's wait only when the wait is spent, where the stream holds nothing to tell it by; the wait reading ahead of the call closes it.
+- A send that some links took and others lost is answered as sent; telling the two apart (ZEXT_SEND_PARTIAL) comes out of the same fold.
+'''
