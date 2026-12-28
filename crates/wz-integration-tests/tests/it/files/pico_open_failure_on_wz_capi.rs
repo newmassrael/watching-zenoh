@@ -29,14 +29,16 @@ use wz_integration_tests::two_libraries::{each_its_own, Answer, JudgedCell};
 
 /// The probe: `mode`, then `listen`, `connect` or `scout` (the scouting locator an open looks
 /// up its peers by) and the endpoints the key is given, each inserted in turn, or `listen+connect`,
-/// the endpoint to listen on and those to connect to, then the code `z_open` returned; or `z_scout`, `locator` and the locator it scouts on, then the code
-/// `z_scout` returned.
+/// the endpoint to listen on and those to connect to, or `listen-or-go-on`, a listen the open is told
+/// to go on without, then the code `z_open` returned; or `z_scout`, `locator` and the locator it
+/// scouts on, then the code `z_scout` returned.
 const PROBE: &str = r#"#include <stdio.h>
 #include <string.h>
 #include "zenoh-pico.h"
 
 static uint8_t key_of(const char *key, int at) {
-    if (strcmp(key, "listen") == 0 || (at == 0 && strcmp(key, "listen+connect") == 0)) {
+    if (strcmp(key, "listen") == 0 || strcmp(key, "listen-or-go-on") == 0 ||
+        (at == 0 && strcmp(key, "listen+connect") == 0)) {
         return Z_CONFIG_LISTEN_KEY;
     }
     if (strcmp(key, "scout") == 0) {
@@ -70,6 +72,9 @@ int main(int argc, char **argv) {
     zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, argv[1]);
     for (int i = 3; i < argc; i++) {
         zp_config_insert(z_loan_mut(config), key_of(argv[2], i - 3), argv[i]);
+    }
+    if (strcmp(argv[2], "listen-or-go-on") == 0) {
+        zp_config_insert(z_loan_mut(config), Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, "false");
     }
     z_owned_session_t session;
     z_result_t rc = z_open(&session, z_move(config), NULL);
@@ -293,6 +298,45 @@ fn an_endpoint_that_is_no_address_among_others_is_refused_by_wz_alone() {
             },
         );
     }
+}
+
+/// A peer told to go on past a listener it cannot open, whose one listen is of a scheme no link has:
+/// zenoh-pico passes the listener over and says that no transport opened, wz names the endpoint's own
+/// cause, the cell `z_open 0 scene-an-endpoint-no-link-opens-told-to-go-on`. Turned red by a wz that
+/// passes the endpoint over.
+///
+/// # Control
+///
+/// Not told to go on, each library names that cause.
+// wz-proves: api-compat-pico pico->wz partial
+#[test]
+#[ignore = "cc-compiles a probe against both libraries; run by run-ci Layer M"]
+fn an_endpoint_no_link_opens_is_named_by_wz_alone_to_an_open_told_to_go_on() {
+    let dir = tempfile::tempdir().expect("tempdir for the probe");
+    let (real, wz) = probes(dir.path());
+    // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+    // `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN = -92,`, and
+    // `vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+    // `_Z_ERR_TRANSPORT_OPEN_FAILED = -102,`.
+    let endpoints = ["nope/127.0.0.1:7447".to_owned()];
+    for exe in [&real, &wz] {
+        let code = open_code(exe, "peer", "listen", &endpoints);
+        assert_eq!(code, "rc=-92", "CONTROL: {}", exe.display());
+    }
+    let code = |exe| open_code(exe, "peer", "listen-or-go-on", &endpoints);
+    each_its_own(
+        &[JudgedCell::named(
+            "z_open 0 scene-an-endpoint-no-link-opens-told-to-go-on",
+        )],
+        Answer {
+            said: code(&real),
+            own: "rc=-102".to_owned(),
+        },
+        Answer {
+            said: code(&wz),
+            own: "rc=-92".to_owned(),
+        },
+    );
 }
 
 /// `z_scout` on a locator no scout can ask on, one of a unicast scheme and one that does not read

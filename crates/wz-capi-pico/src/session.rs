@@ -2780,7 +2780,8 @@ fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
 /// (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`), so its
 /// program never learns that its config names a link the session does not have: the cell
 /// `z_open 0 scene-an-endpoint-that-is-no-address-among-others`. A config that names that endpoint
-/// alone is answered with zenoh-pico's code. An endpoint read and not reached is the engine's to go
+/// alone is answered with zenoh-pico's code, and with that code still where zenoh-pico is told to go on
+/// past a listener: the cell `z_open 0 scene-an-endpoint-no-link-opens-told-to-go-on`. An endpoint read and not reached is the engine's to go
 /// on past ([`OpenPersistence`]).
 ///
 /// A config that states more to dial than the region holds rows for is refused here, as a value of
