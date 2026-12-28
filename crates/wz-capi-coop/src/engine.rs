@@ -22230,10 +22230,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The key goes with the ask that names it, once the history is handed: an entity the
                 // history's callback declares on it tells it first. A client tells it now, as its one
                 // link's refusal of it fails the declaration whole.
-                if owes
-                    && CoopTables::<Abi>::TOLD_KEPT
-                    && !replay::fails_whole(true, core.engine.config.whatami)
-                {
+                if owes && CoopTables::<Abi>::TOLD_KEPT && !core.engine.fails_whole(true) {
                     tables_mut(&mut core.app).untell_keyexprs(&made.told);
                     *held = core::mem::take(&mut made.told);
                 }
@@ -22714,7 +22711,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let (Some(id), Some(_)) = (own_id, &taken) {
                     counted = self.counts_own_token(id, None);
                 }
-                unsent = legs.retraction_unsent(core.engine.config.whatami);
+                unsent = legs.retraction_unsent(core.engine.fails_whole(true));
                 #[cfg(all(feature = "router", feature = "open-plan"))]
                 retired.extend(core.engine.aggregation.take_retired());
                 // A row that stood in no slot changed nothing more; a listener that counted one that

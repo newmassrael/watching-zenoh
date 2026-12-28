@@ -1736,7 +1736,13 @@ fn a_declaration_with_no_link_to_tell_is_told_the_next() {
         }
         engine.undeclare_entity(gone);
         if when == Declared::AfterARefusal {
-            assert_eq!(engine.excluded_faces(), 1, "CONTROL: the link refused it");
+            // A peer is not told that its link lost a change, so its face leaves the view at the
+            // next one, which the closed gate refuses.
+            assert_eq!(
+                engine.excluded_faces(),
+                usize::from(whatami == WhatAmI::Client),
+                "CONTROL: {whatami:?}: the link refused it"
+            );
             assert_eq!(engine.faces_up(), 1, "CONTROL: its end is not read");
             made = Some(told.declare(&engine));
         } else {
@@ -1900,8 +1906,8 @@ fn a_clients_declaration_after_a_refused_replay_waits_for_the_next_link() {
 /// A declaration a stream that ended refuses fails whole in a client's session and stands in a
 /// peer's, as one a datagram link refuses does
 /// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]). The stream is
-/// left to its receive to end, so the face stays up; it is out of the view, so the next declaration
-/// is not written there and stands in both, for the next link to be told. The CONTROL is the
+/// left to its receive to end, so the face stays up; it is out of the view once a change found the end,
+/// and the next declaration stands in both, for the next link to be told. The CONTROL is the
 /// declaration made before the end. Turned red by a refusal of an ended stream the operation is not
 /// told of, in a form that writes it under the session's lock (`Replays::tell_owed`), by a face
 /// left in the view, whose closed gate refuses the next (`Replay::sends_ended`), and by a link
@@ -1941,13 +1947,19 @@ fn a_declaration_an_ended_stream_refuses_fails_a_clients_session_and_stands_in_a
                 usize::from(whatami == WhatAmI::Client),
                 "{whatami:?}: a callback is let go of where its declaration failed"
             );
+            // A peer is told no loss of one link, so its face leaves the view at the next change.
+            assert_eq!(
+                (engine.excluded_faces(), engine.faces_up()),
+                (usize::from(whatami == WhatAmI::Client), 1),
+                "{whatami:?}: a client's is out of the view, and left to its receive"
+            );
+            let next = declare_subscriber(&engine, "demo/r/c", &dropped);
+            assert!(next.is_ok(), "{whatami:?}: no link refuses it: {next:?}");
             assert_eq!(
                 (engine.excluded_faces(), engine.faces_up()),
                 (1, 1),
                 "{whatami:?}: out of the view, and left to its receive"
             );
-            let next = declare_subscriber(&engine, "demo/r/c", &dropped);
-            assert!(next.is_ok(), "{whatami:?}: no link refuses it: {next:?}");
         }
     });
 }

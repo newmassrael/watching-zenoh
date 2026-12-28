@@ -318,7 +318,7 @@ pub(super) fn tell<
             #[cfg(feature = "declaration-refusal-excludes")]
             if matches!(sent, Sent::Refused)
                 // A client's one link refusing fails the declaration whole, which takes it back.
-                && (change.is_retraction() || !super::fails_whole(true, core.engine.config.whatami))
+                && (change.is_retraction() || !core.engine.fails_whole(true))
             {
                 if let Some(place) = core.faces.face(at) {
                     if let Some(wire) = place.link.wire() {

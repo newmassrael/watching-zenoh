@@ -676,15 +676,15 @@ fn a_write_on_a_session_with_no_link_or_closed_answers_as_pico_rules() {
     );
 }
 
-/// A publisher's put on a client whose link was lost, its dial again refused, is held back and
-/// answered `Z_OK` where nothing opened its write filter before the loss, as zenoh-pico's
-/// publisher answers a put its filter holds back whatever its transport. The CONTROL is the same
-/// put where the listening session's subscriber opened the filter, the failed send, and a put of
-/// the session, which no filter holds back, the failed send too. Turned red by a client's
-/// filters judged anew once its link is lost (`Declarations::publish_verdicts` not writing each
-/// word back as it stood), or by a session with no transport that holds nothing back.
+/// A publisher's put on a client whose link was lost, its dial again refused, is the failed send
+/// whether or not anything opened its write filter before the loss: no peer is left to judge it by,
+/// and a put answered as sent would be dropped with nobody told. The CONTROL is the same put where
+/// the listening session's subscriber opened the filter and a put of the session, which no filter
+/// holds back, and, where the build may state it, the put of a client that accepts one with no
+/// link, answered sent. Turned red by a filter that holds a put back by what the peer of a lost
+/// link did not declare (`Declarations::publish_verdicts`).
 #[test]
-fn a_publisher_put_nothing_opened_is_held_back_once_the_link_is_lost() {
+fn a_publisher_put_is_a_failed_send_once_the_link_is_lost_whatever_its_filter() {
     let (opened, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, true, false);
     assert_eq!(
         opened, Z_ERR_TRANSPORT_TX_FAILED,
@@ -695,8 +695,19 @@ fn a_publisher_put_nothing_opened_is_held_back_once_the_link_is_lost() {
         put, Z_ERR_TRANSPORT_TX_FAILED,
         "CONTROL: a put of the session with no transport"
     );
-    let (held, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
-    assert_eq!(held, Z_OK, "a put its filter holds back");
+    #[cfg(feature = "config-policy")]
+    {
+        let (kept, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, true);
+        assert_eq!(
+            kept, Z_OK,
+            "CONTROL: a client that accepts one with no link"
+        );
+    }
+    let (closed, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
+    assert_eq!(
+        closed, Z_ERR_TRANSPORT_TX_FAILED,
+        "a put nothing opened the filter for"
+    );
 }
 
 /// Under `send-without-link = accept` a put, a delete and a publisher's put on a session that

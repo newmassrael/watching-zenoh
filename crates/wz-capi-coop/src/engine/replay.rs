@@ -98,6 +98,7 @@ use wz_session_core::multicast_reply_sink::MulticastReply;
 #[cfg(all(wz_plans, feature = "group"))]
 use wz_session_core::named_key::KeyShape;
 use wz_session_core::named_key::NamedKey;
+use wz_session_core::policy::SendWithoutLink;
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 use wz_session_core::pubsub::LinkKey;
 #[cfg(feature = "interest-answer")]
@@ -1376,7 +1377,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
         let refused = on.is_some_and(|on| at_once::tell(self, declared, on, change, legs));
-        let failed = whole && fails_whole(refused, self.engine.config.whatami);
+        let failed = whole && self.engine.fails_whole(refused);
         #[cfg(feature = "group")]
         if !failed {
             self.tell_groups(change, links, legs);
@@ -1450,7 +1451,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handed = self.hand_declared(declared, legs);
         // One no face is told is refused by none, and what the operation declared before it is
         // written before the operation ends.
-        if (handed || legs.made_some()) && fails_whole(whole, self.engine.config.whatami) {
+        if (handed || legs.made_some()) && self.engine.fails_whole(whole) {
             legs.fails_whole_at_write(declared);
             // Written now where the sends are made under the take, so its refusal takes it back
             // under the same take: left to a later one, the row would stand owed, and a write that
@@ -1478,7 +1479,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The plan's write finds the refusal, after the lock.
         #[cfg(all(wz_plans, not(wz_told_at_once)))]
         {
-            if fails_whole(true, self.engine.config.whatami) {
+            if self.engine.fails_whole(true) {
                 legs.fails_whole_at_write(declared);
             }
             false
@@ -1486,7 +1487,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the link was owed was written before this decision.
         #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
         {
-            fails_whole(legs.link_failed, self.engine.config.whatami)
+            self.engine.fails_whole(legs.link_failed)
         }
     }
 
@@ -1509,7 +1510,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
         self.tell_faces_again(declared, legs);
-        if fails_whole(whole, self.engine.config.whatami) {
+        if self.engine.fails_whole(whole) {
             legs.fails_whole_at_write(declared);
             // Written now, as [`Self::announce`] writes one made now. One the link was owed was
             // written before this decision.
@@ -2705,15 +2706,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn asks_faces(&self) -> bool {
         self.config.whatami != WhatAmI::Client && self.policy.interest_answer()
     }
+
+    /// Whether a change of the session's declarations that some destination `refused` failed whole
+    /// ([`fails_whole`]).
+    #[inline(always)]
+    pub(super) fn fails_whole(&self, refused: bool) -> bool {
+        fails_whole(
+            refused,
+            self.config.whatami,
+            self.policy.send_without_link(),
+        )
+    }
 }
 
-/// Whether a change some destination `refused` failed whole in a session that is `whatami`:
-/// only in a client's, whose one link is every destination it has, as zenoh-pico's client takes
+/// Whether a change some destination `refused` failed whole in a session that is `whatami` and
+/// answers a write no link took as `unsent` says: only in a client's that refuses such a write, whose
+/// one link is every destination it has, as zenoh-pico's client takes
 /// back what it registered and answers the program with the refusal of its one transport
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_resource(zn, *out_id, NULL);`). A
-/// peer's and a router's destination refusing is that destination's alone.
-pub(super) fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
-    refused && whatami == WhatAmI::Client
+/// peer's and a router's destination refusing is that destination's alone, and a client that accepts
+/// a write with no link keeps the change for the link that comes up next.
+fn fails_whole(refused: bool, whatami: WhatAmI, unsent: SendWithoutLink) -> bool {
+    refused && whatami == WhatAmI::Client && unsent.refuses_unlinked()
 }
 
 /// A change of the session's declarations as a link is told it, its texts borrowed from the
@@ -4591,11 +4605,11 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         self.made.as_deref()?.whole
     }
 
-    /// Whether a retraction the operation told was taken by no link of a session that is
-    /// `whatami`, a client's, whose undeclaration answers so (`Replays::retract`).
+    /// Whether a retraction the operation told was taken by no link of a session that `fails` a
+    /// refused change whole ([`fails_whole`]), whose undeclaration answers so (`Replays::retract`).
     #[cfg(wz_told_at_once)]
-    pub(super) fn retraction_unsent(&mut self, whatami: WhatAmI) -> bool {
-        fails_whole(self.unsent, whatami)
+    pub(super) fn retraction_unsent(&mut self, fails: bool) -> bool {
+        self.unsent && fails
     }
 
     /// Not known yet where the faces are told once the operation has decided: the retraction of the
@@ -4603,11 +4617,11 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     /// answer in such a session, which the write reports (`Session::planned_whole`). One a link has
     /// no room for is refused by none: its writer tells it once there is room.
     #[cfg(not(wz_told_at_once))]
-    pub(super) fn retraction_unsent(&mut self, whatami: WhatAmI) -> bool {
+    pub(super) fn retraction_unsent(&mut self, fails: bool) -> bool {
         if let Some(made) = self.made.as_deref_mut() {
             made.whole = made
                 .row(0)
-                .filter(|gone| fails_whole(true, whatami) && matches!(gone, Owed::Retraction(_)));
+                .filter(|gone| fails && matches!(gone, Owed::Retraction(_)));
             #[cfg(not(wz_plans))]
             if made.whole.is_some() {
                 return self.left_view();
@@ -5310,25 +5324,37 @@ mod tests {
         assert!(replay.admits_changes(), "its return is a join");
     }
 
-    /// A destination's refusal fails a declaration whole only in a client's session, whose one
-    /// link is every destination it has; a peer's and a router's declaration stands at every
-    /// other destination, and a declaration no destination refused fails in none. The CONTROL is
-    /// the client's refused declaration. Turned red by a refusal that fails a peer's or a router's
-    /// declaration (the undo of every destination's refusal) or none of a client's.
+    /// A destination's refusal fails a declaration whole only in the session of a client that
+    /// refuses a write with no link, whose one link is every destination it has; a peer's and a
+    /// router's declaration stands at every other destination, a client's that accepts such a write
+    /// waits for the next link, and a declaration no destination refused fails in none. The CONTROL
+    /// is the refusing client's refused declaration. Turned red by a refusal that fails a peer's or a
+    /// router's declaration (the undo of every destination's refusal), by one that reads no policy, or
+    /// by one that fails none of a client's.
     #[test]
     fn a_refusal_fails_a_declaration_whole_in_a_clients_session_alone() {
+        use SendWithoutLink::{Accept, Refuse};
         assert!(
-            fails_whole(true, WhatAmI::Client),
+            fails_whole(true, WhatAmI::Client, Refuse),
             "CONTROL: a client's one link refused it"
         );
+        if SendWithoutLink::MAY_ACCEPT_UNLINKED {
+            assert!(
+                !fails_whole(true, WhatAmI::Client, Accept),
+                "it waits for the next link"
+            );
+        }
         for whatami in [WhatAmI::Peer, WhatAmI::Router] {
             assert!(
-                !fails_whole(true, whatami),
+                !fails_whole(true, whatami, Refuse),
                 "{whatami:?}: one destination's refusal is its own"
             );
         }
         for whatami in [WhatAmI::Client, WhatAmI::Peer, WhatAmI::Router] {
-            assert!(!fails_whole(false, whatami), "{whatami:?}: nothing refused");
+            assert!(
+                !fails_whole(false, whatami, Refuse),
+                "{whatami:?}: nothing refused"
+            );
         }
     }
 
