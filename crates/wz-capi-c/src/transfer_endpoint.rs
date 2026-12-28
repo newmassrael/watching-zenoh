@@ -204,15 +204,27 @@ mod port {
         crate::bytes::bytes_slice(crate::sample::z_sample_payload(sample))
     }
 
-    /// What came of a put the session's fan-out answered `sent` of: one dropped for congestion,
-    /// or whose retry was spent with no link having had room, is put later; one the session took is
-    /// sent, whether or not the network then loses it, which the protocol's answers and times
-    /// recover; one the session refused is unreachable.
+    /// What came of a put the session's fan-out answered `sent` of: one that found no room on a
+    /// link that is up, whether it was dropped, waited its time out, was not let wait or spent its
+    /// retry, is put later; one the session took is sent, whether or not the network then loses it,
+    /// which the protocol's answers and times recover; one that a later put would meet the same
+    /// refusal is unreachable.
     pub(super) fn outcome_of(sent: Result<usize, FanoutError>) -> Outcome {
         match sent {
             Ok(_) => Outcome::Sent,
-            Err(FanoutError::HeldConduit | FanoutError::RetrySpent) => Outcome::Later,
-            Err(_) => Outcome::Unreachable,
+            Err(
+                FanoutError::HeldConduit
+                | FanoutError::RetrySpent
+                | FanoutError::Expired
+                | FanoutError::NoRoom,
+            ) => Outcome::Later,
+            Err(
+                FanoutError::ExceedsCapacity
+                | FanoutError::NotHonoured(_)
+                | FanoutError::RetriedChain
+                | FanoutError::NoPush
+                | FanoutError::LinkLost,
+            ) => Outcome::Unreachable,
         }
     }
 

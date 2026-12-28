@@ -1,210 +1,23 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# What of the requirements no test case of the zenoh conformance test suite asks, and why.
+# What of the requirements no test case of the zenoh conformance test suite asks, and why. What is
+# said of a requirement is in a file of its own, unasked/<requirement>.toml.
 #
 # A purpose quotes the words of the requirements its test case judges, so what is asked is read from
-# the purposes and is not written here. A row is of a requirement no test case asks (no `text`), or
-# of words of one, within one sentence, that none does (`text`), quoted as a purpose quotes: the
-# words as they stand, or a longer part by its first and last words with ` ... ` between. Every word
-# of a requirement is asked by a test case or has its row. It has both only where `beside` names
-# the test cases that ask it and `why` says what of it they do not. `because` is
+# the purposes and is not written here. A row is of the whole requirement (no `text`), or of words of
+# it, within one sentence (`text`), quoted as a purpose quotes: the words as they stand, or a longer
+# part by its first and last words with ` ... ` between. Every word of a requirement is asked by a
+# test case or has a row. Words that a test case takes up are no longer the row's, with no edit here;
+# a row that has none left is refused, and is taken away. Where `beside` names test cases that ask
+# the words, the row keeps them, and `why` says what of them those leave out. `because` is
 # `unwritten` for what a test case could ask and none does yet, `waits` for what needs something
 # the suite is to be given, and `unobservable` for what nothing a test case sees shows; `purpose`
-# is the purpose written for it, where there is one with no test case. A test case that takes
-# something up takes its row away.
+# is the purpose written for it, where there is one with no test case.
 #
-# crates/wz-conformance-suite (coverage) holds the file to the purposes, and its example
+# crates/wz-conformance-suite (coverage) holds the files to the purposes, and its example
 # `requirement_coverage` prints the table of the two: every sentence of the requirements, with the
 # test cases that ask it or why none does.
 
 format = "wz-conformance-unasked"
-format_version = 1
-
-[[unasked]]
-requirement = "B-ENC-2"
-because = "unobservable"
-why = '''
-A case is given the fields of a message and not its octets, so it does not see how many bytes a
-value took.
-'''
-
-[[unasked]]
-requirement = "B-ENC-4"
-text = "It is written as its significant bytes in little-endian order"
-because = "waits"
-why = '''
-It waits for an expression or a matcher of the test profile that reads one byte of a byte string: a
-case judges how many bytes an id has, and not that the last of them is other than zero.
-'''
-
-[[unasked]]
-requirement = "B-ENC-5"
-text = "or a Join"
-because = "unwritten"
-why = "The case that reads a Join does not judge the role it states."
-
-[[unasked]]
-requirement = "B-ENC-5"
-text = "0b00 router, 0b01 peer"
-because = "unwritten"
-why = "The one role a case judges is that of a client."
-
-[[unasked]]
-requirement = "B-BATCH-1"
-text = "A batch is at most 65535 bytes."
-because = "unobservable"
-why = "Its two bytes of length state no more."
-
-[[unasked]]
-requirement = "B-BATCH-2"
-text = "(a datagram link)"
-because = "waits"
-why = '''
-It waits for a configuration of a unicast session over a datagram link: the datagrams the cases
-read and send are those of a group.
-'''
-
-[[unasked]]
-requirement = "B-BATCH-4"
-because = "waits"
-why = '''
-It waits for a configuration whose session agrees on compression, which no primitive asks an
-implementation for.
-'''
-
-[[unasked]]
-requirement = "B-INIT-4"
-text = '''
-QoS link id 0x1 64-bit integer, shared memory id 0x2 byte sequence, authentication id 0x3 byte
-sequence, multilink id 0x4 byte sequence, low latency id 0x5 unit, compression id 0x6 unit
-'''
-because = "waits"
-why = '''
-They wait for a configuration whose session agrees on what each of these offers: links of one
-session that carry a part of the priorities each, shared memory, a user and a password, a
-second link, low latency or compression.
-'''
-
-[[unasked]]
-requirement = "B-OPEN-2"
-because = "unobservable"
-why = "A batch is at most 65535 bytes, so none holds an OpenSyn of a longer cookie."
-
-[[unasked]]
-requirement = "B-OPEN-3"
-because = "waits"
-why = '''
-They wait for a configuration whose session agrees on what each of these carries on: shared memory, a
-user and a password, and a second link.
-'''
-
-[[unasked]]
-requirement = "B-CLOSE-2"
-text = "unsupported 0x01"
-because = "unwritten"
-why = "No case brings the implementation to send it."
-
-[[unasked]]
-requirement = "B-CLOSE-2"
-text = "maximum sessions 0x03 ... unresponsive 0x06"
-because = "unwritten"
-why = "No case brings the implementation to send one of them."
-
-[[unasked]]
-requirement = "B-CLOSE-3"
-text = "on each of its links"
-because = "waits"
-why = '''
-It waits for a configuration of a session of two links.
-'''
-
-[[unasked]]
-requirement = "B-CLOSE-5"
-text = "and with S set every link of the session"
-because = "waits"
-why = '''
-It waits for a configuration of a session of two links.
-'''
-
-[[unasked]]
-requirement = "B-SN-1"
-text = "2^28 - 1 for 32 bits and 2^63 - 1 for 64 bits"
-beside = ["TP-SN-6"]
-because = "unobservable"
-why = '''
-It is asked of what the implementation takes. It chooses the first number of what it sends
-itself, and a run does not hold the Frames from there to the largest.
-'''
-
-[[unasked]]
-requirement = "B-FRAG-3"
-text = "or Join,"
-because = "unwritten"
-why = "The cases of the markers are of a unicast session: none states a patch in a Join."
-
-[[unasked]]
-requirement = "B-JOIN-1"
-text = "the reliable channel's then the best-effort channel's"
-because = "unwritten"
-why = '''
-The case judges that each of the two fits the resolution, and not which is of which channel.
-'''
-
-[[unasked]]
-requirement = "B-JOIN-3"
-text = "in order"
-because = "unwritten"
-why = "The case judges that each number fits the resolution, and not which is of which channel."
-
-[[unasked]]
-requirement = "B-JOIN-3"
-text = '''
-shared memory id 0x2 byte sequence with M = 1; patch id 0x7 64-bit integer with M = 0
-'''
-because = "unwritten"
-why = "No case reads either in a Join, or sends one."
-
-[[unasked]]
-requirement = "B-NET-4"
-text = "(do not batch)"
-because = "waits"
-why = '''
-It waits for a primitive that has an implementation hold what it is given for a batch, beside which a
-Push that is express is to go out on its own.
-'''
-
-[[unasked]]
-requirement = "B-NET-4"
-text = "bit 5 (F) is block for the first message only"
-because = "waits"
-why = '''
-It waits for a primitive that gives a put this congestion control.
-'''
-
-[[unasked]]
-requirement = "B-DECL-4"
-text = "and whose bits 23 to 8 are its distance"
-because = "waits"
-why = '''
-It waits for a primitive that gives a queryable a distance, or that says which of two an
-implementation holds to be the nearer.
-'''
-
-[[unasked]]
-requirement = "B-PUT-2"
-text = "shared memory id 0x2 unit with M = 1"
-because = "waits"
-why = '''
-It waits for a configuration whose libraries are built with shared memory and whose session agrees
-on it.
-'''
-
-[[unasked]]
-requirement = "B-ERR-1"
-text = "shared memory id 0x2 unit with M = 1)"
-because = "waits"
-why = '''
-It waits for a configuration whose libraries are built with shared memory and whose session agrees
-on it.
-'''
+format_version = 2

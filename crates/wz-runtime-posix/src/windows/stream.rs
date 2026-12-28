@@ -37,7 +37,7 @@ use wz_runtime_coop::socket_place::SocketPlace;
 #[cfg(feature = "stream-socket-buffers")]
 use wz_runtime_coop::stream_link::endpoint_buffers;
 use wz_runtime_coop::stream_link::{
-    DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+    DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken, WriteWake,
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locator_grammar::StreamBuffers;
@@ -755,6 +755,12 @@ impl StreamSocket for WindowsTcpSocket {
         let started = super::WindowsClock.now_us();
         let room = super::wait_for_room(self.socket, timeout_us);
         (room, super::WindowsClock.now_us().saturating_sub(started))
+    }
+
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        let started = super::WindowsClock.now_us();
+        let woke = super::wait_to_write(self.socket, timeout_us, input);
+        (woke, super::WindowsClock.now_us().saturating_sub(started))
     }
 
     // Read in the call; on a socket a session's waits hold, a receive of no bytes then stands, so

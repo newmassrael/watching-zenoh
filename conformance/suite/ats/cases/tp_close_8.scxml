@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-CLOSE-8 (purposes/transport.toml): the queryable and the liveliness token of a session whose
+  TP-CLOSE-8 (purposes/transport): the queryable and the liveliness token of a session whose
   lease ran out end with it at the other faces of a router.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

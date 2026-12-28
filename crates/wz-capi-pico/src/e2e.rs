@@ -221,7 +221,8 @@ pub(crate) unsafe fn keyexpr_text<'a>(
     feature = "replay-cache",
     all(
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "connectivity"
     )

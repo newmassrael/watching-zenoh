@@ -377,6 +377,8 @@ fn a_filter_and_a_listener_count_the_peers_of_every_face() {
         sim.reads_until(&engine, "both routers to see the Interest", || {
             first.seen(|s| s.interests) >= 1 && second.seen(|s| s.interests) >= 1
         });
+        // Both ended their answers to it.
+        sim.rest(&engine);
         assert!(
             engine.write_filter_holds_back(filter),
             "CONTROL: no peer holds a queryable yet"

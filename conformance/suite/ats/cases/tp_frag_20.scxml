@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-20 (purposes/transport.toml): a message in Fragments after one
+  TP-FRAG-20 (purposes/transport): a message in Fragments after one
   with a Fragment missing is read whole.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

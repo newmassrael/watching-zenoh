@@ -121,7 +121,7 @@ use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
 use own_key::FilterAsk;
 use row_fact::RowFact;
-use told::{Quota, RowTold, Telling, ToldOn, ToldTable};
+use told::{FaceMarks, Quota, RowTold, Telling, ToldAll, ToldOn, ToldTable};
 
 /// What `$answer` answers, or the call ends with `$refusal`, made of why it was refused. The refusal
 /// is said cold where it is branched to: its lines lie behind the body that runs, which a closure
@@ -945,6 +945,11 @@ pub trait PeerDeclarations {
         self.declares(plane, key)
     }
 
+    /// Whether the peer of a face that is up, that `links` admits and, with `node`, that is that node,
+    /// is still to say it told all it holds, which `told_all` tells: a match of its may be on its way,
+    /// so a write is not held back for want of one.
+    fn untold(&self, told_all: ToldAll, links: RowLinks, node: Option<&[u8]>) -> bool;
+
     /// A count that moves whenever any face's peer tables change: an answer of [`Self::declares`]
     /// taken while this read the same still holds.
     fn written(&self) -> u64;
@@ -960,6 +965,10 @@ impl PeerDeclarations for NoPeers {
     }
 
     fn declares_at(&self, _plane: Plane, _key: &str, _node: &[u8]) -> bool {
+        false
+    }
+
+    fn untold(&self, _told_all: ToldAll, _links: RowLinks, _node: Option<&[u8]>) -> bool {
         false
     }
 
@@ -2265,7 +2274,8 @@ pub const WRITE_FILTER_ROW_FEATURES: u16 = cfg!(any(
     | (cfg!(feature = "key-matching-listener") as u16) << 6
     | (cfg!(feature = "declaration-aggregation") as u16) << 7
     | (cfg!(feature = "link-sets") as u16) << 8
-    | (cfg!(feature = "storage-profile") as u16) << 9;
+    | (cfg!(feature = "storage-profile") as u16) << 9
+    | (cfg!(feature = "peer-row-pools") as u16) << 10;
 
 /// The facts of a write filter's entity its declaring ABI keeps in the filter's row, read where
 /// they lie while the row stands, so the ABI keeps no record of the entity of
@@ -2997,6 +3007,8 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     planned: Cell<Option<crate::wire_key::MappedId>>,
     /// The faces its Interest was told to, and its going while one of them is owed the Interest's end.
     told: RowTold,
+    /// The faces whose peer ended its answer to that Interest since their link came up.
+    answered: Cell<FaceMarks>,
 }
 
 /// Who a write filter is declared for. A build that keeps no matching listener declared on a key
@@ -7044,6 +7056,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     #[cfg(all(feature = "alloc", feature = "codec-push"))]
                     planned: Cell::new(None),
                     told: RowTold::default(),
+                    answered: Cell::new(FaceMarks::NONE),
                 });
                 let loan = row.words.loan();
                 // SAFETY: the words are a `KeyLoan`'s, transparent over them. The row was written
@@ -8201,6 +8214,64 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             })
     }
 
+    /// What says that a face's peer told all it holds of what write filter `row` counts: the end of its
+    /// answer to the row's own Interest, or, for a publisher's that asks none as an aggregate asks for
+    /// it, to an aggregate's whose key includes the row's; and the end of its initial declarations for a
+    /// filter nothing asks the peer for.
+    pub fn told_all(&self, row: &WriteFilterRow<P::Key>) -> ToldAll {
+        if row.asks_peers() {
+            return ToldAll::Answered(row.answered.get());
+        }
+        #[cfg(all(feature = "declaration-aggregation", feature = "keyexpr-includes"))]
+        {
+            let mut answered: Option<FaceMarks> = None;
+            self.each_filter_from_first(|_, aggregate| {
+                if aggregate.owner == FilterOwner::Aggregate
+                    && aggregate.plane == row.plane
+                    && crate::keyexpr_match::keyexpr_includes(aggregate.key(), row.key())
+                {
+                    let answers = aggregate.answered.get();
+                    answered = Some(answered.map_or(answers, |before| before.joined(answers)));
+                }
+            });
+            if let Some(answered) = answered {
+                return ToldAll::Answered(answered);
+            }
+        }
+        ToldAll::Initial
+    }
+
+    /// The peer of the face at place `at` ended its answer to the Interest `interest`: whether that is a
+    /// write filter's, which holds back from here on what the peer did not declare. What the peers
+    /// answered each filter stands under `written`, the count the caller moves to for it, where it
+    /// names one.
+    pub fn filter_answered(
+        &self,
+        interest: crate::wire_id::InterestId,
+        at: usize,
+        written: Option<NonZeroU64>,
+    ) -> bool {
+        let mut answers = false;
+        self.each_filter_from_first(|_, row| {
+            if matches!(row.named, FilterName::Asks { id, .. } if id == interest) {
+                row.answered.set(row.answered.get().marked(at, true));
+                answers = true;
+            }
+        });
+        if let (true, Some(written)) = (answers, written) {
+            self.each_filter_from_first(|_, row| row.stands(written));
+        }
+        answers
+    }
+
+    /// The link of the face at place `at` ended: the peer of the next one has told no write filter
+    /// anything.
+    pub fn forget_answers(&self, at: usize) {
+        self.each_filter_from_first(|_, row| {
+            row.answered.set(row.answered.get().marked(at, false));
+        });
+    }
+
     /// Whether write filter `row` lets a write through by the reach its row keeps, and by each half
     /// of a reach whatever reach the row keeps: the session's own entities, which reach the row's key
     /// as `own` says where the row is addressed to no node, and the peers. The
@@ -8208,7 +8279,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// (`crate::filter_verdicts::FilterVerdicts::way`), so a write read before a change of its
     /// entity's reach and one read after are each judged by the reach they carry. A row that is
     /// no entity's holds no write back by a reach: both halves are its own answer. Each side is
-    /// read once: the row's answer is made of the halves.
+    /// read once: the row's answer is made of the halves. The peers' half is open while one of them is
+    /// still to say it told all it holds ([`PeerDeclarations::untold`]), which the filter's own answer
+    /// ([`Self::write_filter_row_open`]), a matching status, does not count.
     pub fn write_filter_row_answer(
         &self,
         row: &WriteFilterRow<P::Key>,
@@ -8226,7 +8299,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let key = text(&row.key);
         let node = row.node();
         let own = node.is_none() && CountsOwn::new(row.plane, true).get() && own;
-        let peers = Self::peers_answer(row, key, node.as_ref(), false, peers);
+        // What a peer did not declare holds a write back once the peer told all it holds: until then
+        // a match may be on its way, and a write held back for want of it is lost with nobody told.
+        let peers = Self::peers_answer(row, key, node.as_ref(), false, peers)
+            || peers.untold(
+                self.told_all(row),
+                row.links(),
+                node.as_ref().map(SessionZid::as_slice),
+            );
         FilterAnswer {
             // The row's own count asks no more than the session delivers, so its half is the
             // reach's half where it asks it.

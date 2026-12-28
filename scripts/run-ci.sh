@@ -7045,7 +7045,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg observation-links -- _runci_guarded_test "C1mc observation-links" \
         cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
     _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
-        cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped files::stream_supervision_doors::a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task --exact --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test wz_capi_pico_it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped files::stream_supervision_doors::a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task files::stream_supervision_doors::a_closure_that_asks_while_the_task_is_being_stopped_is_refused files::stream_supervision_doors::a_closure_that_starts_the_task_while_it_is_being_stopped_is_refused files::stream_supervision_doors::two_stops_at_once_both_return_after_the_task_has_ended --exact --test-threads=1
     _runci_leg hub-close -- _runci_guarded_test "C1mc hub-close" \
         cargo test -p wz-capi-coop --features router,model --lib -- tests::router_role::searches::a_hubs_close_ends_in_every_schedule_of_one_preemption --exact --ignored --test-threads=1
     _runci_legs_close
@@ -9672,12 +9672,9 @@ layer_c1ad_cargo_test_lowlatency() {
 #      qos build (arrays cross a lean profile). The exclusion itself is the session
 #      core's test `recorded_sends::qos_is_what_both_sides_offer_and_excludes_lowlatency`,
 #      which the wide leg of wz-session-core (nondefault_test_legs.toml) runs;
-#   5. R311y217: RUNS the multilink priority-select segregation tests (two joined
-#      recording-driver links, SAME reliability + DISTINCT priority bands) proving
-#      `select_link(reliability, priority)` pins each conduit to one link on the
-#      immediate AND batch-reopen-flush paths (the flushed frame routes by its OWN
-#      conduit, not the trigger) + the narrowest-band tie-break;
-#   6. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+#   5. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+# Which of two joined links a send leaves by is wz-session-core's
+# `handshake::joined_links` (nondefault_test_legs.toml).
 # That a link runs the QoS transport only when both ends offer it, and that a put's
 # Frame names its priority there alone, are the cooperative engine's tests
 # (`tests::transport_mode`).
@@ -9700,10 +9697,6 @@ layer_c1bb_cargo_test_qos() {
         _c1bb_cargo check -p wz-session-core --features transport-qos,transport-lowlatency --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos --quiet -- -D warnings
-    # `session-extqos` is in this lane's feature set: the tests that pin the
-    # negotiated metadata onto the link's egress-selection inputs (zenoh's
-    # `link.reconfigure` at the end of establishment) compile only with it.
-    _runci_leg multilink -- _runci_guarded_test "C1bb multilink::" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --lib multilink:: --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos.session-extqos..codec-close.transport-unicast -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --quiet -- -D warnings
     # R311y514 — the `cfg(not(transport-multilink))` twin of the write-back seam.
@@ -10893,8 +10886,8 @@ layer_c1al_cargo_test_unixpipe() {
 #      `routing-accept`-gated, which `routing-peer` forwards); it stays
 #      --no-default-features (routing-peer does not pull session-reconnect, so the
 #      mutual-exclusion gate is not tripped);
-#   2. runs the multilink lib unit tests (the 0x4 dispatch round-trip, the MF-A
-#      absent-0x4 single-link fallback, the join_link reject path) on both crates;
+#   2. runs the 0x4 dispatch's unit tests of wz-session-core (a second link joined or
+#      refused is wz-capi-coop's `tests::multilink_join`);
 #   3. clippy-gates the LIB + the e2e test targets under the aggregation feature
 #      set (-D warnings);
 #   4. clippy-gates the LIB under --no-default-features --features
@@ -10954,7 +10947,6 @@ layer_c1ba_cargo_clippy_transport_multilink() {
     # on B, so a dropped dialed link comes back onto the SAME session.
     wz_test_args wz-runtime-tokio session_multilink_readd_e2e
     _runci_leg session-multilink-readd-e2e -- _runci_guarded_test "C1ba session_multilink_readd_e2e" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_DEPLOY_FEATURES" "${WZ_TEST_ARGS[@]}" --quiet
-    _runci_leg multilink -- _runci_guarded_test "C1ba multilink" cargo test -p wz-runtime-tokio --no-default-features --features "$ML_FEATURES" --lib multilink --quiet
     # R311y219a — the per-face priority-band POLICY unit test lives in
     # accept_loop::tests (gated transport-multilink) inside the
     # routing-accept/peer-gated module, so it needs BOTH multilink AND the
@@ -11099,8 +11091,6 @@ layer_c1am_cargo_test_adminspace() {
         cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,storage-backend,query-get --lib compiled_plugins --quiet
     _runci_leg adminspace-config-hotreload -- _runci_guarded_test "C1AM adminspace config-hotreload" \
         cargo test -p wz-admin --features adminspace-config-hotreload --lib adminspace --quiet
-    _runci_leg storage-manager-service -- _runci_guarded_test "C1AM storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib storage_manager_service --quiet
     # R2786 — the `plugins` section: upstream's merging insert and walking
     # remove, the validator asked before a change lands and the notification
     # plane told after.
@@ -12122,11 +12112,8 @@ layer_c1y_cargo_test_routing_peer() {
 #      Volume-created backend + a strip-configured StorageConfig drive a live
 #      StorageService end to end. Both close never-run gaps the existing combos
 #      missed (the e2e needs strip + declare-subscriber + pubsub-allow-loop, which
-#      no prior storage lane enabled together). R311y62 — the runtime-side
-#      storage MANAGER (storage_manager_service): a
-#      `--features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service`
-#      line (+ clippy) runs the RuntimeStorageManager tests incl the
-#      hosts-N-strip-storages e2e, and a bare
+#      no prior storage lane enabled together). R311y62 — the storage manager's
+#      tests are wz-storage-host's (`manager::` and `plugin::`, Layer C1bnl); a bare
 #      `clippy --features storage-mgr-multi-storage-host` line proves the
 #      cfg(not(strip)) arm + the module compile standalone (the feature now
 #      also pulls the runtime storage-backend driver). The kernel
@@ -12193,8 +12180,6 @@ layer_c1z_cargo_test_storage_driver() {
     # its fifteen, which only `adminspace-config-hotreload` builds.
     _runci_leg storage-plugin-config -- _runci_guarded_test "C1z storage plugin config" \
         cargo test -p wz-storage --features adminspace-config-hotreload --lib storage_plugin_config --quiet
-    _runci_leg storage-manager-service -- _runci_guarded_test "C1z storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features storage-mgr-multi-storage-host,declare-subscriber,pubsub-allow-loop,storage-mgr-strip-prefix --lib storage_manager_service --quiet
     _runci_leg storage-strip-prefix -- _runci_guarded_test "C1z storage_strip_prefix" \
         cargo test -p wz-storage --features storage-mgr-strip-prefix --lib storage_strip_prefix --quiet
     _runci_leg storage-wz-storage-storage-mgr-strip-prefix -- _runci_guarded_test "C1z storage wz-storage +storage-mgr-strip-prefix" \
@@ -18772,14 +18757,8 @@ layer_c1bnl_all_nondefault_test_legs() {
 #      test, corrupt-file quarantine, long-key regression, name sanitization),
 #      with a >=1-passed guard so a future module rename cannot silently turn a
 #      name-filtered `cargo test` into a green no-op ([[feedback-a-skip-is-green]]);
-#   2. R311y280 — cargo TEST the COMPOSITION + DURABILITY of the fs backend
-#      through the LIVE driver (RuntimeStorageManager add_storage -> StorageService
-#      capture + queryable -> FilesystemStorage -> disk -> manager restart -> served),
-#      with its MemoryVolume-loses-it discriminator, under the fuller feature combo
-#      (storage-mgr-multi-storage-host + pubsub-allow-loop + declare-subscriber); a
-#      >=1-passed guard again forbids a zero-test false-green;
-#   3. clippy-gate the cfg (`--all-targets`) with the feature on;
-#   4. clippy-gate the LIB under `--no-default-features --features
+#   2. clippy-gate the cfg (`--all-targets`) with the feature on;
+#   3. clippy-gate the LIB under `--no-default-features --features
 #      storage-backend-filesystem` — the module composes standalone over the
 #      minimal seam forward.
 layer_c1bg_cargo_test_storage_backend_filesystem() {
@@ -18802,11 +18781,6 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     _runci_leg filesystem-keypath -- _runci_guarded_test "C1bg filesystem_keypath" \
         cargo test -p wz-storage-filesystem \
         --lib keypath:: --quiet
-    # R311y280 — the live-driver composition + durability proof (+ its discriminator).
-    _runci_leg manager-restart -- _runci_guarded_test "C1bg manager_restart" \
-        cargo test -p wz-runtime-tokio \
-        --features storage-mgr-multi-storage-host,storage-backend-filesystem,pubsub-allow-loop,declare-subscriber \
-        --lib manager_restart --quiet
     _runci_leg clippy-runtime-tokio-alltargets.storage-backend-filesystem -- \
         _c1bg_cargo clippy -p wz-runtime-tokio --all-targets --features storage-backend-filesystem --quiet -- -D warnings
     _runci_leg clippy-storage-filesystem-alltargets -- \

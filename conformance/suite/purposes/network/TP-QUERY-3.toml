@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-QUERY-1", words = ["Query: header flags C (bit 5, a consolidation follows), P (bit 6, parameters follow)", "Then the consolidation as a variable-length integer when C is set", "the parameters when P is set, UTF-8 text after a variable-length integer length;"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET"]
+with = "A session is established."
+when = "The UT gets a/b?x=1 with the consolidation monotonic."
+then = "The Query of the Request the LT reads has the consolidation 2 and the parameters x=1."

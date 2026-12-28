@@ -193,8 +193,10 @@ const _: () = assert!(
     option_env!("WZ_LIMIT_MAX_INBOUND_KEY_INTERESTS").is_none(),
     "MAX_INBOUND_KEY_INTERESTS is stated for a build without keyexpr-declare-on-interest, which has no such limit"
 );
-pub(super) const MAX_PEER_KEYEXPR_ALIASES: usize =
-    limit(option_env!("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"), 16);
+pub(super) const MAX_PEER_KEYEXPR_ALIASES: usize = limit(
+    option_env!("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES"),
+    no_os_or(16, 65535),
+);
 pub(super) const MAX_SHARED_KEY_IDS: usize = limit(option_env!("WZ_LIMIT_MAX_SHARED_KEY_IDS"), 256);
 pub(super) const STATS_KEY_SERIES: usize = limit(option_env!("WZ_LIMIT_STATS_KEY_SERIES"), 8);
 pub(super) const MAX_REMOTE_DECLS: usize =
@@ -273,7 +275,7 @@ pub(super) const RX_POOL_BUFFERS: usize =
 pub(super) const REASSEMBLY_CHAINS: usize = limit(option_env!("WZ_LIMIT_REASSEMBLY_CHAINS"), 3);
 pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
     option_env!("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES"),
-    16016,
+    no_os_or(16016, 65535),
 );
 pub(super) const SESSION_MAX_REMOTE_DECLS: usize =
     limit(option_env!("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS"), 17040);

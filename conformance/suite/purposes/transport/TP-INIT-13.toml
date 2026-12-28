@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-ENC-5", words = ["The role field of an Init", "is two bits: 0b00 router"] },
+]
+configuration = "CF-ROUTER-ONE"
+primitives = ["SESSION-OPEN"]
+with = "The implementation routes and listens on the locator the LT dials."
+when = "The LT sends an InitSyn of a client."
+then = "The role field of the InitAck is 0b00."

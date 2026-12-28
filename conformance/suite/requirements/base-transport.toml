@@ -661,6 +661,10 @@ sources = [
     '`io/zenoh-transport/src/unicast/manager.rs` @ `if config.zid == self.zid() {`',
     '`io/zenoh-transport/src/unicast/manager.rs` @ `close::reason::CONNECTION_TO_SELF,`',
 ]
+issue = '''
+The definition numbers the reason and does not say what a node that meets its own zenoh id does.
+The rule is the pinned implementation's.
+'''
 
 [[requirement]]
 id = "B-KA-1"

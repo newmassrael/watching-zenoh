@@ -439,6 +439,9 @@ pub use engine::HistoryShareRefused;
 /// The thread that runs those turns beside the read, on a host with `std`.
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 pub use engine::LeaseTask;
+/// A place of the ABI's own a door gives back wherever its thread is ([`Session::give_back_place`]).
+#[cfg(feature = "app-transport")]
+pub use engine::LeftPlace;
 /// Why a session's fragments cannot be paced in this build ([`OpenError::FragmentPacing`]).
 #[cfg(feature = "fragment-pacing")]
 pub use engine::PacingRefused;
@@ -479,7 +482,7 @@ pub use engine::{
     PreparedRules, Reconnect, Refusal, ScoutAnswerAsk, Session, SessionCompression,
     SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPeerSlots, SessionPubKey,
     SessionRegion, SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy,
-    SessionTransport, SessionUsrPwd, StartRefused, StepReport,
+    SessionTransport, SessionUsrPwd, Shut, StartRefused, StepReport,
 };
 /// A close that keeps its session closing until it is done, under one deadline.
 #[cfg(feature = "held-close")]

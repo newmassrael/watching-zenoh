@@ -1487,8 +1487,13 @@ impl LinkWaits for AppWaits {
         self.transport.marks()
     }
 
-    fn calls_program_here(&self, alone: bool) -> bool {
-        self.transport.calls_program_here(alone)
+    fn calls_program_for(&self, calls_at: wz_session_core::app_link_table::CallsAt) -> bool {
+        self.transport.calls_program_for(calls_at)
+    }
+
+    // A call is counted in a hold of the transport's table.
+    fn between_calls(&self, write: &mut dyn FnMut()) {
+        self.transport.with(|_| write());
     }
 
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
@@ -1582,7 +1587,7 @@ impl StreamSocket for AppStreamSocket {
             };
             (read, end, table.take_drained())
         });
-        self.held.transport.perform(drained);
+        self.held.transport.perform(handle, drained);
         match (read, end) {
             (StreamRead::Bytes(n), _) => Ok(Some(n)),
             (StreamRead::Empty, _) => Ok(None),
@@ -1635,7 +1640,7 @@ impl StreamSocket for AppStreamSocket {
             .held
             .transport
             .with(|table| table.let_go_stream(handle, read));
-        self.held.transport.perform(due);
+        self.held.transport.perform(handle, due);
         more
     }
 
@@ -1793,7 +1798,7 @@ impl AppDatagramSocket {
             });
             (read, table.take_drained())
         });
-        self.held.transport.perform(drained);
+        self.held.transport.perform(handle, drained);
         match read {
             DatagramRead::Datagram(taken) => Ok(Some(taken)),
             DatagramRead::Empty => Ok(None),
@@ -1995,7 +2000,7 @@ impl<L: RxBytes> AppGroupReceive<L> {
                 });
                 (read, table.take_drained())
             });
-            held.transport.perform(drained);
+            held.transport.perform(held.handle, drained);
             match read {
                 DatagramRead::Datagram((Some(len), source)) => {
                     self.len = len;
@@ -2705,6 +2710,11 @@ where
         Ok(())
     }
 
+    unsafe fn lend_word(&mut self, word: NonNull<wz_session_core::app_link_table::LinkCallsWord>) {
+        // SAFETY: the caller's: each link these open is released as it is dropped (`Held`).
+        unsafe { self.transport.lend_word(word) };
+    }
+
     fn lend_heap_wake(&mut self) -> Result<(), usize> {
         self.waits.wake.lend_heap()
     }
@@ -3060,6 +3070,7 @@ mod tests {
             transport: transport.clone(),
             queue: wz_session_core::limit_binding::Quota::at_most(bound),
             rows: None,
+            calls_at: wz_session_core::app_link_table::CallsAt::NOBODY,
         }
     }
 
@@ -3481,7 +3492,7 @@ mod tests {
         let handle = stream.held.handle;
         let let_go = crossing.with(|table| table.release(handle));
         crossing.event(handle, ProgramEvent::Closed).unwrap();
-        crossing.perform(let_go);
+        crossing.perform(handle, let_go);
         drop(stream);
         assert_eq!(
             script.closes.lock().unwrap().as_slice(),

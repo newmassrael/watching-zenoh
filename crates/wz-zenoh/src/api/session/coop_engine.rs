@@ -816,6 +816,14 @@ impl CoopSession {
         self.drive.is_closed()
     }
 
+    /// Whether the calling thread is inside a call one of the session's links makes into the
+    /// program's transport, where the session takes nothing of it and a wait for it is a wait for
+    /// the thread itself (`wz_capi_coop::Shut::InCall`).
+    #[cfg(feature = "app-transport")]
+    pub(super) fn is_in_program_call(&self) -> bool {
+        self.drive.engine_ref().is_in_program_call()
+    }
+
     /// Stop the keep-alives and the read and close the links: the close returns once the read's
     /// driver, a task or the read task, has ended its run. Closing a closed session is no error.
     pub(super) fn close(&self) {
@@ -1915,6 +1923,12 @@ mod tests {
         feature = "time-base"
     ))]
     mod plugins;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod program_calls;
     #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",

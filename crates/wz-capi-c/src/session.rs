@@ -73,6 +73,8 @@ pub(crate) mod quiet_peer;
 mod coop_engine;
 #[cfg(feature = "os-host")]
 use coop_engine as engine;
+#[cfg(all(feature = "os-host", any(feature = "liveliness", feature = "query")))]
+pub(crate) use coop_engine::shut_or;
 #[cfg(all(feature = "os-host", feature = "scout"))]
 pub(crate) use coop_engine::survey;
 #[cfg(feature = "os-host")]
@@ -382,6 +384,10 @@ pub unsafe extern "C" fn z_close(
                 #[cfg(feature = "config-drive")]
                 if let Some(code) = handle.refuses_close() {
                     return code;
+                }
+                // The close would wait for what the frames below this call hold.
+                if handle.engine_ref().is_in_program_call() {
+                    return crate::result::Z_EGENERIC;
                 }
                 handle.close();
                 // What the close logged is handed on, as the open's is.
