@@ -54,6 +54,7 @@ fn number(node: usize) -> Vec<u8> {
 }
 
 /// Node `node`'s beacon and its put behind it, in one datagram.
+#[cfg(any(feature = "host-pages", feature = "query"))]
 fn beacon_and_put(node: usize) -> Vec<u8> {
     let push = build_push_literal(KEY, &number(node)).expect("a put");
     let mut datagram = beacon(node);
