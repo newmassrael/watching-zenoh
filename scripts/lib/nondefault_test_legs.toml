@@ -2897,6 +2897,16 @@
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d std" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d threads" = ""
 
+# The history of an advanced subscriber (`advanced`) on a group no member of which came yet, asked of
+# the first that comes.
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes|"
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 advanced" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 app-transport" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 group" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 liveliness" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 query" = ""
+"wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1 queryable" = ""
+
 # A member's token the session has no row for (`tests::group::alive::`), which an advanced
 # subscriber (`advanced`) asks its publisher's cache for by a get over the group.
 "wz-capi-coop:tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_members_token_with_no_row_has_its_publishers_cache_asked_for|"
