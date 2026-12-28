@@ -1,0 +1,6 @@
+[[unasked]]
+text = '''
+A peer that stated none stated the default of its transport (B-INIT-2, B-JOIN-2).
+'''
+because = "unwritten"
+why = "No case watches how much is sent to a peer that stated no batch size."

@@ -104,6 +104,7 @@ use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::link_life::{LinkRole, LinkTimes};
 use wz_session_core::policy::AggregateFilterMatch;
 use wz_session_core::policy_binding::{Bound, PolicyValue};
+use wz_session_core::session_tables::told::ToldAll;
 use wz_session_core::session_tables::{PeerDeclarations, Plane};
 
 #[allow(unused_imports)]
@@ -1205,6 +1206,26 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         standing(self).any(|(_, place)| face_declares(&place.row, plane, keyexpr, rule))
     }
 
+    // Out of line, as `any_declares` is.
+    #[inline(never)]
+    fn any_untold(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
+        told_all: ToldAll,
+        asked: impl Fn(FaceId) -> bool,
+    ) -> bool {
+        standing(self).any(|(at, place)| {
+            place.held
+                && matches!(
+                    place.life.phase(),
+                    wz_session_core::link_life::LinkPhase::Up
+                )
+                && links.admits(super::link_sets::face_link(&place.row))
+                && !face_told_all(&place.row, at, told_all)
+                && asked(place.id)
+        })
+    }
+
     #[cfg(feature = "liveliness")]
     fn next_standing(&self, from: usize) -> Option<(usize, &FaceRow)> {
         let mut places = Standing {
@@ -1285,6 +1306,15 @@ pub(super) trait FaceSets {
     /// walk of its own, not a closure handed to [`Self::each`], which would be a body of its own
     /// called for each face.
     fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool;
+
+    /// Whether the peer of a face that is up, whose link `links` admits and whose id `asked` takes, is
+    /// still to say it told all it holds ([`face_told_all`]). No group's: no one member speaks for it.
+    fn any_untold(
+        &self,
+        links: wz_session_core::link_restriction::RowLinks,
+        told_all: ToldAll,
+        asked: impl Fn(FaceId) -> bool,
+    ) -> bool;
 
     /// The first place at or after `from` that holds a face, with the face's set: the step of a walk
     /// that goes on from a place in a later hold ([`next_known_token`]).
@@ -1790,6 +1820,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         // read of them: a peer's declaration on a key no filter meets moves no verdict and no
         // listener, so the let-go after it publishes nothing again (`MatchingRead::written`).
         let mut came = DeclareCame::NOTHING;
+        let ended = wz_session_core::declare::remote::ended_interest(declare.view());
         let taken = TakenAhead {
             // The one write counted below, where the record moved what the filters read. A router
             // answers the filters in the faces' stead once it speaks for the session.
@@ -1829,15 +1860,24 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             }
             came =
                 app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
+            // The end of a face's answer to a write filter's Interest: from here on the filter holds
+            // back what the face's peer did not declare. What the peers declared the filters stands,
+            // but where the record itself moved it.
+            if let Some(interest) = ended.filter(|_| declare.sender() == 0) {
+                core::hint::cold_path();
+                let interest = wz_session_core::wire_id::interest_id_as_read(interest);
+                let written = taken.written.filter(|_| !came.moved());
+                if app.tables.filter_answered(interest, face.at(), written) {
+                    came = came | DeclareCame::MOVED;
+                }
+            }
         });
         if came.moved() {
             self.matching.wrote();
         }
         // A declaration's Final ends a snapshot's leg.
         #[cfg(feature = "liveliness-get")]
-        if let Some(interest_id) =
-            wz_session_core::declare::liveliness_get::snapshot_final_view(declare.view())
-        {
+        if let Some(interest_id) = ended {
             core::hint::cold_path();
             let interest_id = own_interest(
                 declare.sender(),
@@ -1961,6 +2001,8 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     #[inline(never)]
     pub(super) fn lose_face(&mut self, id: FaceId) {
         self.flush_declarations_on_link_loss(id);
+        // The next link's peer has told nothing of what the write filters ask.
+        self.app.tables.forget_answers(self.faces.held(id).at());
         // The Interests its peer kept went with its session, as its declarations did.
         #[cfg(feature = "interest-answer")]
         {
@@ -2256,6 +2298,30 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
         false
     }
 
+    fn untold(
+        &self,
+        told_all: ToldAll,
+        links: wz_session_core::link_restriction::RowLinks,
+        node: Option<&[u8]>,
+    ) -> bool {
+        // The router's own tables hold all it was told, and it answers once it speaks for the session.
+        #[cfg(feature = "router")]
+        if self.routed.is_some() {
+            return false;
+        }
+        self.faces.any_untold(links, told_all, |id| match node {
+            None => true,
+            #[cfg(feature = "publish-target")]
+            Some(node) => self.names.is_some_and(|names| names(self.faces, id, node)),
+            // No face is any node's where the engine reads no node.
+            #[cfg(not(feature = "publish-target"))]
+            Some(_) => {
+                let _ = id;
+                false
+            }
+        })
+    }
+
     fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
         let rule = match (aggregate, self.aggregate.get()) {
             (true, AggregateFilterMatch::Equals) => KeyRule::Aggregated,
@@ -2288,6 +2354,15 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
 
     fn written(&self) -> u64 {
         self.matching.written()
+    }
+}
+
+/// Whether the peer of the face at place `at`, whose row is `face`, told all it holds, as `told_all`
+/// tells it: what makes a match it did not declare one it does not have.
+pub(super) fn face_told_all(face: &FaceRow, at: usize, told_all: ToldAll) -> bool {
+    match told_all {
+        ToldAll::Answered(faces) => faces.has(at),
+        ToldAll::Initial => face.peer.remote_subscribers().initial_declarations_final(),
     }
 }
 
@@ -3993,6 +4068,24 @@ pub(super) mod test_faces {
                 declared = declared || super::face_declares(face, plane, keyexpr, rule);
             }));
             declared
+        }
+
+        fn any_untold(
+            &self,
+            links: wz_session_core::link_restriction::RowLinks,
+            told_all: ToldAll,
+            asked: impl Fn(FaceId) -> bool,
+        ) -> bool {
+            let places = self.ids.iter().zip(self.sets.iter()).enumerate();
+            places
+                .filter_map(|(at, (id, set))| Some((at, (*id)?, set)))
+                .any(|(at, id, set)| {
+                    // SAFETY: a held place holds a whole set.
+                    let face: &FaceRow = unsafe { set.assume_init_ref() };
+                    links.admits(crate::engine::link_sets::face_link(face))
+                        && !super::face_told_all(face, at, told_all)
+                        && asked(id)
+                })
         }
 
         #[cfg(feature = "liveliness")]

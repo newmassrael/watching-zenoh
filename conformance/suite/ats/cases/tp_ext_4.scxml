@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-EXT-4 (purposes/transport.toml): the implementation reads past extensions it does not know on a
+  TP-EXT-4 (purposes/transport): the implementation reads past extensions it does not know on a
   Request and a Query.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

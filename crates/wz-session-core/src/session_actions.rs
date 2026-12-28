@@ -1974,10 +1974,21 @@ pub(crate) fn word_stamp(word: u64) -> Option<u64> {
     (word != NO_STAMP).then_some(word)
 }
 
-/// The keep-alive's word of a link whose worker runs and whose first tick has not ended, which
-/// ends at the establishment. In that word `NO_STAMP` is no worker, and a tick's start is kept
+/// The keep-alive's word of a link this node dialled whose worker runs and whose first tick has not
+/// ended, which ends at the establishment. In that word `NO_STAMP` is no worker, and a tick's start is kept
 /// below both, so the worker's state and the tick it is in are one word, read with one load.
 const FIRST_TICK: u64 = NO_STAMP - 1;
+
+/// The start of the first tick of a link this node accepted, which the answer to its peer's OPEN
+/// begins (`LinkState::begin_tick_at_open_answer`): the clock's zero. A tick lasts from the later
+/// of its start and the establishment, and the answer and the establishment are one step of the
+/// session machine, so the start reads no clock of its own.
+#[cfg(all(
+    feature = "transport-keepalive",
+    feature = "codec-open-body",
+    feature = "session-unicast-accept"
+))]
+const OPEN_ANSWER_TICK: u64 = 0;
 
 /// What the keep-alive's word `word` holds (`LinkStamps::keepalive_tick_at`): `None` while no
 /// worker runs, `Some(None)` while its first tick has not ended, and `Some(Some(start))` while the
@@ -2332,9 +2343,31 @@ impl<R: SessionRuntime> LinkState<R> {
         keepalive_start(self.keepalive_word()).is_some()
     }
 
+    /// Begin the first keepalive tick of a link this node accepted, as it answers its peer's OPEN:
+    /// the worker armed after it ([`Self::arm_keepalive`]) keeps this tick, so the line that just
+    /// spoke is told alive again an interval later and not at once. As zenoh-pico's listener, whose
+    /// one keep-alive task runs from its session's start and is not turned by a peer it accepts
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `_z_fut_fn_result_t _zp_unicast_keep_alive_task_fn(`). A link this node dialled has no such
+    /// tick: its first ends at the establishment.
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "codec-open-body",
+        feature = "session-unicast-accept"
+    ))]
+    #[inline]
+    fn begin_tick_at_open_answer(&self) {
+        crate::runtime_cell::WordCell::store(
+            &self.stamps.keepalive_tick_at,
+            OPEN_ANSWER_TICK,
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+
     /// Arm or lower the link's keepalive worker, and have the due read anew: either moves its
     /// deadline, from none to one or back. Armed, a worker that did not run begins its first tick,
-    /// which ends at the establishment, and one that runs keeps the tick it is in; lowered, the
+    /// which ends at the establishment, and one that runs keeps the tick it is in, as an accepted
+    /// link's does (`Self::begin_tick_at_open_answer`); lowered, the
     /// tick it was in is gone, so a judge that read it ends nothing.
     #[cfg(feature = "transport-keepalive")]
     pub fn set_keepalive_armed(&self, armed: bool) {
@@ -2401,8 +2434,10 @@ impl<R: SessionRuntime> LinkState<R> {
         );
     }
 
-    /// Start this link's keepalive worker. Its first tick counts from the establishment, and
-    /// nothing the link sent before (the handshake) is speech in it.
+    /// Start this link's keepalive worker. Its first tick ends at the establishment on a link this
+    /// node dialled, and an interval after it on one it accepted
+    /// (`Self::begin_tick_at_open_answer`); nothing the link sent before (the handshake) is speech
+    /// in it.
     #[cfg(feature = "transport-keepalive")]
     pub(crate) fn arm_keepalive(&self) {
         self.tx.transmitted.clear();
@@ -22078,6 +22113,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
                     );
                 }
             }
+            #[cfg(feature = "transport-keepalive")]
+            a.link.begin_tick_at_open_answer();
         }
     }
 

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-4 (purposes/network.toml): a reply goes to the query its id names, in any order, and one
+  TP-REQ-4 (purposes/network): a reply goes to the query its id names, in any order, and one
   that comes after the end of its query to none.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

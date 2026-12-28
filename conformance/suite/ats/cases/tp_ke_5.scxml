@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-KE-5 (purposes/network.toml): what is no key expression is not on the link.
+  TP-KE-5 (purposes/network): what is no key expression is not on the link.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-DECL-1", words = ["and Z", "the extensions when Z is set"] },
+    { of = "B-DECL-3", words = ["and Z.", "then the extensions."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression a under expression id 7, with an extension of an id the base does not define, M clear, on the Declare, a byte sequence, and one on the declaration, a unit; then it sends a Push whose key scope is 7, M set, and whose suffix is /b."
+then = "The UT indicates one sample on a/b."

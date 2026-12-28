@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-PUSH-7 (purposes/network.toml): a Push is given whatever extensions
+  TP-PUSH-7 (purposes/network): a Push is given whatever extensions
   the base defines it has.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

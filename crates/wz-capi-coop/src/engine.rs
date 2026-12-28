@@ -1620,7 +1620,7 @@ pub struct NodeClockAsk {
     /// The bound of the clock the session's configuration states, in milliseconds, held to the
     /// build's domain of `CLOCK_MAX_FORWARD_STEP_MS`: `None` states none, and the bound is then
     /// `limits`' (upstream's 500 ms by default), which `UHLC_MAX_DELTA_MS` may move
-    /// (`PlacedNodeHlc::for_node_configured_by`).
+    /// (`PlacedNodeHlc::bound_configured_by`).
     pub max_delta_ms: Option<usize>,
     /// Whether a Put whose timestamp the clock refuses as too far ahead is dropped rather than
     /// stamped again (`timestamping/drop_future_timestamp`, upstream's `false` when unstated).
@@ -2990,7 +2990,7 @@ fn node_clock_bound(
         return Ok(None);
     };
     wz_node_time::node_clock::PlacedNodeHlc::bound_configured_by(
-        &zid.to_padded(),
+        &zid.into_padded(),
         config.whatami,
         ask.enabled,
         ask.limits,
@@ -3000,10 +3000,9 @@ fn node_clock_bound(
     .map_err(OpenError::ClockRefused)
 }
 
-/// Write at `at` the node clock of the session opened with `config`, whose zid is `zid`, under `policy`, over
-/// the bound the open resolved (`bound`, [`node_clock_bound`]): the one its config asks for, over
-/// the zid as the session's ABI reads it (`wz_capi_port::SessionApi::zid`), or a disabled one where
-/// it asks for none. It stamps by the wall clock the session's own `clock` tells, where it tells
+/// Write at `at` the node clock of the session opened with `config` under `policy`: the one the open
+/// resolved (`bound`, [`node_clock_bound`]), over the zid as the session's ABI reads it
+/// (`wz_capi_port::SessionApi::zid`), or a disabled one where its config asks for none. It stamps by the wall clock the session's own `clock` tells, where it tells
 /// one, and by the host's otherwise. Written here and not answered, so a build that keeps this body
 /// apart moves the clock nowhere.
 ///
@@ -3014,7 +3013,6 @@ unsafe fn write_node_clock<C: ClockSource + Clone>(
     at: *mut wz_node_time::node_clock::PlacedNodeHlc,
     clock: &C,
     config: &CoopConfig,
-    zid: &SessionZid,
     policy: &SessionPolicy,
     bound: Option<wz_node_time::node_clock::NodeClockBound>,
 ) {
@@ -3023,12 +3021,9 @@ unsafe fn write_node_clock<C: ClockSource + Clone>(
         // SAFETY: the caller's.
         return unsafe { at.write(PlacedNodeHlc::disabled()) };
     };
-    let (zid, whatami, enabled) = (zid.to_padded(), config.whatami, ask.enabled);
     let made = match crate::wall::told_by(clock) {
-        None => PlacedNodeHlc::for_node_bounded(&zid, whatami, enabled, policy, bound),
-        Some(wall) => {
-            PlacedNodeHlc::for_node_over_source_bounded(&zid, whatami, enabled, wall, policy, bound)
-        }
+        None => PlacedNodeHlc::for_node_bounded(policy, bound),
+        Some(wall) => PlacedNodeHlc::for_node_over_source_bounded(wall, policy, bound),
     }
     .with_drop_future_timestamp(ask.drop_future_timestamp);
     // SAFETY: the caller's.
@@ -10669,19 +10664,6 @@ fn refuses_unlinked<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
         && !transport_under(state)
 }
 
-/// [`refuses_unlinked`] of a session no link of which came up since its open, read as a hold lets
-/// go: no peer has said anything its write filters could judge a write by. A face that stands and a
-/// group that is up each came up once, so a port that listens is the one transport it may hold.
-#[inline(always)]
-fn unspoken_yet<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
-    state: &EngineState<L, C, Abi>,
-) -> bool {
-    !state.engine.link_came_up
-        && wz_session_core::policy::SendWithoutLink::MAY_REFUSE_UNLINKED
-        && state.engine.policy.send_without_link().refuses_unlinked()
-        && !state.engine.transport.holds_transport(0)
-}
-
 /// Whether a link of the session `state` is the take of came up, the session holds no transport now
 /// and it refuses a write for want of one ([`refuses_unlinked`]).
 #[inline(always)]
@@ -13733,12 +13715,13 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
         reach: Reach<'r>,
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r;
 
-    /// Whether `reach` takes its write or its get to `face`: its set of links admits the face's
-    /// and, under `write-filter-scope = link`, its peer declared what the filter counts; of one
+    /// Whether `reach` takes its write or its get to `face`, at place `at`: its set of links admits the
+    /// face's and, under `write-filter-scope = link`, its peer declared what the filter counts or is
+    /// still to say it told all it holds; of one
     /// addressed to a node or held by a gate, the node at its far end is one it takes. The one
     /// judgement of a face, which the walk of a take and the walk of the wires both make.
     #[cfg(any(wz_reaches, all(test, feature = "std")))]
-    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool;
+    fn reaches_face(&self, reach: &Reach<'_>, at: usize, face: &FaceLocked<C, L, Abi>) -> bool;
 
     /// Note in `report` each face of `reached`, the faces the take that decided a write read it
     /// goes to (`Session::faces_reached`), by its link and the node its peer announced, as a send
@@ -13864,14 +13847,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> impl Iterator<Item = (usize, FaceLink<'r, C, L, Abi>)> + 'r {
         self.faces
             .placed()
-            .filter(move |(_, place)| self.reaches_face(&reach, place))
+            .filter(move |&(at, place)| self.reaches_face(&reach, at, place))
             .filter_map(|(at, place)| Some((at, FaceRec::up_wire(place)?)))
     }
 
     #[cfg(any(wz_reaches, all(test, feature = "std")))]
     #[inline(always)]
-    fn reaches_face(&self, reach: &Reach<'_>, face: &FaceLocked<C, L, Abi>) -> bool {
-        let goes = reach.face(&face.row, || {
+    fn reaches_face(&self, reach: &Reach<'_>, at: usize, face: &FaceLocked<C, L, Abi>) -> bool {
+        let goes = reach.face(at, &face.row, || {
             FaceRec::facts(face).is_some_and(UpFacts::meets_as_peers)
         });
         #[cfg(wz_reach_asks_peer)]
@@ -13938,9 +13921,8 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// is sent whatever the filter says (a filter addressed to one node excepted, whose node no
     /// group is), or `write-filter-scope` is off, under which the deployment's peers declare
     /// nothing and the filter's answer would hold every write back. A session that refuses a
-    /// write for want of a transport and holds none writes each filter's word as its last link
-    /// left it, and holds nothing back where no link came up yet: a write its filter lets on
-    /// reaches the take that refuses it (`Session::decide_put`).
+    /// write for want of a transport and holds none has no peer to judge one by, and holds nothing
+    /// back: every write reaches the take that refuses it (`Session::decide_put`).
     fn publish_verdicts(&self, published: Published<'_>);
 
     /// What the write filters' verdicts are read off as this hold leaves the session
@@ -13966,10 +13948,6 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// every other, as a hold that moved what they are read off would. Nothing for a filter the
     /// session does not hold.
     fn judge_first(&self, published: Published<'_>, filter: WriteFilterHandle);
-
-    /// [`Self::judge_first`] of every filter with no verdict yet: what a hold does before it
-    /// takes away what the filters would have been judged by.
-    fn judge_unasked(&self, published: Published<'_>);
 
     /// Whether a key held back for a peer's match has one now, which the verdicts' writer finds
     /// ([`Self::write_verdicts_at`]) and the hold's thread tells with the session free
@@ -14191,16 +14169,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         }
     }
 
-    #[inline(always)]
-    fn judge_unasked(&self, published: Published<'_>) {
-        let tables = tables(&self.app);
-        if !tables.keeps_no_write_filter() {
-            for (filter, _) in tables.kept_write_filter_rows() {
-                self.judge_first(published, filter);
-            }
-        }
-    }
-
     // Out of line: every hold's let-go that moves the verdicts' inputs comes here.
     #[inline(never)]
     fn write_verdicts_at(&self, published: Published<'_>) {
@@ -14226,10 +14194,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // on is left as it was last written: no plan is made before a filter stands, and each part
         // of it only grows.
         let keeps_none = tables.keeps_no_write_filter();
-        // Nor has one before any link of its came up, while no entity of its own stands that a filter
+        // Nor has one that refuses its writes for want of a transport, while no entity of its own stands that a filter
         // or a listener could count: a filter with no word holds nothing back and is wanted by none
         // here (`Session::holds_back_in`, `Session::way_of`), which is what its word would say.
-        if (keeps_none || (unspoken_yet(self) && tables.subscribers().is_empty()))
+        if (keeps_none || (refuses_unlinked(self) && tables.subscribers().is_empty()))
             && published.verdicts.names_none()
         {
             return;
@@ -14269,23 +14237,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let judged = true;
         let judged = judged && self.engine.policy.write_filter_scope() != WriteFilterScope::Off;
         // A session that refuses a write for want of a transport and holds none has no peer to
-        // judge a write by. Once a link came up, each filter answers as its last link left it, as
-        // zenoh-pico's client keeps its write filters' targets past the loss of its link, which
-        // clears its transport alone (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-        // `_z_transport_clear(&zs->_tp);`): a filter its router opened lets the write on to the
-        // take that refuses it (`Session::decide_put`), one nothing opened holds it back. Before
-        // any link, no router has said anything a filter could hold a write back by. Whether it
-        // holds a transport moves with the links' count the inputs read.
-        let unlinked = refuses_unlinked(self);
-        let stands = unlinked && self.engine.link_came_up;
-        let unspoken = unlinked && !self.engine.link_came_up;
-        #[cfg(all(test, feature = "std"))]
-        assert_eq!(
-            unspoken,
-            unspoken_yet(self),
-            "a face that stands or a group that is up came up once"
-        );
-        let judged = judged && !unspoken;
+        // judge one by, before its first link and after it lost its last: every write goes on to the
+        // take that refuses it (`Session::decide_put`), and none is answered as sent for what a
+        // peer that is gone had said. zenoh-pico's client keeps its write filters' targets past the
+        // loss of its link, which clears its transport alone
+        // (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_transport_clear(&zs->_tp);`), so
+        // a filter nothing opened drops the write there with nobody told. Whether the session holds
+        // a transport moves with the links' count the inputs read.
+        let judged = judged && !refuses_unlinked(self);
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         published.ways.publish(tables.kept_write_filter_rows());
@@ -14315,13 +14274,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                     row.forget_plan();
                 }
                 moved |= tables.matching_moved(row, &peers);
-                match before {
-                    Some(before) if stands => before,
-                    _ => {
-                        let stood = before.filter(|_| own_stands);
-                        tables.judge_filter(row, judging, stood, &peers)
-                    }
-                }
+                let stood = before.filter(|_| own_stands);
+                tables.judge_filter(row, judging, stood, &peers)
             });
         if moved {
             self.matching.owe();
@@ -17135,7 +17089,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 addr_of_mut!((*engine_at.as_ptr()).node_clock),
                 &(*at).engine.clock,
                 &(*at).engine.config,
-                &wire,
                 &(*at).engine.policy,
                 node_clock,
             );
@@ -21132,7 +21085,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What a write on `keyexpr` that `plane` receives asks the faces' peers
-    /// ([`FilterMatch::under`]), `holds` whether a write filter of its entity's holds it back. A
+    /// ([`FilterMatch::under`]), `filter` what the write filter of its entity that may hold it back is
+    /// told by (`SessionTables::told_all`), `None` where none may. A
     /// node that is no peer meets none as the peer hat does, so `peer-told` asks nothing of its
     /// faces, which its writes go to as under `session`.
     #[inline(always)]
@@ -21141,10 +21095,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: &EngineState<L, C, Abi>,
         plane: Plane,
         keyexpr: &'k str,
-        holds: bool,
+        filter: impl FnOnce() -> Option<wz_session_core::session_tables::told::ToldAll>,
     ) -> Option<FilterMatch<'k>> {
         let scope = core.engine.policy.write_filter_scope();
-        FilterMatch::under(scope, plane, keyexpr, holds).filter(|matching| {
+        FilterMatch::under(scope, plane, keyexpr, filter).filter(|matching| {
             !matching.asks_peer_hat() || core.engine.config.whatami == WhatAmI::Peer
         })
     }
@@ -21161,7 +21115,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         >,
         keyexpr: &'k str,
     ) -> Option<FilterMatch<'k>> {
-        Self::match_on(core, row.plane(), keyexpr, row.holds_writes())
+        Self::match_on(core, row.plane(), keyexpr, || {
+            row.holds_writes().then(|| tables(&core.app).told_all(row))
+        })
     }
 
     /// The one node write filter `filter`'s row is addressed to
@@ -23186,7 +23142,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let core = self.live()?;
             let row = Self::filter_row(&core.0, Some(filter))?;
             let filtered = (core.0.engine.policy.write_filter_scope() == WriteFilterScope::Link)
-                .then(|| row.plane());
+                .then(|| (row.plane(), tables(&core.0.app).told_all(row)));
             Some((filtered, row.links()))
         });
         // What the get asks: a query, as its door wrote it in the order, or a snapshot, which is none
@@ -23259,13 +23215,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             // The faces and groups the get is asked of: those of its set, and of a querier's under
-            // `write-filter-scope = link` those whose peers declared what its filter counts; of a
+            // `write-filter-scope = link` those whose peers declared what its filter counts or are
+            // still to say they told all they hold; of a
             // query addressed to one node, that node's face alone.
             let reach = Reach::new(
                 links,
                 filtered
                     .filter(|_| filter_scope::LINK_SCOPE_ALLOWED)
-                    .map(|plane| FilterMatch::counting(plane, keyexpr)),
+                    .map(|(plane, told_all)| FilterMatch::counting(plane, keyexpr, told_all)),
             );
             let reach = match query {
                 Some(query) => reach.of_query(query),
@@ -25046,7 +25003,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<wz_capi_port::FilterLinks> {
         let row = tables(&core.app).write_filter(row_of(id)?)?;
         let (plane, keyexpr) = (row.plane(), row.key());
-        let declared = FilterMatch::counting(plane, keyexpr);
+        let declared = FilterMatch::counting(plane, keyexpr, tables(&core.app).told_all(row));
         let reach = Reach::new(row.links(), Self::row_match(core, row, keyexpr));
         let goes = !Self::holds_back_in(core, published, id);
         // A gated publisher's write goes now where its gates stand open now.
@@ -25060,14 +25017,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A filter of an entity that sends to its own session alone counts no peer's declaration.
         let counted = row.counts_peers();
         let mut links = wz_capi_port::FilterLinks::default();
-        core.faces.each_placed(|_, face| {
+        core.faces.each_placed(|at, face| {
             if FaceRec::up(face).is_none() {
                 return;
             }
             links.note(
                 link_sets::face_link(&face.row).slot(),
                 counted && declared.declared_on(&face.row),
-                goes && core.reaches_face(&reach, face),
+                goes && core.reaches_face(&reach, at, face),
             );
         });
         #[cfg(feature = "group")]

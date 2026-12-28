@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-5 (purposes/network.toml): a Response whose body is an Err is a reply that is an error.
+  TP-REQ-5 (purposes/network): a Response whose body is an Err is a reply that is an error.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

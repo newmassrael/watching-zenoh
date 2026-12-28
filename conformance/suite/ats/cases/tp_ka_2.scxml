@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-KA-2 (purposes/transport.toml): in a session with nothing to send, a KeepAlive comes.
+  TP-KA-2 (purposes/transport): in a session with nothing to send, a KeepAlive comes.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

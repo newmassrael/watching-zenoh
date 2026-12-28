@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-CLOSE-10 (purposes/transport.toml): a client that is answered under its own zenoh
+  TP-CLOSE-10 (purposes/transport): a client that is answered under its own zenoh
   id establishes no session, and says why in its Close.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-5 (purposes/transport.toml): the InitAck of an implementation states no more than the InitSyn
+  TP-INIT-5 (purposes/transport): the InitAck of an implementation states no more than the InitSyn
   did, for each of the two resolutions.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

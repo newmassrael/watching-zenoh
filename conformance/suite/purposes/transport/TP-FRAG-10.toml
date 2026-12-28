@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-FRAG-2", words = ["QoS id 0x1 64-bit integer with M = 1 (B-FRAME-2)"] },
+    { of = "B-FRAME-2", words = ["The QoS extension of a Frame or a Fragment is id 0x1, a 64-bit integer, M = 1.", "Its value's bits 2 to 0 are the priority"] },
+    { of = "B-FRAG-4", words = ["A message sent in fragments ... of one channel"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "T-QOS"
+primitives = ["SESSION-OPEN", "SESSION-PUT"]
+with = "A session is established whose InitSyn and InitAck both offer channels of priorities, and whose InitAck states a batch size of 512 bytes."
+when = "The UT puts a payload of 2000 bytes on a/b with congestion control block and the priority 2."
+then = "Every Fragment the LT reads of the message has the QoS extension of the priority the first has."
