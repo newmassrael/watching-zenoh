@@ -4705,8 +4705,14 @@ fn a_get_not_every_peer_was_asked_is_handed_the_word_of_the_full_link_alone() {
         IsLate,
     }
     let told = |other, silent, in_a_call: bool| {
-        let mut tables = of_build::<Calls>();
-        let get = begun_get(&mut tables, GetKind::Query, 1).handle;
+        let mut tables = keys_open(latched_tables());
+        let ask = PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            deadline: u64::MAX,
+        };
+        let get = tables.begin_get(ask, latched(1)).unwrap().handle;
         let running = in_a_call.then(|| tables.begin_reply(get).expect("a call of the get"));
         for at in [3, 5] {
             assert!(tables.owe_leg(get, at, LegOwes::Final));
