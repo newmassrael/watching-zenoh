@@ -801,6 +801,10 @@ mod held_sends;
 #[cfg(feature = "link-tcp")]
 mod long_answer;
 
+// What a subscriber tells of an answer that ends with an error.
+#[cfg(feature = "link-tcp")]
+mod failed_answer;
+
 /// A publisher whose link was lost and stood up again is asked again: what it sent while the link
 /// was down is in its ring and reached no one. The CONTROL is the first answer, and that nothing
 /// is handed on twice. Turned red by a round that holds the publisher for answered until its

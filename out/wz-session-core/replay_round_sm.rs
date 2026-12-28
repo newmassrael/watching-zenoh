@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 763835ec476ae6fddd269ecc23adcd05ec50366af95bbf0b202520396bc208c6
+// source-hash: 69e39874ad9efe9c3071762fc1c75bca1ca4151821f762000dba93e0fbab2a78
 // source: replay_round.scxml
 
 
@@ -83,7 +83,7 @@
 // bytes). A machine of `ap` keeps its collections on the heap and stays held
 // to the lint.
 
-// SCE-MAP: replay_round.scxml:61 :: _machine
+// SCE-MAP: replay_round.scxml:69 :: _machine
 
 use core::time::Duration;
 use sce_rust_runtime::{Engine, StatePolicy};
@@ -137,9 +137,10 @@ pub enum ReplayRoundEvent {
     HoldFull = 1,
     PublisherAppeared = 2,
     QueriesDone = 3,
-    ReplyArrived = 4,
+    QueriesShort = 4,
+    ReplyArrived = 5,
     /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 5,
+    Null = 6,
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -153,6 +154,7 @@ impl ReplayRoundEvent {
     pub const ID_HoldFull: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::HoldFull as u16);
     pub const ID_PublisherAppeared: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::PublisherAppeared as u16);
     pub const ID_QueriesDone: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::QueriesDone as u16);
+    pub const ID_QueriesShort: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::QueriesShort as u16);
     pub const ID_ReplyArrived: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::ReplyArrived as u16);
     pub const ID_Null: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::Null as u16);
 }
@@ -242,50 +244,54 @@ pub const REPLAY_ROUND_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         histories: &[
         ],
         transitions: &[
-            // Idle, transition at 71:5
+            // Idle, transition at 79:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
-            // Idle, transition at 72:5
+            // Idle, transition at 80:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(4)), false, false),
-            // Idle, transition at 73:5
+            // Idle, transition at 81:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(4)), false, false),
-            // Asking, transition at 80:5
+            // Asking, transition at 88:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // Asking, transition at 81:5
+            // Asking, transition at 89:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, false),
-            // Asking, transition at 82:5
+            // Asking, transition at 90:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
-            // Asking, transition at 83:5
+            // Asking, transition at 91:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
-            // Answering, transition at 91:5
+            // Asking, transition at 92:5
+            TransitionRow::new(Some(StateId(1)), Target::state(StateId(3)), false, false),
+            // Answering, transition at 100:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(2)), false, false),
-            // Answering, transition at 92:5
+            // Answering, transition at 101:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(4)), false, false),
-            // Answering, transition at 93:5
+            // Answering, transition at 102:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // Answering, transition at 94:5
+            // Answering, transition at 103:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
-            // Abandoned, transition at 101:5
+            // Answering, transition at 104:5
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
+            // Abandoned, transition at 111:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(1)), false, false),
-            // Live, transition at 108:5
+            // Live, transition at 118:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(1)), false, false),
             // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        initial: TransitionId(13),
+        initial: TransitionId(15),
         default_state: ::sce_rust_runtime::StateId(ReplayRoundState::Idle as u16),
-        null_event: ::sce_rust_runtime::EventId(5),
+        null_event: ::sce_rust_runtime::EventId(6),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[/* Idle, transition at 71:5 */ EntryRow::at(0), /* Idle, transition at 72:5 */ EntryRow::at(2), /* Idle, transition at 73:5 */ EntryRow::at(2), /* Asking, transition at 80:5 */ EntryRow::at(4), /* Asking, transition at 81:5 */ EntryRow::at(2), /* Asking, transition at 82:5 */ EntryRow::at(6), /* Asking, transition at 83:5 */ EntryRow::at(6), /* Answering, transition at 91:5 */ EntryRow::at(4), /* Answering, transition at 92:5 */ EntryRow::at(2), /* Answering, transition at 93:5 */ EntryRow::at(6), /* Answering, transition at 94:5 */ EntryRow::at(6), /* Abandoned, transition at 101:5 */ EntryRow::at(0), /* Live, transition at 108:5 */ EntryRow::at(0), /* the document's initial transition */ EntryRow::at(8)],
+        entry_rows: &[/* Idle, transition at 79:5 */ EntryRow::at(0), /* Idle, transition at 80:5 */ EntryRow::at(2), /* Idle, transition at 81:5 */ EntryRow::at(2), /* Asking, transition at 88:5 */ EntryRow::at(4), /* Asking, transition at 89:5 */ EntryRow::at(2), /* Asking, transition at 90:5 */ EntryRow::at(6), /* Asking, transition at 91:5 */ EntryRow::at(6), /* Asking, transition at 92:5 */ EntryRow::at(6), /* Answering, transition at 100:5 */ EntryRow::at(4), /* Answering, transition at 101:5 */ EntryRow::at(2), /* Answering, transition at 102:5 */ EntryRow::at(6), /* Answering, transition at 103:5 */ EntryRow::at(6), /* Answering, transition at 104:5 */ EntryRow::at(6), /* Abandoned, transition at 111:5 */ EntryRow::at(0), /* Live, transition at 118:5 */ EntryRow::at(0), /* the document's initial transition */ EntryRow::at(8)],
         entry_paths: &[/* entering Asking */ EntryStep::count(1), /* Asking */ EntryStep::new(StateId(1), false), /* entering Live */ EntryStep::count(1), /* Live */ EntryStep::new(StateId(4), false), /* entering Answering */ EntryStep::count(1), /* Answering */ EntryStep::new(StateId(2), false), /* entering Abandoned */ EntryStep::count(1), /* Abandoned */ EntryStep::new(StateId(3), false), /* entering Idle */ EntryStep::count(1), /* Idle */ EntryStep::new(StateId(0), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[/* Idle */ 0, /* Asking */ 3, /* Answering */ 7, /* Abandoned */ 11, /* Live */ 12, /* end */ 13],
-            cells: &[/* Idle on deadline.passed */ CandidateCell::new(EventId(0), 0), /* Idle on hold.full */ CandidateCell::new(EventId(1), 2), /* Idle on publisher.appeared */ CandidateCell::new(EventId(2), 4), /* Asking on deadline.passed */ CandidateCell::new(EventId(0), 6), /* Asking on hold.full */ CandidateCell::new(EventId(1), 8), /* Asking on queries.done */ CandidateCell::new(EventId(3), 10), /* Asking on reply.arrived */ CandidateCell::new(EventId(4), 12), /* Answering on deadline.passed */ CandidateCell::new(EventId(0), 14), /* Answering on hold.full */ CandidateCell::new(EventId(1), 16), /* Answering on queries.done */ CandidateCell::new(EventId(3), 18), /* Answering on reply.arrived */ CandidateCell::new(EventId(4), 20), /* Abandoned on publisher.appeared */ CandidateCell::new(EventId(2), 22), /* Live on publisher.appeared */ CandidateCell::new(EventId(2), 24)],
-            candidates: &[/* Idle, transition at 72:5 */ Candidate::count(1), /* Idle, transition at 72:5 */ Candidate::new(TransitionId(1)), /* Idle, transition at 73:5 */ Candidate::count(1), /* Idle, transition at 73:5 */ Candidate::new(TransitionId(2)), /* Idle, transition at 71:5 */ Candidate::count(1), /* Idle, transition at 71:5 */ Candidate::new(TransitionId(0)), /* Asking, transition at 82:5 */ Candidate::count(1), /* Asking, transition at 82:5 */ Candidate::new(TransitionId(5)), /* Asking, transition at 83:5 */ Candidate::count(1), /* Asking, transition at 83:5 */ Candidate::new(TransitionId(6)), /* Asking, transition at 81:5 */ Candidate::count(1), /* Asking, transition at 81:5 */ Candidate::new(TransitionId(4)), /* Asking, transition at 80:5 */ Candidate::count(1), /* Asking, transition at 80:5 */ Candidate::new(TransitionId(3)), /* Answering, transition at 93:5 */ Candidate::count(1), /* Answering, transition at 93:5 */ Candidate::new(TransitionId(9)), /* Answering, transition at 94:5 */ Candidate::count(1), /* Answering, transition at 94:5 */ Candidate::new(TransitionId(10)), /* Answering, transition at 92:5 */ Candidate::count(1), /* Answering, transition at 92:5 */ Candidate::new(TransitionId(8)), /* Answering, transition at 91:5 */ Candidate::count(1), /* Answering, transition at 91:5 */ Candidate::new(TransitionId(7)), /* Abandoned, transition at 101:5 */ Candidate::count(1), /* Abandoned, transition at 101:5 */ Candidate::new(TransitionId(11)), /* Live, transition at 108:5 */ Candidate::count(1), /* Live, transition at 108:5 */ Candidate::new(TransitionId(12))],
+            first_cell: &[/* Idle */ 0, /* Asking */ 3, /* Answering */ 8, /* Abandoned */ 13, /* Live */ 14, /* end */ 15],
+            cells: &[/* Idle on deadline.passed */ CandidateCell::new(EventId(0), 0), /* Idle on hold.full */ CandidateCell::new(EventId(1), 2), /* Idle on publisher.appeared */ CandidateCell::new(EventId(2), 4), /* Asking on deadline.passed */ CandidateCell::new(EventId(0), 6), /* Asking on hold.full */ CandidateCell::new(EventId(1), 8), /* Asking on queries.done */ CandidateCell::new(EventId(3), 10), /* Asking on queries.short */ CandidateCell::new(EventId(4), 12), /* Asking on reply.arrived */ CandidateCell::new(EventId(5), 14), /* Answering on deadline.passed */ CandidateCell::new(EventId(0), 16), /* Answering on hold.full */ CandidateCell::new(EventId(1), 18), /* Answering on queries.done */ CandidateCell::new(EventId(3), 20), /* Answering on queries.short */ CandidateCell::new(EventId(4), 22), /* Answering on reply.arrived */ CandidateCell::new(EventId(5), 24), /* Abandoned on publisher.appeared */ CandidateCell::new(EventId(2), 26), /* Live on publisher.appeared */ CandidateCell::new(EventId(2), 28)],
+            candidates: &[/* Idle, transition at 80:5 */ Candidate::count(1), /* Idle, transition at 80:5 */ Candidate::new(TransitionId(1)), /* Idle, transition at 81:5 */ Candidate::count(1), /* Idle, transition at 81:5 */ Candidate::new(TransitionId(2)), /* Idle, transition at 79:5 */ Candidate::count(1), /* Idle, transition at 79:5 */ Candidate::new(TransitionId(0)), /* Asking, transition at 91:5 */ Candidate::count(1), /* Asking, transition at 91:5 */ Candidate::new(TransitionId(6)), /* Asking, transition at 92:5 */ Candidate::count(1), /* Asking, transition at 92:5 */ Candidate::new(TransitionId(7)), /* Asking, transition at 89:5 */ Candidate::count(1), /* Asking, transition at 89:5 */ Candidate::new(TransitionId(4)), /* Asking, transition at 90:5 */ Candidate::count(1), /* Asking, transition at 90:5 */ Candidate::new(TransitionId(5)), /* Asking, transition at 88:5 */ Candidate::count(1), /* Asking, transition at 88:5 */ Candidate::new(TransitionId(3)), /* Answering, transition at 103:5 */ Candidate::count(1), /* Answering, transition at 103:5 */ Candidate::new(TransitionId(11)), /* Answering, transition at 104:5 */ Candidate::count(1), /* Answering, transition at 104:5 */ Candidate::new(TransitionId(12)), /* Answering, transition at 101:5 */ Candidate::count(1), /* Answering, transition at 101:5 */ Candidate::new(TransitionId(9)), /* Answering, transition at 102:5 */ Candidate::count(1), /* Answering, transition at 102:5 */ Candidate::new(TransitionId(10)), /* Answering, transition at 100:5 */ Candidate::count(1), /* Answering, transition at 100:5 */ Candidate::new(TransitionId(8)), /* Abandoned, transition at 111:5 */ Candidate::count(1), /* Abandoned, transition at 111:5 */ Candidate::new(TransitionId(13)), /* Live, transition at 118:5 */ Candidate::count(1), /* Live, transition at 118:5 */ Candidate::new(TransitionId(14))],
         }),
     }
 };
@@ -311,6 +317,7 @@ impl ReplayRoundEvent {
         ReplayRoundEvent::HoldFull,
         ReplayRoundEvent::PublisherAppeared,
         ReplayRoundEvent::QueriesDone,
+        ReplayRoundEvent::QueriesShort,
         ReplayRoundEvent::ReplyArrived,
     ];
 }
@@ -627,6 +634,7 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
         ReplayRoundEvent::HoldFull,
         ReplayRoundEvent::PublisherAppeared,
         ReplayRoundEvent::QueriesDone,
+        ReplayRoundEvent::QueriesShort,
         ReplayRoundEvent::ReplyArrived,
         ReplayRoundEvent::Null,
     ];
@@ -674,6 +682,7 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
             ReplayRoundEvent::ID_HoldFull => ReplayRoundEvent::HoldFull,
             ReplayRoundEvent::ID_PublisherAppeared => ReplayRoundEvent::PublisherAppeared,
             ReplayRoundEvent::ID_QueriesDone => ReplayRoundEvent::QueriesDone,
+            ReplayRoundEvent::ID_QueriesShort => ReplayRoundEvent::QueriesShort,
             ReplayRoundEvent::ID_ReplyArrived => ReplayRoundEvent::ReplyArrived,
             ReplayRoundEvent::ID_Null => ReplayRoundEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
@@ -739,6 +748,7 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
             ReplayRoundEvent::HoldFull => "hold.full",
             ReplayRoundEvent::PublisherAppeared => "publisher.appeared",
             ReplayRoundEvent::QueriesDone => "queries.done",
+            ReplayRoundEvent::QueriesShort => "queries.short",
             ReplayRoundEvent::ReplyArrived => "reply.arrived",
             ReplayRoundEvent::Null => "",
         }
@@ -750,6 +760,7 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
             "hold.full" => Some(ReplayRoundEvent::HoldFull),
             "publisher.appeared" => Some(ReplayRoundEvent::PublisherAppeared),
             "queries.done" => Some(ReplayRoundEvent::QueriesDone),
+            "queries.short" => Some(ReplayRoundEvent::QueriesShort),
             "reply.arrived" => Some(ReplayRoundEvent::ReplyArrived),
             _ => None,
         }
@@ -793,8 +804,8 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
 
 
     // W3C SCXML 3.7: Execute <onentry> actions for a state
-    #[doc = "SCE-MAP: replay_round.scxml:61 :: _machine"]
-// SCE-MAP: replay_round.scxml:61 :: _machine
+    #[doc = "SCE-MAP: replay_round.scxml:69 :: _machine"]
+// SCE-MAP: replay_round.scxml:69 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: (), engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             ReplayRoundState::ID_Abandoned => self.sce_on_entry_Abandoned(sce_event_data, engine, is_default_entry),
@@ -811,8 +822,8 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
     // W3C SCXML 3.8: Execute <onexit> actions for a state
-    #[doc = "SCE-MAP: replay_round.scxml:61 :: _machine"]
-// SCE-MAP: replay_round.scxml:61 :: _machine
+    #[doc = "SCE-MAP: replay_round.scxml:69 :: _machine"]
+// SCE-MAP: replay_round.scxml:69 :: _machine
     fn execute_exit_actions(
         &mut self,
         _state: ::sce_rust_runtime::StateId,
@@ -832,8 +843,8 @@ impl<A: ReplayRoundActions + 'static> StatePolicy for ReplayRoundPolicy<A> {
     // W3C SCXML 3.13: a transition's executable content, run by the engine
     // between the microstep's exits and its entries. `transition` is a
     // written transition's row, one whose row says it has content.
-    #[doc = "SCE-MAP: replay_round.scxml:61 :: _machine"]
-// SCE-MAP: replay_round.scxml:61 :: _machine
+    #[doc = "SCE-MAP: replay_round.scxml:69 :: _machine"]
+// SCE-MAP: replay_round.scxml:69 :: _machine
     fn execute_transition_content(
         &mut self,
         _transition: ::sce_rust_runtime::TransitionId,
@@ -861,7 +872,7 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
     // W3C SCXML 3.7: what entering `Abandoned` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Abandoned(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: replay_round.scxml:97 :: Abandoned :: _state_body
+                // SCE-MAP: replay_round.scxml:107 :: Abandoned :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -875,7 +886,7 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
     // W3C SCXML 3.7: what entering `Answering` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Answering(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: replay_round.scxml:87 :: Answering :: _state_body
+                // SCE-MAP: replay_round.scxml:96 :: Answering :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -889,7 +900,7 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
     // W3C SCXML 3.7: what entering `Asking` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Asking(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: replay_round.scxml:76 :: Asking :: _state_body
+                // SCE-MAP: replay_round.scxml:84 :: Asking :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -903,7 +914,7 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundPolicy<A> {
     // W3C SCXML 3.7: what entering `Live` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Live(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: replay_round.scxml:104 :: Live :: _state_body
+                // SCE-MAP: replay_round.scxml:114 :: Live :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1118,18 +1129,23 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
             },
             ReplayRoundState::Asking => match event {
                 ReplayRoundEvent::DeadlinePassed => {
-                    self.run.observe(ReplayRoundState::Asking, 2);
+                    self.run.observe(ReplayRoundState::Asking, 3);
                     self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::HoldFull => {
-                    self.run.observe(ReplayRoundState::Asking, 3);
+                    self.run.observe(ReplayRoundState::Asking, 4);
                     self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::QueriesDone => {
                     self.run.observe(ReplayRoundState::Asking, 1);
                     self.sce_effect_c6ac6d1704bcd7c4();
+                    return;
+                }
+                ReplayRoundEvent::QueriesShort => {
+                    self.run.observe(ReplayRoundState::Asking, 2);
+                    self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::ReplyArrived => {
@@ -1141,18 +1157,23 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
             },
             ReplayRoundState::Answering => match event {
                 ReplayRoundEvent::DeadlinePassed => {
-                    self.run.observe(ReplayRoundState::Answering, 2);
+                    self.run.observe(ReplayRoundState::Answering, 3);
                     self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::HoldFull => {
-                    self.run.observe(ReplayRoundState::Answering, 3);
+                    self.run.observe(ReplayRoundState::Answering, 4);
                     self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::QueriesDone => {
                     self.run.observe(ReplayRoundState::Answering, 1);
                     self.sce_effect_c6ac6d1704bcd7c4();
+                    return;
+                }
+                ReplayRoundEvent::QueriesShort => {
+                    self.run.observe(ReplayRoundState::Answering, 2);
+                    self.sce_effect_be0e334d30835565();
                     return;
                 }
                 ReplayRoundEvent::ReplyArrived => {

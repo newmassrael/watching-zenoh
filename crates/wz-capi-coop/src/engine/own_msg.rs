@@ -333,6 +333,10 @@ where
     /// (`ReplyParts::refusal`).
     #[cfg(not(wz_owes_answers))]
     pub(super) refusal: bool,
+    /// Whether its answer was cut short, read before its row goes with its Final, so its requester
+    /// is told so before the Final (`ReplyParts::cut`).
+    #[cfg(not(wz_owes_answers))]
+    pub(super) short: Cell<bool>,
     /// Whether a reply of the query waits in the hold, read before its row goes with its Final.
     #[cfg(wz_holds_in_call)]
     pub(super) held: Cell<bool>,
@@ -395,30 +399,49 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    /// The Err the Final of `qos` leaves behind, for a query refused.
-    fn refusal(&self, qos: wz_session_core::sample::QosLevel) -> Option<ReplyParts<'static>> {
+    /// The Err the Final of `qos` leaves behind, for a query refused or an answer cut short.
+    fn err_first(&self, qos: wz_session_core::sample::QosLevel) -> Option<ReplyParts<'static>> {
+        if self.short.get() {
+            return ReplyParts::cut(self.rid, qos);
+        }
         self.refusal
             .then(|| ReplyParts::refusal(self.rid, qos))
             .flatten()
     }
 
+    /// The Final of the query, taken: a node that waits for its end is told whether it left behind
+    /// the whole answer.
+    fn final_left(&self) {
+        #[cfg(feature = "replay-cache")]
+        if !self.short.get() {
+            self.session
+                .answered
+                .went_whole(&|row| (row.generation, row.rid) == (self.generation, self.rid));
+        }
+    }
+
     /// End the turn over `actions`, the link its query came by.
     fn on_link(&self, actions: &LinkActions<C, SinkOf<L>>) {
+        let mut left = false;
         if let Some(qos) = self.owes.take() {
             #[cfg(wz_holds_in_call)]
-            let whole = !(self.held.get() && actions.replies_lost());
-            #[cfg(not(wz_holds_in_call))]
-            let whole = true;
-            // One the link did not take leaves no Final to be read as an answer of nothing.
-            let whole = whole
-                && self
-                    .refusal(qos)
-                    .is_none_or(|err| actions.send_reply_or_err(&err) != Err(ReplyError::NoRoom));
-            if whole {
-                actions.send_response_final(self.rid, qos);
+            if self.held.get() && actions.replies_lost() {
+                self.short.set(true);
             }
+            let err = self.err_first(qos);
+            // An Err the link did not take, and a cut no Err can tell, leaves no Final to be read
+            // as the end of the whole.
+            let told = match &err {
+                Some(err) => actions.send_reply_or_err(err) != Err(ReplyError::NoRoom),
+                None => !self.short.get(),
+            };
+            left = told && actions.send_final(self.rid, qos).is_ok();
         }
+        // The Final may have joined the frame the hold's end lets go of.
         let _lost = actions.release_replies(self.replies);
+        if left && !_lost {
+            self.final_left();
+        }
         #[cfg(wz_holds_in_call)]
         if self.replies {
             self.session
@@ -433,10 +456,13 @@ where
     #[cfg(feature = "group")]
     fn on_group(&self, push: &super::group::GroupTx<SinkOf<L>, C>) {
         if let Some(qos) = self.owes.take() {
-            if let Some(err) = self.refusal(qos) {
-                let _ = push.refusal_taken(&err);
+            let err = self.err_first(qos);
+            if let Some(err) = &err {
+                let _ = push.refusal_taken(err);
             }
-            let _ = push.final_taken(self.rid, qos);
+            if (err.is_some() || !self.short.get()) && push.final_taken(self.rid, qos) {
+                self.final_left();
+            }
         }
     }
 }

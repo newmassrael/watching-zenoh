@@ -927,7 +927,6 @@ fn main() {
     let row_tables = plans
         || pushes_apart
         || owes_answers
-        || (queryables && set("CARGO_FEATURE_HOST_PAGES"))
         || set("CARGO_FEATURE_TICKER")
         || set("CARGO_FEATURE_REPLAY_CACHE");
     if row_tables {
@@ -935,8 +934,9 @@ fn main() {
     }
     let engine_tables = row_tables
         || owners
-        // Only where their rows lie apart: elsewhere the puts hold their slots themselves.
-        || (prepared_puts && set("CARGO_FEATURE_HOST_PAGES"));
+        // Only where their rows lie apart: elsewhere the queries held and the puts hold their rows
+        // themselves.
+        || ((queryables || prepared_puts) && set("CARGO_FEATURE_HOST_PAGES"));
     if engine_tables {
         println!("cargo:rustc-cfg=wz_engine_tables");
         if set("CARGO_FEATURE_HOST_PAGES") {
