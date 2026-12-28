@@ -11518,6 +11518,27 @@
         "A query routed or asked in the process holds no row, so an answer to it left short is not kept from its final",
         "A query a group brought is told of no room: an answer its group has no room for ends with an error"
       ]
+    },
+    "Round 8329": {
+      "decision_summary": "The open's answer says why its handshake ended: no answer, or an answer this end refused.",
+      "changes_bullets": [
+        "a bound of the handshake that passes is told as no answer (HandshakeLoss::Unanswered), the Init's and the Open's as the whole's, over the reason of the Close this end sends",
+        "an InitAck of a newer patch than was offered is told as that (HandshakeLoss::PatchRefused): z_open answers -128, as zenoh-pico's does (vendor/zenoh-pico/src/transport/unicast/transport.c @ ret = _Z_ERR_GENERIC;)",
+        "an open whose peer's answer it refused dials that peer no more: the redial read the Close's reason alone, and a GENERIC one was dialled 13 times in 10 s",
+        "over a link that brings each message once, an awaited message refused for what it carries ends the attempt under ignore and ignore-and-replay too; a message out of its step is dropped there as before, the awaited one still to come"
+      ],
+      "verification_bullets": [
+        "red on the code before: the open at an exchange's bound read HandshakeClosed(Generic), the newer patch read -102, and the refused patch was dialled 13 times",
+        "named tests: wz-session-core 30, wz-runtime-coop 4, wz-capi-coop 10, wz-capi-pico 1, and the two-library open answers 2, each passed",
+        "clippy in one form each of wz-session-core, wz-runtime-coop, wz-capi-coop, wz-capi-pico and the system tests; the default form of wz-session-core stops at a method of another change (alias_rows), so its lint there was not read",
+        "the sizes of the four images are still being measured"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a session of the slot profile knows no kind of its link: a link there that is reliable and writes no length, if one is added, would wait on under ignore"
+      ]
     }
   },
   "inventory_entries": {
