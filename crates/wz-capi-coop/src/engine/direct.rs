@@ -12221,7 +12221,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let read = face.site.facts().read();
-        read.established && !read.reads_stopped && !face.words.owes.word().link_over()
+        let owes = face.words.owes.word();
+        // One stopped for the program's own call alone stays its owner's, which is told to read on:
+        // read by the seat, its replies would be handed there.
+        #[cfg(wz_leaves_answers)]
+        let stopped = read.reads_stopped && !(owes.behind() && read.waits_for_buffer);
+        #[cfg(not(wz_leaves_answers))]
+        let stopped = read.reads_stopped;
+        read.established && !stopped && !owes.link_over()
     }
 
     /// Have the owner's `set` wait for what the link of `face`, just turned, is waited on for, held

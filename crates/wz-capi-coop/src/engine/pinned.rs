@@ -677,20 +677,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Make the call of a get's row `hand` carries, begun on it as the reply was admitted, with no lock
     /// held, and end it: a get retired while the call ran is let go of as its last call ends, and one
     /// that ended while it ran is handed its end then. A get that left the tables is called through the
-    /// callback its row left, no call of it running. The one body of every get's call, whatever the source (a peer's reply,
-    /// the session's own answer, a token told to a snapshot, a get's end). It pins no row, so a reply
+    /// callback its row left, no call of it running. It pins no row, so a reply
     /// admitted inside another walk's call, whose room is full, reaches its get all the same. A
     /// panic that unwinds out of the call leaves its end to `GetLeft`.
+    #[cfg(feature = "query")]
+    #[cfg_attr(wz_leaves_answers, inline(always))]
+    #[cfg_attr(not(wz_leaves_answers), inline(never))]
+    pub(super) fn call_get(&self, hand: GetHand<'_, '_, Abi>) {
+        if let Some(call) = self.hand_get(hand) {
+            self.get_call_ended(call.end());
+        }
+    }
+
+    /// [`Self::call_get`] of a reply a link's read brought, the step that read it holding the link.
+    #[cfg(feature = "query")]
+    #[inline(always)]
+    pub(super) fn call_from_link(&self, reply: &ReplyRef<'_>, call: GetCall<Abi>) {
+        #[cfg(wz_leaves_answers)]
+        if let Some(call) = self.hand_get(GetHand::Reply(reply, call)) {
+            self.link_call_ended(call.end());
+        }
+        #[cfg(not(wz_leaves_answers))]
+        self.call_get(GetHand::Reply(reply, call));
+    }
+
+    /// Make the call `hand` carries ([`Self::call_get`]), and give it back to be ended: the one body
+    /// of every get's call, whatever the source (a peer's reply, the session's own answer, a token told
+    /// to a snapshot, a get's end).
     // Out of line, as `Self::call_pinned`: each source's frame holds its own read and no room of the
     // call, and a subscriber's or a queryable's callback runs over none of it.
     #[cfg(feature = "query")]
-    #[inline(never)]
-    pub(super) fn call_get(&self, hand: GetHand<'_, '_, Abi>) {
+    #[cfg_attr(wz_leaves_answers, inline(never))]
+    #[cfg_attr(not(wz_leaves_answers), inline(always))]
+    fn hand_get(&self, hand: GetHand<'_, '_, Abi>) -> Option<GetCall<Abi>> {
         #[cfg(test)]
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
-        // The call is ended at one place, so the let-go of its row under the lock is one body here
-        // whatever hand made it.
-        let made = match hand {
+        match hand {
             GetHand::Reply(reply, call) => {
                 let left = GetLeft::new(self, Some(call));
                 self.deliveries.within(|| {
@@ -709,31 +731,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 drop(taken.callback.take());
                 None
             }
-        };
-        if let Some(call) = made {
-            self.get_call_ended(call.end());
         }
-    }
-
-    /// [`Self::call_get`] of a reply a link's read brought, the step that read it holding the link.
-    #[cfg(feature = "query")]
-    pub(super) fn call_from_link(&self, reply: &ReplyRef<'_>, call: GetCall<Abi>) {
-        #[cfg(wz_leaves_answers)]
-        {
-            #[cfg(test)]
-            self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
-            let left = GetLeft::new(self, Some(call));
-            self.deliveries.within(|| {
-                if let Some(call) = &left.call {
-                    call.hand(reply);
-                }
-            });
-            if let Some(call) = left.made() {
-                self.link_call_ended(call.end());
-            }
-        }
-        #[cfg(not(wz_leaves_answers))]
-        self.call_get(GetHand::Reply(reply, call));
     }
 
     /// Hand what waited for a call of a get that is over ([`Self::get_call_ended`]): the replies that

@@ -2329,13 +2329,11 @@ fn ask_flooding(
     handed
 }
 
-/// Wait in a get's first call until the other peer's link is left behind it
-/// (`Session::links_behind`).
+/// Wait in a get's first call until a link is left behind it (`Session::links_behind`): the other
+/// peer's, or both where the call hands a reply that waited.
 #[cfg(all(wz_leaders, feature = "read-team"))]
 fn until_one_is_left(engine: &Engine) {
-    until("the other peer's link to be left", || {
-        engine.links_behind() == 1
-    });
+    until("a link to be left", || engine.links_behind() > 0);
 }
 
 /// A get with no consolidation of two peers that answer at once ([`flooding`], [`ask_flooding`]),
