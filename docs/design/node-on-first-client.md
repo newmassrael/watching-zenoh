@@ -235,7 +235,7 @@ bytes under 1 MiB; one that passes it is asked about first. How two of the parts
   default peer: 1,001 rows of 128 bytes. What a gated source can no
   longer send past a slow destination is a cost to measure. A declaration owed to a face is not
   kept as a message either: its row says whether that face was told.
-- **Pending queries** are counted by two limits the open reads now. `MAX_PENDING_FINALS` (8) is the
+- **Pending queries** are counted by two limits the open reads now. `MAX_PENDING_FINALS` (1,024 on a host) is the
   queries a session may owe the end of an answer, one more being refused and counted before
   anything runs: a query forwarded for a face is one the node owes that face the end of, so it is
   taken once a face. `MAX_PENDING_QUERIES` (16) is what the session's own gets may have waiting, and

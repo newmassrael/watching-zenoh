@@ -150,9 +150,8 @@ impl<P: PlacedSockets, C: CellFlag, X> LinkBody<P, C, X> {
         }
     }
 
-    /// The failure the socket reported, the one that ended the link, if it has failed: a
-    /// stream's first, a datagram socket's most recent receive failure. A link the set adds
-    /// reports its own.
+    /// The failure the socket reported first, the one that ended the link, if it has failed. A
+    /// link the set adds reports its own.
     pub fn error(&self) -> Option<SocketFault> {
         match self {
             LinkBody::Flow(flow) => flow.error(),
@@ -410,6 +409,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
+    #[cfg(not(feature = "keeps-rest"))]
+    fn ended_a_wait(&self) -> bool {
+        on_flow!(self, flow => flow.ended_a_wait())
+    }
+
     #[cfg(wz_bands_share_ring)]
     fn tx_held_back(&self) -> bool {
         on_flow!(self, flow => flow.tx_held_back())
@@ -628,6 +632,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     #[cfg(feature = "keeps-rest")]
     fn owes_write_if_free(&self) -> Option<bool> {
         on_flow!(self, flow => flow.owes_write_if_free())
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn took_owed(&self) -> bool {
+        on_flow!(self, flow => flow.took_owed())
     }
 
     #[cfg(feature = "keeps-rest")]

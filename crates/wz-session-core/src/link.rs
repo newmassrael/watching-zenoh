@@ -707,6 +707,13 @@ pub enum LinkDropCause {
     /// Not terminal: the link takes the next frame once it has room, so closing
     /// the F2 gate on it would turn one full buffer into a dead session.
     NoRoom,
+    /// The host refused the frame's one datagram for a reason of its own (a
+    /// filter, a route that is not there now), and the link keeps none of it.
+    /// Apart from [`Self::NoRoom`], as no wait for room answers it: a link that
+    /// keeps what its socket has no room for loses it.
+    ///
+    /// Not terminal: the next datagram may meet no such refusal.
+    Refused,
 }
 
 /// R2921 — what [`BoxedLinkDriver::wait_for_room`] found.
@@ -1941,6 +1948,14 @@ pub trait BoxedLinkDriver {
     /// window asks, and sends that batch. The default has no such order.
     #[cfg(wz_bands_share_ring)]
     fn tx_held_back(&self) -> bool {
+        false
+    }
+
+    /// Whether the link ended as a send waited in it for room, or for what that send had begun,
+    /// asked by that send's owner once the send failed and forgotten as it is answered: such a send
+    /// is one its link failed, where one made as the link had ended is one more made after its
+    /// end. The default is a link no send waits in.
+    fn ended_a_wait(&self) -> bool {
         false
     }
 

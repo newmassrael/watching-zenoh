@@ -11700,6 +11700,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.core.out_of_band.staged() || self.transport_deletion_owed()
     }
 
+    /// Whether the link ended under its session and no step of its loop has read it yet: the
+    /// session stands, and the write that found the link's writer gone closed its sends
+    /// (`TransportTx::told`).
+    pub(crate) fn link_end_owed(&self) -> bool {
+        self.is_established() && !self.link.tx.transport_available.is_open()
+    }
+
     /// Whether a block-first message waits at this link for its room (`first_waits`), which the
     /// link's read offers it at each step: the step after the room comes is due at once.
     #[inline]
@@ -12474,6 +12481,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // R2825 — no link can take it: upstream's `no-link` drop.
             #[cfg(feature = "transport-stats")]
             self.drop_for_no_link(priority, count.class());
+            // A link whose writer ended under its session, until the session's next read ends the
+            // link: its sender is answered as sent, so the message is the link's loss.
+            #[cfg(feature = "link-loss-count")]
+            if self.is_established() && !self.fails_unsent() {
+                self.count_lost(
+                    u64::from(conduit.rides.messages()),
+                    &self.route(),
+                    wire_reliability,
+                    priority,
+                );
+            }
             return Err(SendWireError::TransportUnavailable);
         }
         // The link the message leaves by is chosen once (`TxRoute::select_link`), here: its frame
@@ -13339,6 +13357,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
     #[cfg(any(wz_data_send, feature = "transport-batching"))]
     fn answer_loss(&self, lost: bool) -> Result<(), SendWireError> {
+        if lost {
+            self.owe_link_end();
+        }
+        self.loss_answer(lost)
+    }
+
+    /// Have the link's due read at once where the frame it lost was its last, its writer gone
+    /// with it (`TransportTx::told`): its next step reads the link, and finds it ended, and a
+    /// wait that reads the due before that step leaves it so (`Self::link_end_owed`). A frame
+    /// lost alone leaves the due as it stands.
+    #[cfg(any(wz_data_send, feature = "transport-batching"))]
+    #[cold]
+    fn owe_link_end(&self) {
+        if !self.link.tx.transport_available.is_open() {
+            self.owe_request();
+        }
+    }
+
+    /// What [`Self::answer_loss`] answers.
+    #[cfg(any(wz_data_send, feature = "transport-batching"))]
+    fn loss_answer(&self, lost: bool) -> Result<(), SendWireError> {
         #[cfg(wz_data_send)]
         if lost && self.fails_unsent() {
             return Err(SendWireError::TransportUnavailable);
@@ -13356,22 +13395,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         lost: bool,
     ) -> Result<(), SendWireError> {
         use crate::transport_tx::LossAnswer;
+        if lost {
+            self.owe_link_end();
+        }
         match told {
             LossAnswer::Untold => Ok(()),
-            LossAnswer::ByPolicy => self.answer_loss(lost),
-            LossAnswer::ToClient => {
-                self.answer_loss(lost && self.params.whatami == crate::WhatAmI::Client)
-            }
+            LossAnswer::ByPolicy => self.loss_answer(lost),
+            LossAnswer::ToClient => self.loss_answer(lost && self.fails_unlinked()),
             LossAnswer::Always if lost => Err(SendWireError::TransportUnavailable),
             LossAnswer::Always => Ok(()),
         }
     }
 
     /// End the burst [`ResponseSink::begin_burst`] opened, where `opened`, and send what it
-    /// gathered: what a message of it is answered whose frame the link failed
-    /// ([`Self::answer_loss`]), which the send that joined it could not answer yet.
+    /// gathered: whether the link failed a frame of it, whose messages the sends that joined them
+    /// answered as sent. The owner that opened it reads what the loss leaves of the link, whatever
+    /// the session answers a lost write.
     #[cfg(all(feature = "transport-batching", wz_data_send))]
-    pub fn close_burst(&self, opened: bool) -> Result<(), SendWireError> {
+    pub fn close_burst(&self, opened: bool) -> bool {
         let mut lost = false;
         if opened {
             self.tx
@@ -13380,7 +13421,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     lost = self.flush_open_batch();
                 });
         }
-        self.answer_loss(lost)
+        lost
     }
 
     /// Whether a frame the link lost was one its stream took nothing of for the whole wait
@@ -18229,6 +18270,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_data_send)]
     pub fn fails_unsent(&self) -> bool {
         self.params.policy.send_without_link().refuses_unlinked()
+    }
+
+    /// Whether a write made as this link had ended is answered so as well: in a client's session,
+    /// whose one link is its transport. A peer's transport stands without the link, and the write
+    /// is one made after its end, which no link was there to fail.
+    #[cfg(wz_data_send)]
+    pub fn fails_unlinked(&self) -> bool {
+        self.params.whatami == crate::WhatAmI::Client && self.fails_unsent()
+    }
+
+    /// Whether this link ended as a send waited in it, asked by the send that failed
+    /// ([`BoxedLinkDriver::ended_a_wait`]).
+    #[cfg(wz_data_send)]
+    pub fn ended_a_wait(&self) -> bool {
+        self.link.tx.hold().is_some_and(|link| link.ended_a_wait())
     }
 
     /// Whether this transport's handshake completed: from the machine's `Established` entry until

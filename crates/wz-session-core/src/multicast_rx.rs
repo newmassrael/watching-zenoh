@@ -2861,6 +2861,125 @@ mod batch_walk_tests {
         }
     }
 
+    /// The beacon of the node `[0x22; 4]` with one term its receiver does not share: another
+    /// protocol version, SN resolution or batch size.
+    fn joins_of_an_unshared_term() -> [(&'static str, Vec<u8>); 3] {
+        let beacon = |change: fn(&mut MulticastParams)| {
+            let mut p = params(&[0x22; 4]);
+            change(&mut p);
+            encode_join(
+                &p,
+                &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
+            )
+        };
+        // The version is no parameter of a group: another revision's is written on the wire.
+        let mut version = beacon(|_| {});
+        assert_eq!(version[1], wz_codecs::wire_const::PROTOCOL_VERSION);
+        version[1] -= 1;
+        [
+            ("the version", version),
+            ("the resolution", beacon(|p| p.seq_num_res = 0x01)),
+            ("the batch size", beacon(|p| p.batch_size = 8_192)),
+        ]
+    }
+
+    /// A node whose first JOIN does not share the group's version, SN resolution or batch size is
+    /// not admitted under either rule: the JOIN is counted, and nobody is told of an arrival, or of
+    /// a departure of a node that never came. The CONTROL is the node's JOIN of shared terms.
+    /// Turned red by a term the walk admits a node over, by a refused JOIN left uncounted, or by
+    /// one told as a departure.
+    #[test]
+    fn a_join_of_an_unshared_term_admits_no_node_under_either_rule() {
+        for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
+            let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                continue;
+            };
+            for (what, join) in joins_of_an_unshared_term() {
+                let mut d = running::<4>();
+                assert_eq!(
+                    heard_of(&mut d, &local, &join, 1),
+                    Heard::default(),
+                    "{rule:?}, {what}"
+                );
+                assert_eq!(d.active_peers(), 0, "{rule:?}, {what}");
+                assert_eq!(d.incompatible_joins(), 1, "{rule:?}, {what}");
+                assert_eq!(
+                    heard_of(&mut d, &local, &peer_join(&[0x22; 4]), 2).arrived,
+                    1,
+                    "CONTROL {rule:?}: its JOIN of shared terms"
+                );
+            }
+        }
+    }
+
+    /// A member's JOIN of another protocol version is counted and leaves the member standing under
+    /// zenoh-pico's rule, which ignores such a JOIN before it looks at the member, and lets the
+    /// member go under zenoh's; one of another SN resolution lets it go under both, told as
+    /// `CapabilitiesChanged`. Turned red by a Pico rule that lets a member go for its version, or
+    /// by either rule keeping a member whose numbers it can no longer read.
+    #[test]
+    fn a_members_join_of_another_version_is_ignored_under_picos_rule_only() {
+        for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
+            let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                continue;
+            };
+            let [version, resolution, _] = joins_of_an_unshared_term();
+            let ignored = rule == GroupJoinRule::Pico;
+            for ((what, join), kept) in [(version, ignored), (resolution, false)] {
+                let mut d = running::<4>();
+                assert_eq!(
+                    heard_of(&mut d, &local, &peer_join(&[0x22; 4]), 1).arrived,
+                    1
+                );
+                let lost = heard_of(&mut d, &local, &join, 2).lost;
+                let told: &[MulticastPeerLostReason] = if kept {
+                    &[]
+                } else {
+                    &[MulticastPeerLostReason::CapabilitiesChanged]
+                };
+                assert_eq!(lost, told, "{rule:?}, {what}");
+                assert_eq!(d.active_peers(), usize::from(kept), "{rule:?}, {what}");
+                assert_eq!(d.incompatible_joins(), 1, "{rule:?}, {what}");
+            }
+        }
+    }
+
+    /// Whether a group has room is asked before a new node's terms are read under zenoh's rule, as
+    /// zenoh asks it (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `if zread!(self.peers).len() >= self.manager.config.multicast.max_sessions {`), so a JOIN of
+    /// another batch size that meets a full table is a refusal; zenoh-pico's rule reads the terms
+    /// first and counts the same JOIN incompatible. Turned red by a walk that hands both rules'
+    /// JOINs to the table in one order.
+    #[test]
+    fn a_full_table_turns_a_join_away_before_its_terms_under_zenohs_rule_only() {
+        let newcomer = SocketAddr::new(PEER.ip(), PEER.port() + 1);
+        let [_, _, (_, batch)] = joins_of_an_unshared_term();
+        for (rule, refusals, incompatible) in
+            [(GroupJoinRule::Zenoh, 1, 0), (GroupJoinRule::Pico, 0, 1)]
+        {
+            let Some(local) = params(&[0x11; 4]).under_rule(rule) else {
+                continue;
+            };
+            let mut d = MulticastDispatcher::<4>::new(
+                MulticastConfig::new(5_000).with_max_sessions(Some(1)),
+            );
+            assert!(d.create().open());
+            assert!(!d.notify_link_ready().release());
+            assert_eq!(
+                heard_of(&mut d, &local, &peer_join(&[0x33; 4]), 1).arrived,
+                1,
+                "{rule:?}: the first member takes the one place"
+            );
+            dispatch_multicast_inbound(&mut d, &local, &batch, newcomer, 2, &mut |_| {}, &());
+            assert_eq!(d.active_peers(), 1, "{rule:?}");
+            assert_eq!(
+                (d.join_refusals(), d.incompatible_joins()),
+                (refusals, incompatible),
+                "{rule:?}: refusals, incompatible JOINs"
+            );
+        }
+    }
+
     /// Under zenoh's rule a member's JOIN of another batch size is heard: neither counted nor a
     /// reason to let the member go, as zenoh reads a batch size at a node's admission alone. Under
     /// zenoh-pico's rule the member is let go. Turned red by a Zenoh rule that refuses it.

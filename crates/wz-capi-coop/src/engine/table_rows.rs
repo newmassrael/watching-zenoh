@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The rows of the engine's own tables that no open writes: the answers owed, the periodic jobs, the
+//! The rows of the engine's own tables that no open writes: the queries held (where the rows lie
+//! apart alone, `StatePlaces` holding them elsewhere), the answers owed, the periodic jobs, the
 //! queries waited for, the lists published, the operations' plans, the marks of the faces' owners
 //! and the slots of the prepared puts. Each table's head lies in the engine, among the fields every
 //! open writes; its rows are written as they are first used.
@@ -18,7 +19,7 @@ use core::marker::PhantomData;
 #[cfg(wz_row_tables)]
 use wz_session_core::bounded::BoundedVec;
 #[cfg(all(wz_row_tables, wz_rows_apart))]
-use wz_session_core::bounded::{Arena, UnmadeTable};
+use wz_session_core::bounded::UnmadeTable;
 #[cfg(wz_rows_apart)]
 use wz_session_core::bounded::{At, Laid};
 
@@ -32,6 +33,20 @@ pub(super) type RowsHeld = wz_session_core::bounded::Static;
 /// A table of the engine's own of at most `N` rows of `T`.
 #[cfg(wz_row_tables)]
 pub(super) type EngineTable<T, const N: usize> = BoundedVec<T, N, RowsHeld>;
+
+/// The bytes `N` rows of `T` take in the arena, a constant of the build.
+#[cfg(all(wz_rows_apart, any(wz_row_tables, feature = "queryable")))]
+const fn span_of<T, const N: usize>() -> usize {
+    let bytes = wz_session_core::bounded::Arena::table_bytes::<T>(N);
+    assert!(
+        bytes.is_some(),
+        "the rows of a table of the engine pass the address space"
+    );
+    match bytes {
+        Some(bytes) => bytes,
+        None => 0,
+    }
+}
 
 /// The rows of one table, with no table made over them yet: the maker of the table's head takes
 /// them and writes none.
@@ -48,17 +63,7 @@ pub(super) struct UnmadeRows<T, const N: usize> {
 impl<T, const N: usize> UnmadeRows<T, N> {
     /// The bytes the rows take in the arena, a constant of the build.
     #[cfg(wz_rows_apart)]
-    const SPAN: usize = {
-        let bytes = Arena::table_bytes::<T>(N);
-        assert!(
-            bytes.is_some(),
-            "the rows of a table of the engine pass the address space"
-        );
-        match bytes {
-            Some(bytes) => bytes,
-            None => 0,
-        }
-    };
+    const SPAN: usize = span_of::<T, N>();
 
     /// None: the table will hold its own.
     #[cfg(not(wz_rows_apart))]
@@ -100,7 +105,8 @@ impl<T, const N: usize> UnmadeRows<T, N> {
             let words = std::vec![u128::from_ne_bytes([fill; 16]); bytes / 16];
             let base = core::ptr::NonNull::from(std::boxed::Box::leak(words.into_boxed_slice()));
             // SAFETY: the words are the test's, on an arena's alignment, and never given back.
-            let mut arena = unsafe { Arena::over(base.cast::<u8>(), bytes) };
+            let mut arena =
+                unsafe { wz_session_core::bounded::Arena::over(base.cast::<u8>(), bytes) };
             let mut lend = wz_session_core::bounded::TableLender::new(&mut arena);
             let rows = lend.unmade(N);
             assert_eq!(lend.finish(), Ok(()), "CONTROL: the rows fit their span");
@@ -165,12 +171,20 @@ fn next_slots(laid: &Laid, next: &mut At) -> super::PreparedSlots {
     unsafe { wz_session_core::placed::PlacedRef::of_place(slots) }
 }
 
+/// The bytes the rows of the queries the session holds unanswered take, a constant of the build:
+/// their table is made over them at once, so they are no [`UnmadeRows`].
+#[cfg(all(feature = "queryable", wz_rows_apart))]
+const HELD_SPAN: usize =
+    span_of::<super::FinalHold, { wz_session_core::caps::MAX_PENDING_FINALS }>();
+
 impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
     /// row: a constant of the build.
     #[cfg(wz_rows_apart)]
     pub(super) const BYTES: usize = {
         let spans: &[usize] = &[
+            #[cfg(feature = "queryable")]
+            HELD_SPAN,
             #[cfg(wz_owes_answers)]
             (super::owed::ReplyRows::SPAN + super::owed::ByteRows::SPAN),
             #[cfg(feature = "ticker")]
@@ -201,8 +215,14 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
     /// none. The prepared puts' slots lie last and are taken from their end
     /// (`wz_session_core::filter_verdicts::PutPlaces`), so the first puts kept write beside the first
     /// link's queue, which the open writes.
+    /// The queries' held lie before them all, handed to their own maker
+    /// ([`Self::held_finals`]).
     #[cfg(wz_rows_apart)]
     pub(super) fn laid(laid: &Laid, at: At) -> Self {
+        #[cfg(feature = "queryable")]
+        let at = at.past(HELD_SPAN);
+        // A build whose one table is the queries' held lays no other out.
+        #[allow(unused_mut, unused_variables)]
         let mut next = at;
         Self {
             #[cfg(wz_owes_answers)]
@@ -225,6 +245,17 @@ impl<Abi: super::EngineCallbacks> EngineTableRows<Abi> {
             #[cfg(not(wz_pushes_apart))]
             of: core::marker::PhantomData,
         }
+    }
+
+    /// The table of the queries the session holds unanswered, of `rows` rows of the build's, over the
+    /// rows laid out for it at `at` of `laid`, where [`Self::laid`] lays the others' out after it.
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    pub(super) fn held_finals(
+        laid: &Laid,
+        at: At,
+        rows: usize,
+    ) -> super::query::HeldFinals<crate::StatePolicy> {
+        laid.table(at, rows)
     }
 
     /// The rows of tables that each hold their own.
@@ -293,9 +324,16 @@ mod tests {
         // SAFETY: the whole arena is its body, and nothing else is lent of it.
         let laid = unsafe { Laid::over(&arena, 0) };
         let rows = Rows::laid(&laid, At::BODY);
+        #[cfg(feature = "queryable")]
+        let held = Rows::held_finals(&laid, At::BODY, wz_session_core::caps::MAX_PENDING_FINALS);
         #[cfg(wz_pushes_apart)]
         let [first, second] = rows.published;
         let spans: &[(usize, usize)] = &[
+            #[cfg(feature = "queryable")]
+            (
+                held.as_ptr() as usize,
+                held.capacity() * core::mem::size_of::<super::super::FinalHold>(),
+            ),
             #[cfg(wz_owes_answers)]
             span(rows.owed.rows),
             #[cfg(wz_owes_answers)]

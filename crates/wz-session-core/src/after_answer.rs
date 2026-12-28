@@ -18,6 +18,7 @@
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::bounded::{BoundedVec, SeqsGrow, Static};
 #[cfg(feature = "alloc")]
@@ -33,8 +34,8 @@ pub enum Awaited {
     /// Room to go on with its answer after a reply was refused for want of it: the session looked
     /// again at the query's link and sent what it owed it before, or the answer is over.
     Room = 1,
-    /// The end of its answer, which is left short: no Final of it leaves, so its requester waits
-    /// out its get rather than take what it was sent for the whole.
+    /// The end of its answer, which is left short: its requester is told an error before the Final,
+    /// so it does not take what it was sent for the whole.
     OverShort = 2,
 }
 
@@ -42,21 +43,24 @@ pub enum Awaited {
 /// ([`AfterAnswer::putting`]).
 pub const PUTS: u32 = 4;
 
+/// Set in the number of a node that waited for an answer's end as its run is taken where no Final
+/// left behind the whole answer, and cleared where one did: the answer was cut, or its link went
+/// or its session closed before the Final left ([`AnswerWaits::went_whole`]). Read by the run of a
+/// node that puts, no other run of which is taken meanwhile.
+pub const CUT: u32 = 8;
+
 impl Awaited {
-    /// The one `number` names, [`PUTS`] added to it or not: a run that goes on with its answer puts
-    /// nothing the answer held back.
+    /// The one `number` names, an end with [`PUTS`] and the [`CUT`] of its last run added or not: a
+    /// run that goes on with its answer puts nothing the answer held back, and is told no end.
     pub const fn from_number(number: u32) -> Option<Self> {
-        match number {
-            0 | PUTS => Some(Self::Over),
-            1 => Some(Self::Room),
-            2 | OVER_SHORT_PUTS => Some(Self::OverShort),
+        match (number, number & !(PUTS | CUT)) {
+            (1, _) => Some(Self::Room),
+            (_, 0) => Some(Self::Over),
+            (_, 2) => Some(Self::OverShort),
             _ => None,
         }
     }
 }
-
-/// The end of an answer left short, for a run that puts.
-const OVER_SHORT_PUTS: u32 = Awaited::OverShort as u32 | PUTS;
 
 /// A function of a C program and its context, run once for each answer the node waits for, with the
 /// link that keeps it in a session's list meanwhile. Laid out for C, whose caller lends one.
@@ -68,8 +72,9 @@ pub struct AfterAnswer {
     next: Cell<*const AfterAnswer>,
     /// The queries it waits for, a bit for each place of the table; in the list while any is set.
     waits: Cell<u32>,
-    /// What it waits for ([`Awaited`]), the same of every query it is kept for.
-    awaited: u32,
+    /// What it waits for ([`Awaited`]), the same of every query it is kept for, and [`CUT`]: written
+    /// under the list's lock, and read by who keeps the node again beside it.
+    awaited: AtomicU32,
 }
 
 impl AfterAnswer {
@@ -92,20 +97,29 @@ impl AfterAnswer {
             context,
             next: Cell::new(core::ptr::null()),
             waits: Cell::new(0),
-            awaited: awaited as u32,
+            awaited: AtomicU32::new(awaited as u32),
         }
     }
 
     /// This node, its run putting what waited for the answer: a put the run makes waits for no
     /// room and is not dropped for want of it, and where a link had none the same run comes again.
-    pub const fn putting(mut self) -> Self {
-        self.awaited |= PUTS;
+    pub fn putting(mut self) -> Self {
+        *self.awaited.get_mut() |= PUTS;
         self
     }
 
     /// Whether its run puts what waited for the answer ([`Self::putting`]).
-    pub const fn puts(&self) -> bool {
-        self.awaited & PUTS != 0
+    pub fn puts(&self) -> bool {
+        self.number() & PUTS != 0
+    }
+
+    /// Whether its last run was of an answer no Final left behind the whole of ([`CUT`]).
+    pub fn was_cut(&self) -> bool {
+        self.number() & CUT != 0
+    }
+
+    fn number(&self) -> u32 {
+        self.awaited.load(Ordering::Relaxed)
     }
 
     /// One run of it.
@@ -118,11 +132,8 @@ impl AfterAnswer {
     }
 
     /// What it waits for; the end of an answer for a number that names nothing.
-    pub const fn awaited(&self) -> Awaited {
-        match Awaited::from_number(self.awaited) {
-            Some(awaited) => awaited,
-            None => Awaited::Over,
-        }
+    pub fn awaited(&self) -> Awaited {
+        Awaited::from_number(self.number()).unwrap_or(Awaited::Over)
     }
 }
 
@@ -189,6 +200,8 @@ pub struct AnswerWaits<P: SeqsGrow = Static> {
     used: u32,
     /// The places whose query is waited for to have room ([`Awaited::Room`]), the others' to be over.
     rooms: u32,
+    /// The places whose query's Final left behind the whole of its answer ([`Self::went_whole`]).
+    whole: u32,
     /// The query of each place given one yet ([`Self::place_for`]), waited for while `used` holds
     /// its place: the places are given from the first on, so one past them all is the next row.
     queries: WaitedQueries<P>,
@@ -213,6 +226,7 @@ impl<P: SeqsGrow> AnswerWaits<P> {
             last: core::ptr::null(),
             used: 0,
             rooms: 0,
+            whole: 0,
             queries,
             comes_again: core::ptr::null(),
             putting: false,
@@ -252,7 +266,39 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         } else {
             self.rooms & !mask
         };
+        self.whole &= !mask;
         Some(mask)
+    }
+
+    /// The Final of each query `names` answers for left behind the whole of its answer, told before
+    /// the query's row goes: the runs of the nodes that wait for its end are told so ([`CUT`]). An
+    /// answer a node gave up ([`Awaited::OverShort`]) is not whole whatever left.
+    pub fn went_whole(&mut self, names: &dyn Fn(u64, RequestId) -> bool) {
+        let mut left = self.used & !self.rooms;
+        while left != 0 {
+            let mask = 1_u32.rotate_left(left.trailing_zeros());
+            left &= !mask;
+            let named = self
+                .query(mask)
+                .is_some_and(|WaitedQuery { generation, rid }| names(generation, rid));
+            if named && !self.is_given_up(mask) {
+                self.whole |= mask;
+            }
+        }
+    }
+
+    /// Whether a node that gave its answer up waits for the end of the query of the place `mask`.
+    fn is_given_up(&self, mask: u32) -> bool {
+        let mut at = self.last;
+        // SAFETY: a node in the list stands until it has run for each query it waits for
+        // (`Self::keep`), and it waits for one while it is there.
+        while let Some(node) = unsafe { at.as_ref() } {
+            if node.waits.get() & mask != 0 && node.awaited() == Awaited::OverShort {
+                return true;
+            }
+            at = node.next.get();
+        }
+        false
     }
 
     /// Have `node` run once what it waits for of `query` has come ([`AfterAnswer::awaited`]). The
@@ -274,7 +320,8 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         // SAFETY: the caller's.
         let kept = unsafe { node.as_ref() };
         let query = WaitedQuery { generation, rid };
-        let room = kept.awaited() == Awaited::Room;
+        let awaited = kept.awaited();
+        let room = awaited == Awaited::Room;
         let mask = self.place_for(query, room).ok_or(AfterRefused::Full)?;
         let waits = kept.waits.get();
         if waits & mask != 0 {
@@ -286,6 +333,9 @@ impl<P: SeqsGrow> AnswerWaits<P> {
         }
         kept.waits.set(waits | mask);
         self.used |= mask;
+        if awaited == Awaited::OverShort {
+            self.whole &= !mask;
+        }
         Ok(())
     }
 
@@ -368,6 +418,11 @@ impl<P: SeqsGrow> AnswerWaits<P> {
                 }
             }
             self.putting |= node.puts();
+            if self.rooms & mask == 0 {
+                let cut = if self.whole & mask == 0 { CUT } else { 0 };
+                node.awaited
+                    .store(node.number() & !CUT | cut, Ordering::Relaxed);
+            }
             return Taken::Run(node.taken());
         }
         passed
@@ -641,9 +696,55 @@ mod tests {
             let node = node.putting();
             assert_eq!((node.puts(), node.awaited()), (true, awaited));
         }
-        for number in [3, Awaited::Room as u32 | PUTS, 7, 8] {
+        for (number, awaited) in [
+            (CUT, Awaited::Over),
+            (Awaited::OverShort as u32 | PUTS | CUT, Awaited::OverShort),
+        ] {
+            assert_eq!(Awaited::from_number(number), Some(awaited), "kept again");
+        }
+        let room = Awaited::Room as u32;
+        for number in [3, room | PUTS, 7, room | CUT, 16] {
             assert_eq!(Awaited::from_number(number), None);
         }
+    }
+
+    /// The run of a node that waited for an answer's end is told whether a Final left behind the whole
+    /// of it: of the query named alone, not where another node gave that answer up, not at a close, and
+    /// anew at each run. Turned red by a query told whole for another's Final, by a place given to a
+    /// second query that keeps what the first was told, or by an answer given up that is told whole.
+    #[test]
+    fn a_run_is_told_whether_its_answer_went_whole() {
+        let ran = Cell::new(0);
+        let end = node(&ran).putting();
+        let context = core::ptr::from_ref(&ran).cast_mut().cast();
+        let gives_up = AfterAnswer::awaiting(count, context, Awaited::OverShort);
+        let mut waits = table();
+        let ends = |waits: &mut AnswerWaits, rid: RequestId, whole: RequestId, given_up: bool| {
+            assert_eq!(keep(waits, &end, (1, rid)), Ok(()));
+            if given_up {
+                // Told whole before it is given up, and again after.
+                waits.went_whole(&|_, at| at == whole);
+                assert_eq!(keep(waits, &gives_up, (1, rid)), Ok(()));
+            }
+            waits.went_whole(&|generation, at| (generation, at) == (1, whole));
+            while let Some(run) = waits.take_over(&|_, _, _| true, &|| false) {
+                let puts = run.puts();
+                run.run();
+                if let Some(puts) = puts {
+                    waits.end_run(puts, false);
+                }
+            }
+            end.was_cut()
+        };
+        assert!(!ends(&mut waits, 7, 7, false), "whole");
+        assert!(ends(&mut waits, 8, 7, false), "another's Final");
+        assert!(!ends(&mut waits, 9, 9, false), "told anew");
+        assert!(ends(&mut waits, 10, 10, true), "given up");
+        assert_eq!(keep(&mut waits, &end, (1, 11)), Ok(()));
+        while let Some(run) = waits.close() {
+            run.run();
+        }
+        assert!(end.was_cut(), "closed before its Final left");
     }
 
     /// A node that puts has the turn from its run until the run ended with nothing lacking room:

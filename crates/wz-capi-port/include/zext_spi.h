@@ -71,7 +71,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 13
+#define ZEXT_INTERFACE_MINOR 14
 
 /* awaits of zext_after_answer_t, what zext_interface_after_answer waits for
  * of a query; both but the first added in minor version 12. */
@@ -80,11 +80,15 @@ extern "C" {
 /* room to go on with its answer, once a reply to it was refused for want of
  * it (ZEXT_ERR_TRANSPORT_TX_FAILED) */
 #define ZEXT_AFTER_ANSWER_ROOM 1u
-/* the end of its answer, left short: it is sent no final */
+/* the end of its answer, left short: an error is told before its final */
 #define ZEXT_AFTER_ANSWER_OVER_SHORT 2u
 /* added to either end above, | or +: run puts what the caller held back for
  * the answer. Added in minor version 13 */
 #define ZEXT_AFTER_ANSWER_PUTS 4u
+/* set in awaits by the library as it runs either end above, where no final left
+ * behind the whole answer, and cleared where one did. Added in minor version
+ * 14 */
+#define ZEXT_AFTER_ANSWER_CUT 8u
 
 /* ================================================ types */
 
@@ -282,8 +286,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * it is refused. It comes too once the answer is over. ZEXT_ERR_ENTITY_UNKNOWN
  * says that no room is told of any more: the answer is over, or its link took
  * nothing for as long as a send waits for room. Under ZEXT_AFTER_ANSWER_OVER_SHORT the answer takes no
- * reply from here and is sent no final, whether or not after is taken for it,
- * so whoever asked waits out its get rather than take the answer for whole.
+ * reply from here, whether or not after is taken for it: whoever asked is told
+ * an error and then the final, each once the link has room, so it does not take
+ * the answer for whole. No final leaves where the link or the session ended
+ * first.
  *
  * Since minor version 13 either end may have ZEXT_AFTER_ANSWER_PUTS added: run
  * puts what the caller held back for the answer. A put it makes on its own
@@ -298,6 +304,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  * its turn at a time, until it is through; as the session closes each runs
  * once, its puts refused. A library whose every put waits for room in its call
  * waits there instead, and answers none so.
+ *
+ * Since minor version 14 the run of an end is told how the answer went: awaits
+ * has ZEXT_AFTER_ANSWER_CUT set as run is called where no final left behind the
+ * whole answer (it was left short, or its link or its session ended first), and
+ * has it cleared where one did. A run with ZEXT_AFTER_ANSWER_PUTS reads it, by
+ * an atomic load of the word: no other run changes it meanwhile.
  *
  * Z_OK when it is to run for query. Otherwise it never does, and what after
  * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;

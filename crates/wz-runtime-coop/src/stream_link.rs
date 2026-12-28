@@ -815,6 +815,11 @@ pub fn endpoint_buffers(
 /// build whose links read it is asked of (`stream-socket-buffers`, `link-socket-place`), as the
 /// reader of any other refuses the text.
 pub fn refuse_stated_options(endpoint: &str) -> Result<(), LinkOpenError> {
+    // Each option is a key of the config: an endpoint with none states none, and is not read again.
+    #[cfg(any(feature = "stream-socket-buffers", feature = "link-socket-place"))]
+    if wz_session_core::locator_grammar::endpoint_config(endpoint).is_empty() {
+        return Ok(());
+    }
     #[cfg(feature = "stream-socket-buffers")]
     if endpoint_buffers(endpoint)? != wz_session_core::locator_grammar::StreamBuffers::NONE {
         return Err(LinkOpenError::Unsupported);
@@ -2429,8 +2434,9 @@ pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
     /// The failure the socket reported first, kept for the deploy to report. Once it holds one,
     /// the link writes nothing more (`Self::unwritable`), while its receive reads what the stream
     /// still holds, and ends the link once it holds nothing more (`Self::receive`).
-    /// A datagram socket's failure, of a receive or of a send after which it sends no more, is
-    /// kept here alike, and its link's loss read from it (`Self::lost`).
+    /// A datagram socket's failure is kept here only where it ends the link, a receive that says so
+    /// or a send after which the socket sends no more, and its link's loss is read from it
+    /// (`Self::lost`).
     error: FirstError<SocketFault>,
     /// What the link keeps of the flow it is: a stream's framing, end and close, or a datagram
     /// socket's peer.
@@ -3028,7 +3034,8 @@ mod tx_half {
     pub(super) struct TxHalf<C: CellFlag> {
         /// Whether a [`TxHold`] of the half stands ([`HELD`]), and whether the ring owed its stream
         /// a record as the last hold let go ([`OWED`]), and, while a hold stands, whether a step
-        /// under it moved the ring ([`MOVED`]): the ring is reached only under a hold, so
+        /// under it moved the ring ([`MOVED`]), and whether the stream took bytes of what it was
+        /// owed since that was last asked ([`TOOK`]): the ring is reached only under a hold, so
         /// what a let-go read of it stands until the next hold, and a teller of what the link owes
         /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
@@ -3044,7 +3051,8 @@ mod tx_half {
         ))]
         locks: crate::lockset::Lockset,
         /// What the last frame written to the stream found of its room, and a question of room since:
-        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], and [`WAITS`] while one of them waits.
+        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], [`WAITS`] while one of them waits and
+        /// [`ENDED_A_WAIT`] once the link ended in such a wait.
         #[cfg(not(feature = "keeps-rest"))]
         full: AtomicU8,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
@@ -3071,6 +3079,10 @@ mod tx_half {
     #[cfg(not(feature = "keeps-rest"))]
     const WAITS: u8 = 3;
 
+    /// The link ended as a sender waited for the stream's room (`TxHalf::full`).
+    #[cfg(not(feature = "keeps-rest"))]
+    const ENDED_A_WAIT: u8 = 4;
+
     /// A hold of the half stands (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
     pub(super) const HELD: u8 = 1;
@@ -3096,6 +3108,10 @@ mod tx_half {
     /// the ring owes again (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
     const MOVED: u8 = 1 << 2;
+
+    /// The stream took bytes of what it was owed since it was last asked (`TxHalf::take_took`).
+    #[cfg(feature = "keeps-rest")]
+    const TOOK: u8 = 1 << 3;
 
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
@@ -3169,7 +3185,16 @@ mod tx_half {
             } else {
                 0
             };
-            self.word.store(owed, Ordering::Release);
+            self.word.store(owed | (word & TOOK), Ordering::Release);
+        }
+
+        /// Whether the stream took bytes of what it was owed since this was last asked. Asked with
+        /// no hold of the half: a holder that lets go meanwhile may leave the answer standing, which
+        /// then says once more of the bytes just taken that they were.
+        #[cfg(feature = "keeps-rest")]
+        pub(super) fn take_took(&self) -> bool {
+            self.word.load(Ordering::Relaxed) & TOOK != 0
+                && self.word.fetch_and(!TOOK, Ordering::Relaxed) & TOOK != 0
         }
 
         /// Whether the ring owed its stream a record as the last hold of the half let go, read
@@ -3262,6 +3287,23 @@ mod tx_half {
             self.full.load(Ordering::Relaxed) == WAITS
         }
 
+        /// Note that the link ended as a sender waited for its stream's room.
+        #[cfg(not(feature = "keeps-rest"))]
+        #[cold]
+        pub(super) fn note_ended_a_wait(&self) {
+            self.full.store(ENDED_A_WAIT, Ordering::Relaxed);
+        }
+
+        /// Whether the link ended so since this was last asked ([`Self::note_ended_a_wait`]).
+        #[cfg(not(feature = "keeps-rest"))]
+        pub(super) fn ended_a_wait(&self) -> bool {
+            let ended = self.full.load(Ordering::Relaxed) == ENDED_A_WAIT;
+            if ended {
+                self.note_full(true);
+            }
+            ended
+        }
+
         /// Note whether the stream was found full ([`Self::met_full`]).
         #[cfg(not(feature = "keeps-rest"))]
         pub(super) fn note_full(&self, full: bool) {
@@ -3303,8 +3345,20 @@ mod tx_half {
         pub(super) fn ring_moves(&self) -> &TxRegion<C> {
             // The holder's own word while it holds: a try beside it adds `HELD` alone.
             #[cfg(feature = "keeps-rest")]
-            self.half.word.store(HELD | MOVED, Ordering::Relaxed);
+            self.mark(MOVED);
             &self.half.region
+        }
+
+        /// The stream took bytes of what the ring owes it ([`TxHalf::take_took`]).
+        #[cfg(feature = "keeps-rest")]
+        pub(super) fn note_took(&self) {
+            self.mark(TOOK);
+        }
+
+        #[cfg(feature = "keeps-rest")]
+        fn mark(&self, bit: u8) {
+            let word = self.half.word.load(Ordering::Relaxed);
+            self.half.word.store(word | bit, Ordering::Relaxed);
         }
 
         /// How many frames of room the promises counted in the link's row hold now
@@ -3758,8 +3812,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The failure the socket reported first, if it has failed: the one that ended a stream's
-    /// link, and a datagram socket's first failure of a receive or of a send after which it sends
-    /// no more.
+    /// link, and a datagram socket's first failure that ended its link.
     pub fn error(&self) -> Option<SocketFault> {
         self.error.get()
     }
@@ -5116,6 +5169,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return Some(self.send_datagram_frame(peer, slot, start, len));
         }
         Some(self.hand_over(slot, start, len, reliability, priority))
+    }
+
+    /// Whether the link ended as a send waited in it ([`BoxedLinkDriver::ended_a_wait`]).
+    #[cfg(not(feature = "keeps-rest"))]
+    pub(crate) fn ended_a_wait(&self) -> bool {
+        self.tx.ended_a_wait()
     }
 
     /// Whether a frame handed over waits in the ring behind one the session still writes. A
@@ -12152,6 +12211,25 @@ mod tests {
         let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
         link.tx_slot_abort(one.grant.slot);
         link.tx_slot_abort(two.grant.slot);
+    }
+
+    /// A link that owes says once of each write that its stream took bytes of what is owed, however
+    /// few, and says none of a write the stream took none of. Turned red by a write that keeps no
+    /// note of what was taken (`TxHold::note_took`), a let-go that drops the note, or an answer
+    /// that stands past its ask (`TxHalf::take_took`).
+    #[cfg(feature = "keeps-rest")]
+    #[test]
+    fn a_link_that_owes_says_once_that_its_stream_took_bytes() {
+        let link = trying();
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        let _ = link.took_owed();
+        for (takes, took) in [(0, false), (1, true), (0, false)] {
+            link.pipe().takes.set(Some(takes));
+            link.service();
+            assert!(link.owes(), "CONTROL: a rest is owed");
+            assert_eq!(link.took_owed(), took, "{takes} taken");
+            assert!(!link.took_owed(), "said once");
+        }
     }
 
     /// A frame the session hands over as bytes is copied into the ring and sent from there: while

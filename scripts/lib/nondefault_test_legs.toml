@@ -2313,6 +2313,15 @@
 "wz-capi-coop:tests::close_told:::029c0ae0 query" = ""
 "wz-capi-coop:tests::close_told:::029c0ae0 queryable" = ""
 
+# The same, on a session over a time base the program moves: a close's wait for the holder of a send
+# place ends as that time passes.
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570" = "wz-capi-coop|hook|tests::close_told::a_close_waits_for_a_holder|"
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 listen" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 model" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 query" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
+"wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
+
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68" = "wz-capi-coop|hook|tests::closure_drops::searches::a_start_inside_a_callback|"
@@ -3474,6 +3483,16 @@
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e accept-pending-close" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e query" = ""
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
+
+# A datagram the host refuses, and one that meets the end of its link's socket, counted lost to the
+# link (`link-facts`) at both ends of a `udp/` link, and the ended link dialled again at once.
+"wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4" = "wz-capi-coop|hook|tests::listen::a_datagram_the_|"
+"wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 link-facts" = ""
+"wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 listen" = ""
+"wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 push" = ""
+"wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 query" = ""
+"wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 queryable" = ""
+"wz-capi-coop:tests::listen::a_datagram_the_:6246b3d4 udp-listen" = ""
 
 # The listener on a `udp/` port read as a team under the concurrent-reads policy (`read-team`,
 # its owners a driver turns, `driven-reader`, on faces the session takes and joins,
@@ -5874,6 +5893,12 @@
 "wz-capi-pico:config_e2e::tests:::2fa46d4d config-e2e" = ""
 "wz-capi-pico:config_e2e::tests:::2fa46d4d e2e-supervision" = ""
 
+# The same table on a time base the program gave the config, which its judges and its supervisor read.
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b" = "wz-capi-pico|hook|config_e2e::tests::a_sessions_judges|"
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b config-e2e" = ""
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b e2e-supervision" = ""
+"wz-capi-pico:config_e2e::tests::a_sessions_judges:a8665d4b time-base" = ""
+
 # The same build is a library without the send's behaviours zenoh-pico's transport does not
 # have, as the zenoh-pico preset builds it: a count of `TX_EXPIRY_CLOSE_AFTER` its key states is
 # refused, the run of expiries being one of them (`config_limits::`). The key itself is a
@@ -6685,6 +6710,32 @@
 "wz-capi-pico:files::querier_get_moved_parts:::5a1be054 object-pool" = ""
 "wz-capi-pico:files::querier_get_moved_parts:::5a1be054 session-step" = ""
 "wz-capi-pico:files::querier_get_moved_parts:::5a1be054 time-base" = ""
+
+# The replay cache's doors in the library of one thread (`single-thread`), whose sends take
+# another path of the engine; the leg after it runs them in the one of many threads.
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad" = "wz-capi-pico|lane|files::replay_cache_doors::|"
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad -default" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad advanced" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad app-transport" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad config-drive" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad config-policy" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad connectivity" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad link-tcp" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad link-udp" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad liveliness" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad liveliness-get" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad multicast-transport" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad object-pool" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad os-host" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad peer" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad query" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad queryable" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad replay-cache" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad scout" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad session-step" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad single-thread" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad time-base" = ""
+"wz-capi-pico:files::replay_cache_doors:::865cb7ad unstable-api" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de" = "wz-capi-pico|lane|files::replay_cache_doors::|"
 "wz-capi-pico:files::replay_cache_doors:::875ca7de -default" = ""
 "wz-capi-pico:files::replay_cache_doors:::875ca7de advanced" = ""
@@ -7570,6 +7621,11 @@
 "wz-capi-pico:time_base:967b38c0 peer" = ""
 "wz-capi-pico:time_base:967b38c0 time-base" = ""
 
+# The settings of a `tls/` link's socket and batch are read beside its material (`link-settings`).
+"wz-capi-pico:tls_config::tests::a_socket_buffer_of_a_tls_locator:948e4ccf" = "wz-capi-pico|hook|tls_config::tests::a_socket_buffer_of_a_tls_locator|"
+"wz-capi-pico:tls_config::tests::a_socket_buffer_of_a_tls_locator:948e4ccf link-settings" = ""
+"wz-capi-pico:tls_config::tests::a_socket_buffer_of_a_tls_locator:948e4ccf tls-mbedtls" = ""
+
 # A `dtls/` endpoint's key (`link-dtls`): read as a `tls/` one's, refused when absent or
 # beside a certificate, and naming no file (`device-requires`).
 "wz-capi-pico:tls_config::tests::dtls:::3b26d887" = "wz-capi-pico|hook|tls_config::tests::dtls::|"
@@ -7637,6 +7693,22 @@
 "wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 session-step" = ""
 "wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 time-base" = ""
 "wz-capi-pico:transfer_endpoint::binding:1e0a8cf2 transfer-endpoint" = ""
+
+# The same bound endpoints in a build whose options state a locality and whose sessions hand a put
+# to their own subscribers, which an endpoint's puts go past.
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256" = "wz-capi-pico|hook|transfer_endpoint::binding_tests::|"
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 app-transport" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 config-drive" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 config-limits" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 config-policy" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 connectivity" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 face-send-places" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 link-peer" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 locality-options-sub" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 publication-fallback" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 session-step" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 time-base" = ""
+"wz-capi-pico:transfer_endpoint::binding_tests:::93042256 transfer-endpoint" = ""
 
 # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
 # once with the program's time base, where the silence test runs, and once without, where any

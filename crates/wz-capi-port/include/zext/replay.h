@@ -101,8 +101,10 @@ typedef uint8_t zext_replay_live_t;
  * says that every frame of the answer went before it, but behind an error
  * reply, which ends an answer that cannot be finished: the cache was dropped,
  * the link took nothing for as long as a send waits for room, or the query came
- * past those 32. An
- * answer no error can be sent for either is sent no final.
+ * past those 32. That error and the final behind it wait for the link's room as
+ * long as the link lives, so whoever asked is told; no final leaves only where
+ * the link or the session ended first. answers_short of the counts tells how
+ * many answers were cut either way.
  *
  * THE SUBSCRIBER subscribes to the key, watches the session's peers for a
  * queryable declared on the suffixed key, and asks each such publisher each
@@ -116,12 +118,14 @@ typedef uint8_t zext_replay_live_t;
  * subscriber takes, judges both, and a reply that repeats the judge's baseline
  * frame, or is behind it by less than depth, is dropped. A round ends when
  * every query ended, or is abandoned when the progress deadline (from the last
- * reply) or the round deadline passes. Under replay-live-before-answer
- * hold-back, the live samples that arrive before the first round is over are
- * held in the program's store and handed on after its replies; under deliver,
- * as they arrive. A publisher whose queryable a link held before the
- * subscriber was made is asked all the same: the declaration watch tells
- * what each peer holds first.
+ * reply) or the round deadline passes. One whose every query ended, one of them
+ * answered with an error, brought a part of what the publishers hold at most: it
+ * is abandoned too, once. Its publisher is asked again only as it appears
+ * again. Under replay-live-before-answer hold-back, the live samples that arrive
+ * before the first round is over are held in the program's store and handed on
+ * after its replies; under deliver, as they arrive. A publisher whose queryable a
+ * link held before the subscriber was made is asked all the same: the
+ * declaration watch tells what each peer holds first.
  *
  * TIME is milliseconds: the program's own for a publisher's frames (it orders
  * an answer), and for a subscriber 32 bits that wrap, which the library
@@ -159,6 +163,12 @@ typedef struct zext_replay_publisher_counts_t {
   uint64_t periodic_replaced; /* held periodic frames that did not go out:
                                  replaced by a later one, or refused so */
   uint64_t answers;
+  uint64_t answers_short; /* since revision @abi-revision(cut-answer): answers
+                             over with no final behind the whole of them: ended
+                             by an error reply, or their link or the session
+                             ended before the final left. Of a query past the
+                             32 of a session answered at once, the first
+                             alone */
 } zext_replay_publisher_counts_t;
 
 /* Under segmented: the segment profile and the program's values of its
@@ -333,7 +343,8 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t stale;
   uint64_t held;
   uint64_t table_full;
-  uint64_t abandoned;
+  uint64_t abandoned; /* rounds: a deadline passed, the store of held samples
+                         was full, or a query was answered with an error */
   uint64_t frames_given_up; /* segmented: a piece never came */
   uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
   uint64_t declarations_lost; /* since revision

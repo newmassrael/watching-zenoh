@@ -297,7 +297,10 @@ fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
             member,
             transport: Arc::clone(&own),
         },
-        None,
+        // As every ABI with threads gives one: with none, a call into the stack by a member's read
+        // task is taken as the calling thread's own, and a put beside it is refused
+        // (`AppTransport::calls_program_for`).
+        Some(crate::calling_thread),
     );
     *own.lock().unwrap() = Some(TransportHold::loose(&transport));
     app_links(SessionTransport::new(transport, &config.limits))

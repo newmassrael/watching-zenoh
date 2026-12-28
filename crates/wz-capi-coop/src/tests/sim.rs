@@ -172,6 +172,11 @@ const QUIET_WAITS: u32 = 100_000;
 /// them with the clock standing (`Sim::end_room_waits_at_once`).
 const SPINS: usize = 1_000;
 
+/// The time in all the waits for a wake no thread makes may be asked for (`Sim::no_wake_comes`):
+/// more than any session waits for a holder.
+#[cfg(wz_close_waits_place)]
+const NEVER_WAITED_US: u64 = 1_000_000_000;
+
 /// A seed's second stream, so the stand-in's draws are not the session's.
 const STAND_IN_STREAM: u64 = 0x5354_414e_445f_494e;
 
@@ -545,7 +550,7 @@ struct NetState {
             not(wz_told_at_once)
         )
     ))]
-    refused: BTreeMap<IpAddr, (usize, DatagramLoss)>,
+    refused: BTreeMap<IpAddr, (usize, SocketRefused)>,
     /// Each datagram sent since `Sim::time_datagrams`: the clock when it was sent, where to, and
     /// its first byte, the header of the transport message it begins with.
     #[cfg(feature = "fragment-pacing")]
@@ -629,6 +634,13 @@ struct NetState {
     /// step bounded at nothing does not make, so the wait it ends finds it and the world's rest
     /// does not read it.
     wakes: BTreeMap<usize, bool>,
+    /// What the thread asleep on a wake alone is woken by, by the wake's handle.
+    #[cfg(wz_close_waits_place)]
+    bells: BTreeMap<usize, Arc<Bell>>,
+    /// The time the waits for a wake alone ran out, in microseconds, where no wake comes
+    /// ([`Sim::no_wake_comes`]).
+    #[cfg(wz_close_waits_place)]
+    ran_out_us: Option<u64>,
     /// Whether the stack makes readiness sets (`LinkWaits::ready_set`), which a session's read
     /// gives its faces to a pool's owners over: set for a session the world reads as a team
     /// (`Sim::hand_team`).
@@ -2295,6 +2307,47 @@ impl LinkWaits for SimWaits {
         room
     }
 
+    // The host's wait on one wake alone, which turns no world. No clock ends it: the thread sleeps
+    // until another wakes the session, or, where the test says none does, the time ran out at once,
+    // the world's clock left where it stands.
+    #[cfg(wz_close_waits_place)]
+    fn wait_wake(&self, wake: WaitOn, within_us: u64) -> bool {
+        let WaitOn::Wake(id) = wake else {
+            return true;
+        };
+        let bell = uncounted(|| {
+            let mut state = self.net.state();
+            if state.wakes.get_mut(&id).is_none_or(core::mem::take) {
+                return Some(None);
+            }
+            if let Some(ran_out_us) = state.ran_out_us.as_mut() {
+                *ran_out_us = ran_out_us.saturating_add(within_us);
+                // The caller goes round its wait with the clock standing: a test ends there
+                // rather than running for good.
+                assert!(
+                    *ran_out_us < NEVER_WAITED_US,
+                    "the waits for a wake that never comes were asked for {ran_out_us} us in all"
+                );
+                return None;
+            }
+            let bell = Arc::new(Bell::default());
+            state.bells.insert(id, Arc::clone(&bell));
+            Some(Some(bell))
+        });
+        let Some(bell) = bell else {
+            return false;
+        };
+        if let Some(bell) = bell {
+            bell.sleep();
+            uncounted(move || {
+                let mut state = self.net.state();
+                state.bells.remove(&id);
+                state.wakes.insert(id, false);
+            });
+        }
+        true
+    }
+
     // A handle of the network's, found ready by a wait once woken; the world's allocation, as a
     // wait's is.
     fn wake(&self) -> Option<StackWake> {
@@ -2443,8 +2496,54 @@ impl Wake for SimWake {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
+        #[cfg(wz_close_waits_place)]
+        let bell = {
+            let mut state = self.net.state();
+            if let Some(woken) = state.wakes.get_mut(&self.id) {
+                *woken = true;
+            }
+            state.bells.get(&self.id).cloned()
+        };
+        #[cfg(wz_close_waits_place)]
+        if let Some(bell) = bell {
+            bell.ring();
+        }
+        #[cfg(not(wz_close_waits_place))]
         if let Some(woken) = self.net.state().wakes.get_mut(&self.id) {
             *woken = true;
+        }
+    }
+}
+
+/// What a thread asleep on a wake alone (`LinkWaits::wait_wake`) is woken by, made for its wait: a
+/// wake nobody sleeps on so rings none.
+#[cfg(wz_close_waits_place)]
+struct Bell {
+    rung: wz_host_sync::Mutex<bool>,
+    changed: wz_host_sync::Condvar,
+}
+
+#[cfg(wz_close_waits_place)]
+impl Default for Bell {
+    fn default() -> Self {
+        Self {
+            rung: wz_host_sync::Mutex::new(false),
+            changed: wz_host_sync::Condvar::new(),
+        }
+    }
+}
+
+#[cfg(wz_close_waits_place)]
+impl Bell {
+    fn ring(&self) {
+        *self.rung.lock() = true;
+        self.changed.notify_all();
+    }
+
+    fn sleep(&self) {
+        let mut rung = self.rung.lock();
+        while !*rung {
+            rung = self.changed.wait(rung);
         }
     }
 }
@@ -2895,7 +2994,8 @@ pub(super) struct AddressHeld;
 pub(super) enum SocketRefused {
     /// The address it was to bind is not to be had.
     Address(AddressHeld),
-    /// It sent nothing of the datagram and sends no more to its address (`Sim::lose_writes_to`).
+    /// It sent nothing of the datagram and sends no more: its writes to an address are lost
+    /// (`Sim::lose_writes_to`), or it has ended (`Sim::refuse_next_datagram_of`).
     WriterGone,
     /// It sent nothing of the datagram and sends the next.
     #[cfg(any(
@@ -3016,9 +3116,9 @@ impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
             let mut state = self.net.state();
             let host = self.local.ip();
             let refused = state.refused.get(&host).copied();
-            if let Some((_, loss)) = refused.filter(|(past, _)| bytes.len() > *past) {
+            if let Some((_, why)) = refused.filter(|(past, _)| bytes.len() > *past) {
                 state.refused.remove(&host);
-                return Err(SocketRefused::Datagram(loss));
+                return Err(why);
             }
         }
         #[cfg(all(feature = "push", wz_atomic_tx, feature = "udp-listen"))]
@@ -5691,9 +5791,9 @@ impl Sim {
         self.net.state().withheld_datagrams.remove(&peer);
     }
 
-    /// The next datagram longer than `past` bytes a socket of `host` sends is refused as `loss`
-    /// says, as a host's stack refuses one it has no buffer for (`EAGAIN`, `ENOBUFS`) or one too
-    /// long (`EMSGSIZE`).
+    /// The next datagram longer than `past` bytes a socket of `host` sends is refused for `errno`,
+    /// numbered as Linux numbers it and read as a host's socket reads it (`HOST_ROWS`): that
+    /// datagram is lost alone, or the socket has ended.
     #[cfg(any(
         all(
             feature = "push",
@@ -5708,8 +5808,15 @@ impl Sim {
             not(wz_told_at_once)
         )
     ))]
-    pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, past: usize, loss: DatagramLoss) {
-        self.net.state().refused.insert(host, (past, loss));
+    pub(super) fn refuse_next_datagram_of(&self, host: IpAddr, past: usize, errno: i32) {
+        /// The world's hosts' numbers for the rows of the table of refused sends, Linux's:
+        /// `EMSGSIZE`, `EAGAIN` and `ENOBUFS`, then `EBADF`, `ENODEV`, `EPIPE` and `ENOTSOCK`.
+        const HOST_ROWS: wz_runtime_coop::datagram_loss::LossRows<i32, 3, 4> =
+            wz_runtime_coop::datagram_loss::socket_rows(90, 11, 105, [9, 19, 32, 88]);
+        let why = HOST_ROWS
+            .lost(errno)
+            .map_or(SocketRefused::WriterGone, SocketRefused::Datagram);
+        self.net.state().refused.insert(host, (past, why));
     }
 
     /// Whether a refusal [`Self::refuse_next_datagram_of`] set for `host` still waits for its
@@ -5894,7 +6001,8 @@ impl Sim {
     /// From now on every write of a datagram end or socket to `peer` is dropped as one whose writer
     /// is gone (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends
     /// fail for good: a session learns of it only from the drop of its first write after, which
-    /// closes its link's gate to the sends that follow.
+    /// closes its link's gate to the sends that follow, and over a socket ends the link at the
+    /// session's next read.
     pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
         self.net.state().writes_lost.insert(peer);
     }
@@ -5908,6 +6016,34 @@ impl Sim {
     /// An ask with no bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         beside_the_next_withheld_room(beside);
+    }
+
+    /// Say that no thread wakes a session of this world from here on: a wait for a wake alone
+    /// (`LinkWaits::wait_wake`) that finds none made runs out at once, the clock standing, where it
+    /// otherwise sleeps until one comes, with no end of its own.
+    #[cfg(all(
+        wz_face_places,
+        wz_close_waits_place,
+        feature = "query",
+        feature = "queryable",
+        feature = "model",
+        debug_assertions
+    ))]
+    pub(super) fn no_wake_comes(&self) {
+        self.net.state().ran_out_us = Some(0);
+    }
+
+    /// The time those waits ran out, added up ([`Self::no_wake_comes`]).
+    #[cfg(all(
+        wz_face_places,
+        wz_close_waits_place,
+        feature = "query",
+        feature = "queryable",
+        feature = "model",
+        debug_assertions
+    ))]
+    pub(super) fn ran_out(&self) -> std::time::Duration {
+        std::time::Duration::from_micros(self.net.state().ran_out_us.unwrap_or(0))
     }
 
     /// Run `f` with this thread's world held still: a wait `f` makes turns no session and no
@@ -6206,7 +6342,19 @@ impl Sim {
         feature = "threads",
         feature = "model",
         feature = "time-base",
-        any(feature = "link-tasks", feature = "lease-beside-read")
+        any(
+            feature = "link-tasks",
+            feature = "lease-beside-read",
+            all(
+                feature = "listen",
+                feature = "push",
+                feature = "query",
+                feature = "queryable",
+                wz_face_places,
+                wz_close_waits_place,
+                debug_assertions
+            )
+        )
     ))]
     pub(super) fn program_time(&self) -> wz_node_time::time_base::TimeBaseHold {
         use wz_node_time::time_base::{ProgramTime, TimeBaseHold, TimeBaseStorage};

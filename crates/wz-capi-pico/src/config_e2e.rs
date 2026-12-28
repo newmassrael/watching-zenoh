@@ -80,7 +80,7 @@ impl E2eStatement {
     /// a document applied is one every open of its config makes a table of. `Err` with what
     /// [`SessionE2e::make`] answers.
     pub(crate) fn judged(&self) -> Result<(), ZResult> {
-        SessionE2e::make(self).map(drop)
+        SessionE2e::make(self, E2eClock::Host).map(drop)
     }
 }
 
@@ -235,22 +235,75 @@ fn received(verdict: &Verdict) -> bool {
         )
 }
 
+/// The session's clock, which its judges read silences on and its supervisor deadlines: the time base
+/// the program gave the config, held for as long as the table lives, or the host's.
+pub(crate) enum E2eClock {
+    #[cfg(feature = "time-base")]
+    Program(wz_node_time::time_base::TimeBaseHold),
+    /// The host's monotonic clock.
+    Host,
+}
+
+impl E2eClock {
+    /// The clock of a session opened from `cfg`.
+    pub(crate) fn of(cfg: &crate::config::ConfigState) -> Self {
+        #[cfg(feature = "time-base")]
+        if let Some(time_base) = &cfg.time_base {
+            return Self::Program(time_base.clone());
+        }
+        let _ = cfg;
+        Self::Host
+    }
+
+    /// The clock's milliseconds, from an origin of its own.
+    fn now_ms(&self) -> u64 {
+        match self {
+            #[cfg(feature = "time-base")]
+            Self::Program(time_base) => time_base.now_ns() / 1_000_000,
+            Self::Host => wz_host_sync::monotonic_ns() / 1_000_000,
+        }
+    }
+
+    /// Run `with` on the time base, loaned, or on null for the host's clock: what a door that
+    /// holds a time base of its own is handed.
+    #[cfg(feature = "e2e-supervision")]
+    fn lend<R>(&self, with: impl FnOnce(crate::door_reads::TimeBaseLoan) -> R) -> R {
+        match self {
+            #[cfg(feature = "time-base")]
+            Self::Program(time_base) => {
+                use crate::time_base::{
+                    zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan,
+                    zext_time_base_move,
+                };
+                let mut held = zext_owned_time_base_t {
+                    handle: time_base.clone().into_raw(),
+                };
+                // SAFETY: the hold `held` owns, which stands for the call of `with`.
+                let done = with(unsafe { zext_time_base_loan(&held) });
+                // SAFETY: that hold, let go of once.
+                unsafe { zext_time_base_drop(zext_time_base_move(&mut held)) };
+                done
+            }
+            Self::Host => with(core::ptr::null()),
+        }
+    }
+}
+
 /// What a session runs of `zext/e2e`: made at its open, from the config's statement.
 pub(crate) struct SessionE2e {
     sends: Box<[SendRow]>,
     receives: Box<[ReceiveRow]>,
-    /// The instant the judges' milliseconds count from.
-    opened: wz_host_sync::Instant,
+    clock: E2eClock,
     #[cfg(feature = "e2e-supervision")]
     supervision: Option<Supervision>,
 }
 
 impl SessionE2e {
-    /// The table of `statement`'s node. `ZEXT_ERR_UNSUPPORTED` for a protected message of the
-    /// node this form does not take ([`not_taken`]); `Z_ERR_CONFIG_INVALID_VALUE` for a frame
+    /// The table of `statement`'s node, on `clock`. `ZEXT_ERR_UNSUPPORTED` for a protected message
+    /// of the node this form does not take ([`not_taken`]); `Z_ERR_CONFIG_INVALID_VALUE` for a frame
     /// writer, a judge or a supervisor that is refused. Each refusal logs the message's path and
     /// the reason.
-    pub(crate) fn make(statement: &E2eStatement) -> Result<Self, ZResult> {
+    pub(crate) fn make(statement: &E2eStatement, clock: E2eClock) -> Result<Self, ZResult> {
         let (catalog, node) = (&statement.catalog, statement.node);
         let mut sends = Vec::new();
         let mut receives = Vec::new();
@@ -325,6 +378,7 @@ impl SessionE2e {
             &supervised,
             value_cell,
             &mut receives,
+            &clock,
         ) {
             Ok(supervision) => supervision,
             Err(code) => {
@@ -340,15 +394,10 @@ impl SessionE2e {
         Ok(Self {
             sends: sends.into_boxed_slice(),
             receives: receives.into_boxed_slice(),
-            opened: wz_host_sync::Instant::now(),
+            clock,
             #[cfg(feature = "e2e-supervision")]
             supervision,
         })
-    }
-
-    /// The milliseconds since the open, which the judges read silences in.
-    fn now_ms(&self) -> u64 {
-        u64::try_from(self.opened.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
     /// The session's supervisor, for a node the catalog supervises a stream of.
@@ -394,7 +443,7 @@ impl SampleJudge for SessionE2e {
             return None;
         }
         let row = row_of(&self.receives, sample.keyexpr, |row| &*row.key)?;
-        let now = self.now_ms();
+        let now = self.clock.now_ms();
         // A frame whose counter does not fit the judge is of no stream of the message.
         let verdict = row.receiver.lock().receive(0, sample.payload, now).ok()?;
         #[cfg(feature = "e2e-supervision")]
@@ -441,15 +490,16 @@ unsafe impl Sync for Supervision {}
 
 #[cfg(feature = "e2e-supervision")]
 impl Supervision {
-    /// A supervisor over `rows`, each the rows of one message, started `start_delay_ms` after its
-    /// first poll and keeping last values of `value_cell` bytes where the build keeps them, each
-    /// message's streams written to the receive row of the same place in `receives`; `None` for
+    /// A supervisor over `rows`, each the rows of one message, on `clock`, started `start_delay_ms`
+    /// after its first poll and keeping last values of `value_cell` bytes where the build keeps
+    /// them, each message's streams written to the receive row of the same place in `receives`; `None` for
     /// no row. `Err` with a code of the supervisor's doors.
     fn over(
         start_delay_ms: u32,
         rows: &[Vec<wz_app_frame::message_catalog::StreamRow>],
         value_cell: usize,
         receives: &mut [ReceiveRow],
+        clock: &E2eClock,
     ) -> Result<Option<Self>, ZResult> {
         use crate::stream_supervision::{
             zext_owned_stream_supervisor_t, zext_stream_slot_t, zext_stream_supervisor_add,
@@ -477,8 +527,8 @@ impl Supervision {
         };
         // SAFETY: `slots` holds `count` rows and `values` `count` cells of `value_cell` bytes
         // where the build keeps values, both lent to the supervisor, which the returned value
-        // drops before them; no time base, so the host's clock.
-        let code = unsafe {
+        // drops before them; `time_base` is null or a loan that stands for the call.
+        let code = clock.lend(|time_base| unsafe {
             zext_stream_supervisor_new(
                 &mut held.supervisor,
                 held._slots.as_ptr().cast::<zext_stream_slot_t>(),
@@ -486,9 +536,9 @@ impl Supervision {
                 held._values.as_ptr().cast::<u8>(),
                 value_cell,
                 start_delay_ms,
-                core::ptr::null(),
+                time_base,
             )
-        };
+        });
         if code != Z_OK {
             return Err(code);
         }
@@ -721,7 +771,61 @@ mod tests {
     }
 
     fn table(node: &str) -> SessionE2e {
-        SessionE2e::make(&statement(node)).expect("the table is made")
+        table_on(node, E2eClock::Host)
+    }
+
+    fn table_on(node: &str, clock: E2eClock) -> SessionE2e {
+        SessionE2e::make(&statement(node), clock).expect("the table is made")
+    }
+
+    /// A session on a time base of the program's tells the silence a frame ends by the program's
+    /// time, however little the host's clock moved, and its supervisor's deadline passes with that
+    /// time too. Turned red by a
+    /// judge, or a supervisor, made on the host's clock.
+    #[cfg(all(feature = "time-base", feature = "e2e-supervision"))]
+    #[test]
+    fn a_sessions_judges_and_its_supervisor_keep_the_programs_time() {
+        use core::sync::atomic::AtomicU64;
+        use wz_node_time::time_base::{ProgramTime, TimeBaseHold, TimeBaseStorage};
+
+        /// The program's time, in milliseconds.
+        struct Tells(alloc::sync::Arc<AtomicU64>);
+
+        impl ProgramTime for Tells {
+            fn now_ns(&self) -> u64 {
+                self.0.load(Ordering::SeqCst) * 1_000_000
+            }
+        }
+
+        let now_ms = alloc::sync::Arc::new(AtomicU64::new(1_000));
+        let time_base = TimeBaseHold::new(
+            Box::leak(Box::new(TimeBaseStorage::new())),
+            Box::new(Tells(now_ms.clone())),
+        )
+        .expect("a storage of its own");
+        let (src, dst) = (table("src"), table_on("dst", E2eClock::Program(time_base)));
+        let losses = || {
+            let mut told = usize::MAX;
+            let supervisor = dst.supervisor().expect("a supervised stream");
+            // SAFETY: the table's own supervisor, which it keeps.
+            let code = unsafe {
+                crate::stream_supervision::zext_stream_supervisor_poll(supervisor, &mut told)
+            };
+            assert_eq!(code, Z_OK);
+            told
+        };
+        let judged = |payload: &[u8]| {
+            let frame = put(&src, "demo/e2e/a", payload).expect("protected");
+            let verdict = dst.judge(&received("demo/e2e/a", &frame)).expect("judged");
+            verdict.silence_ms
+        };
+        assert_eq!(losses(), 0, "CONTROL: the first poll activates");
+        assert_eq!(judged(b"v"), None, "CONTROL: a first frame ends no silence");
+        now_ms.fetch_add(30, Ordering::SeqCst);
+        assert_eq!(losses(), 0, "at the deadline of three periods");
+        now_ms.fetch_add(30, Ordering::SeqCst);
+        assert_eq!(losses(), 1, "past it");
+        assert_eq!(judged(b"w"), Some(60), "the silence the next frame ends");
     }
 
     /// What the table hands a put of `payload` on `key` to send, or its refusal.
@@ -918,7 +1022,7 @@ mod tests {
             "the second message is supervised too"
         );
         let statement = E2eStatement::read("dst", &both).expect("the catalog is read");
-        let dst = SessionE2e::make(&statement).expect("the table is made");
+        let dst = SessionE2e::make(&statement, E2eClock::Host).expect("the table is made");
         let run = |key: &str| {
             row_of(&dst.receives, key, |row| &*row.key)
                 .map(|row| (row.streams.first, row.streams.count))

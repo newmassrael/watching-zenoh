@@ -915,8 +915,9 @@ fn main() {
         println!("cargo:rustc-cfg=wz_face_set_reads");
     }
     // The tables of the engine's own whose rows no open writes (`src/engine/table_rows.rs`): the
-    // answers owed, the periodic jobs, the queries waited for, the lists published, the plans, the
-    // marks of the faces' owners and the slots of the prepared puts.
+    // queries held (where the rows lie apart alone), the answers owed, the periodic jobs, the
+    // queries waited for, the lists published, the plans, the marks of the faces' owners and the
+    // slots of the prepared puts.
     // Their rows lie apart from the fields the open writes where the session's block is the system's
     // pages and an arena is reserved in it, which leaves them no page of a session that uses none.
     println!("cargo:rustc-check-cfg=cfg(wz_engine_tables)");
@@ -933,8 +934,9 @@ fn main() {
     }
     let engine_tables = row_tables
         || owners
-        // Only where their rows lie apart: elsewhere the puts hold their slots themselves.
-        || (prepared_puts && set("CARGO_FEATURE_HOST_PAGES"));
+        // Only where their rows lie apart: elsewhere the queries held and the puts hold their rows
+        // themselves.
+        || ((queryables || prepared_puts) && set("CARGO_FEATURE_HOST_PAGES"));
     if engine_tables {
         println!("cargo:rustc-cfg=wz_engine_tables");
         if set("CARGO_FEATURE_HOST_PAGES") {

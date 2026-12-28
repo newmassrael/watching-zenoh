@@ -89,6 +89,89 @@ fn open_filling_with(
     (sim, member)
 }
 
+/// A datagram the host refuses one member of a group is lost alone: the put is answered dropped,
+/// the group's link and the members it lists stand, and the next put is heard. The CONTROL is that
+/// each refusal met a datagram. Turned red by a table of refused sends that reads a code it does
+/// not name as the socket's end (`LossRows::lost`), whose member leaves its group and lists nobody,
+/// or by a refused datagram its group does not count lost (`messages_lost_this_life`).
+/// Run under each seed of `SEEDS`.
+#[cfg(all(
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "udp-listen"
+))]
+#[test]
+fn a_datagram_the_host_refuses_a_group_is_lost_alone_and_its_members_stand() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{ListenerAsk, PeerLists, SubscriberSink};
+    use wz_session_core::sink::SampleRef;
+
+    /// EPERM, EACCES, ENETDOWN, ENETUNREACH, EHOSTUNREACH and ECONNREFUSED, as Linux numbers them.
+    const REFUSALS: [i32; 6] = [1, 13, 100, 101, 113, 111];
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let member = |at, id| open_member_under(&sim, at, id, |_| {}, |_| {});
+        let sender = member(SESSION_HOST, 0xa1);
+        let hearer = member(super::listen::host(3), 0xb2);
+        let _handed = [&sender, &hearer].map(|member| sim.beside(member));
+        let listed = || [&sender, &hearer].map(|member| member.group_member_zids().len());
+        sim.turns_with_time(10, "the members to list each other", || listed() == [1, 1]);
+        let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let into = Arc::clone(&heard);
+        hearer
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
+                    }),
+                ),
+            )
+            .expect("the member declares the subscriber");
+        sim.turns_to_rest();
+        let put = |payload: &[u8]| {
+            sender.publish_on_wire_all(
+                "demo/group/x",
+                &WireKey::literal(),
+                payload,
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+        };
+        for (told, errno) in REFUSALS.into_iter().enumerate() {
+            sim.refuse_next_datagram_of(SESSION_HOST, 0, errno);
+            assert_eq!(
+                put(b"refused"),
+                Err(FanoutError::HeldConduit),
+                "errno {errno}"
+            );
+            assert!(
+                !sim.owes_a_refusal(SESSION_HOST),
+                "CONTROL: the put met the refusal"
+            );
+            sim.turns_to_rest();
+            assert_eq!(listed(), [1, 1], "errno {errno}: the members stand");
+            put(b"next").expect("the group's link stands");
+            sim.turns_until("the put to be heard", || heard.lock().unwrap().len() > told);
+        }
+        assert_eq!(
+            *heard.lock().unwrap(),
+            vec![b"next".to_vec(); REFUSALS.len()]
+        );
+        #[cfg(feature = "link-facts")]
+        assert_eq!(
+            wz_capi_port::SessionApi::session_link_counts(&*sender).messages_lost_this_life,
+            REFUSALS.len() as u64,
+            "each refused put is counted lost, and no other"
+        );
+    });
+}
+
 /// [`open_filling`] under the policy on, whose group holds what its full socket refuses.
 #[cfg(feature = "multicast-send-hold")]
 fn open_holding(seed: u64) -> (Sim, EngineHold<MemberEngine>) {

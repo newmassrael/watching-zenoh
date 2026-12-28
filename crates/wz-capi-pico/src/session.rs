@@ -323,26 +323,19 @@ impl<'cfg> ReadEndpoints<'cfg> {
 mod group_endpoint_tests {
     use super::is_group_endpoint;
 
-    /// A group to listen on is a `udp/` locator whose config names an interface before the first
-    /// key its link does not know, an empty name too, as zenoh-pico's parser reads the config
-    /// (`vendor/zenoh-pico/src/protocol/config.c` @ `if (found == false) {`) and its multicast
-    /// link asks for the key alone (`vendor/zenoh-pico/src/link/multicast/udp.c` @
-    /// `if (iface == NULL) {`): a pair that only contains the name is none, as is one in the `?`
-    /// span, and `ttl` is a key the link knows only in a build with `multicast-locator-keys`.
-    /// zenoh-pico's own code answers the same rows (`it_zenoh_pico_sys`'s `endpoint_link_table`).
-    /// Turned red by a reading that splits at a later `#`, finds the name inside another pair or
-    /// after a key the link does not know, or asks more than the key.
+    /// A group to listen on is a `udp/` locator whose config names an interface, an empty name too,
+    /// wherever the pair stands, as zenoh-pico's multicast link asks for the key alone
+    /// (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`): a pair that only
+    /// contains the name is none, as is one in the `?` span. Turned red by a reading that splits at a
+    /// later `#`, finds the name inside another pair, ends at a key the link does not know, or asks
+    /// more than the key.
     #[test]
     fn a_group_is_a_udp_locator_whose_config_names_an_interface() {
-        let reads_ttl = cfg!(feature = "multicast-locator-keys");
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo"));
-        assert_eq!(
-            is_group_endpoint("udp/224.0.0.224:7447#ttl=1;iface=lo"),
-            reads_ttl
-        );
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=1;iface=lo"));
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo;ttl=1"));
-        assert!(!is_group_endpoint("udp/224.0.0.224:7447#n=x;iface=lo"));
-        assert!(!is_group_endpoint("udp/224.0.0.224:7447#;iface=lo"));
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#n=x;iface=lo"));
+        assert!(is_group_endpoint("udp/224.0.0.224:7447#;iface=lo"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#"));
         assert!(!is_group_endpoint("udp/224.0.0.224:7447#ttl=1;xiface=lo"));
@@ -352,10 +345,9 @@ mod group_endpoint_tests {
         assert!(!is_group_endpoint("udp/224.0.0.224:7447?iface=lo"));
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface="));
         assert!(is_group_endpoint("udp/127.0.0.1:7447#iface=lo"));
-        assert_eq!(
-            is_group_endpoint("udp/224.0.0.224:7447?rel=1#ttl=x;iface=lo"),
-            reads_ttl
-        );
+        assert!(is_group_endpoint(
+            "udp/224.0.0.224:7447?rel=1#ttl=x;iface=lo"
+        ));
         assert!(is_group_endpoint("udp/224.0.0.224:7447?rel=1#iface=lo"));
         assert!(!is_group_endpoint("tcp/127.0.0.1:7447#iface=lo"));
         assert!(!is_group_endpoint("udp#iface=lo"));
@@ -7154,6 +7146,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     if let Some(statement) = cfg.policies.document_e2e() {
         *e2e = Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
             statement,
+            crate::config_e2e::E2eClock::of(cfg),
         )?));
     }
     // The group the reading found is joined as the session's one transport, and a connect locator
@@ -9096,6 +9089,9 @@ fn endpoint_code(why: &wz_capi_coop::Refusal) -> ZResult {
         // A handshake that ended in a way pico's open tells apart. A dial nothing answered in time
         // stays a failed open, as pico's open answers a link it could not open.
         Refusal::HandshakeEnded(how) => handshake_code(how),
+        // An endpoint of a sealed link that states a key its link does not read is a config that
+        // opens no link, as one its reading refuses.
+        Refusal::KeyUnread => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
         // A lookup that found no node in its window, as pico's open that scouted nobody
         // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]

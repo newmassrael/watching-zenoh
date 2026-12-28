@@ -202,6 +202,12 @@ unsafe extern "C-unwind" fn state(context: *mut c_void, config: *mut z_loaned_co
         ),
         Z_OK
     );
+    // The binding's own subscribers are the session's, and are handed its puts.
+    #[cfg(feature = "local-subscriber")]
+    assert_eq!(
+        zext_config_set_policy(config, c"local-subscriber".as_ptr(), c"on".as_ptr()),
+        Z_OK
+    );
     if statement.peer {
         assert_eq!(
             zp_config_insert(config, crate::Z_CONFIG_MODE_KEY, c"peer".as_ptr()),
@@ -412,27 +418,35 @@ unsafe extern "C" fn heard(_: *const z_loaned_sample_t, context: *mut c_void) {
     (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
 }
 
-/// Wait until `from`'s puts reach `to`: a subscriber `to` declares after its binding's is
-/// heard, and the link carries declarations in order, so `from` knows the binding's too.
-unsafe fn ready(world: &Sim, from: &End, to: &End) {
-    let count = AtomicUsize::new(0);
+/// A view of `key`.
+unsafe fn view_of(key: &CStr) -> z_view_keyexpr_t {
+    let mut view: z_view_keyexpr_t = core::mem::zeroed();
+    let key = key.to_bytes();
+    assert_eq!(
+        z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast(), key.len()),
+        Z_OK
+    );
+    view
+}
+
+/// A subscriber of `session` on `key` that counts in `count` what it is handed.
+unsafe fn counts(
+    session: *const z_loaned_session_t,
+    key: &CStr,
+    count: &AtomicUsize,
+) -> z_owned_subscriber_t {
     let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
     z_closure_sample(
         &mut closure,
         Some(heard),
         None,
-        core::ptr::from_ref(&count).cast_mut().cast(),
+        core::ptr::from_ref(count).cast_mut().cast(),
     );
-    let mut view: z_view_keyexpr_t = core::mem::zeroed();
-    let ready = READY.to_bytes();
-    assert_eq!(
-        z_view_keyexpr_from_substr(&mut view, ready.as_ptr().cast(), ready.len()),
-        Z_OK
-    );
+    let view = view_of(key);
     let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
     assert_eq!(
         z_declare_subscriber(
-            z_session_loan(to.session),
+            session,
             &mut subscriber,
             z_view_keyexpr_loan(&view),
             z_closure_sample_move(&mut closure),
@@ -440,15 +454,29 @@ unsafe fn ready(world: &Sim, from: &End, to: &End) {
         ),
         Z_OK
     );
+    subscriber
+}
+
+/// A put of the program's own to `key`: its code.
+unsafe fn put_plain(session: *const z_loaned_session_t, key: &CStr) -> ZResult {
+    let view = view_of(key);
+    let mut payload: z_owned_bytes_t = core::mem::zeroed();
+    assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
+    z_put(
+        session,
+        z_view_keyexpr_loan(&view),
+        crate::bytes::z_bytes_move(&mut payload),
+        core::ptr::null(),
+    )
+}
+
+/// Wait until `from`'s puts reach `to`: a subscriber `to` declares after its binding's is
+/// heard, and the link carries declarations in order, so `from` knows the binding's too.
+unsafe fn ready(world: &Sim, from: &End, to: &End) {
+    let count = AtomicUsize::new(0);
+    let mut subscriber = counts(z_session_loan(to.session), READY, &count);
     world.turns_until(c"the link", || {
-        let mut payload: z_owned_bytes_t = core::mem::zeroed();
-        assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
-        z_put(
-            z_session_loan(from.session),
-            z_view_keyexpr_loan(&view),
-            crate::bytes::z_bytes_move(&mut payload),
-            core::ptr::null(),
-        );
+        put_plain(z_session_loan(from.session), READY);
         count.load(Ordering::SeqCst) > 0
     });
     z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
@@ -593,9 +621,10 @@ fn a_bound_receiver_whose_link_never_has_room_ends_stalled() {
     }
 }
 
-/// What a put came to, as its report and its links' say: taken or held back is sent, no room on a
-/// link that is up is put later, and no link, or a refusal no wait ends, is unreachable. A refused
-/// put's outcome is one for a full link and for none: its links' reports tell the two apart.
+/// What a put came to, as its report and its links' say: taken for a link that was there is sent,
+/// no room on a link that is up is put later, and no link, or a refusal no wait ends, is
+/// unreachable. A refused put's outcome is one for a full link and for none, and a taken one's one
+/// for a link and for a subscriber of the session's own alone: its links' reports tell them apart.
 #[test]
 fn a_put_is_settled_by_what_its_reports_say() {
     use super::port::came_of;
@@ -604,17 +633,23 @@ fn a_put_is_settled_by_what_its_reports_say() {
         ZEXT_SEND_SENT,
     };
     use wz_app_frame::transfer_endpoint::Outcome;
-    for (outcome, no_room, came) in [
-        (ZEXT_SEND_SENT, false, Outcome::Sent),
-        (ZEXT_SEND_HELD_BACK, false, Outcome::Sent),
-        (ZEXT_SEND_DROPPED, false, Outcome::Later),
-        (ZEXT_SEND_DROPPED, true, Outcome::Later),
-        (ZEXT_SEND_REFUSED, true, Outcome::Later),
-        (ZEXT_SEND_REFUSED, false, Outcome::Unreachable),
-        (ZEXT_SEND_NO_ROUTE, false, Outcome::Unreachable),
-        (u8::MAX, false, Outcome::Unreachable),
+    for (outcome, linked, no_room, came) in [
+        (ZEXT_SEND_SENT, true, false, Outcome::Sent),
+        (ZEXT_SEND_SENT, true, true, Outcome::Sent),
+        (ZEXT_SEND_SENT, false, false, Outcome::Unreachable),
+        (ZEXT_SEND_HELD_BACK, true, false, Outcome::Sent),
+        (ZEXT_SEND_DROPPED, false, false, Outcome::Later),
+        (ZEXT_SEND_DROPPED, true, true, Outcome::Later),
+        (ZEXT_SEND_REFUSED, true, true, Outcome::Later),
+        (ZEXT_SEND_REFUSED, true, false, Outcome::Unreachable),
+        (ZEXT_SEND_NO_ROUTE, false, false, Outcome::Unreachable),
+        (u8::MAX, true, false, Outcome::Unreachable),
     ] {
-        assert_eq!(came_of(outcome, no_room), came, "{outcome} {no_room}");
+        assert_eq!(
+            came_of(outcome, linked, no_room),
+            came,
+            "{outcome} {linked} {no_room}"
+        );
     }
 }
 
@@ -627,22 +662,8 @@ fn a_bound_receiver_no_link_is_up_for_ends_gone_at_once() {
     unsafe {
         let (sender, receiver) = streaming(&world);
         assert_eq!(world.close(receiver.session), Z_OK);
-        let mut view: z_view_keyexpr_t = core::mem::zeroed();
-        let ready = READY.to_bytes();
-        assert_eq!(
-            z_view_keyexpr_from_substr(&mut view, ready.as_ptr().cast(), ready.len()),
-            Z_OK
-        );
         world.turns_until(c"the link lost", || {
-            let mut payload: z_owned_bytes_t = core::mem::zeroed();
-            assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
-            let code = z_put(
-                z_session_loan(sender.session),
-                z_view_keyexpr_loan(&view),
-                crate::bytes::z_bytes_move(&mut payload),
-                core::ptr::null(),
-            );
-            code != Z_OK
+            put_plain(z_session_loan(sender.session), READY) != Z_OK
         });
         sender.send_to(&message(50), z_id_t { id: [0; 16] });
         sender.drive();
@@ -657,12 +678,7 @@ fn a_bound_receiver_no_link_is_up_for_ends_gone_at_once() {
 unsafe fn has_no_link(session: *const z_loaned_session_t) -> bool {
     use crate::link_report::zext_link_report_t;
     use crate::publication::{zext_put, zext_put_options_t};
-    let mut view: z_view_keyexpr_t = core::mem::zeroed();
-    let ready = READY.to_bytes();
-    assert_eq!(
-        z_view_keyexpr_from_substr(&mut view, ready.as_ptr().cast(), ready.len()),
-        Z_OK
-    );
+    let view = view_of(READY);
     let mut payload: z_owned_bytes_t = core::mem::zeroed();
     assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
     let mut links: zext_link_report_t = core::mem::zeroed();
@@ -711,6 +727,49 @@ fn a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once() {
                 [ZEXT_TRANSFER_END_GONE],
                 "the sender listens: {sender_listens}"
             );
+            sender.end(&world);
+            receiver.end(&world);
+        }
+    }
+}
+
+/// What a bound endpoint sends is for other nodes: a subscriber the program has on the endpoint's
+/// key hears none of it, where its session hands the program's own puts to it before the endpoint
+/// is bound and after, and a receiver no link reaches is gone, whichever of the session's own
+/// subscribers could have taken the puts. Turned red by an endpoint's put stated for any
+/// destination, or judged by the subscribers that took it.
+#[cfg(feature = "locality-options-sub")]
+#[test]
+fn what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears() {
+    for linked in [true, false] {
+        let world = Sim::new();
+        let count = AtomicUsize::new(0);
+        // SAFETY: every endpoint, subscriber and session is let go of before the world ends.
+        unsafe {
+            let from = open_as(&world, true, c"on", 4, true);
+            let to = open_as(&world, false, c"on", 4, true);
+            let own = z_session_loan(from);
+            let mut subscriber = counts(own, STREAM, &count);
+            assert_eq!(put_plain(own, STREAM), Z_OK);
+            assert_eq!(count.load(Ordering::SeqCst), 1, "CONTROL: its own put");
+            let sender = End::of(&STREAMED, &world, from, 1);
+            let receiver = End::of(&STREAMED, &world, to, 2);
+            ready(&world, &sender, &receiver);
+            if !linked {
+                assert_eq!(world.close(receiver.session), Z_OK);
+                world.turns_until(c"the link lost", || has_no_link(own));
+            }
+            sender.send_to(&message(50), z_id_t { id: [0; 16] });
+            sender.drive();
+            let end = match linked {
+                true => ZEXT_TRANSFER_END_SENT,
+                false => ZEXT_TRANSFER_END_GONE,
+            };
+            assert_eq!(receiver_ends(&sender), [end], "linked: {linked}");
+            assert_eq!(count.load(Ordering::SeqCst), 1, "linked: {linked}");
+            assert_eq!(put_plain(own, STREAM), Z_OK);
+            assert_eq!(count.load(Ordering::SeqCst), 2, "CONTROL: its own put");
+            z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
             sender.end(&world);
             receiver.end(&world);
         }

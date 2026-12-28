@@ -246,8 +246,11 @@ fn open(
     member: u8,
     config: crate::tests::Stated,
 ) -> EngineHold<Engine> {
-    let transport =
-        AppTransport::over_port(AppLinkTable::new(), End(Arc::clone(net), member), None);
+    let transport = AppTransport::over_port(
+        AppLinkTable::new(),
+        End(Arc::clone(net), member),
+        Some(crate::calling_thread),
+    );
     net.transports
         .lock()
         .unwrap()

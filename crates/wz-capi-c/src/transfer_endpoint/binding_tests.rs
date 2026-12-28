@@ -11,7 +11,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use super::port::outcome_of;
+use super::port::{outcome_of, PutLinks};
 use super::tests::{take_text, PLACE_BYTES, PROTOCOL, TARGET};
 use super::*;
 use crate::abi::{
@@ -220,27 +220,31 @@ unsafe extern "C" fn heard(_: *const z_loaned_sample_t, context: *mut c_void) {
     (*context.cast_const().cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
 }
 
-/// Wait until `from`'s puts reach `to`: a subscriber `to` declares after its binding's is
-/// heard, and the link carries declarations in order, so `from` knows the binding's too.
-unsafe fn ready(world: &World, from: &End, to: &End) {
-    let count = AtomicUsize::new(0);
+/// A view of `key`.
+unsafe fn view_of(key: &CStr) -> z_view_keyexpr_t {
+    let mut view: z_view_keyexpr_t = core::mem::zeroed();
+    let key = key.to_bytes();
+    assert_eq!(
+        z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast(), key.len()),
+        Z_OK
+    );
+    view
+}
+
+/// A subscriber of `node` on `key` that counts in `count` what it is handed.
+unsafe fn counts(node: &Node, key: &CStr, count: &AtomicUsize) -> z_owned_subscriber_t {
     let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
     z_closure_sample(
         &mut closure,
         Some(heard),
         None,
-        core::ptr::from_ref(&count).cast_mut().cast(),
+        core::ptr::from_ref(count).cast_mut().cast(),
     );
-    let mut view: z_view_keyexpr_t = core::mem::zeroed();
-    let key = READY.to_bytes();
-    assert_eq!(
-        z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast(), key.len()),
-        Z_OK
-    );
+    let view = view_of(key);
     let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
     assert_eq!(
         z_declare_subscriber(
-            z_session_loan(&*to.node),
+            z_session_loan(&**node),
             &mut subscriber,
             z_view_keyexpr_loan(&view),
             core::ptr::from_mut(&mut closure).cast::<z_moved_closure_sample_t>(),
@@ -248,15 +252,29 @@ unsafe fn ready(world: &World, from: &End, to: &End) {
         ),
         Z_OK
     );
+    subscriber
+}
+
+/// A put of the program's own to `key` through `node`.
+unsafe fn put_plain(node: &Node, key: &CStr) {
+    let view = view_of(key);
+    let mut payload: z_owned_bytes_t = core::mem::zeroed();
+    assert_eq!(z_bytes_copy_from_buf(&mut payload, b"x".as_ptr(), 1), Z_OK);
+    crate::put::z_put(
+        z_session_loan(&**node),
+        z_view_keyexpr_loan(&view),
+        core::ptr::from_mut(&mut payload).cast::<z_moved_bytes_t>(),
+        core::ptr::null_mut(),
+    );
+}
+
+/// Wait until `from`'s puts reach `to`: a subscriber `to` declares after its binding's is
+/// heard, and the link carries declarations in order, so `from` knows the binding's too.
+unsafe fn ready(world: &World, from: &End, to: &End) {
+    let count = AtomicUsize::new(0);
+    let mut subscriber = counts(&to.node, READY, &count);
     world.turns_until("the link", || {
-        let mut payload: z_owned_bytes_t = core::mem::zeroed();
-        assert_eq!(z_bytes_copy_from_buf(&mut payload, b"x".as_ptr(), 1), Z_OK);
-        crate::put::z_put(
-            z_session_loan(&*from.node),
-            z_view_keyexpr_loan(&view),
-            core::ptr::from_mut(&mut payload).cast::<z_moved_bytes_t>(),
-            core::ptr::null_mut(),
-        );
+        put_plain(&from.node, READY);
         count.load(Ordering::SeqCst) > 0
     });
     z_undeclare_subscriber(core::ptr::from_mut(&mut subscriber).cast::<z_moved_subscriber_t>());
@@ -490,14 +508,120 @@ fn a_binding_is_refused_what_it_cannot_carry() {
     }
 }
 
-/// What came of a put, as the session's fan-out answered it: a put the session took is sent, one
-/// that found no room on a link that is up is put later, and any other refusal is unreachable.
-/// Turned red by a congestion drop read as sent (the zenoh-c door answers both `Z_OK`), so a
-/// piece lost to congestion is never put again.
+/// Whether no link of `node` is left.
+unsafe fn has_no_peer(node: &Node) -> bool {
+    let held = crate::session::session_handle(z_session_loan(&**node));
+    let mut peers = 0;
+    wz_capi_port::each_peer(held.expect("a live session").engine_ref(), |_| peers += 1);
+    peers == 0
+}
+
+/// What a bound endpoint sends is for other nodes: a subscriber the program has on the endpoint's
+/// key hears none of it, where its session hands the program's own puts to it before the endpoint
+/// is bound and after. Turned red by an endpoint's put stated for any destination.
+#[cfg(feature = "local-subscriber")]
+#[test]
+fn what_a_bound_endpoint_sends_no_subscriber_of_its_own_session_hears() {
+    for linked in [true, false] {
+        let world = World::new();
+        let count = AtomicUsize::new(0);
+        // SAFETY: as in the tests above.
+        unsafe {
+            let from = peer(&world, true, "on");
+            let to = peer(&world, false, "on");
+            let mut subscriber = counts(&from, CONTROL, &count);
+            put_plain(&from, CONTROL);
+            assert_eq!(count.load(Ordering::SeqCst), 1, "CONTROL: its own put");
+            let sender = End::bound(from, 1);
+            let mut receiver = End::bound(to, 2);
+            ready(&world, &sender, &receiver);
+            if !linked {
+                assert_eq!(world.close(&mut receiver.node), Z_OK);
+                world.turns_until("the link lost", || has_no_peer(&sender.node));
+            }
+            sender.send_to(&message(), z_id_t { id: [0; 16] });
+            sender.drive();
+            assert_eq!(count.load(Ordering::SeqCst), 1, "linked: {linked}");
+            put_plain(&sender.node, CONTROL);
+            assert_eq!(count.load(Ordering::SeqCst), 2, "CONTROL: its own put");
+            z_undeclare_subscriber(
+                core::ptr::from_mut(&mut subscriber).cast::<z_moved_subscriber_t>(),
+            );
+            world.end([sender.unbind(), receiver.unbind()]);
+        }
+    }
+}
+
+/// A receiver of a peer whose only link ended is given up as gone at the drive that finds none,
+/// whichever end of the link the peer had: the session takes the put with no link to put it on,
+/// which is no send. Turned red by every put the session took read as sent (`outcome_of`), whose
+/// receiver is still awaited.
+#[test]
+fn a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once() {
+    for sender_listens in [true, false] {
+        let world = World::new();
+        // SAFETY: as in the tests above.
+        unsafe {
+            let first = peer(&world, true, "on");
+            let second = peer(&world, false, "on");
+            let (from, to) = match sender_listens {
+                true => (first, second),
+                false => (second, first),
+            };
+            let sender = End::bound(from, 1);
+            let mut receiver = End::bound(to, 2);
+            ready(&world, &sender, &receiver);
+            assert_eq!(world.close(&mut receiver.node), Z_OK);
+            world.turns_until("the link lost", || has_no_peer(&sender.node));
+            assert!(sender.events().is_empty(), "nothing sent yet");
+            sender.send_to(&message(), z_id_t { id: [0; 16] });
+            sender.drive();
+            let ends: Vec<_> = sender
+                .events()
+                .into_iter()
+                .filter(|(event, _)| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED)
+                .map(|(event, _)| event.end)
+                .collect();
+            assert_eq!(
+                ends,
+                [ZEXT_TRANSFER_END_GONE],
+                "the sender listens: {sender_listens}"
+            );
+            world.end([sender.unbind(), receiver.unbind()]);
+        }
+    }
+}
+
+/// What came of a put, as the session's fan-out answered it and its links' report says: a put the
+/// session took is sent where a link was there for it, one that found no room on a link that is
+/// up is put later, and any other refusal is unreachable, as a put taken with no link there is,
+/// subscribers of the session's own handed it or not: a binding hears none of its own session's. Turned red by a congestion drop read as sent
+/// (the zenoh-c door answers both `Z_OK`), so a piece lost to congestion is never put again, by a
+/// link found gone counted as there, or by one past those told apart left out.
 #[test]
 fn a_put_is_settled_by_what_the_fan_out_answered() {
-    assert_eq!(outcome_of(Ok(0)), Outcome::Sent);
-    assert_eq!(outcome_of(Ok(2)), Outcome::Sent);
+    use wz_session_core::link_report::{LinkOutcome, LinkReport};
+    let links = |noted: &[LinkOutcome]| {
+        let links = PutLinks::default();
+        for link in noted {
+            // Noted and settled, as the engine notes a put's links.
+            let entry = links.note(None, None, LinkOutcome::Dropped);
+            links.settle(entry.expect("an entry to settle"), *link);
+        }
+        links
+    };
+    let of = |noted: &[LinkOutcome], own| outcome_of(Ok(own), &links(noted));
+    use LinkOutcome::{NoRoute, Sent};
+    assert_eq!(of(&[], 0), Outcome::Unreachable);
+    assert_eq!(of(&[], 2), Outcome::Unreachable, "its own took it alone");
+    assert_eq!(of(&[Sent], 0), Outcome::Sent);
+    assert_eq!(of(&[NoRoute], 0), Outcome::Unreachable);
+    assert_eq!(of(&[NoRoute, Sent], 0), Outcome::Sent);
+    let mut past = [NoRoute; 33];
+    assert_eq!(of(&past[..32], 0), Outcome::Unreachable);
+    past[32] = Sent;
+    assert_eq!(of(&past, 0), Outcome::Sent, "one past those told apart");
+    let outcome_of = |sent| outcome_of(sent, &links(&[Sent]));
     for full in [
         FanoutError::HeldConduit,
         FanoutError::RetrySpent,

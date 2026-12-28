@@ -568,7 +568,8 @@ int wz_net_socket_family_refused(void)
 
 /* The numbers `zephyr_sys::errno` holds, which the Rust side reads a refused datagram send in:
  * an image whose C library numbers them otherwise does not build. */
-BUILD_ASSERT(EAGAIN == 11 && ENOBUFS == 105 && EMSGSIZE == 122 && EINPROGRESS == 119,
+BUILD_ASSERT(EAGAIN == 11 && ENOBUFS == 105 && EMSGSIZE == 122 && EINPROGRESS == 119 &&
+		     EBADF == 9 && ENODEV == 19 && EPIPE == 32 && ENOTSOCK == 108,
 	     "zephyr_sys::errno holds other numbers than this image's C library");
 BUILD_ASSERT(ZSOCK_SO_ERROR == 4, "zephyr_sys::socket::SO_ERROR is not this image's");
 

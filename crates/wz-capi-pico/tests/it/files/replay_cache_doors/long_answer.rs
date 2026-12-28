@@ -212,6 +212,50 @@ impl Pair {
         zext_replay_publisher_get_phase(zext_replay_publisher_loan(&self.peer.cache))
     }
 
+    /// What the cache counted.
+    unsafe fn counts(&self) -> zext_replay_publisher_counts_t {
+        let mut counts = zext_replay_publisher_counts_t::default();
+        assert_eq!(
+            zext_replay_publisher_get_counts(
+                zext_replay_publisher_loan(&self.peer.cache),
+                &mut counts
+            ),
+            Z_OK
+        );
+        counts
+    }
+
+    /// Ask for the full cache over links that have room, and read the whole of it.
+    unsafe fn is_answered_whole(&self) {
+        let asked = ask(&self.asker);
+        self.world
+            .until("the next answer", || asked.lock().unwrap().done);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.errors, 0);
+        assert!(
+            asked.bytes == joined(0..FRAMES),
+            "every frame, in order: {:?}",
+            frames_in(&asked.bytes)
+        );
+    }
+
+    /// Lose the links, and wait until the askers dialled them again.
+    unsafe fn lose_the_links(&self) {
+        self.streams.lose();
+        self.streams.give_room(self.answers, None);
+        self.until_over();
+        self.world.until("the link to be up again", || {
+            self.world.faces_up(&self.asker) == 1 && self.world.faces_up(&self.peer.session) == 2
+        });
+        self.world.for_ms(100);
+    }
+
+    unsafe fn until_over(&self) {
+        self.world.until("the answer to be over", || {
+            self.phase() == ZEXT_REPLAY_SERVING_IDLE
+        });
+    }
+
     /// Ask, the answers' link taking `sends` writes more, until the answer has begun and the link
     /// has no room for the rest.
     unsafe fn ask_with_room_for(&self, sends: usize) -> Arc<Mutex<Asked>> {
@@ -280,9 +324,8 @@ fn a_long_answer_goes_on_past_its_callback_and_its_final_comes_last() {
                 frames_in(&asked.bytes)
             );
         }
-        pair.world.until("the answer to be over", || {
-            pair.phase() == ZEXT_REPLAY_SERVING_IDLE
-        });
+        pair.until_over();
+        assert_eq!(pair.counts().answers_short, 0);
         pair.finish();
     }
 }
@@ -372,8 +415,8 @@ fn an_answer_whose_cache_is_dropped_ends_with_an_error_before_its_final() {
 }
 
 /// An answer whose link is lost under way ends, so the next query, over the link dialled again, is
-/// answered whole. The CONTROL is the answer under way before the loss. Turned red by a turn no one
-/// gives back.
+/// answered whole, and is counted as short. The CONTROL is the answer under way before the loss.
+/// Turned red by a turn no one gives back, or a cut answer counted as any other.
 #[test]
 fn an_answer_whose_link_is_lost_gives_the_next_query_its_turn() {
     let _program = crate::programs::admit();
@@ -381,26 +424,108 @@ fn an_answer_whose_link_is_lost_gives_the_next_query_its_turn() {
     unsafe {
         let pair = Pair::new();
         let _lost = pair.ask_with_room_for(2);
-        pair.streams.lose();
+        pair.lose_the_links();
+        assert_eq!(pair.counts().answers_short, 1);
+        pair.is_answered_whole();
+        assert_eq!(pair.counts().answers_short, 1);
+        pair.finish();
+    }
+}
+
+/// An answer over a link that takes its bytes slowly and never stops for as long as a send waits is
+/// whole, however long it takes: every frame once and in order, and no error. The CONTROL is that it
+/// took longer than three such waits. Turned red by a wait that counts from the first reply the link
+/// had no room for, whatever it took since.
+#[test]
+fn an_answer_over_a_link_that_takes_it_slowly_is_whole() {
+    /// Between two writes the link takes.
+    const EACH_MS: u64 = 900;
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        let pair = Pair::new();
+        let asked = pair.ask_with_room_for(2);
+        let mut slow_ms = 0;
+        while slow_ms < 3 * FULL_MS {
+            pair.streams.give_room(pair.answers, Some(1));
+            pair.world.for_ms(EACH_MS);
+            slow_ms += EACH_MS;
+            assert!(!asked.lock().unwrap().done, "CONTROL: at {slow_ms} ms");
+        }
         pair.streams.give_room(pair.answers, None);
-        pair.world.until("the answer to be over", || {
-            pair.phase() == ZEXT_REPLAY_SERVING_IDLE
-        });
-        pair.world.until("the link to be up again", || {
-            pair.world.faces_up(&pair.asker) == 1 && pair.world.faces_up(&pair.peer.session) == 2
-        });
-        pair.world.for_ms(100);
-        let asked = ask(&pair.asker);
         pair.world
-            .until("the next answer", || asked.lock().unwrap().done);
-        let asked = asked.lock().unwrap();
-        assert_eq!(asked.errors, 0);
-        assert!(
-            asked.bytes == joined(0..FRAMES),
-            "every frame, in order: {:?}",
-            frames_in(&asked.bytes)
-        );
-        drop(asked);
+            .until("the whole answer", || asked.lock().unwrap().done);
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.errors, 0);
+            assert!(
+                asked.bytes == joined(0..FRAMES),
+                "every frame, in order: {:?}",
+                frames_in(&asked.bytes)
+            );
+        }
+        pair.until_over();
+        assert_eq!(pair.counts().answers_short, 0);
+        pair.finish();
+    }
+}
+
+/// Past the five seconds a send waits for room, and short of the asker's lease.
+const FULL_MS: u64 = 6_000;
+
+/// An answer cut by a link that takes nothing for longer than a send waits ends with an error and
+/// then its final once the link has room, and is counted; the next one is whole. The CONTROL is the
+/// time the link takes nothing in: nothing is told. Turned red by a final that says a part is the
+/// whole, by one that never comes though the link lives, or by an answer cut and not counted.
+#[test]
+fn an_answer_cut_for_want_of_room_ends_with_an_error_once_there_is_room() {
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        let pair = Pair::new();
+        let asked = pair.ask_with_room_for(2);
+        pair.world.for_ms(FULL_MS);
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!((asked.errors, asked.done), (0, false), "CONTROL");
+        }
+        pair.trickle("the cut answer to end", || asked.lock().unwrap().done);
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!((asked.errors, asked.past_error), (1, 0), "an error, last");
+            assert!(
+                asked.bytes.len() < FRAMES * FRAME_BYTES
+                    && joined(0..FRAMES).starts_with(&asked.bytes),
+                "CONTROL: a part of the answer: {:?}",
+                frames_in(&asked.bytes)
+            );
+        }
+        pair.until_over();
+        assert_eq!(pair.counts().answers_short, 1);
+        pair.is_answered_whole();
+        pair.until_over();
+        let counts = pair.counts();
+        assert_eq!((counts.answers, counts.answers_short), (2, 1));
+        pair.finish();
+    }
+}
+
+/// An answer cut on a link that never has room again has no final, and is over and counted as that
+/// link is lost; the next one, over the link dialled again, is whole. Turned red by a debt that
+/// outlives its link, or by a cut the cache tells no one of.
+#[test]
+fn an_answer_cut_on_a_link_that_ends_is_counted_and_ends_with_it() {
+    let _program = crate::programs::admit();
+    // SAFETY: as the test above.
+    unsafe {
+        let pair = Pair::new();
+        let asked = pair.ask_with_room_for(2);
+        pair.world.for_ms(FULL_MS);
+        assert_eq!(asked.lock().unwrap().errors, 0, "CONTROL: nothing is told");
+        pair.lose_the_links();
+        assert_eq!(pair.counts().answers_short, 1);
+        pair.is_answered_whole();
+        assert_eq!(pair.counts().answers_short, 1);
         pair.finish();
     }
 }
@@ -519,14 +644,7 @@ mod held {
 
         /// The held events the cache gave up.
         unsafe fn given_up(&self) -> usize {
-            let mut counts = zext_replay_publisher_counts_t::default();
-            assert_eq!(
-                zext_replay_publisher_get_counts(
-                    zext_replay_publisher_loan(&self.pair.peer.cache),
-                    &mut counts
-                ),
-                Z_OK
-            );
+            let counts = self.pair.counts();
             assert_eq!(counts.periodic_replaced, 0);
             usize::try_from(counts.deferred_overwritten).expect("a count of the test")
         }
@@ -566,6 +684,30 @@ mod held {
             let asked = waiting.asked.lock().unwrap();
             assert!(asked.done && asked.errors == 0 && asked.bytes == joined(0..FRAMES));
             drop(asked);
+            waiting.finish();
+        }
+    }
+
+    /// A link that has no room for longer than an answer waits for one still takes what was held once
+    /// it has: a held frame has no deadline of its own. The CONTROL is that none went meanwhile.
+    /// Turned red by a held frame given up at a send's deadline or at the answer's.
+    #[test]
+    fn frames_held_past_every_wait_of_a_send_go_out_once_there_is_room() {
+        let _program = crate::programs::admit();
+        // SAFETY: as the test above.
+        unsafe {
+            let Some(waiting) = Waiting::new() else {
+                return;
+            };
+            let pair = &waiting.pair;
+            let came = waiting.live_frames();
+            pair.world.for_ms(FULL_MS);
+            assert_eq!(pair.phase(), ZEXT_REPLAY_SERVING_RELEASING, "CONTROL");
+            assert_eq!(waiting.live_frames(), came, "CONTROL: none went");
+            pair.trickle("what was held", || pair.phase() == ZEXT_REPLAY_SERVING_IDLE);
+            pair.world.for_ms(100);
+            assert_eq!(waiting.live_frames(), (0..HELD).collect::<Vec<_>>());
+            assert_eq!(waiting.given_up(), 0);
             waiting.finish();
         }
     }

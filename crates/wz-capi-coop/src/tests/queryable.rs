@@ -53,6 +53,10 @@ pub(super) fn declare<L: CoopLinks + 'static>(
         .expect("the engine has queryables in this build");
 }
 
+/// What answers a query refused for want of a row that a queryable would have been asked, as the
+/// stand-in records it: an Err that says why, then its Final.
+const REFUSED_ANSWERS: [&str; 2] = ["reply", "final"];
+
 /// Answer the query `row` names, `query`, with `payload` under its own key.
 pub(super) fn reply_own<L: CoopLinks + 'static>(
     engine: &Session<L, SetClock>,
@@ -115,7 +119,7 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
 /// and the world's clock stands still from the declaration to the answer, so no wait stands in for
 /// the telling. The second peer joins once the first is gone, and is told again what the first was;
 /// what it was told of answers it. Turned red by a link that comes up and is told only what is
-/// declared after it, or only what its peer asks for (`tell_owing` in `crate::engine::replay`).
+/// declared after it, or only what its peer asks for (`tell_owed` in `crate::engine::replay`).
 #[cfg(feature = "listen")]
 #[test]
 fn a_queryable_declared_before_its_peers_join_is_told_to_each_as_it_joins() {
@@ -1411,16 +1415,25 @@ fn a_query_past_the_rows_ends_with_a_final_without_a_callback() {
             "the third query is counted once"
         );
         assert_eq!(
-            router.seen(|s| s.answers.clone()),
-            vec!["final"],
-            "the refused query's Final alone answers it, and the kept ones wait"
+            router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
+            (REFUSED_ANSWERS.to_vec(), vec![3; 2]),
+            "an Err that says why, then the refused query's Final, and the kept ones wait"
         );
+        assert_eq!(
+            router.seen(|s| s.responses.clone()),
+            [Some(b"too many queries kept".to_vec())],
+            "the Err says why"
+        );
+        let finals = || {
+            router.seen(|s| {
+                let finals = s.answers.iter().filter(|answer| **answer == "final");
+                finals.count()
+            })
+        };
 
         let first = kept.lock().unwrap().remove(0);
         engine.release_query(first);
-        sim.steps_until(&engine, 0, "the first kept query's final", || {
-            router.seen(|s| s.answers.len()) >= 2
-        });
+        sim.steps_until(&engine, 0, "the first kept query's final", || finals() >= 2);
         router.send(Command::Query(4, "demo/f/d"));
         sim.steps_until(&engine, 0, "the freed row to hold the next query", || {
             held() == 2
@@ -1430,19 +1443,203 @@ fn a_query_past_the_rows_ends_with_a_final_without_a_callback() {
         for held in rest {
             engine.release_query(held);
         }
-        sim.steps_until(&engine, 0, "the kept queries' finals", || {
-            router.seen(|s| s.answers.len()) >= 4
-        });
+        sim.steps_until(&engine, 0, "the kept queries' finals", || finals() >= 4);
         sim.rest(&engine);
         assert_eq!(
             router.seen(|s| s.answers.clone()),
-            vec!["final"; 4],
+            ["reply", "final", "final", "final", "final"],
             "a Final for each query: the refused one's and the three held"
         );
     });
 }
 
-/// The Final that alone answers a query refused for want of a row carries the query's QoS in
+/// A session of the build's own limits keeps twelve queries its callback answers none of, and
+/// answers each once the callbacks returned, as the program comes to it: twelve replies, each with
+/// its Final after it, and none refused. Turned red by a limit a dozen queries kept at once are
+/// past, whose askers hear nothing of theirs.
+#[test]
+fn twelve_queries_kept_past_their_callbacks_are_each_answered() {
+    const QUERIES: u32 = 12;
+    if wz_session_core::caps::MAX_PENDING_FINALS < QUERIES as usize {
+        // A build that states fewer rows keeps fewer.
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/twelve/**", move |engine, _query, row| {
+            let held = engine.keep_query(row).expect("room to keep the query");
+            slot.lock()
+                .unwrap()
+                .push(held.expect("the query this callback answers"));
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        for rid in 1..=QUERIES {
+            router.send(Command::Query(rid, "demo/twelve/a"));
+        }
+        sim.steps_until(&engine, 0, "every query kept", || {
+            kept.lock().unwrap().len() == QUERIES as usize
+        });
+        sim.rest(&engine);
+        assert!(
+            router.seen(|s| s.answers.is_empty()),
+            "CONTROL: nothing is answered while they are kept"
+        );
+        for row in core::mem::take(&mut *kept.lock().unwrap()) {
+            reply_kept(&engine, row, "demo/twelve/a", b"late").expect("a reply past the callback");
+            engine.release_query(row);
+        }
+        sim.rest(&engine);
+        assert_eq!(engine.queries_refused(), 0);
+        let whole = (1..=QUERIES).flat_map(|rid| [("reply", rid), ("final", rid)]);
+        assert_eq!(
+            router.seen(|s| {
+                let ids = s.answer_ids.iter().copied();
+                s.answers.iter().copied().zip(ids).collect::<Vec<_>>()
+            }),
+            whole.collect::<Vec<_>>(),
+            "each query is answered and ended"
+        );
+        assert!(router.seen(|s| s.responses.iter().all(Option::is_none)));
+    });
+}
+
+/// A member's query past those another member of its group keeps unanswered is answered with an Err
+/// and its Final: the get hears why nothing answers it and ends, and does not wait out its time.
+/// The CONTROL is the query kept, whose get hears nothing while it is. Turned red by a Final sent
+/// alone (`GroupTx::refusal_taken`), which the get reads as an answer of nothing, or by an Err the
+/// asker drops for the key it does not name.
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "threads",
+    feature = "push"
+))]
+#[test]
+fn a_query_past_those_a_member_of_the_group_keeps_is_answered_with_an_err() {
+    use super::get::{ask, remote_get};
+    use super::listen::host;
+    use super::sim::SESSION_HOST;
+    use super::world_group::open_member;
+    use wz_capi_port::PeerLists;
+    use wz_session_core::reply_sink::ReplyKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let asker = open_member(&sim, SESSION_HOST, 0xa1, |_| {});
+        let keeper = open_member(&sim, host(4), 0xb2, |config| {
+            config.limits =
+                super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+        });
+        let _handed = (sim.beside(&asker), sim.beside(&keeper));
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&keeper, "demo/member/**", move |engine, _query, row| {
+            let held = engine.keep_query(row).expect("room to keep the query");
+            slot.lock().unwrap().extend(held);
+        });
+        sim.turns_with_time(10, "the members to list each other", || {
+            asker.group_member_zids() == [vec![0xb2; 4]]
+                && keeper.group_member_zids() == [vec![0xa1; 4]]
+        });
+        sim.turns_to_rest();
+        let (issued, held) = ask(&asker, "demo/member/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        sim.turns_until("the member to keep the query", || {
+            kept.lock().unwrap().len() == 1
+        });
+        let (issued, refused) = ask(&asker, "demo/member/b", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        sim.turns_with_time(10, "the refused get to end", || {
+            refused.lock().unwrap().ended
+        });
+        assert_eq!(keeper.queries_refused(), 1);
+        assert_eq!(
+            refused.lock().unwrap().replies,
+            [(
+                ReplyKind::Err,
+                String::new(),
+                b"too many queries kept".to_vec()
+            )],
+            "why nothing answers it"
+        );
+        assert!(
+            !held.lock().unwrap().ended && held.lock().unwrap().replies.is_empty(),
+            "CONTROL: the kept query's get waits"
+        );
+        for row in core::mem::take(&mut *kept.lock().unwrap()) {
+            keeper.release_query(row);
+        }
+        sim.turns_with_time(10, "the kept query's get to end", || {
+            held.lock().unwrap().ended
+        });
+    });
+}
+
+/// A query refused for want of a row that no queryable of the session's would have been asked is
+/// answered with its Final alone, as it is where a row is free: the session has no answer it kept
+/// back. The CONTROL is the refused query a queryable would have been asked. Turned red by an Err
+/// sent whatever the refused query's key reaches.
+#[test]
+fn a_refused_query_no_queryable_takes_ends_with_its_final_alone() {
+    each_seed(|seed| {
+        let limits =
+            super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/taken/**", move |engine, _query, row| {
+            let held = engine.keep_query(row).expect("room to keep the query");
+            slot.lock()
+                .unwrap()
+                .push(held.expect("the query this callback answers"));
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(1, "demo/taken/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the one query", || {
+            kept.lock().unwrap().len() == 1
+        });
+        router.send(Command::Query(2, "demo/elsewhere"));
+        sim.steps_until(&engine, 0, "the unmatched query's end", || {
+            router.seen(|s| !s.answers.is_empty())
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
+            (vec!["final"], vec![2]),
+            "nothing the session holds was asked"
+        );
+        router.send(Command::Query(3, "demo/taken/b"));
+        sim.steps_until(&engine, 0, "the refused query's end", || {
+            router.seen(|s| s.answer_ids.contains(&3))
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["final", "reply", "final"],
+            "CONTROL: a queryable would have been asked this one"
+        );
+        assert_eq!(engine.queries_refused(), 2, "each counted");
+        for row in core::mem::take(&mut *kept.lock().unwrap()) {
+            engine.release_query(row);
+        }
+        sim.rest(&engine);
+        assert_eq!(engine.faces_up(), 1, "the link stays up");
+    });
+}
+
+/// The Final of a query refused for want of a row carries the query's QoS in
 /// zenoh's dialect and none in zenoh-pico's, as the Final of a query that held its row does
 /// ([`a_finals_qos_extension_follows_the_sessions_wire_dialect`]): the one Final no row holds, so
 /// the session and not its table of Finals gives it its QoS. The CONTROL is zenoh's, whose Final
@@ -1973,10 +2170,10 @@ fn a_long_query_waits_its_turn(under: fn(SessionPolicy) -> SessionPolicy) {
 }
 
 /// While every query row is held by a query the callback keeps and the link to the router takes
-/// no bytes, a query that finds no row is refused, its Final waiting in its face's place, and the
+/// no bytes, a query that finds no row is refused, its Err and its Final waiting in its face's place, and the
 /// read stops until that Final is sent: the queries after it stay in the stream, none refused, no
 /// Final dropped. Once the link takes bytes again each query past the rows is refused in its turn,
-/// its Final leaving before the next is read, in the order sent; once the kept queries are let go
+/// its Err once and its Final after it leaving before the next is read, in the order sent; once the kept queries are let go
 /// of their Finals leave too. CONTROL: with room, the query past the rows is refused and its Final
 /// sent at once. Turned red by a read that goes on past a refused Final it cannot send (Finals
 /// past the one a link's place keeps, dropped), or by a Final lost.
@@ -1988,6 +2185,8 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
     const MOST: u32 = 1024;
     /// The queries sent past the rows while the link takes no bytes.
     const PAST: u32 = 12;
+    /// The rows the session holds for queries.
+    const ROWS: usize = 8;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
@@ -1997,6 +2196,9 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
                     zid: config_zid(0xf7),
                     ..config
                 })
+                .under(lowered(|l| {
+                    l.select_max_pending_finals(Quota::at_most(ROWS))
+                }))
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
@@ -2064,6 +2266,16 @@ fn with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_l
             finals(),
             (rows + 1..=sent).collect::<Vec<_>>(),
             "each refused query's Final, in the order sent"
+        );
+        assert_eq!(
+            router.seen(|s| {
+                let ids = s.answer_ids.iter().copied();
+                s.answers.iter().copied().zip(ids).collect::<Vec<_>>()
+            }),
+            (rows + 1..=sent)
+                .flat_map(|rid| REFUSED_ANSWERS.into_iter().map(move |answer| (answer, rid)))
+                .collect::<Vec<_>>(),
+            "each one's Err, once, before its Final"
         );
         let held = core::mem::take(&mut *kept.lock().unwrap());
         assert_eq!(
@@ -2138,6 +2350,8 @@ fn hold_until_told<'s>(
 fn a_refused_querys_final_waits_in_its_faces_mark_while_another_send_holds_the_place() {
     /// More queries than the session has rows.
     const MOST: u32 = 1024;
+    /// The rows the session holds for queries.
+    const ROWS: usize = 8;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
@@ -2147,6 +2361,9 @@ fn a_refused_querys_final_waits_in_its_faces_mark_while_another_send_holds_the_p
                     zid: config_zid(0xf6),
                     ..config
                 })
+                .under(lowered(|l| {
+                    l.select_max_pending_finals(Quota::at_most(ROWS))
+                }))
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
         );
         let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
@@ -2302,7 +2519,7 @@ fn an_owed_final_goes_on_the_link_its_query_came_on_until_that_link_is_lost() {
 /// The Finals the session owes its links are bounded by its rows for queries, whichever link stops
 /// taking bytes: a Final left unsent keeps its query's place in the quota, so a second link's
 /// queries take no row the first link's unsent Finals hold and are refused instead, each answered
-/// by its Final alone. The first link's kept queries are let go of in a callback the second link's
+/// by its Err and its Final. The first link's kept queries are let go of in a callback the second link's
 /// query makes, on the thread that reads the session, where a Final waits for no room. Once the
 /// first link takes bytes again every query has its Final once and none is dropped. CONTROL: the
 /// first link's Finals have not reached its peer while it takes no bytes, no wait for room moved
@@ -2834,12 +3051,29 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
     });
 }
 
-/// An answer its program leaves short takes no reply more and is sent no Final, and what waits for
-/// its end runs as it is let go of. The CONTROL is a query answered beside it, whose Final is sent.
-/// Turned red by a Final sent behind a part of an answer (`FinalHolds::give_up`).
+/// How many replies and Errs and Finals of the query `rid` the router heard.
+pub(super) fn heard_of(router: &super::sim::StandIn, rid: u32) -> (usize, usize, usize) {
+    router.seen(|s| {
+        let of = |kind: &'static str| {
+            let ids = s.answer_ids.iter().copied();
+            let ids = s.answers.iter().zip(ids);
+            ids.filter(move |(answer, _)| **answer == kind)
+                .map(|(_, id)| id)
+        };
+        let errs = of("reply").zip(&s.responses);
+        let errs = errs.filter(|(id, err)| *id == rid && err.is_some()).count();
+        let mine = |kind| of(kind).filter(|id| *id == rid).count();
+        (mine("reply") - errs, errs, mine("final"))
+    })
+}
+
+/// An answer its program leaves short takes no reply more and ends with an Err before its Final, and
+/// what waits for its end runs as it is let go of, told that the answer was cut. The CONTROL is a
+/// query answered beside it, whose Final alone is sent. Turned red by a Final sent behind a part of an
+/// answer with nothing said (`FinalHolds::give_up`), or by a query with no Final though its link lives.
 #[cfg(feature = "replay-cache")]
 #[test]
-fn an_answer_left_short_is_sent_no_final() {
+fn an_answer_left_short_ends_with_an_error() {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_capi_port::{AfterAnswer, Awaited};
     unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
@@ -2882,16 +3116,22 @@ fn an_answer_left_short_is_sent_no_final() {
         assert_eq!(ran.load(Ordering::SeqCst), 0, "the query is kept yet");
         engine.release_query(rows[0]);
         assert_eq!(ran.load(Ordering::SeqCst), 1, "its answer is over");
+        assert!(node.was_cut());
         engine.release_query(rows[1]);
         sim.steps_until(&engine, 0, "the other's Final", || {
-            router.seen(|s| s.answers.contains(&"final"))
+            heard_of(&router, 22).2 == 1
         });
         sim.rest(&engine);
         let told: Vec<_> = router.seen(|s| {
             let ids = s.answer_ids.iter().copied();
             ids.zip(s.answers.iter().copied()).collect()
         });
-        assert_eq!(told, [(21, "reply"), (22, "reply"), (22, "final")]);
+        let ends = [(21, "reply"), (21, "final"), (22, "final")];
+        assert_eq!(
+            told,
+            [[(21, "reply"), (22, "reply")].as_slice(), &ends].concat()
+        );
+        assert_eq!(heard_of(&router, 21), (1, 1, 1), "an Err last");
     });
 }
 
@@ -3805,12 +4045,13 @@ fn a_reply_whose_link_is_lost_in_its_wait_is_refused_whatever_its_session_says_o
 /// owes it settled by the session's expiry policy: the first query's reply is the one frame the
 /// stream link keeps of what its stream did not take, its Final finds no room and is left in its
 /// row, and the next query the read takes is kept, not handed, while the link owes it. With the
-/// policy that keeps the session, the Final is let go of past its wait and counted, the kept
-/// query is handed, and once the link takes bytes again the reply the link kept and the next
-/// query's answer reach the router, the Final let go of among none of them; with the policy that
+/// policy that keeps the session, the Final's wait is counted and holds nothing back any more, the kept
+/// query is handed, and once the link takes bytes again the reply the link kept, the late Final and
+/// the next query's answer reach the router; with the policy that
 /// closes it, the session is closed. The CONTROL is the session before the wait is spent, the
 /// first query alone handed. Turned red by a wait the expiry does not end, by an owed answer let go
-/// of before its wait, by one let go of uncounted, or by an answer of the next query lost.
+/// of before its wait, by one past its wait uncounted or never sent though the link lives, or by an answer of the next query
+/// lost.
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
@@ -3904,24 +4145,97 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             assert_eq!(engine.answers_expired(), 1, "only the first query's Final");
             assert_eq!(
                 router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
-                (vec!["reply", "reply", "final"], vec![43, 44, 44]),
-                "the reply the link kept, then the next query's reply and Final"
+                (
+                    vec!["reply", "reply", "final", "final"],
+                    vec![43, 44, 43, 44]
+                ),
+                "the reply the link kept and the next query's, then the late Final and the next one's"
             );
         });
     }
 }
 
-/// A reply held above a link that takes no bytes, answered `Ok` as it was held, is let go of once its
-/// wait for room is spent under the policy that keeps the session: its query is then short of a reply
-/// its program was told went, so no Final of it follows once the link takes bytes again, and its
-/// requester learns of the loss by its own timeout, a query its program kept and lets go of later
-/// too, and a reply made to it after the loss is refused. The query after it is answered whole.
-/// CONTROL: the first reply is the one frame the link keeps, and reaches the router. Turned red by a
-/// Final sent behind a reply its wait let go of, or a reply taken after it.
+/// A link that takes what it is owed slowly, a write at a time and each well inside the wait for room,
+/// is not one that takes nothing: the replies held for it are all sent, and the Final behind them,
+/// however long they take together. The CONTROL is that they take longer than one wait. Turned red by a
+/// wait counted from the first reply held whatever the link took since (`Session::owed_until`).
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
-fn no_final_follows_a_held_reply_its_wait_let_go_of() {
+fn a_link_read_slowly_is_sent_every_reply_held_for_it() {
+    use wz_session_core::session_init_params::TxQueueConf;
+    const WAIT_US: u64 = 50_000;
+    /// Between two frames the link takes.
+    const EACH_MS: u64 = 30;
+    const REPLIES: usize = 6;
+    let blocking = wz_session_core::sample::QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Block,
+        false,
+    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let base = sim.config();
+        let engine = sim.open_ip(
+            base.with(|config| CoopConfig {
+                zid: config_zid(0xf6),
+                tx_queue: TxQueueConf {
+                    sizes: [1; wz_session_core::qos::Priority::NUM],
+                    wait_before_close_us: WAIT_US,
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let into = told.clone();
+        declare(&engine, "demo/slow/**", move |engine, query, row| {
+            for _ in 0..REPLIES {
+                let answer = reply_own(engine, query, row, &[0x5a; 64]);
+                into.lock().unwrap().push(answer.is_ok());
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::QueryOf(47, "demo/slow/a", blocking));
+        sim.steps_until(&engine, 0, "the query's replies to be made", || {
+            told.lock().unwrap().len() == REPLIES
+        });
+        assert_eq!(*told.lock().unwrap(), [true; REPLIES], "CONTROL: each held");
+        let mut waited_ms = 0;
+        while heard_of(&router, 47).2 == 0 && waited_ms < 60 * EACH_MS {
+            let mut passed = 0;
+            sim.steps_with_time(&engine, 5, "the link to take nothing for a while", || {
+                passed += 5;
+                passed > EACH_MS
+            });
+            waited_ms += EACH_MS;
+            super::sim::room_for_one_write(STAND_IN_AT);
+        }
+        assert!(waited_ms * 1000 > WAIT_US, "CONTROL: {waited_ms} ms");
+        assert_eq!(engine.answers_expired(), 0, "no wait is spent");
+        assert_eq!(heard_of(&router, 47), (REPLIES, 0, 1), "seed {seed:#x}");
+    });
+}
+
+/// A reply held above a link that takes no bytes, answered `Ok` as it was held, is let go of once its
+/// wait for room is spent under the policy that keeps the session: its query is then short of a reply
+/// its program was told went, so an Err says so before its Final once the link takes bytes again, for
+/// a query its program kept and lets go of later too, and a reply made to it after the loss is
+/// refused. The query after it is answered whole.
+/// CONTROL: the first reply is the one frame the link keeps, and reaches the router. Turned red by a
+/// Final alone behind a reply its wait let go of, by none though the link lives, or by a reply taken
+/// after it.
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+#[test]
+fn an_error_precedes_the_final_of_a_held_reply_its_wait_let_go_of() {
     for keeps_query in [false, true] {
         each_seed(|seed| short_of_a_reply_its_wait_let_go_of(seed, keeps_query));
     }
@@ -3995,29 +4309,19 @@ fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
         }
         router.send(Command::QueryOf(46, "demo/short/b", blocking));
         sim.rest(&engine);
-        let of = |rid: u32| {
-            router.seen(|s| {
-                let mine = |kind: &str| {
-                    s.answers
-                        .iter()
-                        .zip(&s.answer_ids)
-                        .filter(|(answer, id)| **answer == kind && **id == rid)
-                        .count()
-                };
-                (mine("reply"), mine("final"))
-            })
-        };
         let told = told.lock().unwrap()[..3].iter().filter(|ok| **ok).count();
-        let (heard, finals) = of(45);
+        let (heard, errs, finals) = heard_of(&router, 45);
         assert!(
             heard >= 1,
             "CONTROL: the reply the link kept (seed {seed:#x})"
         );
-        assert!(
-            heard == told || finals == 0,
-            "{heard} of {told} replies told as sent heard, and {finals} Final (seed {seed:#x})"
+        assert_eq!(
+            (errs, finals),
+            (usize::from(heard < told), 1),
+            "{heard} of {told} replies told as sent heard (seed {seed:#x})"
         );
-        assert_eq!(of(46), (3, 1), "the query after it (seed {seed:#x})");
+        let after = heard_of(&router, 46);
+        assert_eq!(after, (3, 0, 1), "the query after it (seed {seed:#x})");
     }
 }
 

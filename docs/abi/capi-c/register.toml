@@ -592,6 +592,32 @@ refusal the program can read, or a step taken later. The rule is one for every f
 session, so a program needs no list of the ones it may call.
 '''
 
+[[revision]]
+revision = 41
+major = 1
+records = ["limit-width-capi-c"]
+summary = '''
+A bound among the limits a configuration states (zext/limits) is a whole number up to 4294967294 or
+"unbounded", in a library of any word size: a larger number is refused as outside the limit's range
+when a session opens, and 4294967295 states "unbounded". A 64-bit library took any number up to its
+own word before; a 32-bit one answers as it did.
+A change of meaning, approved by the owner's delegate, 2026-12-28: A session keeps each limit in 32 bits, the width the build's own ranges already end at, so a number
+past it is refused where it is stated and never cut.
+'''
+
+[[revision]]
+revision = 42
+major = 1
+records = ["an-endpoint-is-refused-for-a-key-nothing-reads-capi-c"]
+summary = '''
+z_open refuses with Z_EINVAL a config that names, to dial or to listen on, an endpoint whose link is
+encrypted (tls/, quic/) and whose own config states a key no link reads; the log names the key. Until now
+the key was passed over unsaid, as zenoh-c passes over it, so a check of the peer whose name was misspelt
+was left out and the link opened unchecked. On any other link the key is still passed over, and named in
+the log.
+A change of meaning, approved by the owner, 2026-12-26: the owner ruled that the public interface already there is always made right, though it then answers otherwise than 0.1.0, without being asked and with no release note: a check of the peer the program asked for is made or the open says it was not.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

@@ -17,7 +17,7 @@ use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::bounded::BoundedVec;
 use wz_session_core::bounded::ZeroEmpty;
-#[cfg(feature = "queryable")]
+#[cfg(all(feature = "queryable", not(wz_rows_apart)))]
 use wz_session_core::caps;
 #[cfg(wz_state_planes)]
 use wz_session_core::placed::Placed;
@@ -30,7 +30,7 @@ use super::decl_watch::DeclWatches;
 #[cfg(feature = "queryable")]
 use super::query;
 use super::registry::FACE_SETS;
-#[cfg(feature = "queryable")]
+#[cfg(all(feature = "queryable", not(wz_rows_apart)))]
 use super::FinalHold;
 #[cfg(feature = "queryable")]
 use super::QueryPlane;
@@ -48,7 +48,8 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::limits::SessionLimits;
 
 /// The plain tables of the session's state, what an arena lends a session whose shape the open
-/// plans: over the rows of its region (`StatePlaces::tables`).
+/// plans: over the rows of its region (`StatePlaces::tables`), or those the engine's own tables lie
+/// among where they lie apart (`table_rows::EngineTableRows::held_finals`).
 #[cfg(feature = "queryable")]
 pub(super) struct PlacedTables {
     #[cfg(feature = "queryable")]
@@ -75,8 +76,9 @@ pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: En
     /// region holds (`crate::engine::RoomPlaces`).
     room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
     /// The rows of the session's plain tables, each table's at the build's bound: the queries the
-    /// queryables' plane answers.
-    #[cfg(feature = "queryable")]
+    /// queryables' plane answers. Where the engine's own tables' rows lie apart these lie with them
+    /// (`table_rows::HELD_SPAN`), which the open leaves unwritten.
+    #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     held_finals: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
 }
 
@@ -114,7 +116,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> StatePlace
     /// called once for them; the region neither moves nor is given back while what is placed there
     /// lives: each field is reached by the one table placed over it here, which the session's
     /// planes and its state drop before the region goes.
-    #[cfg(feature = "queryable")]
+    #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     pub(super) unsafe fn tables(at: NonNull<Self>, held_queries: usize) -> PlacedTables {
         let at = at.as_ptr();
         // SAFETY: the caller's contract; each field holds no value, and a field of a value at a
@@ -267,7 +269,7 @@ mod tests {
     /// the region keeps every one of, and lie in the places. Turned red by a field of fewer rows
     /// than the plan counts, by a table held to other counts than the plan's, or by one placed
     /// anywhere but the places.
-    #[cfg(feature = "queryable")]
+    #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     #[test]
     fn the_plain_tables_take_the_plans_rows_in_the_places() {
         let held = crate::arena::CountedRows::BUILD
