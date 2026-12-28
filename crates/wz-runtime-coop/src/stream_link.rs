@@ -300,7 +300,7 @@ pub trait StreamSocket: Sized {
     /// a TCP does (RFC 1122 4.2.2.13; lwIP's `tcp_close`, `vendor/lwip/src/core/tcp.c` @
     /// `if ((pcb->refused_data != NULL) || (pcb->rcv_wnd != TCP_WND_MAX(pcb))) {`). The
     /// reader of a link over such a stream reads the peer out before the stream is let go, to its
-    /// end or until the stack holds nothing for it ([`Self::holds_sent`],
+    /// end or until it was quiet with every byte in its stack ([`Self::holds_sent`],
     /// `StreamFlow::read_out_turn`); a link over one that resets nothing lets it go once the
     /// peer has every byte, and carries none of that read. The provided answer is `true`, so a stream
     /// that does not say is closed the careful way.
@@ -640,11 +640,21 @@ pub trait StreamSocket: Sized {
     /// ended ([`Self::shutdown`]) that the peer's stack has not acknowledged. They reach the peer only
     /// while the connection stands: a stream let go of meanwhile
     /// ([`Self::CLOSE_WITH_UNREAD_RESETS`]) is reset by the peer's next send, which throws them away.
-    /// With none held, a peer that has nothing more to say is not waited for, so one that never ends
-    /// its own stream holds no close. The provided answer is `true`, a stack that cannot tell, whose
-    /// link waits for the peer's end. Asked without waiting, after the shutdown alone.
+    /// With none held, the peer's program may still have some to read, and the peer's stack may throw
+    /// those away at that reset, as Windows does: the link waits for the peer's end until the peer
+    /// was quiet for long enough to send nothing more (`StreamFlow::set_lease`). The provided answer
+    /// is `true`, a stack that cannot tell, whose link waits for the peer's end. Asked without
+    /// waiting, after the shutdown alone.
     fn holds_sent(&self) -> bool {
         true
+    }
+
+    /// Whether the peer reads every byte it was sent though this end is let go of first and the peer
+    /// sends on, so nothing of the peer's is waited for once the stack holds none
+    /// ([`Self::holds_sent`]). The provided answer is `false`, a TCP's.
+    #[cfg(feature = "unixsock-stream")]
+    fn end_spares_unread(&self) -> bool {
+        false
     }
 
     /// The zid of the key the peer proved when the stream was opened, for a stream that is a
@@ -2324,6 +2334,22 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// microseconds (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
+/// What part of its peer's lease a close listens to a peer whose stack has every byte before it lets
+/// go of it unended (`StreamFlow::set_lease`): a half. A live peer speaks within its lease over its
+/// keep-alives, a number it does not say: the fewest a known one makes is zenoh-pico's three
+/// (`wz_session_core::session_init_params::PICO_LEASE_EXPIRE_FACTOR`; zenoh makes four), so half a
+/// lease is that third and half of it again for a KeepAlive that comes late.
+const QUIET_PART_OF_LEASE: u64 = 2;
+const _: () = assert!(
+    QUIET_PART_OF_LEASE < wz_session_core::session_init_params::PICO_LEASE_EXPIRE_FACTOR as u64
+);
+
+/// The longest silence, in microseconds, a close listens for beside a peer that may keep its stream
+/// open and say nothing once it read the Close (`StreamFlow::set_lease`). Such a peer and one that is
+/// behind are alike to this end, so a close waits to tell them apart only where that is soon done,
+/// and lets go of the peer of a longer silence once its stack has every byte.
+const STAYING_PEER_QUIET_US: u64 = 1_000_000;
+
 /// Tell the library's log that a close let go of its link before the link's peer ended its stream.
 fn tell_peer_unread() {
     wz_session_core::diag_warn!(
@@ -2346,13 +2372,26 @@ const DELIVERS_IN_LINK: bool = cfg!(any(
 ));
 
 /// The most reads of what its peer still sends one turn of a link's close makes
-/// (`StreamFlow::read_to_peer_end`): 4 KiB of the scratch's reads.
+/// (`StreamFlow::read_peer`): 4 KiB of the scratch's reads.
 const CLOSE_READS_PER_TURN: usize = 256;
 
 /// The scratch of the stack what its peer still sends is read into at a link's close, and let go
-/// of (`StreamFlow::read_to_peer_end`). Small, as each turn clears it and keeps it on its frame;
+/// of (`StreamFlow::read_peer`). Small, as each turn clears it and keeps it on its frame;
 /// the turn's bound is in its reads (`CLOSE_READS_PER_TURN`).
 const CLOSE_SCRATCH_BYTES: usize = 16;
+
+/// What the reads one turn of a link's close makes of its peer came to (`StreamFlow::read_peer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeerRead {
+    /// The peer's end of the stream was read, or the stream failed.
+    Ended,
+    /// Nothing had arrived.
+    Quiet,
+    /// The peer had sent, and all that arrived was read.
+    Spoke,
+    /// The turn's reads ran out (`CLOSE_READS_PER_TURN`).
+    More,
+}
 
 /// Whether a frame is written whole in the call that sends it (`in_call`), so one its stream took
 /// no byte of is let go there, and no later step of the link writes it.
@@ -2495,7 +2534,9 @@ mod stream_state {
     use super::ReadingThrough;
     #[cfg(feature = "close-tells-peers")]
     use super::CLOSE_BYTES;
-    use super::{Lost, StreamFraming, TxHold, CLOSE_UNTIMED};
+    use super::{
+        Lost, StreamFraming, TxHold, CLOSE_UNTIMED, QUIET_PART_OF_LEASE, STAYING_PEER_QUIET_US,
+    };
     #[cfg(feature = "close-tells-peers")]
     use crate::atomic::AtomicU16;
     use crate::atomic::Ordering;
@@ -2536,6 +2577,11 @@ mod stream_state {
         /// Whether the close has ended the stream's sending direction, so it is ended once
         /// however many turns wait for its delivery. Read and written under a hold.
         shut: C,
+        /// How long the link's close listens to a peer whose stack has every byte
+        /// ([`Self::keep_quiet`]), in microseconds, in the high half, and one past when it last
+        /// heard of it on the clock of the peer's reader in the low, naught before the first turn
+        /// that reads it. Told once, before any close reads it, and written under a hold after.
+        quiet: C::Word,
         /// The Close the link keeps for its ring of one record until the frame in it is written
         /// ([`Self::keep_close`]), its header first: none at zero, which no Close's header is.
         /// Read and written under a hold.
@@ -2580,6 +2626,7 @@ mod stream_state {
                 closing: C::new(false),
                 close_due_us: WordCell::new(CLOSE_UNTIMED),
                 shut: C::new(false),
+                quiet: WordCell::new(0),
                 #[cfg(feature = "close-tells-peers")]
                 kept_close: AtomicU16::new(0),
             }
@@ -2603,6 +2650,46 @@ mod stream_state {
                 }
             };
             self.store_wait(wait_us);
+        }
+
+        /// Keep how long the link's close listens to a peer whose stack has every byte, the longest a
+        /// peer of the lease `lease_ms` is silent while it lives ([`QUIET_PART_OF_LEASE`]), or not at
+        /// all beside a peer that may stay open (`stays_open`) where that is past
+        /// [`STAYING_PEER_QUIET_US`].
+        pub(in crate::stream_link) fn keep_quiet(&self, lease_ms: u64, stays_open: bool) {
+            let mut quiet_us = (lease_ms / QUIET_PART_OF_LEASE).saturating_mul(1_000);
+            if stays_open && quiet_us > STAYING_PEER_QUIET_US {
+                quiet_us = 0;
+            }
+            self.quiet.store(
+                quiet_us.min(u64::from(u32::MAX)) << 32,
+                core::sync::atomic::Ordering::Relaxed,
+            );
+        }
+
+        /// When a peer that says nothing from `now_us` on, the clock of its reader, was quiet for
+        /// long enough ([`Self::keep_quiet`]), under `_tx`; `spoke` where the link heard of it now.
+        /// A reader whose clock reads less than the one before it finds the peer heard later.
+        pub(in crate::stream_link) fn quiet_from_us(
+            &self,
+            _tx: &TxHold<'_, C>,
+            now_us: u64,
+            spoke: bool,
+        ) -> u64 {
+            let word = self.quiet.load(core::sync::atomic::Ordering::Relaxed);
+            let (quiet_us, heard) = (word >> 32, word & u64::from(u32::MAX));
+            let heard = if spoke || heard == 0 {
+                let heard = now_us.saturating_add(1).min(u64::from(u32::MAX));
+                self.quiet.store(
+                    (quiet_us << 32) | heard,
+                    core::sync::atomic::Ordering::Relaxed,
+                );
+                heard
+            } else {
+                heard
+            };
+            // Neither wraps: a time heard at is one at least, and each half is half a word.
+            heard.wrapping_sub(1).wrapping_add(quiet_us)
         }
 
         /// The link waits for its stream no more.
@@ -5534,10 +5621,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // stream says its peer has it all (`StreamSocket::delivered`), so a stream whose protocol the
     // link runs itself is not let go of, and closed, with its last bytes unsent. Delivered, it
     // is left to its reader, which reads what its peer still sends until the peer's end or until
-    // the stack holds nothing more for it (`CloseTurn::Reads`, `Self::read_out_turn`), and this
-    // turn reads nothing: the bytes its stack still holds for a peer that reads slowly are the
-    // peer's only while the connection stands, and one let go of is reset by the peer's next send
-    // and throws them away. A stream whose close resets nothing
+    // the peer, every byte in its stack, was quiet for longer than it is while it lives
+    // (`CloseTurn::Reads`, `Self::read_out_turn`), and this turn reads nothing: the bytes its stack
+    // still holds for a peer that reads slowly are the peer's only while the connection stands, and
+    // so are those its peer's stack holds unread where that is Windows's, since one let go of is
+    // reset by the peer's next send, which throws them away. A stream whose close resets nothing
     // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of once delivered. A close that gives
     // up on its peer tells it as the link's loss (`LostCause::CloseExpired`), which a face's
     // departure carries, and in the library's log.
@@ -5583,7 +5671,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             // a stream let go of with input unread is reset at once.
             if let (CLOSE_ENDED, Some(right)) = (due_us, right) {
                 if self.stream_socket().close_with_unread_resets() {
-                    self.read_to_peer_end(right);
+                    self.read_peer(right);
                 }
             }
             return CloseTurn::Ended;
@@ -5615,16 +5703,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.stream_socket().shutdown();
         }
         let owes = !wrote.done || !self.stream_socket().delivered();
-        let waits = owes
-            || (self.stream_socket().close_with_unread_resets()
-                && !right.is_some_and(|right| self.read_to_peer_end(right)));
+        // When its peer needs no more waiting for, as far as this turn tells.
+        let read_by_us = if owes {
+            u64::MAX
+        } else if !self.stream_socket().close_with_unread_resets() {
+            0
+        } else {
+            right.map_or(u64::MAX, |right| {
+                self.read_out_by_us(state, &tx, right, now_us)
+            })
+        };
+        let waits = now_us < read_by_us;
         if now_us < due_us && waits {
             // Never one of the two marks: a due at the end of the clock waits as long.
             state.set_close_due_us(&tx, due_us.min(CLOSE_ENDED - 1));
             return if owes {
                 CloseTurn::Owes { due_us }
             } else {
-                CloseTurn::Reads { due_us }
+                CloseTurn::Reads {
+                    due_us: due_us.min(read_by_us),
+                }
             };
         }
         let cause = if waits && shaped {
@@ -5668,27 +5766,56 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         (tx, Wrote { done, took: true })
     }
 
+    // When the link's reader may let go of its peer, read at `now_us` with `right`: naught once the
+    // peer's end of the stream was read or the stream failed, and otherwise, with nothing left in the
+    // stack for the peer (`StreamSocket::holds_sent`), once the peer was quiet for as long as a live
+    // one is not (`StreamState::keep_quiet`); never, as far as this turn tells, while the stack holds
+    // some. A peer that says nothing more is no peer whose send a reset answers.
+    #[inline(always)]
+    fn read_out_by_us(
+        &self,
+        state: &StreamState<C>,
+        tx: &TxHold<'_, C>,
+        right: ReadRight<'_>,
+        now_us: u64,
+    ) -> u64 {
+        let read = self.read_peer(right);
+        if read == PeerRead::Ended {
+            return 0;
+        }
+        let held = read == PeerRead::More || self.stream_socket().holds_sent();
+        #[cfg(feature = "unixsock-stream")]
+        if !held && self.stream_socket().end_spares_unread() {
+            return 0;
+        }
+        let quiet_from_us = state.quiet_from_us(tx, now_us, held || read == PeerRead::Spoke);
+        if held {
+            u64::MAX
+        } else {
+            quiet_from_us
+        }
+    }
+
     // Read and let go of what the peer still sends once the link's sending half has ended, as far
-    // as the stream holds it now: `true` once the peer's end of the stream was read, or the stream
-    // failed, or nothing more had arrived and the stack holds nothing of the link's own for the peer
-    // (`StreamSocket::holds_sent`); `false` while letting go would throw away what the peer has yet
-    // to be given. What is read lands in a scratch of the stack and is never handed over, so the receive's buffer, what it holds and a read posted into it are
-    // left as they are. A stream whose reads complete into the buffer reads in the call as well
-    // (`Self::read_room` of a pooled buffer), and its peer's end is read by either. A turn reads
-    // at most `CLOSE_READS_PER_TURN` times, so a peer that sends without pause still leaves the
-    // close its clock.
+    // as the stream holds it now. What is read lands in a scratch of the stack and is never handed
+    // over, so the receive's buffer, what it holds and a read posted into it are left as they are. A
+    // stream whose reads complete into the buffer reads in the call as well (`Self::read_room` of a
+    // pooled buffer), and its peer's end is read by either. A turn reads at most
+    // `CLOSE_READS_PER_TURN` times, so a peer that sends without pause still leaves the close its
+    // clock.
     // Out of line where a reader's turns read a peer out beside the link's drop: one body for both.
     #[cfg_attr(any(feature = "listen", feature = "group"), inline(never))]
-    fn read_to_peer_end(&self, mut right: ReadRight<'_>) -> bool {
+    fn read_peer(&self, mut right: ReadRight<'_>) -> PeerRead {
         let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
+        let mut read = PeerRead::Quiet;
         for _ in 0..CLOSE_READS_PER_TURN {
             match self.stream_socket().try_read_by(right.lend(), &mut scratch) {
-                Ok(Some(0)) | Err(_) => return true,
-                Ok(Some(_)) => {}
-                Ok(None) => return !self.stream_socket().holds_sent(),
+                Ok(Some(0)) | Err(_) => return PeerRead::Ended,
+                Ok(Some(_)) => read = PeerRead::Spoke,
+                Ok(None) => return read,
             }
         }
-        false
+        PeerRead::More
     }
 
     // The end of a link that is dropped: the turns of its reader (`Self::read_out_turn`) made here,
@@ -5836,6 +5963,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.framing()
             .rx_capacity(self.rx.len())
             .min(DEFAULT_LINK_MTU)
+    }
+
+    // The lease the peer said, which paces what it sends: how long its close listens to it
+    // (`StreamState::keep_quiet`).
+    pub(crate) fn set_lease(&self, lease_ms: u64, stays_open: bool) {
+        if let Some(state) = self.stream() {
+            state.keep_quiet(lease_ms, stays_open);
+        }
     }
 
     // The batch is settled once the session is established: the stream is told the most one frame
@@ -8110,7 +8245,7 @@ mod tests {
     /// in as many reads as that takes, and leaves its receive's buffer as it stands: the part of a
     /// batch it holds stays held. A peer that has not ended leaves it reading. Turned red by a
     /// read that takes its peer's quiet for its end, or one that reads into the receive's buffer
-    /// (`StreamFlow::read_to_peer_end`).
+    /// (`StreamFlow::read_peer`).
     #[test]
     fn a_closing_link_reads_its_peer_to_its_end_apart_from_its_buffer() {
         let link = link();
@@ -8123,14 +8258,23 @@ mod tests {
         let held = link.rx.held.get();
         queue(&link, &[1; 150]);
         link.pipe().shut.set(true);
-        assert!(!link.read_to_peer_end(own()), "the peer has not ended");
+        assert_eq!(
+            link.read_peer(own()),
+            PeerRead::Spoke,
+            "the peer has not ended"
+        );
+        assert_eq!(link.read_peer(own()), PeerRead::Quiet, "nor has it since");
         assert!(
             link.pipe().pieces.borrow().is_empty(),
             "all the peer sent was read"
         );
         queue(&link, &[2; 10]);
         link.pipe().ends.set(true);
-        assert!(link.read_to_peer_end(own()), "read to the peer's end");
+        assert_eq!(
+            link.read_peer(own()),
+            PeerRead::Ended,
+            "read to the peer's end"
+        );
         assert!(link.pipe().pieces.borrow().is_empty());
         assert_eq!(link.rx.held.get(), held, "the part held stays as it was");
     }
@@ -8145,10 +8289,15 @@ mod tests {
             queue(&link, &[4]);
         }
         link.pipe().ends.set(true);
-        assert!(!link.read_to_peer_end(own()), "the turn's reads ran out");
+        assert_eq!(
+            link.read_peer(own()),
+            PeerRead::More,
+            "the turn's reads ran out"
+        );
         assert_eq!(link.pipe().pieces.borrow().len(), 1, "one piece left");
-        assert!(
-            link.read_to_peer_end(own()),
+        assert_eq!(
+            link.read_peer(own()),
+            PeerRead::Ended,
             "the next turn reads to the end"
         );
     }
@@ -8156,7 +8305,7 @@ mod tests {
     /// A closing link whose reads are posted into its buffer reads its peer in the call, as it
     /// reads such a stream into a pool's buffer, and the read posted into its buffer stands as it
     /// was. Turned red by a close that takes or posts a read into the buffer
-    /// (`StreamFlow::read_to_peer_end`).
+    /// (`StreamFlow::read_peer`).
     #[cfg(feature = "posted-reads")]
     #[test]
     fn a_closing_link_whose_reads_are_posted_reads_its_peer_in_the_call() {
@@ -8167,7 +8316,11 @@ mod tests {
             .arriving
             .borrow_mut()
             .extend([batch(b"one"), batch(b"two")].concat());
-        assert!(!link.read_to_peer_end(own()), "the peer has not ended");
+        assert_eq!(
+            link.read_peer(own()),
+            PeerRead::Spoke,
+            "the peer has not ended"
+        );
         assert!(
             link.held::<Posting>().arriving.borrow().is_empty(),
             "all the peer sent was read"
@@ -13983,14 +14136,28 @@ mod tests {
             assert!(reads.get() > read, "the drop read the peer");
         }
 
-        /// A peer that never ends its stream holds the close only while the stack holds bytes of the
-        /// link's own for it: once it has them all, the reader's turn reads what has arrived and lets
-        /// go, the link ended in order. The CONTROL is the turn before, which waits. Turned red by a
-        /// close that waits for its peer's end with nothing left to lose
-        /// (`StreamFlow::read_to_peer_end`), or one that lets go with the peer's bytes unread.
+        /// How long an established session's link listens to a peer whose stack has every byte: a
+        /// half of the lease the peer said, past the KeepAlives a live one makes in it.
+        #[cfg(feature = "codec-close")]
+        fn quiet_us(actions: &SessionHandle<Stopped, Heap, Shared>) -> u64 {
+            let quiet_us = actions.adopted_lease_ms() * 1_000 / 2;
+            assert!(
+                (close_wait_us(actions) + 1..close_linger_us(actions)).contains(&quiet_us),
+                "PRECONDITION: past the interval of a KeepAlive and within the linger"
+            );
+            quiet_us
+        }
+
+        /// A peer that never ends its stream holds the close, once its stack has every byte, for as
+        /// long as a live one is not silent and no longer: the reader's turn at that length lets go,
+        /// the link ended in order. While the stack holds bytes for it the length does not begin, and
+        /// the turn answers when it ends. The CONTROL is the turn a microsecond before, which waits.
+        /// Turned red by a close that lets go of a peer once its stack has every byte, or waits for
+        /// its end past its silence (`StreamFlow::read_out_by_us`), or counts the silence from
+        /// before the acknowledgement.
         #[cfg(feature = "codec-close")]
         #[test]
-        fn a_close_lets_go_of_a_silent_peer_once_it_has_every_byte() {
+        fn a_close_lets_go_of_a_peer_that_was_silent_for_half_its_lease() {
             use crate::session_drive::{CloseTurn, SessionDatagramLink};
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(trying_link(), &runtime);
@@ -13999,33 +14166,138 @@ mod tests {
             actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
             let due_us = 5 + close_linger_us(&actions);
             assert_eq!(link.close_turn(5), CloseTurn::Reads { due_us });
+            assert_eq!(link.read_out_turn(5), CloseTurn::Reads { due_us });
             assert_eq!(
-                link.read_out_turn(5),
+                link.read_out_turn(1_005),
                 CloseTurn::Reads { due_us },
-                "CONTROL: the stack holds bytes for the peer"
+                "the stack holds bytes for the peer"
             );
             pipe(&link).acknowledged.set(true);
-            pipe(&link)
-                .pieces
-                .borrow_mut()
-                .push_back(std::vec![3u8; 64]);
-            assert_eq!(link.read_out_turn(6), CloseTurn::Ended);
-            assert!(
-                pipe(&link).pieces.borrow().is_empty(),
-                "what had arrived was read"
+            let quiet_from_us = 1_005 + quiet_us(&actions);
+            assert_eq!(
+                link.read_out_turn(quiet_from_us - 1),
+                CloseTurn::Reads {
+                    due_us: quiet_from_us
+                },
+                "CONTROL: a live peer may speak still"
             );
+            assert_eq!(link.lost(), None);
+            assert_eq!(link.read_out_turn(quiet_from_us), CloseTurn::Ended);
             assert_eq!(
                 link.lost(),
                 Some(wz_session_core::link::LostCause::ClosedHere)
             );
         }
 
-        /// The drop of an ended link whose peer has every byte and never ends its stream waits for
-        /// nothing, and reads what had arrived. Turned red by a drop that waits for its peer's end
-        /// (`StreamFlow::read_out`), or that lets go of the socket unread.
+        /// A peer that may keep its stream open and say nothing once it read the Close holds the close
+        /// for half its lease where that is a second at most, and past it for nothing once its stack
+        /// has every byte. The CONTROL is a peer of the same longer lease that ends its stream, which
+        /// is listened to. Turned red by a close that waits for each peer's silence alike
+        /// (`StreamState::keep_quiet`), or listens to no peer that may stay open.
         #[cfg(feature = "codec-close")]
         #[test]
-        fn an_ended_links_drop_waits_for_no_peer_that_has_every_byte() {
+        fn a_close_listens_to_a_peer_that_may_stay_open_for_a_second_at_most() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            use wz_session_core::link::BoxedLinkDriver;
+            const LONGEST_MS: u64 = 2_000;
+            const LONGER_MS: u64 = LONGEST_MS + 2;
+            for (lease_ms, stays_open, listens) in [
+                (LONGEST_MS, true, true),
+                (LONGER_MS, true, false),
+                (LONGER_MS, false, true),
+            ] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                link.set_lease(lease_ms, stays_open);
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                let due_us = 5 + close_linger_us(&actions);
+                assert_eq!(link.close_turn(5), CloseTurn::Reads { due_us });
+                assert_eq!(
+                    link.read_out_turn(5),
+                    CloseTurn::Reads { due_us },
+                    "the stack holds bytes for the peer"
+                );
+                pipe(&link).acknowledged.set(true);
+                let turn = if listens {
+                    CloseTurn::Reads {
+                        due_us: 5 + lease_ms * 1_000 / 2,
+                    }
+                } else {
+                    CloseTurn::Ended
+                };
+                assert_eq!(
+                    link.read_out_turn(5),
+                    turn,
+                    "lease {lease_ms}, stays open {stays_open}"
+                );
+            }
+        }
+
+        /// A peer whose stack has every byte and which still speaks is a live one that has not read
+        /// the Close: each byte of it has the close listen anew, so one that speaks within half its
+        /// lease each time holds it to its linger, and one that ends its stream meanwhile lets it go
+        /// at once. Turned red by a close that lets go of a peer once its stack has every byte, or
+        /// that counts its silence from its first turn (`StreamState::quiet_from_us`), whose next
+        /// byte is answered with a reset that takes from a Windows program what it had not read.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_reads_on_a_peer_that_speaks_with_every_byte_in_its_stack() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            use wz_session_core::link::LostCause;
+
+            for ends in [true, false] {
+                let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+                let (actions, held) = established(trying_link(), &runtime);
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+                let due_us = 5 + close_linger_us(&actions);
+                assert_eq!(link.close_turn(5), CloseTurn::Reads { due_us });
+                pipe(&link).acknowledged.set(true);
+                let step_us = quiet_us(&actions) - 1;
+                let mut now_us = 5;
+                while now_us < due_us {
+                    pipe(&link)
+                        .pieces
+                        .borrow_mut()
+                        .push_back(std::vec![3u8; 64]);
+                    assert_eq!(
+                        link.read_out_turn(now_us),
+                        CloseTurn::Reads {
+                            due_us: due_us.min(now_us + step_us + 1)
+                        },
+                        "ends {ends}, at {now_us}"
+                    );
+                    assert!(
+                        pipe(&link).pieces.borrow().is_empty(),
+                        "what the peer sent was read"
+                    );
+                    now_us += step_us;
+                }
+                pipe(&link).ends.set(ends);
+                let (last_us, lost) = if ends {
+                    (due_us - 1, LostCause::ClosedHere)
+                } else {
+                    (due_us, LostCause::CloseExpired)
+                };
+                pipe(&link)
+                    .pieces
+                    .borrow_mut()
+                    .push_back(std::vec![4u8; 64]);
+                assert_eq!(link.read_out_turn(last_us), CloseTurn::Ended, "ends {ends}");
+                assert_eq!(link.lost(), Some(lost), "ends {ends}");
+            }
+        }
+
+        /// The drop of an ended link whose peer has every byte and never ends its stream waits for
+        /// it as long as a live one is not silent, a tick of its service at a time. Turned red by a
+        /// drop that lets go of such a peer at once, or waits for its end past its silence
+        /// (`StreamFlow::read_out`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn an_ended_links_drop_listens_to_a_peer_that_has_every_byte_for_half_its_lease() {
             use crate::session_drive::SessionDatagramLink;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(trying_link(), &runtime);
@@ -14035,9 +14307,14 @@ mod tests {
             actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
             assert_eq!(link.lost(), None, "CONTROL: the peer is left to the drop");
             pipe(&link).acknowledged.set(true);
+            let ticks = quiet_us(&actions) / crate::stream_link::SERVICE_WAIT_US;
             let (waited, read) = (waits.get(), reads.get());
             drop((actions, held));
-            assert_eq!(waits.get(), waited, "no wait for the peer's input");
+            assert_eq!(
+                u64::from(waits.get() - waited),
+                ticks,
+                "a wait for the peer's input at each tick of its silence"
+            );
             assert!(reads.get() > read, "the drop read what had arrived");
         }
 
