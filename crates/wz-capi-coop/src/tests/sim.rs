@@ -7396,8 +7396,13 @@ impl Sim {
             if done() {
                 return;
             }
-            if let Err(refused) = SessionDrive::step_once(engine, most_ms) {
-                panic!("{what}: a session without its read task steps: {refused:?}");
+            match SessionDrive::step_once(engine, most_ms) {
+                Ok(()) => {}
+                // What the test waits for came with the session's end, in this step.
+                Err(StepRefused::Closed) if done() => return,
+                Err(refused) => {
+                    panic!("{what}: a session without its read task steps: {refused:?}")
+                }
             }
             if WORLD.with(World::turns_now) {
                 self.turn();
