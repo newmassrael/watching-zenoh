@@ -742,7 +742,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             run
         };
         let ran = match self.hold() {
-            Some(engine) if self.run_now() == run => {
+            Some(engine) if self.runs_in(run) => {
                 engine.run_task(index, run);
                 Ok(())
             }
@@ -791,11 +791,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         self.run_lease(index, run);
-    }
-
-    /// Whether a task of the run `run` turns on: the run is current and the session open.
-    fn runs_in(&self, run: usize) -> bool {
-        self.run_now() == run && self.shut().is_none()
     }
 
     /// The body of the lease task `index` in the run `run`: a turn of its path's keep-alives
