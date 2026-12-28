@@ -107,7 +107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(get) = get else {
             return false;
         };
-        if self.called && engine.due.now_us().saturating_sub(self.read_us) >= CALLS_US {
+        if self.called && state.engine.now_us().saturating_sub(self.read_us) >= CALLS_US {
             engine.waits_owed.store(true, Ordering::Release);
         }
         let full = engine.waits_owed.load(Ordering::Acquire)
@@ -210,7 +210,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many links' reads left an answer that waits still.
-    #[cfg(all(test, feature = "std"))]
+    // Read by the listening tests and the model's alone, which this names.
+    #[cfg(all(
+        test,
+        feature = "std",
+        any(
+            all(wz_leaders, feature = "read-team", wz_host_listen_tests),
+            all(feature = "model", feature = "local-queryable")
+        )
+    ))]
     pub(crate) fn links_behind(&self) -> usize {
         self.link_faces()
             .filter(|face| face.words.owes.word().behind())
