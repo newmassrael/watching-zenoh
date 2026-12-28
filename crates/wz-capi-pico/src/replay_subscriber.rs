@@ -131,7 +131,8 @@ pub const ZEXT_REPLAY_ROUND_IDLE: zext_replay_phase_t = 0;
 pub const ZEXT_REPLAY_ROUND_ASKING: zext_replay_phase_t = 1;
 /// At least one reply of the round came.
 pub const ZEXT_REPLAY_ROUND_ANSWERING: zext_replay_phase_t = 2;
-/// A deadline passed, or the held samples filled their store, before the round was over.
+/// A deadline passed, or the held samples filled their store, before the round was over, or a query of
+/// it was answered with an error.
 pub const ZEXT_REPLAY_ROUND_ABANDONED: zext_replay_phase_t = 3;
 /// The round is over, or no publisher appeared before the round deadline.
 pub const ZEXT_REPLAY_ROUND_LIVE: zext_replay_phase_t = 4;
@@ -303,7 +304,7 @@ pub struct zext_replay_subscriber_counts_t {
     pub held: u64,
     /// Publishers not taken because every row was in use.
     pub table_full: u64,
-    /// Rounds abandoned.
+    /// Rounds abandoned: a deadline passed, the hold was full, or a query was answered with an error.
     pub abandoned: u64,
     /// Under `segmented`, frames given up with a piece missing.
     pub frames_given_up: u64,
@@ -672,6 +673,13 @@ impl Shared {
         }
     }
 
+    /// The query of row `slot` was answered with an error: what it brought is not the whole.
+    fn reply_failed(&self, slot: usize) {
+        if let Some(round) = locked(&self.state).round.as_mut() {
+            round.reply_failed(slot);
+        }
+    }
+
     /// The query `request` of row `slot` ended; the next publisher to ask, if one waits.
     fn query_ended(&self, slot: usize, request: u64) -> Option<Ask> {
         let mut guard = locked(&self.state);
@@ -792,11 +800,12 @@ unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
     };
 }
 
-/// A get's reply: a sample of the publisher's ring.
+/// A get's reply: a sample of the publisher's ring, or the error that says no whole answer comes.
 unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void) {
     let reply_context = &*context.cast_const().cast::<ReplyContext>();
     let _ = catch(|| {
         if !z_reply_is_ok(reply) {
+            reply_context.shared.reply_failed(reply_context.slot);
             return;
         }
         let Some(payload) = payload_bytes(z_sample_payload(z_reply_ok(reply))) else {

@@ -16264,11 +16264,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// of them.
 type EngineTypesOf<L, C, Abi> = fn() -> (L, C, Abi);
 
+/// Whether no link of the session's brought the query `row` names: the session's own get's, or the
+/// router's.
+#[cfg(feature = "replay-cache")]
+fn is_of_no_link(row: wz_capi_port::QueryRow) -> bool {
+    #[cfg(feature = "router")]
+    if row.generation == router_role::ROUTED_QUERY {
+        return true;
+    }
+    #[cfg(feature = "local-queryable")]
+    if row.generation == query::LOCAL_QUERY {
+        return true;
+    }
+    let _ = row;
+    false
+}
+
 #[cfg(all(feature = "queryable", not(wz_owes_answers)))]
 wz_session_core::thin_fn! {
-    /// What an answer's end reads at the decision to send its Final: the place it goes to and,
-    /// where this was the last hold, its QoS (`Session::end_answer`).
-    struct FinalDue: Fn() -> (Option<usize>, Option<wz_session_core::sample::QosLevel>);
+    /// What an answer's end reads at the decision to send its Final (`Session::end_answer`).
+    struct FinalDue: Fn() -> wz_session_core::query_plane::FinalTurn;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -24755,7 +24770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The Final may have ended its get, which this release hands out once the lock is
             // let go of.
             let Some(ended) = self.live_or_unreleased(|core| {
-                self.end_hold(generation, rid, release, false).1?;
+                self.end_hold(generation, rid, release, false).due?;
                 core.hand().end_local_leg(rid);
                 self.ended_gets(core)
             }) else {
@@ -24798,6 +24813,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the caller's.
         let awaited = unsafe { node.as_ref() }.awaited();
         if awaited == Awaited::OverShort {
+            self.tell_own_cut(row);
             self.plane
                 .with_holds(|holds| holds.give_up(row.generation, row.rid));
         }
@@ -24810,6 +24826,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe { self.answered.keep(node, row, waits) }
     }
 
+    /// Tell the requester of the query `row` names that its answer is given up, where no link of the
+    /// session's brought it: the session's own get and the router's are ended by no writer of a row's
+    /// Final, which sends the Err before it (`Self::write_owed`), so it is a reply made here.
+    #[cfg(feature = "replay-cache")]
+    #[cold]
+    #[inline(never)]
+    fn tell_own_cut(&self, row: wz_capi_port::QueryRow) {
+        #[cfg(any(feature = "router", feature = "local-queryable"))]
+        if is_of_no_link(row) {
+            use wz_session_core::query_sink::{ErrParts, QueryAnswer, ReplyFrom};
+            let cut = ErrParts::new(None, None, ReplyParts::CUT_PAYLOAD);
+            // Refused, the query is answered no more, or its router's link has no room.
+            let _ = self.reply_query(row, "", &QueryAnswer::Err(&cut), ReplyFrom::default());
+        }
+        let _ = row;
+    }
+
     /// Run what waits for the answer to `query`, where that is over: the answer whose end is told
     /// here, its Final sent by this call. Without one, what waits for any query of a link whose
     /// answer is over: where a Final a link had no room for waits in its row, its row going is what
@@ -24819,13 +24852,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "replay-cache")]
     #[inline(never)]
     fn run_answered(&self, query: Option<wz_capi_port::QueryRow>) {
+        // Ended by no link's Final, which would have told so: it is whole unless given up.
+        if let Some(own) = query.filter(|row| is_of_no_link(*row)) {
+            self.answered.went_whole(&|row| row == own);
+        }
         let names = |row: wz_capi_port::QueryRow| match query {
             Some(query) => row == query,
-            #[cfg(feature = "router")]
-            None if row.generation == router_role::ROUTED_QUERY => false,
-            #[cfg(feature = "local-queryable")]
-            None if row.generation == query::LOCAL_QUERY => false,
-            None => true,
+            None => !is_of_no_link(row),
         };
         self.answered.run(
             &|room, row| {
@@ -24861,8 +24894,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Let go of the hold `release` names on the query `rid` of `generation`, under the session's
-    /// lock: the place the query came by, read before, as the last hold takes the row with it, and,
-    /// where this was the last hold, the QoS of its Final. With `keep` the row stays, owing its
+    /// lock: the place the query came by and whether its answer fell short, read before, as the last
+    /// hold takes the row with it, and, where this was the last hold, the QoS of its Final. With `keep` the row stays, owing its
     /// Final until the link took it, by the table's one body for a turn's end
     /// (`FinalHolds::end_turn`). A turn of a kept query holds nothing of the table and lets go of
     /// nothing there.
@@ -24874,7 +24907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rid: wz_session_core::wire_id::RequestId,
         release: query::Release,
         keep: bool,
-    ) -> (Option<usize>, Option<wz_session_core::sample::QosLevel>) {
+    ) -> wz_session_core::query_plane::FinalTurn {
         let kept = match release {
             #[cfg(feature = "router")]
             query::Release::Hold => Some(false),
@@ -24905,7 +24938,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 !replies,
                 "a turn made inside the program's own call held its link's replies"
             );
-            if let (Some(at), Some(_)) = due(true) {
+            let end = due(true);
+            if let (Some(at), Some(_)) = (end.at, end.due) {
                 self.mark_row_at(at);
                 // No room of the link's says when it is sent, as its link was asked for none: the
                 // next look at the face sends it, so that look is due at once.
@@ -24926,10 +24960,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             took: core::cell::Cell::new(false),
         };
         let answered = self.write_at_query_place(generation, &OwnMsg::End(&end), &mut |_| {
-            let (at, due) = due(true);
+            let ended = due(true);
             // A query with no row was answered already: its turn holds no reply of the link.
-            let at = at?;
-            end.owed_at.set(due.map(|_| at));
+            let at = ended.at?;
+            end.owed_at.set(ended.due.map(|_| at));
             Some(at)
         });
         // A Final still in its row, as its link had no room for it or no leg was written for it,
@@ -24970,6 +25004,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             replies,
             rid,
             refusal,
+            short: core::cell::Cell::new(false),
             owes: core::cell::Cell::new(None),
             #[cfg(wz_holds_in_call)]
             held: core::cell::Cell::new(false),
@@ -24980,9 +25015,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.plane
                     .with_holds(|holds| holds.has_held(generation, rid)),
             );
-            let (at, qos) = due.call();
-            end.owes.set(qos);
-            at
+            let ended = due.call();
+            end.owes.set(ended.due);
+            end.short.set(ended.short);
+            ended.at
         });
         match answered {
             // The session a step ended has no link to send on: its hold is let go of alone.
@@ -25010,7 +25046,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         generation: u64,
         to: wz_session_core::query_plane::UnsentFinal,
     ) {
-        let final_due = || (Some(to.place()), Some(to.qos()));
+        let final_due = || wz_session_core::query_plane::FinalTurn {
+            at: Some(to.place()),
+            due: Some(to.qos()),
+            short: false,
+        };
         self.end_answer(
             generation,
             to.rid(),

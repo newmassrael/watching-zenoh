@@ -77,7 +77,7 @@ pub(crate) struct StatePlaces<Rec: wz_session_core::peer_row::PeerParts, Abi: En
     room_places: [MaybeUninit<Option<RoomPlace>>; FACE_SETS],
     /// The rows of the session's plain tables, each table's at the build's bound: the queries the
     /// queryables' plane answers. Where the engine's own tables' rows lie apart these lie with them
-    /// (`table_rows::HeldRows`), which the open leaves unwritten.
+    /// (`table_rows::HELD_SPAN`), which the open leaves unwritten.
     #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     held_finals: [MaybeUninit<FinalHold>; caps::MAX_PENDING_FINALS],
 }

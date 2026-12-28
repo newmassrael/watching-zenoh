@@ -10,7 +10,9 @@
   suffixed queryable appears, for the frames it holds. A ROUND is the time from the first such
   appearance to the end of every query it started: the replies come in, each one moving the
   round on, until every query has ended (the round is over and the subscriber is live) or a
-  deadline passes first (the round is abandoned, and the subscriber is live all the same). A
+  deadline passes first (the round is abandoned, and the subscriber is live all the same). A round
+  whose queries all ended, one of them with an error, brought part of what the publishers hold: it
+  is abandoned too, once its last query ended. A
   publisher that appears once the subscriber is live starts a round of its own.
 
   Two deadlines bound a round, both data the application gives: the PROGRESS deadline, counted
@@ -26,7 +28,9 @@
       row per publisher, a keyed table). The host asks every publisher that appears, as the quota
       allows, in whatever state the round is, and raises `publisher.appeared` for each.
     - The host raises `reply.arrived` for every reply of a query of the current round, and
-      `queries.done` once no query of the current round is waiting or in flight.
+      `queries.done` once no query of the current round is waiting or in flight, or
+      `queries.short` in its place where one of them ended with an error: which queries did is the
+      host's table.
     - Whether a deadline has passed is a comparison over the time source (`tick_elapsed`), the
       host's, which raises `deadline.passed`. The host raises `hold.full` when the store of live
       samples it holds back has no room for another: holding more would drop one.
@@ -38,7 +42,8 @@
     Asking    - a round started: its queries are out and no reply has come yet.
     Answering - at least one reply of the round came.
     Abandoned - a deadline passed, or the held samples filled their store, before the round was
-                over. The replies its queries still bring are not judged.
+                over, or a query of it ended with an error. The replies its queries still bring are
+                not judged.
     Live      - the round is over, or no publisher appeared before the round deadline.
 
   Engine-free: every effect is a no-arg `<sce:action>` host-trait call, so the generated
@@ -54,7 +59,10 @@
   Events fed by the host:
     publisher.appeared - a publisher's suffixed queryable was declared, and the host asks it.
     reply.arrived      - a reply of a query of the current round arrived.
-    queries.done       - no query of the current round is waiting or in flight.
+    queries.done       - no query of the current round is waiting or in flight, and none of them
+                         ended with an error.
+    queries.short      - no query of the current round is waiting or in flight, and one of them
+                         ended with an error.
     deadline.passed    - the progress or the round deadline passed.
     hold.full          - the store of held live samples has no room for the next one.
 -->
@@ -79,6 +87,7 @@
     </onentry>
     <transition event="reply.arrived" target="Answering"/>
     <transition event="queries.done" target="Live"/>
+    <transition event="queries.short" target="Abandoned"/>
     <transition event="deadline.passed" target="Abandoned"/>
     <transition event="hold.full" target="Abandoned"/>
   </state>
@@ -90,6 +99,7 @@
     </onentry>
     <transition event="reply.arrived" target="Answering"/>
     <transition event="queries.done" target="Live"/>
+    <transition event="queries.short" target="Abandoned"/>
     <transition event="deadline.passed" target="Abandoned"/>
     <transition event="hold.full" target="Abandoned"/>
   </state>

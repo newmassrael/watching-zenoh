@@ -264,13 +264,16 @@ pub mod ext_interface {
     /// `awaits` of `zext_after_answer_t`: room to go on with an answer.
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_ROOM: u32 = wz_session_core::after_answer::Awaited::Room as u32;
-    /// `awaits` of `zext_after_answer_t`: the end of an answer left short, sent no final.
+    /// `awaits` of `zext_after_answer_t`: the end of an answer left short.
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_OVER_SHORT: u32 =
         wz_session_core::after_answer::Awaited::OverShort as u32;
     /// Added to an end of an answer in `awaits`: the run puts what waited for that end.
     #[cfg(feature = "replay-cache")]
     pub const ZEXT_AFTER_ANSWER_PUTS: u32 = wz_session_core::after_answer::PUTS;
+    /// Set by the core in `awaits` as it runs an end no final left behind the whole answer of.
+    #[cfg(feature = "replay-cache")]
+    pub const ZEXT_AFTER_ANSWER_CUT: u32 = wz_session_core::after_answer::CUT;
 
     /// What runs once an answer is over (`zext_after_answer_t`).
     #[cfg(feature = "replay-cache")]
