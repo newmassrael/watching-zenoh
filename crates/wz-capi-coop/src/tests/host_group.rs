@@ -128,10 +128,10 @@ fn open_member_with(
 /// A peer on the loopback's all-hosts group on port 0, pinned to the loopback by its name, as the
 /// Rust API's session tests name one, opens under zenoh-pico's group terms and under each of
 /// zenoh's but its cap of sessions: zenoh's rule of the JOIN, its QoS lanes, its group batch and
-/// the subscribers it announces on the group. zenoh's cap of 1000 members opens only where the
-/// member table grows past its fixed rows (`grow-with-peers`); a build that holds a group to them
-/// refuses a cap above them by its name before the group is joined. The CONTROL is zenoh-pico's
-/// terms. Turned red by a group whose first step ends its session under any of the terms, by a
+/// the subscribers it announces on the group. zenoh's cap of 1000 members opens where the
+/// member table grows past its fixed rows (`grow-with-peers`) or has as many of its own
+/// (`host-pages`); a build that holds a group to its rows refuses a cap one above them by its name
+/// before the group is joined. The CONTROL is zenoh-pico's terms. Turned red by a group whose first step ends its session under any of the terms, by a
 /// cap above the rows held to them where the table grows, or by a refusal of the cap that names
 /// another reason (the link that did not open, as a session the table never brought up reads).
 #[cfg(target_os = "linux")]
@@ -204,24 +204,28 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
         })
         .collect();
     assert!(refused.is_empty(), "refused under {refused:?}");
-    let capped = GroupProfile {
-        max_sessions: Some(1_000),
+    let capped = |members| GroupProfile {
+        max_sessions: Some(members),
         ..pico
     };
     let refused = crate::OpenError::Group(crate::EndpointRefusal::new(
         crate::EndpointAt::Group(0),
         crate::Refusal::GroupCapBeyondTable,
     ));
-    assert_eq!(
-        open(capped, GroupDeclarations::Entities, defaults),
-        if cfg!(feature = "grow-with-peers") {
-            Ok(())
-        } else {
-            Err(refused)
-        },
-        "zenoh's cap of sessions opens where the member table grows, and is refused by its name \
-         where it does not"
-    );
+    let grows = <crate::PeerGrowth as wz_session_core::table_growth::TableGrowth>::GROWS;
+    let rows = crate::arena::GROUP_MEMBERS;
+    for members in [1_000, rows, rows + 1] {
+        assert_eq!(
+            open(capped(members), GroupDeclarations::Entities, defaults),
+            if grows || members <= rows {
+                Ok(())
+            } else {
+                Err(refused)
+            },
+            "a cap of {members} opens where the member table grows or has as many of its {rows} \
+             rows, and is refused by its name where it does not"
+        );
+    }
 }
 
 /// A peer on the loopback's all-hosts group on port 0 lists the group among its locators by the
