@@ -267,8 +267,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("idle_wait_ms", offset_of!(Engine, idle_wait_ms)));
     #[cfg(wz_window_waits)]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
-    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
-    engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
+    #[cfg(wz_answers_unsent)]
+    engine.push(("refuses_unlinked", offset_of!(Engine, refuses_unlinked)));
     #[cfg(feature = "group")]
     engine.push(("groups_joined", offset_of!(Engine, groups_joined)));
     #[cfg(feature = "group")]
@@ -315,7 +315,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     ))]
     engine.push(("followers", offset_of!(Engine, followers)));
     engine.push(("zid", offset_of!(Engine, zid)));
-    engine.push(("closed", offset_of!(Engine, closed)));
+    engine.push(("standing", offset_of!(Engine, standing)));
     engine.push(("closing", offset_of!(Engine, closing)));
     engine.push(("dial_opened", offset_of!(Engine, dial_opened)));
     #[cfg(wz_joins_apart)]
@@ -381,7 +381,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "open-plan")]
     half.push(("aggregation", offset_of!(Half, aggregation)));
     half.push(("released", offset_of!(Half, released)));
-    half.push(("link_came_up", offset_of!(Half, link_came_up)));
+    half.push(("links_so_far", offset_of!(Half, links_so_far)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
     #[cfg(all(feature = "push", not(wz_prepared_puts)))]

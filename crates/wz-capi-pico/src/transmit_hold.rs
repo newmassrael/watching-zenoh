@@ -59,7 +59,8 @@ pub unsafe extern "C" fn zext_session_hold_transmit(
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        result_of(handle.drive.hold_transmit(hold, timeout_ms))
+        let held = result_of(handle.drive.hold_transmit(hold, timeout_ms));
+        crate::session::shut_or(handle.drive.engine_ref(), held)
     })
 }
 

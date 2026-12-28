@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-RESP-1", words = ["(QoS 0x1 ... timestamp stack 0x7)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET", "REPLY", "REPLY-END"]
+with = "A session is established, and the UT has got a/b."
+when = "The LT answers the Request it reads with one Response that has the extensions QoS, timestamp, responder id and timestamp stack, and with one ResponseFinal of its id."
+then = "The UT indicates the reply, then the end of the get."

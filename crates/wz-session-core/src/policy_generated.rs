@@ -227,13 +227,16 @@ impl Default for UdpInterfaceBind {
     }
 }
 
-/// `send-without-link`: What a client's write tells its program where its link failed it: a
-/// put, a delete, a publisher's put or a get whose link was gone or failed the write, and
-/// the flush or the stop of a batch window whose link failed what it held, where no other
-/// link or group took it. `refuse`, as zenoh-pico's client does, answers that the transport
-/// did not send it, and hands the session's own subscribers nothing of the put. `accept`,
-/// as zenoh does, answers it sent, and a get so answered reached nobody. A peer writes to
-/// each of its peers and answers by none of their writes under either value.
+/// `send-without-link`: What a write tells its program where its link failed it: a put, a
+/// delete, a publisher's put or a get whose link was gone or failed the write, and the
+/// flush or the stop of a batch window whose link failed what it held, where no other link
+/// or group took it. `refuse`, as zenoh-pico's client does, answers that the transport did
+/// not send it, and hands the session's own subscribers nothing of the put. `accept`, as
+/// zenoh does, answers it sent, and a get so answered reached nobody. A peer answers a put,
+/// a delete and a step of a window as a client does where a link it sent on, or waited on,
+/// failed and no other took the message; one that had no link when the call was made
+/// answers it sent under either value. A peer's get is answered as sent whatever one link's
+/// write came to, as zenoh-pico's peer answers it.
 /// Upstream: Answers a put or a get its transport did not send as sent: the session hands
 /// the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @
 /// `primitives.send_push_consume(`).
@@ -1174,19 +1177,20 @@ impl Default for CrossingLinks {
 }
 
 /// `query-unanswerable-final`: How a node answers a query from a peer that it cannot run at
-/// all because the query's key names an id the peer never declared to this node. `none`
-/// sends nothing, as upstream does, and the asker's query ends only at its own timeout.
-/// `empty-final` answers it at once with a RESPONSE_FINAL and no reply, the answer a query
-/// that matched no queryable gets, so the asker learns now that nothing will come. A query
-/// whose parameters or attachment are longer than the build allows is answered with that
-/// final under either value, and a query that arrives while the node has no room left to
-/// hold another final is refused and counted under either value, since the final it would
-/// owe has nowhere to wait. A node that has refused an id a peer declared, for want of
-/// room, answers that peer's queries whose key it cannot resolve with that final under
-/// either value too, since the key may be one the peer did declare.
-/// Upstream: Drops a query from a peer whose key it cannot resolve (an id the peer never
-/// declared to it) before the query reaches any queryable, and sends nothing back, so the
-/// asker waits out its own timeout.
+/// all because the query's key names an id the peer never declared to this node.
+/// `empty-final`, as zenoh does, answers it at once with a RESPONSE_FINAL and no reply, the
+/// answer a query that matched no queryable gets, so the asker learns now that nothing will
+/// come. `none` sends nothing, as zenoh-pico does, and the asker's query ends only at its
+/// own timeout. A query whose parameters or attachment are longer than the build allows is
+/// answered with that final under either value, and a query that arrives while the node has
+/// no room left to hold another final is refused and counted under either value, since the
+/// final it would owe has nowhere to wait. A node that has refused an id a peer declared,
+/// for want of room, answers that peer's queries whose key it cannot resolve with that
+/// final under either value too, since the key may be one the peer did declare.
+/// Upstream: Answers a query from a peer whose key it cannot resolve (an id the peer never
+/// declared to it) at once with a RESPONSE_FINAL and no reply. zenoh-pico drops the query
+/// before it reaches any queryable and sends nothing back, `none`, so the asker waits out
+/// its own timeout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueryUnanswerableFinal {
     /// `none`.
@@ -1209,7 +1213,7 @@ impl QueryUnanswerableFinal {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_QUERY_UNANSWERABLE_FINAL");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::None)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::EmptyFinal)
     }
 }
 
@@ -1273,15 +1277,18 @@ impl Default for ZidDerivation {
 /// message its step awaits carrying what the step does not take. `fail` ends the attempt
 /// and closes the link with INVALID, as upstream does. `ignore` drops the message before
 /// anything is taken from it and the step goes on waiting, under the deadline it already
-/// had: nothing a peer sends extends an establishment. Under `ignore` an Init or Open that
-/// reaches an established session is dropped as well, and is not counted as a sign of the
-/// peer's life for the lease, nor does it change anything the session negotiated.
-/// `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step this node
-/// last answered (an InitSyn after the InitAck went out, an InitAck after the OpenSyn went
-/// out) is sent that answer again, the very bytes first sent, so its cookie is the one
-/// already issued. A build whose domain allows this value holds one answer per
-/// establishment in flight, released when the establishment ends; an answer longer than the
-/// hold is not sent again.
+/// had: nothing a peer sends extends an establishment. The message the step awaits, refused
+/// for what it carries (that OpenSyn, an InitAck past what the InitSyn offered, or an Init
+/// whose stated batch size no Open fits in), ends the attempt under `ignore` too over a
+/// link that brings each message once (a stream), where its peer sends no other. Under
+/// `ignore` an Init or Open that reaches an established session is dropped as well, and is
+/// not counted as a sign of the peer's life for the lease, nor does it change anything the
+/// session negotiated. `ignore-and-replay` is `ignore`, and in addition a peer that repeats
+/// the step this node last answered (an InitSyn after the InitAck went out, an InitAck
+/// after the OpenSyn went out) is sent that answer again, the very bytes first sent, so its
+/// cookie is the one already issued. A build whose domain allows this value holds one
+/// answer per establishment in flight, released when the establishment ends; an answer
+/// longer than the hold is not sent again.
 /// Upstream: Ends a unicast establishment, closing the link with INVALID, on any message
 /// but the one its current step reads next and on an OpenSyn whose cookie its acceptor
 /// refuses, and drops an Init or Open that reaches an established session while counting it
@@ -1600,27 +1607,33 @@ impl Default for HeldPublishDrop {
 /// entity may use. `session` is zenoh-pico's: one answer for the whole session, so once a
 /// peer of any link or group declared a match the write goes to every link and every group,
 /// and a multicast group whose members declare nothing to the session sends every write to
-/// every link. `link` adds an answer per link: a unicast link is sent the write only when
-/// its peer declared a matching subscriber (for a querier, a matching queryable), and a
-/// group whose members are told the session's declarations only when a member of that group
-/// did; a group whose members declare nothing is always sent the write, and it alone. The
-/// filter's answer for the whole session, which a matching status reports, is the same
-/// under every value. `off` asks no peer what it declared and holds no write back: every
-/// write goes to every link its entity may use, for a deployment whose peers declare
-/// nothing. `peer-told` is zenoh's: the filter holds writes back as under `session`, and
-/// every put and delete, a publisher's or not, passes over a unicast link whose peer said
-/// it wants none of it. Two peers tell each other all they hold and then that this was all,
-/// so once that end came a subscriber not declared is not there; a peer that never sends
-/// the end, a router, a client and every group are sent the write. A get is sent as under
-/// `session`. It is a value here and not a policy of its own, because one rule says where a
-/// write goes: what a publisher's filter read of its peers and what a link's peer told are
-/// the same declarations. The tokio engine routes a put so under every value, and reads
-/// `peer-told` as `session`.
+/// every link. A peer that has not said it told all it holds of what the filter asks may
+/// have a match on its way, so until its answer ended the write is sent, and it is held
+/// back for want of a match from then on; a matching status counts what was declared alone.
+/// `link` adds an answer per link: a unicast link is sent the write only when its peer
+/// declared a matching subscriber (for a querier, a matching queryable) or has not ended
+/// its answer, and a group whose members are told the session's declarations only when a
+/// member of that group did; a group whose members declare nothing is always sent the
+/// write, and it alone. The filter's answer for the whole session, which a matching status
+/// reports, is the same under every value. `off` asks no peer what it declared and holds no
+/// write back: every write goes to every link its entity may use, for a deployment whose
+/// peers declare nothing. `peer-told` is zenoh's: the filter holds writes back as under
+/// `session`, and every put and delete, a publisher's or not, passes over a unicast link
+/// whose peer said it wants none of it. Two peers tell each other all they hold and then
+/// that this was all, so once that end came a subscriber not declared is not there; a peer
+/// that never sends the end, a router, a client and every group are sent the write. A get
+/// is sent as under `session`. It is a value here and not a policy of its own, because one
+/// rule says where a write goes: what a publisher's filter read of its peers and what a
+/// link's peer told are the same declarations. The tokio engine routes a put so under every
+/// value, and reads `peer-told` as `session`.
 /// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
 /// whole session, open when a peer behind any of its transports declared a match, and then
 /// sends the put or the query to every peer the session holds
 /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`):
-/// `session`. zenoh's peer routes each put, a publisher's or not, to the peers that
+/// `session`. Its filter holds the writes back from the entity's declaration on, before any
+/// peer answered, and answers each as sent (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `ctx->state = WRITE_FILTER_ACTIVE;`), which loses them with nobody told: no value here
+/// does that. zenoh's peer routes each put, a publisher's or not, to the peers that
 /// declared a matching subscriber or have not ended their initial declarations
 /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn compute_data_route(`): `peer-told`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2846,7 +2859,9 @@ impl Default for EstablishmentFailure {
 /// or a run of the program's answering what the open would have, and the time the config
 /// gives its connection counts from the first step. A session never stepped, as one whose
 /// task is withdrawn before it runs, has no link, and its close has none to end. What the
-/// program declared meanwhile goes out in each link's first replay.
+/// program declared meanwhile goes out in each link's first replay. A write made meanwhile
+/// is answered as on a session with no link where the session dials, and as on one whose
+/// listener waits for a peer where it only listens.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
@@ -3495,9 +3510,10 @@ pub struct SessionPolicy {
     /// that transport (`io/zenoh-transport/src/unicast/manager.rs` @
     /// `self.init_existing_transport_unicast(`).
     crossing_links: CrossingLinksBound,
-    /// `query-unanswerable-final`. Upstream: Drops a query from a peer whose key it cannot
-    /// resolve (an id the peer never declared to it) before the query reaches any
-    /// queryable, and sends nothing back, so the asker waits out its own timeout.
+    /// `query-unanswerable-final`. Upstream: Answers a query from a peer whose key it
+    /// cannot resolve (an id the peer never declared to it) at once with a RESPONSE_FINAL
+    /// and no reply. zenoh-pico drops the query before it reaches any queryable and sends
+    /// nothing back, `none`, so the asker waits out its own timeout.
     query_unanswerable_final: QueryUnanswerableFinalBound,
     /// `zid-derivation`. Upstream: Draws every byte of a zid the configuration does not
     /// state from its random source.
@@ -3541,10 +3557,14 @@ pub struct SessionPolicy {
     /// write filter once for the whole session, open when a peer behind any of its
     /// transports declared a match, and then sends the put or the query to every peer the
     /// session holds (`vendor/zenoh-pico/src/api/api.c` @
-    /// `!_z_write_filter_active(&pub->_filter)`): `session`. zenoh's peer routes each put,
-    /// a publisher's or not, to the peers that declared a matching subscriber or have not
-    /// ended their initial declarations (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
-    /// `fn compute_data_route(`): `peer-told`.
+    /// `!_z_write_filter_active(&pub->_filter)`): `session`. Its filter holds the writes
+    /// back from the entity's declaration on, before any peer answered, and answers each as
+    /// sent (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `ctx->state = WRITE_FILTER_ACTIVE;`), which loses them with nobody told: no value
+    /// here does that. zenoh's peer routes each put, a publisher's or not, to the peers
+    /// that declared a matching subscriber or have not ended their initial declarations
+    /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn compute_data_route(`):
+    /// `peer-told`.
     write_filter_scope: WriteFilterScopeBound,
     /// `querier-matching-includes`. Upstream: zenoh-pico counts a peer's queryable toward a
     /// querier's matching status when the peer declared it in answer to the querier's
@@ -9395,7 +9415,7 @@ impl PolicyValue for QueryUnanswerableFinal {
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::None,
+        None => Self::EmptyFinal,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -19540,7 +19560,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "drawn"),
@@ -19714,7 +19734,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "drawn"),
@@ -20032,7 +20052,7 @@ const OWN_ZENOH_PICO: [OwnValue; 116] = [
     ),
     OwnValue::new(
         "query-unanswerable-final",
-        "none",
+        "empty-final",
         <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -20465,7 +20485,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "drawn"),
@@ -20733,7 +20753,7 @@ const OWN_ZENOH_C: [OwnValue; 116] = [
     ),
     OwnValue::new(
         "query-unanswerable-final",
-        "none",
+        "empty-final",
         <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21166,7 +21186,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "tie-by-zid"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
@@ -21434,7 +21454,7 @@ const OWN_ZENOH: [OwnValue; 116] = [
     ),
     OwnValue::new(
         "query-unanswerable-final",
-        "none",
+        "empty-final",
         <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21867,7 +21887,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "tie-by-zid"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),

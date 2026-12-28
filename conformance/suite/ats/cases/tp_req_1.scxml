@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-1 (purposes/network.toml): a query is answered with the Responses of its Request, then with
+  TP-REQ-1 (purposes/network): a query is answered with the Responses of its Request, then with
   one ResponseFinal, and nothing after it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -47,6 +47,7 @@
 //! defers runs as soon as that callback returned, as it does for a Push read otherwise.
 
 use core::hint::cold_path;
+#[cfg(test)]
 use core::sync::atomic::Ordering;
 
 use super::super::pinned::{FirstPin, Walk};
@@ -383,7 +384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Read before what a stretch stands on: an event told after this is read between two
             // Pushes, and one told before it wrote what is asked below before it was told.
             let cut_at = self.runs_cut();
-            if self.closed.load(Ordering::Acquire) || stops() {
+            if self.shut().is_some() || stops() {
                 cold_path();
                 break;
             }
@@ -859,7 +860,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: NonNull<EntityLatched<Abi>>,
         reached_at: usize,
     ) -> Option<SubscriberCall<Abi>> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.shut().is_some() {
             cold_path();
             return None;
         }

@@ -842,7 +842,7 @@ fn r76_ready_maps_to_link_opened_event() {
 // claiming seq_num_res=1 ENLARGES the advertisement and must reject the
 // session — Closing with CloseReason::Invalid, not a silent min()
 // adoption (the F-b carry this closes). The conforming-caps positive
-// arm is Scenario 1 above (all-zero InitAck caps == the advertisement).
+// arm is Scenario 1 above (the InitAck states the advertisement).
 #[test]
 fn r311kc_rx_init_ack_enlarged_caps_rejects_session() {
     use wz_session_core::close_reason::CloseReason;
@@ -852,8 +852,8 @@ fn r311kc_rx_init_ack_enlarged_caps_rejects_session() {
     drive_to_sent_init_syn(&mut engine);
 
     let cookie = vec![0xC0, 0x01];
-    // sn_res byte 0x01 = seq_num_res 1 (> advertised 0), req 0; batch 0.
-    let wire = craft_initack_wire_with_caps(&cookie, 0x01, 0);
+    // sn_res byte 0x01 = seq_num_res 1 (> advertised 0), req 0; batch 512.
+    let wire = craft_initack_wire_with_caps(&cookie, 0x01, 512);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
@@ -1041,7 +1041,7 @@ fn r311kj_acceptor_ignores_enlarging_init_ack() {
 
     // Enlarging InitAck (seq_num_res 1 > advertised 0) aimed at the
     // acceptor — outside SentInitSyn the gate must not fire.
-    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
+    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 512);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
@@ -1084,7 +1084,7 @@ fn r311kj_acceptor_ignores_enlarging_init_ack() {
 // continued the handshake, which is the clause this closes.
 //
 // DISCRIMINATING against the R311kc gate: the fixture's caps are the
-// all-zero conforming advertisement, so nothing the size rule looks at has
+// conforming advertisement, so nothing the size rule looks at has
 // moved and the rejection can only be the patch's.
 #[test]
 fn r311y817_rx_init_ack_future_patch_rejects_session() {
@@ -1763,8 +1763,8 @@ fn a_message_that_is_not_a_frame_is_read_where_it_lies_and_the_datagram_read_on(
 }
 
 /// An empty datagram holds no message, so whether its link lends it or keeps it nothing is
-/// dispatched or reported, the session is left as it was and no step is noted to go on from.
-/// Turned red by a walk that reads a first message whatever the datagram holds.
+/// dispatched or reported of an open session, which is left as it was, and no step is noted to go
+/// on from. Turned red by a walk that reads a first message whatever the datagram holds.
 #[test]
 fn an_empty_datagram_is_passed_over_lent_or_kept() {
     use wz_session_core::drive::{
@@ -1789,7 +1789,7 @@ fn an_empty_datagram_is_passed_over_lent_or_kept() {
     let mut reader = DatagramReader::new();
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
     let mut reported = 0usize;
     let mut lends = |_event: IterationEvent<'_, '_>| reported += 1;
     let path = dispatch_datagram(
@@ -1808,7 +1808,7 @@ fn an_empty_datagram_is_passed_over_lent_or_kept() {
     assert_eq!(reported, 0, "nothing is dispatched");
 
     let (actions, mut engine) = fresh_setup();
-    drive_to_sent_init_syn(&mut engine);
+    drive_to_established(&mut engine);
     let mut keeps = Keeps::default();
     let path = dispatch_datagram_in(
         LentDatagram::bytes(&[]).kept_by_link(true),
@@ -1826,6 +1826,49 @@ fn an_empty_datagram_is_passed_over_lent_or_kept() {
     );
     assert_eq!(keeps.events, 0, "nothing is dispatched");
     assert!(!reader.resumes(), "and no step is noted");
+    assert_eq!(engine.get_current_state(), S::Established);
+}
+
+/// An empty datagram read while the establishment awaits a message is a message out of its step:
+/// under `fail` the attempt ends, and under either ignoring value the step goes on waiting. Turned
+/// red by an empty batch passed over before the session is open.
+#[test]
+fn an_empty_datagram_is_no_message_of_a_handshake() {
+    use wz_session_core::drive::{dispatch_datagram, DatagramPath, DatagramReader};
+    use wz_session_core::driver_loop::IterationEvent;
+    use wz_session_core::policy::{HandshakeStrayMessage, SessionPolicy};
+
+    let mut reader = DatagramReader::new();
+    let (actions, mut engine) = fresh_setup();
+    drive_to_sent_init_syn(&mut engine);
+    let mut told = Vec::new();
+    let path = dispatch_datagram(
+        &[],
+        wz_session_core::drive::ReadFor::new(&actions, actions.kernel_peer()),
+        &mut engine,
+        &mut reader,
+        0,
+        &mut |event: IterationEvent<'_, '_>| {
+            if let IterationEvent::Poll(outcome) = event {
+                told.push(match outcome {
+                    DriverLoopOutcome::HandshakeStrayRejected => "rejected",
+                    DriverLoopOutcome::HandshakeStrayIgnored => "ignored",
+                    _ => "another",
+                });
+            }
+        },
+    );
+    assert_eq!(path, DatagramPath::Control, "judged by the step");
+    match SessionPolicy::from_build().handshake_stray_message() {
+        HandshakeStrayMessage::Fail => {
+            assert_eq!(told, ["rejected"]);
+            assert_ne!(engine.get_current_state(), S::SentInitSyn);
+        }
+        HandshakeStrayMessage::Ignore | HandshakeStrayMessage::IgnoreAndReplay => {
+            assert_eq!(told, ["ignored"]);
+            assert_eq!(engine.get_current_state(), S::SentInitSyn);
+        }
+    }
 }
 
 /// A Frame the in-place reader refuses is refused as the copying path refuses it, and read no
@@ -2071,6 +2114,11 @@ fn r311y823_init_ack_patch_reject_closes_generic_on_the_wire() {
              INVALID arm)"
         );
         assert_eq!(
+            actions.handshake_loss(),
+            Some(HandshakeLoss::PatchRefused),
+            "{failure:?}: which the reason does not say apart"
+        );
+        assert_eq!(
             close_reason_byte(&recorder),
             close_the_peer_reads(failure, CloseReason::Generic),
             "{failure:?}: the byte the peer reads must be GENERIC(0), not INVALID(1)"
@@ -2091,7 +2139,7 @@ fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
         drive_to_sent_init_syn(&mut engine);
 
         // sn_res byte 0x01 = seq_num_res 1, above the fixture's advertised 0.
-        let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
+        let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 512);
         let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
         let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);
@@ -2108,7 +2156,7 @@ fn r311y823_init_ack_caps_reject_still_closes_invalid_on_the_wire() {
         );
         assert_eq!(
             actions.handshake_loss(),
-            HandshakeLoss::SizesRefused,
+            Some(HandshakeLoss::SizesRefused),
             "{failure:?}: which the reason does not say apart"
         );
         assert_eq!(
@@ -2148,7 +2196,7 @@ fn r311y823_malformed_frame_still_closes_invalid_on_the_wire() {
         );
         assert_eq!(
             actions.handshake_loss(),
-            HandshakeLoss::LinkLost,
+            Some(HandshakeLoss::LinkLost),
             "CONTROL: INVALID for bytes that do not read, no answer this end refused"
         );
         assert_eq!(
@@ -2268,7 +2316,7 @@ fn r2389_init_ack_caps_reject_closes_link_scoped_on_the_wire() {
     let (recorder, actions, mut engine) = fresh_recording_setup();
     drive_to_sent_init_syn(&mut engine);
 
-    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 0);
+    let wire = craft_initack_wire_with_caps(&[0xC0, 0x01], 0x01, 512);
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
 
     let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine);

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-2 (purposes/network.toml): a key expression the peer declared is read back from its id,
+  TP-DECL-2 (purposes/network): a key expression the peer declared is read back from its id,
   with the suffix of the message after it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

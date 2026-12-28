@@ -76,6 +76,7 @@ use wz_session_core::link::{InterfaceBounds, InterfaceNames};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec;
 
+use wz_session_core::close_reason::CLOSE_BYTES;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::records::TxLane;
 #[cfg(wz_room_promises)]
@@ -210,6 +211,31 @@ impl HeldInput {
     unsafe fn bytes<'a>(self) -> &'a mut [u8] {
         // SAFETY: as `Self::over` was promised, and the caller's.
         unsafe { &mut *self.0.as_ptr() }
+    }
+}
+
+/// What ended a wait of a send for its stream ([`StreamSocket::wait_to_write`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteWake {
+    /// The stream takes more bytes, or has failed, which the write that follows reports.
+    Room,
+    /// The stream holds input unread and has no room.
+    Input,
+    /// The peer ended its half of the stream and there is no room: a peer that sends no more reads
+    /// no more, as neither zenoh nor zenoh-pico ends one half alone.
+    PeerLeft,
+    /// The time was up first.
+    Spent,
+}
+
+impl WriteWake {
+    /// What a wait for room alone answers.
+    pub const fn of_room(room: bool) -> Self {
+        if room {
+            Self::Room
+        } else {
+            Self::Spent
+        }
     }
 }
 
@@ -404,6 +430,16 @@ pub trait StreamSocket: Sized {
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let _ = timeout_us;
         (true, 0)
+    }
+
+    /// [`Self::wait_writable`] for a send whose own call is what steps its link, as nothing else
+    /// reads the link while the send waits: a wait its peer's leaving ends too, and, where `input`,
+    /// the stream's input, which may hold the peer's word that it leaves. Room is answered before
+    /// either. The provided form is the wait for room of a stream that tells of nothing else.
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        let _ = input;
+        let (room, took_us) = self.wait_writable(timeout_us);
+        (WriteWake::of_room(room), took_us)
     }
 
     /// Have the stream answer room ([`Self::wait_writable`]) only while it can take `bytes`
@@ -1631,7 +1667,7 @@ impl Through {
 #[allow(clippy::large_enum_variant)]
 pub enum StreamFraming {
     /// zenoh's framing of a stream: every batch behind its length, a little-endian `u16`
-    /// ([`STREAM_BATCH_LENGTH_BYTES`]), an empty batch passed over.
+    /// ([`STREAM_BATCH_LENGTH_BYTES`]), an empty batch among them.
     LengthPrefix,
     /// RFC 6455's framing, for one end of one link ([`crate::ws_link::WsFraming`]).
     #[cfg(feature = "ws")]
@@ -2327,9 +2363,6 @@ struct Wrote {
     took: bool,
 }
 
-/// The length of a bare Close: its header and its reason.
-const CLOSE_BYTES: usize = 2;
-
 /// The mark a frame sent at `priority` is published with, which a stream that carries each
 /// priority apart writes it by ([`StreamSocket::write_lane`]).
 #[cfg(feature = "quic")]
@@ -2356,8 +2389,6 @@ fn front(held: &[u8], capacity: usize) -> Front {
         Front::TooLong
     } else if held.len() < whole {
         Front::Partial { need: whole }
-    } else if len == 0 {
-        Front::Skip(whole)
     } else {
         Front::Batch {
             at: STREAM_BATCH_LENGTH_BYTES,
@@ -3919,6 +3950,26 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
+    /// Read the stream into `room` for a send that waits (`Self::read_ahead`), with no read left
+    /// posted there: the one the receive posted (`Self::read_room`), where it completed, and what
+    /// is queued now where none is posted.
+    #[cfg(not(feature = "keeps-rest"))]
+    fn read_ended(
+        &self,
+        right: ReadRight<'_>,
+        room: &mut [u8],
+    ) -> Result<Option<usize>, SocketFault> {
+        let socket = self.stream_socket();
+        if matches!(socket.posted_read(), PostedRead::Done) {
+            // SAFETY: the read posted (`Self::read_room`) completed, so this takes it and posts
+            // none, in the room that read was given: the link's own buffer from the part it holds,
+            // which nothing moved since, as a read is posted with nothing spent before the part.
+            unsafe { socket.read_posted_by(right, room) }
+        } else {
+            socket.try_read_by(right, room)
+        }
+    }
+
     /// Where the room a read for the rest of the batch `bytes[..held]` is part of ends. A link
     /// whose buffer is a pool's reads no further than the end of that batch's unit, or of the
     /// head that says where the unit ends (`StreamFraming::unit_end`), as zenoh-pico reads
@@ -3960,7 +4011,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The next whole batch where the buffer holds it, the socket read until there is one or nothing
-    /// more is queued; `None` when there is none. An empty batch is passed over. The batch stays
+    /// more is queued; `None` when there is none. An empty batch is one, whose session says what it
+    /// comes to: nothing of an open session, and no message of a handshake. The batch stays
     /// where it lies until the next receive, which its session's hold of it keeps off
     /// (`Self::unit_over`): the bytes behind it are moved to the front only when the stream must be
     /// read for the rest of a batch,
@@ -4266,7 +4318,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     return Some(unit);
                 }
                 Front::Partial { .. } if start == held => {
-                    // Read to its end, empty batches alone.
+                    // Read to its end.
                     if held > 0 {
                         self.stream_socket().let_go_input(held);
                     }
@@ -4422,31 +4474,52 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The session is done with `unit` and reads on (`SessionDatagramLink::unit_after`): the next one
     /// where the link holds input, and else whether it holds any. A place of the stream's own stays the
     /// link's while it holds more past the unit, the front there read once, as the next unit's.
-    // Laid out for a batch that ends its place, as most do: `unit_over`, which asks what only a
-    // buffer or a kept unit has, is not run for it.
+    // The one body of a build that reads no place; of one that does, a batch that ends its place, as
+    // most do, is let go of in the walk that read it, where a call and its answer through memory
+    // would be paid per message, and `Self::unit_after_within` is the rest.
+    #[cfg(feature = "placed-reads")]
+    #[inline(always)]
     pub(crate) fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
-        #[cfg(feature = "placed-reads")]
-        if self.rx.place.get().is_some() {
-            let start = self.rx.spent.get().wrapping_add(unit.used());
-            let ends = start == self.rx.held.get();
-            if ends || !self.gone() {
-                self.rx.out.set(false);
-                self.unit_passed();
-                self.rx.spent.set(start);
-                if ends {
-                    self.rx.place.set(None);
-                    self.rx.spent.set(0);
-                    self.rx.held.set(0);
-                    self.rx.behind.set(Behind::Part);
-                    // The stream's answer to the let go stands for the walk's end too: what comes
-                    // in behind it is marked for the next one.
-                    if !self.reads_unread(self.stream_socket().let_go_input(start)) {
-                        return Err(false);
-                    }
-                }
-                return self.receive_placed().ok_or_else(|| self.none_after());
-            }
+        let held = self.rx.held.get();
+        if self.rx.place.get().is_none() || self.rx.spent.get().wrapping_add(unit.used()) != held {
+            return self.unit_after_within(unit);
         }
+        self.rx.out.set(false);
+        self.unit_passed();
+        self.rx.place.set(None);
+        self.rx.spent.set(0);
+        self.rx.held.set(0);
+        self.rx.behind.set(Behind::Part);
+        // The stream's answer to the let go stands for the walk's end too: what comes in behind it
+        // is marked for the next one.
+        if !self.reads_unread(self.stream_socket().let_go_input(held)) {
+            return Err(false);
+        }
+        self.receive_placed().ok_or_else(|| self.none_after())
+    }
+
+    /// [`Self::unit_after`] of a unit that ends no place of the stream's: one with more of its place
+    /// behind it, or one that lies in the link's buffer.
+    #[cfg(feature = "placed-reads")]
+    #[inline(never)]
+    fn unit_after_within(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
+        if self.rx.place.get().is_some() && !self.gone() {
+            self.rx.out.set(false);
+            self.unit_passed();
+            self.rx
+                .spent
+                .set(self.rx.spent.get().wrapping_add(unit.used()));
+            return self.receive_placed().ok_or_else(|| self.none_after());
+        }
+        if !self.unit_over(unit, AfterUnit::Passed) {
+            return Err(false);
+        }
+        self.next_unit().ok_or_else(|| self.none_after())
+    }
+
+    /// [`Self::unit_after`] of a build whose streams hold no input in a place of their own.
+    #[cfg(not(feature = "placed-reads"))]
+    pub(crate) fn unit_after(&self, unit: HeldUnit) -> Result<HeldUnit, bool> {
         if !self.unit_over(unit, AfterUnit::Passed) {
             return Err(false);
         }
@@ -5378,8 +5451,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // The link's peer went quiet past its lease: its close waits for no room, and neither does a
-    // send that waits for it now.
+    // The link's peer left it or went quiet past its lease: its close waits for no room, and neither
+    // does a send that waits for it now.
     pub(crate) fn peer_gone(&self) {
         if let Some(state) = self.stream() {
             state.wait_no_more();
@@ -6638,6 +6711,19 @@ mod tests {
             }
             let room = !self.full.get() && self.takes.get() != Some(0);
             (room, if room { 0 } else { timeout_us })
+        }
+
+        fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+            let (room, took_us) = self.wait_writable(timeout_us);
+            if room {
+                (WriteWake::Room, took_us)
+            } else if self.ends.get() {
+                (WriteWake::PeerLeft, 0)
+            } else if input && !self.pieces.borrow().is_empty() {
+                (WriteWake::Input, 0)
+            } else {
+                (WriteWake::Spent, took_us)
+            }
         }
 
         fn set_send_low_water(&self, bytes: usize) {
@@ -8965,7 +9051,7 @@ mod tests {
     }
 
     /// Batches in one place are handed one after another while the session reads on, an empty one
-    /// passed over, up to the one cut at the place's end, which the next receive hands from the
+    /// among them, up to the one cut at the place's end, which the next receive hands from the
     /// buffer; a batch kept is handed again from its place. Turned red by a link that says it holds
     /// the cut batch, by one that hands the kept batch once, and by one that copies what lies whole.
     #[cfg(feature = "placed-reads")]
@@ -8980,7 +9066,7 @@ mod tests {
             assert_eq!(unit, b"one");
             AfterUnit::Keep
         }));
-        assert_eq!(read_on(&link), [&b"one"[..], b"two"]);
+        assert_eq!(read_on(&link), [&b"one"[..], b"", b"two"]);
         assert_eq!(stream.copied.get(), 0, "each read where it lay");
         assert_eq!(received(&link).as_deref(), Some(&b"cut"[..]));
         assert_eq!(stream.copied.get(), cut.len());
@@ -9871,7 +9957,7 @@ mod tests {
     }
 
     /// A link says of the unit that is over whether the buffer holds the next whole, an empty batch
-    /// passed over between, so a session that reads on is handed each with no read of the stream:
+    /// among them, so a session that reads on is handed each with no read of the stream:
     /// the part of a batch behind waits for the next receive, though the stream holds its rest.
     /// Turned red by a link that says it holds nothing behind its first batch, or by one that reads
     /// the stream for the part.
@@ -9887,7 +9973,7 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
         queue(&link, &batch(b"four")[3..]);
         let reads = link.pipe().reads.get();
-        assert_eq!(read_on(&link), [&b"two"[..], b"three"]);
+        assert_eq!(read_on(&link), [&b"two"[..], b"", b"three"]);
         assert_eq!(link.pipe().reads.get(), reads, "from the buffer alone");
         assert_eq!(
             received(&link).as_deref(),
@@ -9960,7 +10046,7 @@ mod tests {
     }
 
     /// A receive says whether a whole batch lies behind what it lent, from the one reading of the
-    /// front that follows the lend: an empty batch is one (the next receive passes it over), a
+    /// front that follows the lend: an empty batch is one (the next receive lends it), a
     /// batch kept is one (lent again), and a length past the buffer is input the next receive takes
     /// with no read, the link ending at the receive that reads that length and the first byte of a
     /// unit that is no handshake message, which no link reads through, and not at the one before
@@ -9974,7 +10060,8 @@ mod tests {
         queue(&empty, &wire);
         assert_eq!(received(&empty).as_deref(), Some(&b"one"[..]));
         assert!(empty.holds_input(), "an empty batch is a whole one");
-        assert_eq!(received(&empty), None, "passed over, and nothing behind it");
+        assert_eq!(received(&empty).as_deref(), Some(&b""[..]));
+        assert_eq!(received(&empty), None, "nothing behind it");
         assert!(!empty.holds_input());
 
         let kept = link();
@@ -10124,7 +10211,15 @@ mod tests {
                 used: 5
             }
         );
-        assert_eq!(front(&[0, 0, 7], 10), Front::Skip(2), "an empty batch");
+        assert_eq!(
+            front(&[0, 0, 7], 10),
+            Front::Batch {
+                at: 2,
+                len: 0,
+                used: 2
+            },
+            "an empty batch"
+        );
         assert_eq!(
             front(&[8, 0], 10),
             Front::Partial { need: 10 },
@@ -10264,8 +10359,8 @@ mod tests {
         );
     }
 
-    /// The receive lends each whole batch once, past an empty batch, and nothing while only part
-    /// of the next is held. Turned red by a receive that takes the length with the batch, or
+    /// The receive lends each whole batch once, an empty one too, and nothing while only part of the
+    /// next is held. Turned red by a receive that takes the length with the batch, or
     /// lends a batch twice.
     #[test]
     fn a_receive_lends_each_whole_batch_once() {
@@ -10275,6 +10370,7 @@ mod tests {
         wire.extend(batch(b"two"));
         wire.extend(&batch(b"three")[..3]);
         queue(&link, &wire);
+        assert_eq!(received(&link).as_deref(), Some(&b""[..]));
         assert_eq!(received(&link).as_deref(), Some(&b"one"[..]));
         assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
         assert_eq!(received(&link), None, "part of a batch is not one");
@@ -10282,19 +10378,11 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"three"[..]));
     }
 
-    #[test]
-    fn an_empty_batch_is_passed_over() {
-        let link = link();
-        let mut wire = batch(b"");
-        wire.extend(batch(b"x"));
-        queue(&link, &wire);
-        assert_eq!(received(&link).as_deref(), Some(&b"x"[..]));
-    }
-
     /// The driver cuts a stream into batches in its own buffer, in place, and the shared window
     /// (`wz_session_core::stream_window`) cuts the bytes a reader was handed: two designs for two
     /// kinds of reader, and one rule. This holds them to it: however the stream is cut into
-    /// reads, the batches they hand over are the same, the empty one passed over by both. The
+    /// reads, the batches they hand over are the same, but for the empty one, which the window
+    /// passes over and the driver hands its session. The
     /// population is every pair `0 <= i <= j <= L` of cuts (at most three reads), its size asserted
     /// so an enumerator that produced nothing would not leave the test green.
     #[test]
@@ -10335,8 +10423,10 @@ mod tests {
                         got.push(frame);
                     }
                 }
+                assert_eq!(got.len(), 4, "the empty batch is handed over");
+                got.retain(|frame| !frame.is_empty());
                 assert_eq!(got, expected, "delivered as [0..{i}, {i}..{j}, {j}..{len}]");
-                assert_eq!(got.len(), 3, "the empty batch is passed over by both");
+                assert_eq!(got.len(), 3, "the window passes the empty one over");
                 chunkings += 1;
             }
         }
@@ -11689,6 +11779,56 @@ mod tests {
             link.peer_gone();
             assert_eq!(link.pipe().shutdowns.get(), 0, "no send waits");
             assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
+        }
+
+        /// A send that waits on the thread that reads its link reads it ahead: input that is no
+        /// Close leaves it waiting out its bound, and the link then hands that input over. Turned
+        /// red by a wait for room alone.
+        #[test]
+        fn a_send_that_waits_reads_its_link_ahead_and_the_input_is_handed_over_after() {
+            let link = std::rc::Rc::new(shaped(WAIT_US));
+            let read = std::rc::Rc::clone(&link);
+            *link.pipe().beside_wait.borrow_mut() =
+                Some(std::boxed::Box::new(move || queue(&read, &batch(b"data"))));
+            assert_eq!(
+                send_lent(&link, b"first", Some(0)),
+                LinkSendOutcome::Dropped(LinkDropCause::NoRoom)
+            );
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US, WAIT_US]);
+            assert!(link.pipe().pieces.borrow().is_empty(), "read ahead");
+            assert_eq!(received(&link).as_deref(), Some(&b"data"[..]));
+        }
+
+        /// A send that waits for room ends as its link's peer leaves: by a Close read ahead, behind
+        /// a batch of data, or by its end of the stream. The send answers the writer gone, and the
+        /// link ends for its peer, what came before the Close handed over first. CONTROL: one wait
+        /// was made. Turned red by a wait for room alone.
+        #[test]
+        fn a_send_that_waits_ends_as_the_peers_close_or_end_comes() {
+            for ends in [false, true] {
+                let link = std::rc::Rc::new(shaped(WAIT_US));
+                let left = std::rc::Rc::clone(&link);
+                *link.pipe().beside_wait.borrow_mut() = Some(std::boxed::Box::new(move || {
+                    if ends {
+                        left.pipe().ends.set(true);
+                    } else {
+                        let close = batch(&[wz_session_core::wire_const::T_MID_CLOSE, 0]);
+                        queue(&left, &[batch(b"data"), close].concat());
+                    }
+                }));
+                assert_eq!(
+                    send_lent(&link, b"first", Some(0)),
+                    LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+                    "ends {ends}"
+                );
+                assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
+                if !ends {
+                    assert_eq!(received(&link).as_deref(), Some(&b"data"[..]));
+                    assert!(received(&link).is_some(), "the Close itself");
+                }
+                assert_eq!(received(&link), None);
+                assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+            }
         }
 
         /// A frame its stream takes nothing of on a link whose peer was told gone before the send

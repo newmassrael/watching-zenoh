@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-BATCH-1", words = ["On a link ... little-endian."] },
+    { of = "B-DECL-3", words = ["the expression id as a variable-length integer ... a key scope and, when N is set, a key suffix"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has asked for a client session, and the LT has read the OpenSyn."
+when = "The LT writes, in one write, the OpenAck and a batch that declares the key expression a under the expression id 7. Once the UT has declared a subscriber on a/b, it sends a Push whose key scope is 7, M set, and whose suffix is /b, and one whose key is a/b written whole."
+then = "The first sample the UT indicates is that of the first Push."

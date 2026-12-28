@@ -194,6 +194,9 @@ struct Carried {
     sends: usize,
     /// How many of them the other end had no room for.
     refused_for_room: usize,
+    /// How many sends more the links of a transport take ([`Streams::give_room`]), by its index;
+    /// one not here takes every send.
+    room: Vec<(usize, usize)>,
     /// What is on its way to each end, in the order it was sent, where the test holds the network
     /// ([`Streams::hold`]); `None` where each send arrives in its call.
     under_way: Option<Vec<(End, Arrival)>>,
@@ -805,6 +808,17 @@ impl Streams {
         let Some((to, source)) = toward else {
             return ZEXT_LINK_CLOSED;
         };
+        {
+            let mut carried = self.carried();
+            let of = from.transport;
+            if let Some((_, room)) = carried.room.iter_mut().find(|(at, _)| *at == of) {
+                let Some(left) = room.checked_sub(1) else {
+                    carried.refused_for_room += 1;
+                    return ZEXT_LINK_WOULD_BLOCK;
+                };
+                *room = left;
+            }
+        }
         match self.bring(to, bytes, source.as_deref()) {
             Z_OK => {
                 let ended = {
@@ -953,6 +967,23 @@ impl Streams {
         let mut carried = self.carried();
         let ends: Vec<End> = carried.stacks.iter().map(|(end, _)| *end).collect();
         ends.into_iter().map(|end| carried.kept_at(end)).sum()
+    }
+
+    /// The links of the transport at index `of` take `sends` sends more, all from here on for `None`,
+    /// and the session is told that they may be written to: a peer that reads as it is told to.
+    pub(crate) fn give_room(&self, of: usize, sends: Option<usize>) {
+        let writers: Vec<End> = {
+            let mut carried = self.carried();
+            carried.room.retain(|(at, _)| *at != of);
+            carried.room.extend(sends.map(|sends| (of, sends)));
+            let ends = carried.streams.iter().flatten();
+            ends.filter(|end| end.transport == of).copied().collect()
+        };
+        if sends != Some(0) {
+            for end in writers {
+                self.tell(end, ZEXT_LINK_EVENT_WRITABLE);
+            }
+        }
     }
 
     /// Hold what the sessions send and close from here on until it is told to arrive

@@ -486,9 +486,9 @@ fn a_get_whose_link_fails_its_send_asks_no_queryable_of_its_own_session() {
 
 /// Under `send-without-link = accept`, as zenoh answers a write it handed on, each write of the
 /// table answers `Z_OK` whatever its link made of it. The CONTROL is the same client's write on
-/// a link that takes it. Turned red by a session that answers a failed write by its role alone
-/// (`SendWithoutLink::fails_unsent` not reading the policy), or by a get that refuses a link a
-/// session under accept passes over (`Ending::passes_ended_links`).
+/// a link that takes it. Turned red by a session that answers a failed write whatever its policy
+/// says (`SessionLinkActions::fails_unsent`), or by a get that refuses a link a session under accept
+/// passes over (`Ending::passes_ended_links`).
 #[cfg(feature = "config-policy")]
 #[test]
 fn under_accept_a_write_whose_link_fails_its_send_answers_sent() {
@@ -1057,7 +1057,7 @@ fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
 /// `ruled_declaration`; the CONTROL is each declaration with the link up, `Z_OK`, and each on a
 /// session the application drives before its link first comes up, `Z_OK` as wz keeps it. Turned
 /// red by a declaration the session keeps whatever its link (`Session::declaration_unlinked` not
-/// read by `declaration_prologue`, or `KeyStated::needs_link` not stated by an entity's door), one refused before any link came up (`link_came_up` not
+/// read by `declaration_prologue`, or `KeyStated::needs_link` not stated by an entity's door), one refused before any link came up (`links_so_far` not
 /// read), or a refusal answered by one code for every kind (`Told::unsent`).
 #[test]
 fn a_declaration_after_the_link_is_lost_answers_as_pico_rules() {

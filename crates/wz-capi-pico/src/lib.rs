@@ -674,6 +674,17 @@ pub mod event_log;
     feature = "transfer-endpoint"
 ))]
 pub mod ext_interface;
+// The version of that interface, compiled into the library of the doors too.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
+))]
+mod interface_version;
 // The node's supervisor, driven from C: wz doors (`zext.h`) of the unstable surface
 // (the supervision deadline of the observation plane).
 mod door;
@@ -1013,7 +1024,8 @@ mod sim_world;
     feature = "connectivity",
     feature = "time-base",
     feature = "transfer-endpoint",
-    feature = "publication-options",
+    feature = "publication-fallback",
+    feature = "face-send-places",
     feature = "link-peer",
     feature = "config-policy",
     feature = "config-limits"
@@ -1068,6 +1080,20 @@ mod link_lease_world;
     feature = "query"
 ))]
 mod send_failure_world;
+// The functions of a session a program of the simulated world calls from inside its own
+// transport's send: none waits there for the send to return.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "connectivity",
+    feature = "time-base",
+    feature = "query"
+))]
+mod program_call_world;
 // A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
 // session's judge gave a received sample, the core's.
 #[cfg(any(
@@ -1090,7 +1116,8 @@ pub mod e2e_verdict;
             feature = "instance-key",
             all(
                 feature = "transfer-endpoint",
-                feature = "publication-options",
+                feature = "publication-fallback",
+                feature = "face-send-places",
                 feature = "link-peer",
                 feature = "connectivity"
             )

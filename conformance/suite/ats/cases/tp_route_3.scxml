@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ROUTE-3 (purposes/network.toml): a router sends no Push to a client that undeclared the
+  TP-ROUTE-3 (purposes/network): a router sends no Push to a client that undeclared the
   subscriber it matches, whether by its id alone or with its key expression.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

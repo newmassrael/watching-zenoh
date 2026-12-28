@@ -233,7 +233,7 @@ impl Stated {
         };
         #[cfg(feature = "link-settings")]
         let input = crate::open_source::OpenInput {
-            link_settings: self.statements,
+            link_settings: Some(&self.statements),
             ..input
         };
         open(input)

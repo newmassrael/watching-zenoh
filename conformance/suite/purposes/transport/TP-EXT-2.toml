@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+    { of = "B-EXT-1", words = ["bit 4 is M (the extension is mandatory)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers with an InitAck carrying an extension of an id the base does not define with M set."
+then = "The implementation sends no OpenSyn for that InitAck."

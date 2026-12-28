@@ -282,6 +282,14 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::stream_supervision_doors::a_closure_of_the_programs_poll_is_refused_the_stop_of_the_task|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::stream_supervision_doors::a_closure_that_asks_while_the_task_is_being_stopped_is_refused|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::stream_supervision_doors::a_closure_that_starts_the_task_while_it_is_being_stopped_is_refused|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|files::stream_supervision_doors::two_stops_at_once_both_return_after_the_task_has_ended|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_query|\
 Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::an_open_over_the_transport_refuses_what_it_does_not_carry_by_name|\
@@ -337,6 +345,14 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     "wz-capi-pico|models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::two_stops_of_the_read_task_both_wait_for_its_running_callback|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_callback_is_refused_the_stop_two_other_threads_wait_on|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_stop_beside_another_gives_up_at_its_own_deadline|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::two_closes_both_wait_for_the_read_tasks_running_callback|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"

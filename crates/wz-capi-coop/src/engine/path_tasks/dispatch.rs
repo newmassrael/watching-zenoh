@@ -36,7 +36,7 @@ use wz_session_core::delivery_lane::copied::{CopiedLane, LaneBounds, LaneSample}
 use wz_session_core::key_gate::ClassId;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::FaceLink;
-use wz_session_core::link_settings::LinkPath;
+use wz_session_core::link_settings::RowPath;
 #[cfg(feature = "push")]
 use wz_session_core::policy::SubscriberOverload;
 use wz_session_core::session_tables::PinnedFanOut;
@@ -45,7 +45,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::super::pinned::Walk;
 use super::super::{lock, ClockSource, CoopLinks, EngineCallbacks, Session};
-use super::{PathTask, PathTasks};
+use super::{PathTask, PathTaskTable};
 use crate::atomic::Ordering;
 use wz_platform::os;
 
@@ -86,7 +86,7 @@ impl DispatchHeld {
     /// as it states, held to the delivery-lane limits of `limits` it leaves unstated, no body
     /// taking from it yet: made in a block of its own, where it stays. `None` for a path that asks
     /// no dispatch task, and, with nothing taken, when the heap has no room for the lane.
-    pub(super) fn of(path: &LinkPath, limits: &SessionLimits) -> Option<Block<Self>> {
+    pub(super) fn of(path: &RowPath, limits: &SessionLimits) -> Option<Block<Self>> {
         let tasks = path.tasks();
         let bounds = LaneBounds {
             bytes: tasks.dispatch_bytes?,
@@ -123,7 +123,7 @@ impl DispatchHeld {
     }
 }
 
-impl PathTasks {
+impl PathTaskTable {
     /// The dispatch task of the path `path`, where it asks one.
     #[cfg(any(feature = "push", feature = "link-facts", wz_owners))]
     fn dispatch_of(&self, path: u8) -> Option<&PathTask> {
@@ -283,7 +283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = lock(&task.held);
         loop {
             let dispatch = held.dispatch.as_mut()?;
-            if self.closed.load(Ordering::Acquire) {
+            if self.shut().is_some() {
                 dispatch.lane.lose_held();
                 dispatch.live = false;
                 task.drained.notify_all();
@@ -321,13 +321,16 @@ mod tests {
     use crate::tests::redial_heap::{held_after, refusal_owed, refuse_after};
     use core::alloc::Layout;
     use core::num::NonZeroUsize;
-    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks as Asked};
+    use wz_session_core::link_settings::{
+        LinkSettings, LinkStatements, PathTasks as Asked, RowStatements,
+    };
+    use wz_session_core::transport_refusal::EndpointAt;
 
     /// The bytes of the lane a path asks.
     const LANE: usize = 4_099;
 
     /// One path, of one endpoint, whose read is its own and whose lane holds `dispatch_bytes`.
-    fn one_path(dispatch_bytes: Option<NonZeroUsize>) -> LinkStatements {
+    fn one_path(dispatch_bytes: Option<NonZeroUsize>) -> RowStatements {
         let mut statements = LinkStatements::new();
         let tasks = Asked {
             receive: true,
@@ -338,10 +341,12 @@ mod tests {
             .state_path("p", &["tcp/127.0.0.1:7000"], LinkSettings::default(), tasks)
             .expect("a path of one endpoint");
         statements
+            .bind([(EndpointAt::Dial(0), "tcp/127.0.0.1:7000")].into_iter())
+            .expect("the heap has room")
     }
 
-    fn path(statements: &LinkStatements) -> &LinkPath {
-        statements.path("p").expect("the path stated")
+    fn path(statements: &RowStatements) -> &RowPath {
+        statements.paths().next().expect("the path stated")
     }
 
     /// A path that asks no dispatch task has no lane, and one that asks it a lane no body takes

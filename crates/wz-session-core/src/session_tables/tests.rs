@@ -501,11 +501,17 @@ struct Peers {
     /// What a write filter that asked for an aggregated answer is answered where that is not what
     /// another filter is: `None` answers both alike.
     aggregated: Cell<Option<bool>>,
+    /// Whether one of them is still to say it told all it holds.
+    untold: Cell<bool>,
     written: Cell<u64>,
     asked: Cell<u32>,
 }
 
 impl PeerDeclarations for Peers {
+    fn untold(&self, _told_all: ToldAll, _links: RowLinks, _node: Option<&[u8]>) -> bool {
+        self.untold.get()
+    }
+
     fn declares(&self, _plane: Plane, _key: &str) -> bool {
         self.asked.set(self.asked.get() + 1);
         self.declares.get()
@@ -2567,7 +2573,8 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
             .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
             .unwrap()
             .handle;
-        let plan = KeyPlan::default();
+        // Boxed, as the record of a thread has no room for a wide build's plan in its body.
+        let plan = alloc::boxed::Box::new(KeyPlan::default());
         let shared = Arc::new(Mutex::new(Shared {
             tables,
             gone: false,
@@ -16160,6 +16167,104 @@ fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions
     );
 }
 
+/// A write of an entity goes to the peers while one of them is still to say it told all it holds,
+/// and its filter's own answer, a matching status, matches none meanwhile. The CONTROL is the same
+/// filter once every peer told: neither. Turned red by a half of a reach that counts the peers'
+/// declarations alone (`SessionTables::write_filter_row_answer`), or a status that counts a peer that
+/// has not told (`SessionTables::write_filter_row_open`).
+#[test]
+fn a_peer_still_telling_lets_a_write_through_and_is_no_match() {
+    let mut tables = of_build::<Calls>();
+    let filter = tables
+        .declare_write_filter_as(Plane::Subscribers, "demo/a", false, Some(false), None)
+        .unwrap()
+        .handle;
+    let peers = Peers::default();
+    let answered = |tables: &Tables| {
+        let row = tables.write_filters().get(filter).unwrap();
+        let answer = tables.write_filter_row_answer(row, &peers, false);
+        (answer.by_row, answer.peers, answer.own)
+    };
+    for untold in [true, false] {
+        peers.untold.set(untold);
+        assert_eq!(answered(&tables), (untold, untold, false));
+        assert_eq!(tables.write_filter_open(filter, &peers), Some(false));
+    }
+}
+
+/// The end of a peer's answer to a filter's Interest is kept of the face it came over and of that
+/// filter alone, until the face's link ends; a filter that asks nothing is told by the end of a
+/// peer's initial declarations, whatever ended. An Interest of no filter's ends no answer. Turned red
+/// by an end kept of another filter or face (`SessionTables::filter_answered`), or past its link
+/// (`SessionTables::forget_answers`).
+#[test]
+fn the_end_of_an_answer_is_kept_of_its_filter_and_its_face() {
+    let mut tables = of_build::<Calls>();
+    let mut filter = |key, ask| {
+        tables
+            .declare_write_filter_as(Plane::Subscribers, key, false, ask, None)
+            .unwrap()
+            .handle
+    };
+    let [asks, beside, quiet] = [
+        filter("demo/a", Some(false)),
+        filter("demo/b", Some(false)),
+        filter("demo/c", None),
+    ];
+    let told = |filter| tables.told_all(tables.write_filters().get(filter).unwrap());
+    let has = |filter, at| match told(filter) {
+        ToldAll::Answered(faces) => faces.has(at),
+        ToldAll::Initial => panic!("it asks the peers"),
+    };
+    let interest = tables
+        .filter_interest(tables.write_filters().get(asks).unwrap())
+        .expect("it asks")
+        .id;
+    let last = told::ROW_FACES - 1;
+    assert!(!has(asks, last), "CONTROL: nothing ended");
+    assert!(!tables.filter_answered(interest.wrapping_add(0x1000), last, None));
+    assert!(tables.filter_answered(interest, last, None));
+    assert!(has(asks, last));
+    assert!(!has(beside, last), "of its own Interest alone");
+    assert!(last == 0 || !has(asks, 0), "of its own face alone");
+    assert!(!has(asks, told::ROW_FACES), "a place past the table's");
+    assert_eq!(told(quiet), ToldAll::Initial);
+    assert!(tables.filter_answered(interest, 0, None));
+    tables.forget_answers(last);
+    assert!(!has(asks, last), "its link ended");
+    assert!(last == 0 || has(asks, 0), "the other face's stands");
+}
+
+/// A publisher's filter that asks nothing because an aggregate asks for it is told by the end of the
+/// answer to the Interest of an aggregate whose key includes its own, and by no other's. Turned red
+/// by one read by the peer's initial declarations, or by an aggregate that does not include its key
+/// (`SessionTables::told_all`).
+#[cfg(all(
+    feature = "declaration-aggregation",
+    feature = "keyexpr-includes",
+    feature = "keyexpr-wildcard-double"
+))]
+#[test]
+fn a_filter_an_aggregate_asks_for_is_told_by_the_aggregates_answer() {
+    let mut tables = of_build::<Calls>();
+    let wider = tables.declare_aggregate_filter("demo/**").unwrap();
+    let apart = tables.declare_aggregate_filter("other/**").unwrap();
+    let mut filter = |key| {
+        tables
+            .declare_write_filter_as(Plane::Subscribers, key, false, None, None)
+            .unwrap()
+            .handle
+    };
+    let (under, alone) = (filter("demo/a"), filter("lone/a"));
+    let told = |filter| tables.told_all(tables.write_filters().get(filter).unwrap());
+    let has = |filter| matches!(told(filter), ToldAll::Answered(faces) if faces.has(0));
+    assert!(tables.filter_answered(apart.id, 0, None));
+    assert!(!has(under), "another aggregate's answer");
+    assert!(tables.filter_answered(wider.id, 0, None));
+    assert!(has(under));
+    assert_eq!(told(alone), ToldAll::Initial, "CONTROL: none asks for it");
+}
+
 /// A peer's declaration answers each filter it opens under the count it is told, so the filter is read
 /// open with no peer asked, and closed again by their answer once the count moves on. A filter it does
 /// not open by meeting alone keeps no answer and asks the peers: one on another key, one of the other
@@ -16257,6 +16362,10 @@ impl Holding {
 
 #[cfg(feature = "keyexpr-wildcard-double")]
 impl PeerDeclarations for Holding {
+    fn untold(&self, _told_all: ToldAll, _links: RowLinks, _node: Option<&[u8]>) -> bool {
+        false
+    }
+
     fn declares(&self, plane: Plane, key: &str) -> bool {
         self.any(|held| plane == Plane::Subscribers && keyexpr_intersects(held, key))
     }

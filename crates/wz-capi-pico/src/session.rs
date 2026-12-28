@@ -113,14 +113,14 @@ use wz_session_core::WhatAmI;
 /// ASCII, which no other character's UTF-8 encoding holds, so a byte search finds the places a
 /// character search would, and the library carries no character searcher. The open asks it of its
 /// listen locator as it reads the config ([`open_config`]); this is the question of a
-/// caller with a text alone: a group a row joins, an address of a document's listen list, and a
+/// caller with a text alone: a group a row joins, a locator of a document's lists, and a
 /// connect locator where the session joins a group it connects to ([`group_opened`]).
 // Out of line: each question inlined carried the reading of the config span of its own.
 #[cfg(any(
     test,
     feature = "session-groups",
     feature = "connect-joins-group",
-    feature = "listen-set"
+    feature = "config-document"
 ))]
 #[inline(never)]
 pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
@@ -1110,12 +1110,6 @@ impl PicoSessionHandle {
             core::ptr::addr_of_mut!((*at).passed_over).write(passed_over);
         }
     }
-
-    /// Whether the session has been closed. A declaration or a get made after it is refused with
-    /// `_Z_ERR_SESSION_CLOSED`, and the closure the call consumed runs its `drop(context)`.
-    pub(crate) fn is_closed(&self) -> bool {
-        self.drive.is_closed()
-    }
 }
 
 /// Read the [`PicoSessionHandle`] behind a loaned session, or `None` if the pointer or its
@@ -1242,9 +1236,14 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     ),
 ) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
     let handle = session_of(zs)?;
-    if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
-        cold_path();
-        return Err(Z_ERR_SESSION_CLOSED);
+    match shut_code(engine_held(handle)) {
+        // The engine's refusal of a closed session answers such a door.
+        Some(Z_ERR_SESSION_CLOSED) if matches!(on_closed, OnClosed::Declare) => {}
+        Some(code) => {
+            cold_path();
+            return Err(code);
+        }
+        None => {}
     }
     let key = crate::keyexpr::key_of(keyexpr)?;
     if let Some(told) = told {
@@ -1264,6 +1263,32 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
             .entity_set(*set, || engine_held(handle).named_link_set(kind?, key));
     }
     Ok((handle, key))
+}
+
+/// The code a door answers where its session on `engine` takes nothing of the calling thread's
+/// ([`wz_capi_coop::Shut`]): `Z_ERR_SESSION_CLOSED` for a closed one, and
+/// `Z_ERR_TRANSPORT_TX_FAILED` on a thread inside a call the session's own transport makes into the
+/// program. `None` where the session takes what it is asked.
+#[inline(always)]
+pub(crate) fn shut_code(engine: &Engine) -> Option<ZResult> {
+    Some(match engine.shut()? {
+        wz_capi_coop::Shut::Closed => Z_ERR_SESSION_CLOSED,
+        wz_capi_coop::Shut::InCall => Z_ERR_TRANSPORT_TX_FAILED,
+    })
+}
+
+/// `code`, what the engine's refusal of a door reads as, or `Z_ERR_TRANSPORT_TX_FAILED` where the
+/// engine refused the door as closed because its thread is inside a call of the session's own
+/// transport ([`shut_code`]).
+// Each door that asks it is a feature's, which a small client leaves off.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) fn shut_or(engine: &Engine, code: ZResult) -> ZResult {
+    if engine.is_in_program_call() && code == Z_ERR_SESSION_CLOSED {
+        Z_ERR_TRANSPORT_TX_FAILED
+    } else {
+        code
+    }
 }
 
 /// The place a session's handle lies in: a span of the session's arena, lent while the engine
@@ -1656,11 +1681,7 @@ pub(crate) struct OpenReading<'r, 'cfg> {
     pub(crate) policy: OpenPolicy,
     /// What the config's tables state, or none where it states no table
     /// (`ConfigState::states_tables`).
-    #[cfg(any(
-        feature = "key-wire-forms",
-        feature = "link-settings",
-        feature = "session-groups"
-    ))]
+    #[cfg(any(feature = "key-wire-forms", feature = "session-groups"))]
     tables: Option<TablesAtOpen>,
     /// How the session gossips, resolved for its role (`crate::gossip::policy_at_open`); `None`
     /// for one that does not.
@@ -1670,59 +1691,49 @@ pub(crate) struct OpenReading<'r, 'cfg> {
 
 /// What the tables of a config state for its open, each admitted for the config's endpoints, its
 /// policies and its limits.
-#[cfg(any(
-    feature = "key-wire-forms",
-    feature = "link-settings",
-    feature = "session-groups"
-))]
+#[cfg(any(feature = "key-wire-forms", feature = "session-groups"))]
 pub(crate) struct TablesAtOpen {
     /// The key ids every node shares that the config states, admitted for the key-wire form. Taken
     /// by the open, which hands them to the engine.
     #[cfg(feature = "key-wire-forms")]
     key_ids: core::cell::Cell<wz_session_core::shared_key_ids::KeyIdsAtOpen>,
-    /// What each link states apart from the session's, admitted for the config's endpoints and
-    /// stacks (`crate::link_settings::admit_at_open`).
-    /// Taken by the stage that makes the engine's input, which hands them to it.
-    #[cfg(feature = "link-settings")]
-    link_settings: core::cell::Cell<wz_session_core::link_settings::LinkStatements>,
     /// The groups the session joins beyond the one its keys name, in the order of their slots
     /// (`crate::session_groups::admit_at_open`), which the reading admits last.
     #[cfg(feature = "session-groups")]
     groups: Vec<crate::session_groups::SessionGroup>,
 }
 
+/// The tables of `cfg`, but for the groups they join, admitted into `reading`, and what `cfg`
+/// states of its links judged. Never inlined: the open of a config that states no table reads none
+/// of this.
 #[cfg(any(
     feature = "key-wire-forms",
     feature = "link-settings",
     feature = "session-groups"
 ))]
-impl TablesAtOpen {
-    /// The tables of `cfg`, but for the groups they join, admitted into `reading`. Never inlined:
-    /// the open of a config that states no table reads none of this.
-    #[inline(never)]
-    fn admit(
-        cfg: &ConfigState,
-        reading: &mut OpenReading<'_, '_>,
-        limits: &SessionLimits,
-    ) -> Result<(), OpenRefused> {
-        // Each is read by one of the tables, which a build may not have.
-        let _ = (cfg, limits);
-        reading.tables = Some(Self {
+#[inline(never)]
+fn admit_stated_tables(
+    cfg: &ConfigState,
+    reading: &mut OpenReading<'_, '_>,
+    limits: &SessionLimits,
+) -> Result<(), OpenRefused> {
+    // Read by the tables, which a build may not have.
+    let _ = limits;
+    #[cfg(any(feature = "key-wire-forms", feature = "session-groups"))]
+    {
+        reading.tables = Some(TablesAtOpen {
             #[cfg(feature = "key-wire-forms")]
             key_ids: core::cell::Cell::new(
                 crate::key_ids::admit_at_open(cfg, reading.policy.get(), limits)
                     .map_err(OpenRefused::KeyIds)?,
             ),
-            #[cfg(feature = "link-settings")]
-            link_settings: core::cell::Cell::new(
-                crate::link_settings::admit_at_open(cfg, reading.open)
-                    .map_err(OpenRefused::LinkSettings)?,
-            ),
             #[cfg(feature = "session-groups")]
             groups: Vec::new(),
         });
-        Ok(())
     }
+    #[cfg(feature = "link-settings")]
+    crate::link_settings::admit_at_open(cfg, reading.open).map_err(OpenRefused::LinkSettings)?;
+    Ok(())
 }
 
 /// Judge the key-wire form of the session `cfg` opens, and admit the tables the config states, but
@@ -1743,7 +1754,7 @@ fn admit_tables(
         feature = "session-groups"
     ))]
     if cfg.states_tables() {
-        return TablesAtOpen::admit(cfg, reading, limits);
+        return admit_stated_tables(cfg, reading, limits);
     }
     #[cfg(feature = "key-wire-forms")]
     crate::key_ids::admit_none(reading.policy.get()).map_err(OpenRefused::KeyIds)?;
@@ -1757,15 +1768,6 @@ impl OpenReading<'_, '_> {
     fn take_key_ids(&self) -> wz_session_core::shared_key_ids::KeyIdsAtOpen {
         match &self.tables {
             Some(tables) => tables.key_ids.take(),
-            None => Default::default(),
-        }
-    }
-
-    /// What the links state, taken.
-    #[cfg(feature = "link-settings")]
-    fn take_link_settings(&self) -> wz_session_core::link_settings::LinkStatements {
-        match &self.tables {
-            Some(tables) => tables.link_settings.take(),
             None => Default::default(),
         }
     }
@@ -1968,11 +1970,7 @@ impl<'r, 'cfg> OpenReading<'r, 'cfg> {
             ))]
             tls: crate::tls_config::unstated(policy.get().tls_empty_roots_refused()),
             policy,
-            #[cfg(any(
-                feature = "key-wire-forms",
-                feature = "link-settings",
-                feature = "session-groups"
-            ))]
+            #[cfg(any(feature = "key-wire-forms", feature = "session-groups"))]
             tables: None,
             #[cfg(feature = "gossip")]
             gossip: None,
@@ -4189,11 +4187,7 @@ mod read_open_tests {
                 feature = "transport-link-quic"
             ))]
             assert_eq!(format!("{:?}", answer.tls), format!("{:?}", plain.tls));
-            #[cfg(any(
-                feature = "key-wire-forms",
-                feature = "link-settings",
-                feature = "session-groups"
-            ))]
+            #[cfg(any(feature = "key-wire-forms", feature = "session-groups"))]
             assert_eq!(answer.tables.is_some(), plain.tables.is_some());
             #[cfg(feature = "gossip")]
             assert_eq!(answer.gossip, plain.gossip);
@@ -7319,10 +7313,10 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // pointer it is given; the one it leaves was written there and kept.
     let config = unsafe { config_at.write_with(write_config) };
     Ok(place.write(wz_capi_coop::open_source::OpenInput {
-        // What each link states apart from the session's, which the session holds and reads
-        // where it makes each link and joins each group.
+        // What each link states apart from the session's, which the session binds to its endpoints
+        // and reads where it makes each link and joins each group.
         #[cfg(feature = "link-settings")]
-        link_settings: reading.take_link_settings(),
+        link_settings: cfg.beside().map(|beside| &beside.link_settings),
         ahead,
         // Under the session limits the config states, which the engine's tables are held to, where
         // the reading stated them: the open writes them once, into the session.
@@ -8979,7 +8973,8 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`). A message this end's step does not wait for is
 /// pico's unexpected one too, and an answer past the sizes offered is pico's own code for it
 /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`).
+/// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), as one of a newer patch than was offered is its
+/// generic one (there, `ret = _Z_ERR_GENERIC;`).
 const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) -> ZResult {
     use wz_session_core::transport_refusal::HandshakeLoss;
     match how {
@@ -8989,6 +8984,7 @@ const fn handshake_code(how: wz_session_core::transport_refusal::HandshakeLoss) 
         }
         HandshakeLoss::Unanswered => crate::result::Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
         HandshakeLoss::SizesRefused => crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION,
+        HandshakeLoss::PatchRefused => Z_ERR_GENERIC,
     }
 }
 
@@ -9308,9 +9304,10 @@ mod coop_open_refusal_tests {
     /// `ret = _Z_ERR_TRANSPORT_RX_DURATION_EXPIRED;`); a message out of its step is pico's
     /// unexpected one, and an answer past the sizes offered pico's own
     /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`). A dial nothing answered in time, and a
+    /// `ret = _Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION;`), one of a newer patch its generic one (there,
+    /// `ret = _Z_ERR_GENERIC;`). A dial nothing answered in time, and a
     /// handshake this end closed for another reason, stay a failed open (the CONTROL). Turned red
-    /// by any of the five left to the failed open's arm, or a dial unanswered read as a handshake
+    /// by any of the six left to the failed open's arm, or a dial unanswered read as a handshake
     /// unanswered.
     #[test]
     fn a_handshakes_end_answers_as_picos_open_answers_it() {
@@ -9341,6 +9338,10 @@ mod coop_open_refusal_tests {
         assert_eq!(
             first(Refusal::HandshakeEnded(HandshakeLoss::SizesRefused)),
             crate::result::Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION
+        );
+        assert_eq!(
+            first(Refusal::HandshakeEnded(HandshakeLoss::PatchRefused)),
+            crate::result::Z_ERR_GENERIC
         );
         for control in [
             Refusal::NoAnswerInTime,
@@ -9608,6 +9609,16 @@ pub(crate) unsafe fn begin_closing(zs: *const z_loaned_session_t) {
     }
 }
 
+/// Whether the calling thread is inside a call the links of the session `zs` make into the program
+/// ([`wz_capi_coop::Shut::InCall`]): `false` for a null or vacant one.
+///
+/// # Safety
+/// As [`session_handle`].
+#[cfg(feature = "open-declared")]
+pub(crate) unsafe fn is_in_program_call(zs: *const z_loaned_session_t) -> bool {
+    session_handle(zs).is_some_and(|handle| engine_ref(handle).is_in_program_call())
+}
+
 /// State that the undeclarations of the session `zs` from here on are its close's, `begun`, or,
 /// with `false`, that the close stopped and left it open
 /// ([`wz_capi_coop::Session::begin_close_undeclarations`]): `zext_close`'s steps. Nothing for a
@@ -9659,8 +9670,9 @@ pub(crate) unsafe fn hold_close<'a>(
 
 /// The handle of the session `zs` a close is asked of: `Z_ERR_NULL` for a null or gravestone
 /// loan, `Z_ERR_SESSION_CLOSED` for a copy of a session kept past its drop, which finds its place
-/// vacant, and the refusal of a thread that is not the drive thread of a session the application
-/// drives, which is closed there alone, where its links are called.
+/// vacant, the refusal of a thread that is not the drive thread of a session the application
+/// drives, which is closed there alone, where its links are called, and
+/// `Z_ERR_TRANSPORT_TX_FAILED` inside such a call.
 ///
 /// # Safety
 /// As [`session_handle`].
@@ -9681,6 +9693,10 @@ unsafe fn closing_handle<'a>(
         .and_then(crate::drive_mode::DriveThread::refuses_call)
     {
         return Err(code);
+    }
+    // The close would wait for what the frames below this call hold.
+    if engine_ref(handle).is_in_program_call() {
+        return Err(Z_ERR_TRANSPORT_TX_FAILED);
     }
     Ok(handle)
 }
@@ -9888,8 +9904,10 @@ fn read_task_stop_code(stopped: Result<(), wz_capi_port::ReadTaskStopRefused>) -
 /// pico's is. The session reads nothing and sends no keep-alive until it is
 /// started again; a put still writes, on the caller's thread as pico's does.
 /// It returns once no callback is running, as pico's does after joining its
-/// executor's thread, and from inside one of the session's own callbacks it
-/// answers `_Z_ERR_INVALID` and stops nothing. In a build with
+/// executor's thread, a call made while another thread stops the task as well.
+/// From inside one of the session's own callbacks it answers
+/// `_Z_ERR_INVALID` while the task runs, being stopped or not, and stops
+/// nothing. In a build with
 /// `task-deadlines`, with a stop deadline stated
 /// (`zext_session_task_set_attributes`) it answers `Z_ETIMEDOUT` at the
 /// deadline, and a later stop, or the close, waits for the rest. A loan that holds no session is
@@ -10015,10 +10033,14 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
 /// Run `call`, one of this arm's calls that drive `handle`'s session (`zp_read`, `zp_spin_once`,
 /// `zp_send_keep_alive`, `zp_send_join`): for a session the application drives, on its drive
 /// thread alone and never inside its step (`crate::drive_mode::drive_call`), the code of the
-/// refusal otherwise; for any other session, as it is.
+/// refusal otherwise; for any other session, as it is. Inside a call of the session's own transport
+/// none is made, whoever drives the session.
 #[cfg(not(feature = "multi-thread"))]
 #[inline(always)]
 fn driven<R>(handle: &PicoSessionHandle, call: impl FnOnce() -> R) -> Result<R, ZResult> {
+    if engine_ref(handle).is_in_program_call() {
+        return Err(crate::result::ZEXT_ERR_STEP_REENTERED);
+    }
     #[cfg(feature = "config-drive")]
     {
         crate::drive_mode::drive_call(handle.drive_thread.as_ref(), call)
@@ -10276,8 +10298,13 @@ unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult 
             let engine = engine_ref(handle);
             // Read by the one body every write's door reads the session's life in; a prepared
             // session holds no transport yet, which the next reading answers.
-            if crate::pubsub::life_refusal(engine) == Z_ERR_SESSION_CLOSED {
+            let refused = crate::pubsub::life_refusal(engine);
+            if refused == Z_ERR_SESSION_CLOSED {
                 return Z_ERR_SESSION_CLOSED;
+            }
+            #[cfg(feature = "app-transport")]
+            if refused == Z_ERR_TRANSPORT_TX_FAILED {
+                return refused;
             }
             // The step reads the transport off the links and groups it reaches, and asks the
             // session only where none took it (`wz_capi_coop::Session::batch_door`). A client's

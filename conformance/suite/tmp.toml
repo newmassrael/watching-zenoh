@@ -24,10 +24,10 @@
 # reserves.
 #
 # The bounds of every text, key expression and byte string, and of a whole message, are
-# [limits]. `bytes` holds the largest payload a test purpose carries through the protocol, the
-# 3000 bytes of TP-FRAG-1's sample (TP-BATCH-2 puts 2000), in the 4096 bytes a pico-equal build
-# reassembles (T-FRAG-MAX); `message` is the largest encoding of a message under the other
-# bounds, which the crate computes and holds this number to. A codec refuses a value past its
+# [limits]. `bytes` holds the largest payload a test purpose puts, the 4096 bytes of TP-BATCH-4,
+# and the largest one a sample gives, the 3000 bytes of TP-FRAG-1, which is within the 4096 bytes a
+# pico-equal build reassembles (T-FRAG-MAX); `message` is the largest encoding of a message under
+# the other bounds, which the crate computes and holds this number to. A codec refuses a value past its
 # bound by name, on encode and on decode.
 #
 # The rules:

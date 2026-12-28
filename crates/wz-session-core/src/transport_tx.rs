@@ -2922,15 +2922,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 in_window,
                 reserved,
             };
-            let pushed = if on.behind {
-                place.write_riding(&wire, message, body, ride, deadline)
-            } else {
-                place.push_riding(&wire, message, body, ride, deadline)
-            };
-            match pushed {
-                Ok(crate::tx_deadline::PushOutcome::Pushed) if on.behind && place.filled() => {
-                    Pushed::Filled
-                }
+            match place.push_riding(&wire, message, body, ride, deadline) {
                 #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
                 Ok(crate::tx_deadline::PushOutcome::Congested)
                     if !R::SENDS_END_IN_CALL && wire.put_chain_down() =>
@@ -2992,23 +2984,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             }
             spin_loop();
         }
-    }
-}
-
-#[cfg(all(feature = "session-unicast", wz_data_send))]
-impl<R: SessionRuntime> TxRoute<'_, R> {
-    /// Send the batch a push left filled on `priority`'s conduit for its sender to send
-    /// ([`PushOn::behind`]), whose message its body lays out as `rides` says: the push's answer.
-    pub(crate) fn send_filled(
-        &self,
-        priority: crate::qos::Priority,
-        rides: crate::send_place::Rides,
-    ) -> crate::tx_deadline::PushOutcome {
-        self.tx.conduits.with_conduit(priority, |batch| {
-            let _sender = (!R::SENDS_END_IN_CALL)
-                .then(|| SenderInside::mark(self.tx.conduits.sender_flag(priority)));
-            batch.place.send_filled(&LinkWire::new(self), rides)
-        })
     }
 }
 
@@ -3241,8 +3216,14 @@ pub enum LossAnswer {
     /// Nothing: no caller waits for an answer of it.
     Untold,
     /// The loss of its link, in a session that answers a write its link failed
-    /// ([`crate::policy::SendWithoutLink::fails_unsent`]).
+    /// ([`crate::policy::SendWithoutLink::refuses_unlinked`]).
     ByPolicy,
+    /// [`Self::ByPolicy`] in a client's session, and nothing in any other: what a peer asks,
+    /// answers or declares is not failed by one link's loss, as zenoh-pico's peer answers what it
+    /// sends whatever each socket's write came to
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`).
+    ToClient,
     /// Either, whatever the session says of its other writes: a queryable's reply, which a get
     /// waits for and which its program is told went nowhere.
     Always,
@@ -3259,10 +3240,10 @@ pub struct OutboundMessage<'a> {
     pub outbound: Outbound,
     /// What the counters take of it once it is pushed.
     pub count: TxCount,
-    /// What its sender is told where its link did not take it: a publication's, a query's, a
-    /// relayed reply's, a declaration's or its retraction's, and an interest's as the session's
-    /// policy says, and always a queryable's own reply's. No other message has a caller that waits
-    /// for the answer.
+    /// What its sender is told where its link did not take it: a publication's as the session's
+    /// policy says; a query's, a relayed reply's, a declaration's or its retraction's, and an
+    /// interest's so in a client's session alone; and always a queryable's own reply's. No other
+    /// message has a caller that waits for the answer.
     pub told: LossAnswer,
     /// The encoder of the network message the frame carries.
     pub body: crate::tx_buf::WireWriter<'a>,
@@ -3323,7 +3304,7 @@ impl<'a> OutboundMessage<'a> {
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         let outbound = Outbound::own_band(qos, reliable, size);
-        Self::made(outbound, class, LossAnswer::ByPolicy, body)
+        Self::made(outbound, class, LossAnswer::ToClient, body)
     }
 
     /// A reply to a query, on the band its own QoS names: one relayed, or held for its link after
@@ -3336,7 +3317,7 @@ impl<'a> OutboundMessage<'a> {
         body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         let outbound = Outbound::own_band(qos, reliable, size);
-        Self::made(outbound, class, LossAnswer::ByPolicy, body)
+        Self::made(outbound, class, LossAnswer::ToClient, body)
     }
 
     /// [`Self::reply`] a queryable makes now, which is always told where its link did not take it.
@@ -3377,7 +3358,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Declare),
-            LossAnswer::ByPolicy,
+            LossAnswer::ToClient,
             body,
         )
     }
@@ -3392,7 +3373,7 @@ impl<'a> OutboundMessage<'a> {
         Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
-            LossAnswer::ByPolicy,
+            LossAnswer::ToClient,
             body,
         )
     }
@@ -3804,7 +3785,6 @@ impl<R: SessionRuntime> GroupTx<R> {
                 )),
                 rides: message.conduit.rides,
                 reserved,
-                behind: false,
                 // The group's sender drains after an express message itself.
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
@@ -3818,8 +3798,6 @@ impl<R: SessionRuntime> GroupTx<R> {
             body,
         ) {
             Pushed::Written(pushed) => pushed,
-            // Nor does a group's sender ask to send its batch itself.
-            Pushed::Filled => Ok(PushOutcome::Pushed),
             // A chain is put down so only for a probe, which a group's sender is not.
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
             Pushed::ChainPutDown => Ok(PushOutcome::Congested),
@@ -5362,10 +5340,6 @@ pub(crate) struct PushOn {
     pub(crate) class: FrameClass,
     pub(crate) rides: crate::send_place::Rides,
     pub(crate) reserved: bool,
-    /// The sender sends the batch the message fills itself, once the write returned
-    /// ([`TxRoute::send_filled`]): one whose hold of the conduit covers both calls
-    /// ([`SessionRuntime::SENDS_UNDER_ONE_HOLD`]).
-    pub(crate) behind: bool,
     /// The message leaves at once with the frame it is written in, there being no other conduit
     /// whose frame its sender drains first.
     #[cfg(not(feature = "transport-qos"))]
@@ -5387,9 +5361,6 @@ pub(crate) enum Pushed {
     /// The conduit's lock was taken and the message's write ran under it: the place's answer.
     /// A link takes or loses each datagram it is handed, so the place answers none held.
     Written(Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError>),
-    /// The message is written, and the batch it filled is its sender's to send
-    /// ([`TxRoute::send_filled`]): answered only to one that asked for it ([`PushOn::behind`]).
-    Filled,
     /// The message is a chain of fragments and the sender asked not to wait
     /// (`PushDeadline::probe`): nothing was sent, and the sequence number the message took was
     /// given back.

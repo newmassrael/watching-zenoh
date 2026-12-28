@@ -244,6 +244,15 @@ where
         self.links.lend_heap_wake()
     }
 
+    #[cfg(feature = "app-link")]
+    unsafe fn lend_word(
+        &mut self,
+        word: core::ptr::NonNull<wz_session_core::app_link_table::LinkCallsWord>,
+    ) {
+        // SAFETY: the caller's, which is the wrapped stack's.
+        unsafe { self.links.lend_word(word) }
+    }
+
     // A DTLS link is a datagram link, which reads no handshake through; the links it wraps are
     // told.
     #[cfg(feature = "handshake-sieve")]

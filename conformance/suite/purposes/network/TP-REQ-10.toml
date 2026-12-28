@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-REQ-1", words = ["timeout id 0x6 a 64-bit integer in milliseconds,"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERY"
+primitives = ["SESSION-OPEN", "GET"]
+with = "A session is established."
+when = "The UT gets a/b with a timeout of 7000 milliseconds."
+then = "The LT reads a Request with a timeout extension (id 0x6, not mandatory) of 7000."
