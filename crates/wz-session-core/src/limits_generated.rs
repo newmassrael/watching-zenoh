@@ -2154,14 +2154,14 @@ pub type PicoKeepalivesPerLeaseHeld =
 /// a limit whose domain is one value reads as that value whatever was selected
 /// ([`Limited::get`]).
 ///
-/// The values lie in one array of words, a word for each limit whose domain is more than
-/// one value ([`LimitField::WORD`]) and none for the rest, so two snapshots compare as one
-/// slice.
+/// The values lie in one array of words, a word of 32 bits for each limit whose domain is
+/// more than one value ([`LimitField::WORD`]) and none for the rest, so two snapshots
+/// compare as one slice.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(transparent)]
 pub struct SessionLimits {
-    words: [usize; SESSION_LIMIT_WORDS],
+    words: [u32; SESSION_LIMIT_WORDS],
 }
 
 /// How many words [`SessionLimits`] keeps its values in.
@@ -4379,14 +4379,14 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
 /// of its limit, and a limit whose domain is one value reads as that value whatever was
 /// selected ([`Limited::get`]).
 ///
-/// The values lie in one array of words, a word for each limit whose domain is more than
-/// one value ([`LimitField::WORD`]) and none for the rest, so two snapshots compare as one
-/// slice.
+/// The values lie in one array of words, a word of 32 bits for each limit whose domain is
+/// more than one value ([`LimitField::WORD`]) and none for the rest, so two snapshots
+/// compare as one slice.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[repr(transparent)]
 pub struct RuntimeLimits {
-    words: [usize; RUNTIME_LIMIT_WORDS],
+    words: [u32; RUNTIME_LIMIT_WORDS],
 }
 
 /// How many words [`RuntimeLimits`] keeps its values in.

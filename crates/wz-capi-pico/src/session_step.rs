@@ -181,7 +181,13 @@ fn step_reported(
         }
         None => None,
     };
-    let stepped = crate::session::engine_held(handle).step_reported(timeout_ms);
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    let by = stepping
+        .as_ref()
+        .and_then(|(drive_thread, _)| drive_thread.thread_word());
+    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
+    let by = None;
+    let stepped = crate::session::engine_held(handle).step_reported_by(timeout_ms, by);
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let sends_not_made = match stepping {
         Some((drive_thread, step)) => {

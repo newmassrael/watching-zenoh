@@ -695,7 +695,13 @@ link-history-gate = [
 # told each link ahead of the turns of the link's replay, so what is asked of the peer next is asked
 # of one that holds it (`wz_capi_port::SessionApi::tell_entity_ahead`). Without it the engine keeps
 # no byte of either. Off by default, as zenoh-pico has no replay cache.
-replay-cache = ["query", "queryable", "wz-session-core/replay-cache", "wz-capi-port/replay-cache"]
+replay-cache = [
+    "push",
+    "query",
+    "queryable",
+    "wz-session-core/replay-cache",
+    "wz-capi-port/replay-cache",
+]
 
 # `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
 # and changed in place (`wz_capi_port::SessionApi::entity_settings`,
@@ -1607,7 +1613,8 @@ query = [
 # prepared session (`Prepared::hold_key_set`), or over no key, on the session's tables before
 # anything is declared into them, where each reply is judged too, a peer's and its own queryables'.
 # Without it the gate is the build's.
-key-set-closed = ["wz-session-core/key-set-closed"]
+# The router of a session that becomes a node takes a sample or a reply by the same set.
+key-set-closed = ["wz-session-core/key-set-closed", "wz-router-core?/key-set-closed"]
 # The receive key plans (`wz-session-core`'s `rx-key-plans`): a Push that names a key its peer
 # declared reaches the rows the plan in the alias's row names, and the engine forgets every face's
 # plans as the tables' count of moves turns (`Dispatch::lend_push`). Without it each Push walks

@@ -363,7 +363,13 @@ zext_session_get_task_name(const z_loaned_session_t *session, size_t index,
 /* Arm task index for a thread the program makes. Z_OK; ZEXT_ERR_APP_DRIVEN
  * for a session the application drives; ZEXT_ERR_READ_TASK_RUNS while the
  * library's read task runs or the task is armed already;
- * ZEXT_ERR_SESSION_CLOSED for a closed session. */
+ * ZEXT_ERR_SESSION_CLOSED for a closed session.
+ * Called while another thread stops the library's read task, it answers Z_OK
+ * and waits for nothing, as that stop may be waiting for the thread that arms:
+ * a callback of the task being stopped may still be running when the armed run
+ * begins. A program that means them never to run at once arms once the stop has
+ * returned. A build with task-deadlines answers ZEXT_ERR_READ_TASK_RUNS until
+ * the stop has. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_arm(const z_loaned_session_t *session, size_t index);
 
@@ -746,7 +752,12 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * what it can judge without a link (a malformed config, a refused policy, no
  * memory, no endpoint at all) and returns with nothing bound, joined or dialled.
  * The first step made of the session begins its links and the steps after it
- * complete them, whoever makes them.
+ * complete them, whoever makes them. Under dials-at-first-run z_open binds the
+ * listeners and joins the groups, refused as at-open refuses them, and leaves
+ * the dials alone to that step: what follows is then said of the dials.
+ * A client or a peer that states neither Z_CONFIG_CONNECT_TIMEOUT_KEY nor
+ * Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY dials without end under both, so it may
+ * be started before the node it dials; a stated one is read as stated.
  * @arm(multi-threaded)
  * The library's read task makes them on its thread, zext_session_task_run on
  * the program's, or, for a session no task reads, zext_session_step.

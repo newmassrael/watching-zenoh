@@ -945,7 +945,7 @@ impl<'a> PublishOptions<'a> {
     /// Also `None` in a build with no Push codec, which sends no Put at all ([`SENDS_PLAIN_PUTS`]).
     /// Nothing else about the build decides it: what can stop a plain Put is a fact about the
     /// session that sends it, asked where it is sent. A session that judges its puts (the tokio
-    /// engine's `Session::plain_put_lane_open`) or rewrites their keys (a routing namespace,
+    /// engine's `Session::egress_policy_active`) or rewrites their keys (a routing namespace,
     /// `SessionLinkActions::send_plain_put_qos` answering `None`) sends
     /// the owned message; the network counters count a plain Put as its owned message, so a build
     /// that keeps them sends it plain too.

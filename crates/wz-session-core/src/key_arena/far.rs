@@ -105,20 +105,23 @@ impl KeyStore {
         unsafe { self.blocks.add(self.bytes as usize) }
     }
 
-    /// Commit the first `needed` bytes of the far area: `false` where the system has none to give.
-    fn reach_far(&self, needed: usize) -> bool {
+    /// A block of `need` bytes of `blocks`, the far area's, the pages it lies in committed first where
+    /// they wait; `None` where the area has no room for it or the system no page to give.
+    fn take_reached(&self, blocks: &mut Blocks, need: usize) -> Option<(NonNull<u8>, usize)> {
         #[cfg(wz_rows_late)]
-        if let Some(far) = self.far.first() {
+        {
+            let far = self.far.first()?;
+            let column = (self.far_start(), far.bytes.get() as usize);
             let mut late = far.late.get();
-            // SAFETY: the area is the column the rows were made for (`KeySpace::leave_far`),
-            // `needed` bytes of it at most, and the owner's lock is held, under which alone the
-            // block's columns grow.
-            let reached = unsafe { late.reach(self.far_start(), needed) };
+            // SAFETY: the area is the column the rows were made for (`KeySpace::leave_far`), the
+            // blocks end with it (`Self::lay_far`), and the owner's lock is held, under which alone
+            // the block's columns grow.
+            let taken = unsafe { blocks.take_reaching(need, 0, column, &mut late) };
             far.late.set(late);
-            return reached;
+            taken
         }
-        let _ = needed;
-        true
+        #[cfg(not(wz_rows_late))]
+        blocks.take(need)
     }
 
     /// Lay the far area: its state, and the allocator over the rest.
@@ -129,8 +132,14 @@ impl KeyStore {
         let area = far.bytes.get() as usize;
         let head = head_bytes(area);
         let left = area.checked_sub(head)?;
-        if !self.reach_far(head) {
-            return None;
+        #[cfg(wz_rows_late)]
+        {
+            let mut late = far.late.get();
+            // SAFETY: as in `Self::take_reached`; the head is the area's front.
+            if !unsafe { late.reach(self.far_start(), head) } {
+                return None;
+            }
+            far.late.set(late);
         }
         let at = self.far_start().cast::<FarKeys>();
         // SAFETY: the area is this arena's alone, on a span's alignment as the near blocks end on
@@ -139,6 +148,12 @@ impl KeyStore {
         unsafe {
             let lists = at.add(1).cast::<u8>();
             let blocks = Blocks::new(lists, self.far_start().add(head), left)?;
+            #[cfg(wz_rows_late)]
+            let blocks = {
+                let mut blocks = blocks;
+                blocks.end_at_committed((self.far_start(), area), &far.late.get());
+                blocks
+            };
             at.write(FarKeys { blocks, root: NIL });
         }
         far.classes.set(far.classes.get() | LAID);
@@ -155,17 +170,7 @@ impl KeyStore {
         // SAFETY: the state lies where it was laid, reached by the thread that holds the owner's
         // lock and through no other reference.
         let blocks = unsafe { &mut (*far.as_ptr()).blocks };
-        // Whatever block answers, it ends no further than one cut past every block reached.
-        let ends = blocks.reached_bytes().checked_add(need)?;
-        let ends = ends.checked_next_multiple_of(GRANULE)?;
-        let area = self.far.first()?.bytes.get() as usize;
-        let ends = ends
-            .checked_add(head_bytes(area).saturating_add(GRANULE))?
-            .min(area);
-        if !self.reach_far(ends) {
-            return None;
-        }
-        let (block, bytes) = blocks.take(need)?;
+        let (block, bytes) = self.take_reached(blocks, need)?;
         // SAFETY: the block holds the place its kids are named in and its header, both aligned.
         let at = unsafe {
             block.add(KIDS_AT).cast::<[u32; 2]>().write([NIL; 2]);
@@ -519,6 +524,13 @@ mod tests {
         recorded::refuse_after(None);
         assert!(more(&mut rows).is_ok());
         assert_eq!(recorded::taken(), [(first + CHUNK, CHUNK)]);
+        // The keys go on to the end of the blocks, which the last chunk commits.
+        let pad = "x".repeat(200);
+        while let Ok(key) = keys.key(&std::format!("demo/{}/{pad}", rows.len())) {
+            rows.push(key);
+        }
+        assert_eq!(account.waiting(), 0);
+        assert!(keys.counts().untouched < PAGE, "no page is left out");
     }
 
     /// The place of a key arena's state a test leaks, on an arena's alignment.

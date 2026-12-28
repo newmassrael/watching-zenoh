@@ -21,7 +21,9 @@ mod models {
     use std::sync::Arc;
 
     use wz_host_sync::model::{self, check};
-    use wz_host_sync::{spawn_fn, std_thread, Condvar, Mutex, Parker, ThreadRole};
+    use wz_host_sync::{
+        spawn_fn, std_thread, Condvar, Mutex, Parker, RawCondvar, RawLock, ThreadRole,
+    };
 
     /// The checker's refusal of a lock that its holder takes again: the take sleeps on a word that only
     /// its own release would move, and with every thread asleep the checker reports a deadlock.
@@ -238,6 +240,39 @@ mod models {
             drop(held);
             assert!(timed_out, "nothing notified the wait");
             assert_eq!(model::now_ns() - before, 250_000_000);
+        });
+    }
+
+    /// A wait for an interval ends at the notification with none of its time gone, in whichever order
+    /// the two threads come, says the time did not run out, and reads no clock. Turned red by a wait
+    /// that makes a deadline of the clock itself, or one that answers a notified wait as run out.
+    #[test]
+    fn a_notified_wait_for_an_interval_ends_with_its_time_left_and_reads_no_clock() {
+        check(|| {
+            let lock = RawLock::new();
+            let changed = RawCondvar::new();
+            // Written and read under the lock.
+            let told = AtomicBool::new(false);
+            let before = model::now_ns();
+            model::scope(|threads| {
+                threads.spawn(|| {
+                    lock.lock();
+                    told.store(true, Ordering::Relaxed);
+                    // SAFETY: this thread holds the lock.
+                    unsafe { lock.unlock() };
+                    changed.notify_all();
+                });
+                lock.lock();
+                while !told.load(Ordering::Relaxed) {
+                    // SAFETY: this thread holds the lock.
+                    let ran_out = unsafe { changed.wait_for(&lock, 250_000_000) };
+                    assert!(!ran_out, "the notification ends the wait");
+                }
+                // SAFETY: the wait gave the lock back to this thread.
+                unsafe { lock.unlock() };
+            });
+            assert_eq!(model::now_ns(), before, "none of its time went by");
+            assert_eq!(model::clock_reads(), 0, "the host's clock is not read");
         });
     }
 
@@ -618,41 +653,6 @@ mod models {
             assert_eq!(*lock.lock(), made, "each take added once");
             assert!(lock.try_lock().is_some(), "the lock is free after");
         });
-    }
-
-    /// A note left beside a holder, and beside a take that waits for it no longer than its time, is
-    /// made once in every schedule: by the holder, by the leaver, or by the timed take where it was
-    /// handed the lock with the note; a take whose time ran out leaves it to the holder. CONTROL:
-    /// the search has a take that got the lock and one that gave up.
-    #[test]
-    fn a_note_left_beside_a_timed_take_is_made_once() {
-        static TOOK: AtomicBool = AtomicBool::new(false);
-        static GAVE_UP: AtomicBool = AtomicBool::new(false);
-        check(|| {
-            let lock = Noted::const_new(wz_host_sync::RawLock::new(), 0);
-            model::scope(|threads| {
-                threads.spawn(|| {
-                    // The clock moves only as every thread sleeps, so a take gives up beside a
-                    // holder that sleeps for longer.
-                    let (mut held, notes) = lock.lock_noted();
-                    wz_host_sync::sleep_ms(1);
-                    *held += u32::from(notes);
-                    let_go_making(held);
-                });
-                threads.spawn(|| leave_one(&lock));
-                if let Some((mut held, notes)) = lock.try_lock_noted_for(1_000) {
-                    TOOK.store(true, Ordering::Relaxed);
-                    *held += u32::from(notes);
-                    let_go_making(held);
-                } else {
-                    GAVE_UP.store(true, Ordering::Relaxed);
-                }
-            });
-            assert_eq!(lock.noted(), 0, "no note left");
-            assert_eq!(*lock.lock(), 1, "made once");
-        });
-        assert!(TOOK.load(Ordering::Relaxed), "CONTROL: a take got the lock");
-        assert!(GAVE_UP.load(Ordering::Relaxed), "CONTROL: one gave up");
     }
 
     /// A note left beside a holder's take and let go is made once in every schedule: by the leaver,

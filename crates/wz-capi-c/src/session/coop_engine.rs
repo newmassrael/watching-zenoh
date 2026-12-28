@@ -505,19 +505,22 @@ impl SessionHandle {
     /// what it did and left (`wz_capi_c_session_step`), or the code it was refused with.
     #[cfg(feature = "session-step")]
     pub(crate) fn step(&self, timeout_ms: u32) -> Result<crate::session_step::Stepped, ZResult> {
-        let step = || self.drive.engine_ref().step_reported(timeout_ms);
+        let step = |by| self.drive.engine_ref().step_reported_by(timeout_ms, by);
         #[cfg(feature = "config-drive")]
         let (stepped, sends_not_made) = match self.drive_thread.as_ref() {
             Some(drive_thread) => {
                 if let Some(code) = drive_thread.refuses_step() {
                     return Err(code);
                 }
-                (drive_thread.step(step), drive_thread.take_sends_not_made())
+                (
+                    drive_thread.step(|| step(drive_thread.thread_word())),
+                    drive_thread.take_sends_not_made(),
+                )
             }
-            None => (step(), 0),
+            None => (step(None), 0),
         };
         #[cfg(not(feature = "config-drive"))]
-        let (stepped, sends_not_made) = (step(), 0);
+        let (stepped, sends_not_made) = (step(None), 0);
         stepped
             .map(|done| crate::session_step::Stepped {
                 next_due_ms: done.next_due_ms,

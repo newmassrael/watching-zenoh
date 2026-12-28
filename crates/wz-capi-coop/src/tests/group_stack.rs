@@ -297,7 +297,10 @@ fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
             member,
             transport: Arc::clone(&own),
         },
-        None,
+        // As every ABI with threads gives one: with none, a call into the stack by a member's read
+        // task is taken as the calling thread's own, and a put beside it is refused
+        // (`AppTransport::calls_program_for`).
+        Some(crate::calling_thread),
     );
     *own.lock().unwrap() = Some(TransportHold::loose(&transport));
     app_links(SessionTransport::new(transport, &config.limits))
@@ -487,6 +490,12 @@ impl Turns {
         )?;
         self.members.borrow_mut().push(engine.clone());
         Ok(engine)
+    }
+
+    /// The world's clock: what an open that waited for nothing leaves where it was.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "threads"))]
+    pub(super) fn now_us(&self) -> u64 {
+        wz_runtime_coop::ClockSource::now_us(&self.sim.clock())
     }
 
     /// Step every member once, a closed one not at all, and move the clock on.

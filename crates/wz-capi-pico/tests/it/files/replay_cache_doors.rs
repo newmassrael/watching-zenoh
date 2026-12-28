@@ -31,7 +31,7 @@
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread"
+    any(feature = "multi-thread", feature = "single-thread")
 ))]
 
 use std::ffi::{c_void, CStr, CString};
@@ -790,7 +790,11 @@ unsafe fn config_under(policies: &[(&CStr, &CStr)]) -> Option<z_owned_config_t> 
 
 // What another thread puts while the cache answers: the host's threads are its subject, so it
 // runs apart from the file's other tests, which run on one thread.
-#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[cfg(all(
+    feature = "link-tcp",
+    feature = "config-policy",
+    feature = "multi-thread"
+))]
 mod held_sends;
 
 // An answer longer than its link takes at once.

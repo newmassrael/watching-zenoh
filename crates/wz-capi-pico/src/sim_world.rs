@@ -789,7 +789,7 @@ impl World {
 
     /// Have the program refuse the next `count` dials it is asked to open, each counted
     /// ([`Self::dials`]) and answered closed at once, and take the ones after them.
-    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    #[cfg(feature = "config-policy")]
     pub(crate) fn refuse_next_dials(&self, count: usize) {
         self.state().refusing = count;
     }
