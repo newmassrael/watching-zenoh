@@ -211,14 +211,15 @@ fn told_as_the_peer_leaves(
     sim.withhold_room(STAND_IN_AT);
     let left_at = Rc::new(Cell::new(None));
     let (mark, clock) = (Rc::clone(&left_at), sim.clock());
-    #[cfg(not(wz_in_place))]
+    // Named by its threads too: on the call's own thread the read would ask for what the call holds.
+    #[cfg(all(feature = "threads", not(wz_in_place)))]
     let beside = engine.clone();
     sim.beside_withheld_room(move || {
         clock.advance_ms(LEAVES_MS);
         mark.set(Some(clock.now_us()));
         leave_stream_beside(STAND_IN_AT, leaves);
         // The session's read, on the thread it has beside the call.
-        #[cfg(not(wz_in_place))]
+        #[cfg(all(feature = "threads", not(wz_in_place)))]
         while beside.faces_up() > 0 {
             let _ = wz_capi_port::SessionDrive::read(&*beside, false);
         }
@@ -229,11 +230,31 @@ fn told_as_the_peer_leaves(
         .expect("CONTROL: a call waits for room");
     let left_at = left_at.get().expect("the peer left in that call");
     let after_us = sim.clock().now_us().saturating_sub(left_at);
+    // A session its program reads finds its link's end by the next read, or in the call by the
+    // write that failed, and tells a get's callback of it by a read of the program either way; one
+    // read beside the call found and told it there.
+    #[cfg(any(not(feature = "threads"), wz_in_place))]
+    if told == Told::Sent {
+        sim.reads_until(&engine, "the program's read to tell the link's end", || {
+            engine.faces_up() == 0 && heard.as_ref().is_none_or(has_ended)
+        });
+    }
     (
         told,
         after_us,
         heard.is_none_or(|heard| says_the_rest(told, &heard)),
     )
+}
+
+/// Whether the callback `heard` is of has ended.
+#[cfg(all(feature = "query", any(not(feature = "threads"), wz_in_place)))]
+fn has_ended(heard: &Heard) -> bool {
+    heard().0
+}
+
+#[cfg(all(not(feature = "query"), any(not(feature = "threads"), wz_in_place)))]
+fn has_ended(heard: &Heard) -> bool {
+    match *heard {}
 }
 
 /// Whether `heard` was told once that its link ended where its get was taken, and nothing where the
@@ -251,6 +272,17 @@ fn says_the_rest(told: Told, heard: &Heard) -> bool {
 #[cfg(not(feature = "query"))]
 fn says_the_rest(_told: Told, heard: &Heard) -> bool {
     match *heard {}
+}
+
+/// Whether a call that waits as its link's peer leaves by `leaves` is held to its answer in this build.
+/// The wait of a build of one thread whose read waits for no room (`reader-never-waits`) reads
+/// nothing of the peer: it ends as the stream does, and a Close whose stream stands is found by the
+/// program's next read, past the message's own deadline; and a peer's put lost so is answered as
+/// one made after. Of that build only a client whose stream ended is held.
+fn is_held(session: Session, leaves: Leaves) -> bool {
+    cfg!(any(feature = "threads", wz_in_place))
+        || (matches!(session, Session::Client | Session::EndingClient)
+            && !matches!(leaves, Leaves::Close))
 }
 
 /// Every call that waits as its link's peer leaves, however the peer leaves and whatever the
@@ -289,7 +321,10 @@ fn a_call_whose_peer_leaves_in_its_wait_returns_then_and_says_nothing_was_sent()
                     Leaves::CloseThenEnd,
                     Leaves::End,
                     Leaves::Reset,
-                ] {
+                ]
+                .into_iter()
+                .filter(|&leaves| is_held(session, leaves))
+                {
                     let seen = Cell::new(None);
                     each_seed(|seed| {
                         let (told, after_us, whole) =

@@ -274,20 +274,51 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * ZEXT_ERR_UNSUPPORTED, nothing asked.
  *
  * A CUT ANSWER. A get, z_get's and a liveliness get's too, that ends before
- * every node it was asked of ended its answer calls the reply closure once
+ * every node it was to ask ended its answer calls the reply closure once
  * more, after the last reply and before ended and the drop, with an error
- * reply (z_reply_is_ok is false) whose payload is one of two fixed texts
+ * reply (z_reply_is_ok is false) whose payload is one of four fixed texts
  * under the encoding zenoh/string:
  *   "Timeout"    its deadline passed, as zenoh tells it;
  *   "Link lost"  a link it was asked on, or whose room it waited for, ended,
- *                by a failure or by the peer's close.
- * Only the first that came is told, and a z_close made after it changes
- * nothing of it. Not told: a get with no node to ask as it was made, whose
+ *                by a failure or by the peer's close;
+ *   "Link full"  a node it was to ask was not, while others were: its link
+ *                had no room for the request to the end of the send's wait, or
+ *                refused it;
+ *   "Reply lost" a reply came while the closure ran for another, the session
+ *                had no room to keep it till that call returned, and no
+ *                link brought it whose read could stop before it: it is of
+ *                a queryable or a token of the session itself, of a member
+ *                of a group, or passed on by the session as a router. A
+ *                reply a link brings is not lost so (A SLOW CLOSURE).
+ * One is told: "Timeout" where the deadline ended the get, else the first of
+ * the other three that came. A z_close made after the get ended changes nothing
+ * of it. Not told: a get with no node to ask as it was made, whose
  * closure is dropped alone; a get the call answers an error for, which that
  * code tells; and a get the program ended itself, by z_close, its querier's
- * undeclaration or z_cancellation_token_cancel. A node a full link kept from
- * being asked while others were is not told of either. A session whose policy
+ * undeclaration or z_cancellation_token_cancel. A session whose policy
  * get-tells-cut-short is off ends each by the drop alone, as zenoh-pico does.
+ *
+ * A SLOW CLOSURE. The reply closure of one get is called for one reply at a
+ * time. While it runs, what other links bring for the get waits in the
+ * session's room for replies; a link whose next reply finds none is read no
+ * further till a reply that waited was handed and the link's turn came, and its
+ * node is held back meanwhile by the link's own transport. So a closure slower
+ * than the nodes that answer it makes their replies late, and loses none, each
+ * node's in the order it sent them. What follows from that:
+ *   - everything else such a link carries waits behind the reply, the values of
+ *     its node, its answers to other gets and its close among them. The other
+ *     links are read on while the closure runs, where a second thread of the
+ *     session reads (concurrent-reads) and a receive buffer is free: in a build
+ *     for no operating system, whose links share two buffers by default, they
+ *     may wait too. Where one thread reads every link and runs the closure, a
+ *     link waits for one call of the closure for each node that answers;
+ *   - a closure that itself waits for something such a link is yet to bring
+ *     waits till the get's deadline ends the get, which has the link read on;
+ *   - a node whose answers are taken too slowly may be refused its next one by
+ *     its own session once its link had no room for as long as a send waits:
+ *     z_query_reply there answers the error, and the get ends short of it;
+ *   - a datagram link (udp) holds nobody back: what its socket has no room for
+ *     while it is not read is lost, as any datagram is.
  *
  * destination (get-to-peer): the one node the get is asked of, by its zenoh
  * id: it is asked on the link that reaches that node and on no other, not of

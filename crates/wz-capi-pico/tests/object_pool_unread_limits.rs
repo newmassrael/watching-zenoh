@@ -82,10 +82,10 @@ fn refused() -> usize {
 
 /// An open over pools reserved with a payload arena of 4,096 bytes, whose config states through the
 /// limits key the held values the reservation holds, is refused before it dials as out of memory:
-/// the key is unread, so the open asks the build's held values, which are more. The refusal is
-/// counted, the config is consumed, nothing is taken, and the pools are given up after. Turned red
-/// by a build without the key that reads it after all, by an open that asks less than the build's
-/// held values when its config states none, or by a refusal that takes a slot or goes uncounted.
+/// the key is unread, so the open asks what a build whose memory is taken whole holds, which is
+/// more. The refusal is counted, the config is consumed, nothing is taken, and the pools are given
+/// up after. Turned red by a build without the key that reads it after all, by an open that asks nothing when its config
+/// states none, or by a refusal that takes a slot or goes uncounted.
 #[test]
 fn an_open_that_cannot_state_its_held_values_is_refused_below_the_builds() {
     let counts = zext_object_pool_counts_t {

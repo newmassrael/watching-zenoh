@@ -256,7 +256,9 @@ mod port {
     /// its time out, was not let wait, spent its retry or is to come again.
     pub(super) fn outcome_of(sent: Result<usize, FanoutError>, links: &PutLinks) -> Outcome {
         let (took, no_room) = match sent {
-            Ok(_) => (true, false),
+            // The receivers of the links that took it have it, and one whose link did not is
+            // recovered by the protocol's answers and times.
+            Ok(_) | Err(FanoutError::TookInPart) => (true, false),
             Err(
                 FanoutError::HeldConduit
                 | FanoutError::RetrySpent

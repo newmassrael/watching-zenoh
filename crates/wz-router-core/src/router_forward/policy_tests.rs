@@ -516,3 +516,50 @@ fn a_node_that_answers_no_interest_answers_a_liveliness_get() {
         assert_eq!(declared_to(&sink), answered, "{answer:?}");
     }
 }
+
+/// A node's own session asks the node's tables itself, and is answered whether or not the node
+/// answers its faces' Interests: each liveliness subscriber is told the tokens that stand under the
+/// interest it asked, so one without history hears of none as news, and a second on keys the first
+/// was told is told them too; a token declared later is told once, under none. Turned red by a node
+/// of `off` that tells its own session a standing token as one that came alive
+/// (`OnTables::in_answer_to`), or that leaves out what the session was told for another interest
+/// (`OnTables::leave_told_out`).
+#[cfg(feature = "routing-token-tables")]
+#[test]
+fn a_nodes_own_session_is_answered_whatever_its_faces_are() {
+    use wz_session_core::policy::InterestAnswer;
+    const HOLDER: FaceId = FaceId(1);
+    for answer in [InterestAnswer::Off, InterestAnswer::On] {
+        let fwd = node_answering(WhatAmI::Peer, answer);
+        client_of(&fwd, HOLDER, 0xA1);
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = told.clone();
+        fwd.attach_local_face(Arc::new(move |event| {
+            if let LocalFaceEvent::TokenUp {
+                keyexpr, interest, ..
+            } = event
+            {
+                kept.lock().unwrap().push((keyexpr, interest));
+            }
+        }));
+        let token = |id: u64, key: &'static str| LentDeclaration::Token {
+            id,
+            mapping_id: 0,
+            suffix: Some(key),
+        };
+        bring(&fwd, HOLDER, token(1, "live/one"));
+        fwd.ask_local_tokens(1, "live/*", true, false);
+        fwd.ask_local_tokens(2, "live/**", true, true);
+        bring(&fwd, HOLDER, token(2, "live/two"));
+        let up = |key: &str, interest| (key.to_owned(), interest);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                up("live/one", Some(1)),
+                up("live/one", Some(2)),
+                up("live/two", None)
+            ],
+            "{answer:?}"
+        );
+    }
+}

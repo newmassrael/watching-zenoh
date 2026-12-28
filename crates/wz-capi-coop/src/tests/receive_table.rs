@@ -42,6 +42,8 @@ const KEEP_ALIVE: &[u8] = b"\x01\x00\x04";
 const EMPTY_BATCH: &[u8] = b"\x00\x00";
 /// The Close of a link alone with the reason INVALID.
 const CLOSE_INVALID: &[u8] = b"\x02\x00\x03\x02";
+/// The Close that ends a link of a node to itself, behind its batch's length: the reason 7.
+const CLOSE_TO_SELF: &[u8] = b"\x02\x00\x03\x07";
 /// The peer's zid, of sixteen bytes as it goes on the wire.
 const PEER_ZID: [u8; 16] = *b"\xb2\x7e\x01\x49\xd3\xc6\x4f\x58\xa1\x90\x2b\x6c\x7d\x8e\x9f\xb1";
 
@@ -560,7 +562,7 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             ),
             (
-                "a batch no Open fits in",
+                "a batch no session fits in",
                 HandshakeStrayMessage::Fail,
                 Some(init(&PEER_ZID, 0, Some(&[0x5a]))),
                 Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
@@ -584,7 +586,7 @@ fn an_open_this_end_refused_the_handshake_of_is_over_at_once() {
                 Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
             ),
             (
-                "an InitAck of a newer patch in a batch no Open fits in",
+                "an InitAck of a newer patch in a batch no session fits in",
                 HandshakeStrayMessage::Fail,
                 Some(newer(init(&PEER_ZID, 0, Some(&[0x5a])))),
                 Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
@@ -725,23 +727,25 @@ fn unit_len(read: &[u8], mid: u8) -> Option<usize> {
     }
 }
 
-/// A peer that states a batch the session's Open does not fit in is refused at its Init, whichever
-/// side dialled and whatever `handshake-stray-message` says: no InitAck and no OpenSyn answers it.
+/// A peer that states a batch no session fits in is refused at its Init, whichever side dialled and
+/// whatever `handshake-stray-message` says: no InitAck and no OpenSyn answers it.
 /// It is told within the batch it stated, a Close of two bytes with the reason INVALID, and a batch
 /// that holds no Close is told by the link's end alone, whatever else its InitAck is refused for. A
 /// stated 0 is such a batch: both upstreams take the stated size as it is
 /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `.min(init_syn.batch_size)`,
 /// `vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `if (iam._body._init._batch_size <= param->_batch_size) {`). The CONTROLS are the smallest batch
-/// the Open fits in, answered with an Open no longer than it, and an Init that states no size.
+/// the Open with no cookie fits in and an Init that states no size, each answered: the dialled side
+/// with an OpenSyn whose cookie takes it past that batch, which bounds no message of the handshake,
+/// as in zenoh (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `mtu: link.get_mtu(),`).
 /// Turned red by a 0 read as no size stated, by a Close longer than the batch, or by a bound that
-/// leaves the cookie of the InitAck out.
+/// counts the cookie of the InitAck.
 #[test]
-fn a_peer_whose_batch_holds_no_open_is_refused_at_its_init() {
+fn a_peer_whose_batch_holds_no_session_is_refused_at_its_init() {
     // The header, a lease of ten seconds, and a number of the ring of 32 bits.
-    const OPEN_ACK: u16 = 1 + 1 + 4;
-    // And the cookie of one byte behind its length.
-    const OPEN_SYN: u16 = OPEN_ACK + 2;
+    const LEAST: u16 = 1 + 1 + 4;
+    // A cookie no Open that echoes it fits in that batch with, whatever its number takes.
+    const COOKIE: [u8; 64] = [0x5a; 64];
     let told = |size: u16| if size < 2 { &b""[..] } else { CLOSE_INVALID };
     each_seed(|seed| {
         for stray in STRAY {
@@ -749,8 +753,8 @@ fn a_peer_whose_batch_holds_no_open_is_refused_at_its_init() {
                 Some(0),
                 Some(1),
                 Some(2),
-                Some(OPEN_ACK - 1),
-                Some(OPEN_ACK),
+                Some(LEAST - 1),
+                Some(LEAST),
                 None,
             ] {
                 let case = format!("seed {seed:#x} {stray:?} listening, batch {size:?}");
@@ -763,7 +767,7 @@ fn a_peer_whose_batch_holds_no_open_is_refused_at_its_init() {
                     None => init_unsized(&PEER_ZID, None),
                 };
                 write_all(&stream, &syn);
-                if let Some(size) = size.filter(|size| *size < OPEN_ACK) {
+                if let Some(size) = size.filter(|size| *size < LEAST) {
                     sim.turns_with_time(10, "the listener to refuse the peer", || {
                         read_to_end(&stream, &mut read) || after(&read, 0x01).is_some()
                     });
@@ -785,15 +789,15 @@ fn a_peer_whose_batch_holds_no_open_is_refused_at_its_init() {
                 Some(0),
                 Some(1),
                 Some(2),
-                Some(OPEN_SYN - 1),
-                Some(OPEN_SYN),
+                Some(LEAST - 1),
+                Some(LEAST),
                 None,
             ] {
                 let case = format!("seed {seed:#x} {stray:?} dialled, batch {size:?}");
                 let sim = Sim::new(seed);
                 let ack = match size {
-                    Some(size) => init(&PEER_ZID, size, Some(&[0x5a])),
-                    None => init_unsized(&PEER_ZID, Some(&[0x5a])),
+                    Some(size) => init(&PEER_ZID, size, Some(&COOKIE)),
+                    None => init_unsized(&PEER_ZID, Some(&COOKIE)),
                 };
                 let (_session, _heard, peer, _beside) = dialling(&sim, stray, vec![ack]);
                 sim.turns_with_time(10, "the dial to be settled", || {
@@ -802,14 +806,14 @@ fn a_peer_whose_batch_holds_no_open_is_refused_at_its_init() {
                 });
                 let state = peer.state.borrow();
                 let behind = after(&state.read, 0x01).expect("the InitSyn came");
-                if let Some(size) = size.filter(|size| *size < OPEN_SYN) {
+                if let Some(size) = size.filter(|size| *size < LEAST) {
                     assert_eq!(behind, told(size), "{case}: what the peer reads");
                     continue;
                 }
                 let open = unit_len(behind, 0x02).expect("CONTROL: the OpenSyn");
                 assert!(
-                    open <= usize::from(size.unwrap_or(u16::MAX)),
-                    "{case}: {open}"
+                    open > COOKIE.len(),
+                    "{case}: {open}, the cookie echoed whole"
                 );
             }
             for (name, over_the_offer) in [("a wider", wider as fn(_) -> _), ("a newer", newer)] {
@@ -829,9 +833,10 @@ fn a_peer_whose_batch_holds_no_open_is_refused_at_its_init() {
 /// An Init that carries the session's own zid is refused at the Init: the peer reads a Close and
 /// the stream's end where an InitAck, or an OpenSyn, would answer it, whichever side dialled. A
 /// session with itself holds no peer: upstream refuses one, once the Opens were exchanged
-/// (`io/zenoh-transport/src/unicast/manager.rs` @ `Attempt to establish transport to itself`). The
-/// CONTROL is the same Init of another zid, answered. Turned red by an Init admitted without its
-/// zid read against the node's.
+/// (`io/zenoh-transport/src/unicast/manager.rs` @ `Attempt to establish transport to itself`), and
+/// for this reason (`io/zenoh-transport/src/unicast/manager.rs` @
+/// `close::reason::CONNECTION_TO_SELF,`). The CONTROL is the same Init of another zid, answered.
+/// Turned red by an Init admitted without its zid read against the node's.
 #[test]
 fn an_init_of_the_sessions_own_zid_is_refused() {
     each_seed(|seed| {
@@ -847,7 +852,7 @@ fn an_init_of_the_sessions_own_zid_is_refused() {
                     sim.turns_with_time(10, "the listener to refuse itself", || {
                         read_to_end(&stream, &mut read) || after(&read, 0x01).is_some()
                     });
-                    assert_eq!(read, CLOSE_INVALID, "{case}: what the peer reads");
+                    assert_eq!(read, CLOSE_TO_SELF, "{case}: what the peer reads");
                     assert_eq!(listener.faces_up(), 0, "{case}");
                 } else {
                     read_until(&sim, &stream, &mut read, 0x01, "CONTROL: the InitAck");
@@ -865,7 +870,7 @@ fn an_init_of_the_sessions_own_zid_is_refused() {
                 let state = peer.state.borrow();
                 let behind = after(&state.read, 0x01).expect("the InitSyn came");
                 if own {
-                    assert_eq!(behind, CLOSE_INVALID, "{case}: what the peer reads");
+                    assert_eq!(behind, CLOSE_TO_SELF, "{case}: what the peer reads");
                 } else {
                     assert!(after(behind, 0x02).is_some(), "CONTROL: {case}");
                 }

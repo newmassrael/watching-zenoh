@@ -17,7 +17,9 @@ use super::{
     ENDED_LEFT,
 };
 use crate::bounded::Storage;
-use crate::reply_sink::{link_lost_reply, timeout_reply, ReplyRef};
+use crate::reply_sink::{
+    link_full_reply, link_lost_reply, reply_lost_reply, timeout_reply, ReplyRef,
+};
 use crate::slot_map::Removal;
 use crate::wire_id::RequestId;
 
@@ -96,6 +98,9 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     /// that was stopped.
     #[cfg(feature = "storage-profile")]
     pub held: crate::reply_hold::HeldLentChain<P>,
+    /// A build that holds no reply back keeps nothing by its storage.
+    #[cfg(not(feature = "storage-profile"))]
+    pub(super) held: core::marker::PhantomData<fn() -> P>,
     /// Whether the table holds another get the take picks after this one, read under the same hold,
     /// so an end that finds none left takes no hold of its own to learn it.
     pub more: bool,
@@ -103,13 +108,16 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
 
 impl<F: RowCallbacks, P: Storage> TakenGet<F, P> {
     /// What the get is handed where it ended short of a Final it was owed, after what it held and
-    /// before its end, once: zenoh's timeout reply where its deadline ended it, and the word that a
-    /// link of it ended where that did. `None` for a get every Final of came, for one a pick
-    /// stopped, and in a session that tells none. `rid` is the get's id ([`super::request_of`]),
+    /// before its end, once: zenoh's timeout reply where its deadline ended it, else the word of what
+    /// cut it first, that a link of it ended or did not take its request, or that a reply of it was
+    /// lost. `None` for a get every Final and reply of came, for one a pick stopped, and in a
+    /// session that tells none. `rid` is the get's id ([`super::request_of`]),
     /// which its caller made for what the get held.
     pub fn cut_reply(&self, rid: RequestId) -> Option<ReplyRef<'static>> {
         self.told.then(|| match self.end {
             GetFate::TimedOut => timeout_reply(rid),
+            GetFate::Unasked => link_full_reply(rid),
+            GetFate::Short => reply_lost_reply(rid),
             _ => link_lost_reply(rid),
         })
     }
@@ -190,24 +198,36 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             expose,
             #[cfg(feature = "storage-profile")]
             held,
+            #[cfg(not(feature = "storage-profile"))]
+            held: core::marker::PhantomData,
             more,
         })
     }
 
     /// Leave the end of the get `handle` names to the call of it that runs, as a taker of what was
-    /// left takes it ([`SessionTables::take_left_gets`]): whether one runs. That call's end answers
+    /// left takes it ([`SessionTables::take_left_gets`]): whether one runs, or did and its maker is
+    /// yet to hand the replies that waited for it. That call's end answers
     /// [`Finish::Again`](crate::row_callback::Finish::Again), and its maker takes what was left, so
     /// what the get is owed comes after the call and never beside it. The row stands till then, so a
     /// cancel or the close made meanwhile finds it.
     fn left_to_its_call(&mut self, handle: PendingGetHandle) -> bool {
-        let Some(row) = self.kept_pending_get_mut(handle) else {
+        let Some(row) = self.kept_pending_get(handle) else {
             return false;
         };
-        let left = row.callback.leave();
-        if left {
+        let runs = row.callback.leave();
+        #[cfg(feature = "storage-profile")]
+        let runs = runs
+            || (<F::Latch as crate::row_callback::RowLatch>::OTHER_THREADS && {
+                let (chain, lend) = (row.held.get(), self.held_lend());
+                self.held.lend(lend, &self.keys).waits(&chain)
+            });
+        if !runs {
+            return false;
+        }
+        if let Some(row) = self.kept_pending_get_mut(handle) {
             row.until = ENDED_LEFT;
         }
-        left
+        true
     }
 
     /// The next get at or after `cursor` that `picked` picks, and how it stands, the cursor moved

@@ -911,7 +911,10 @@ fn retire_held(held: HeldLink) -> bool {
 }
 
 /// What a liveliness subscriber of `session` on `keyexpr` hears: each sample as its kind and key.
-#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "link-takeover", feature = "push")
+))]
 type TokensHeard = Arc<
     Mutex<
         Vec<(
@@ -922,7 +925,10 @@ type TokensHeard = Arc<
 >;
 
 /// A liveliness subscriber of `session` on `keyexpr` that asks for no history, and what it hears.
-#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "link-takeover", feature = "push")
+))]
 fn tokens_heard(session: &IpEngine, keyexpr: &str) -> TokensHeard {
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
     let heard = TokensHeard::default();
@@ -944,7 +950,10 @@ fn tokens_heard(session: &IpEngine, keyexpr: &str) -> TokensHeard {
 }
 
 /// `session` declares a token on `keyexpr`.
-#[cfg(all(feature = "liveliness", feature = "link-takeover"))]
+#[cfg(all(
+    feature = "liveliness",
+    any(feature = "link-takeover", feature = "push")
+))]
 fn declare_token(session: &IpEngine, keyexpr: &str) {
     session
         .declare_entity_on_wire(
@@ -1064,6 +1073,278 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
                 "a {whatami:?} again, admission {admits}: the held link ended, the new one carries"
             );
         }
+    });
+}
+
+/// A key is alive while one link says a token on it: the end of a link tells a liveliness subscriber
+/// nothing of a key another link says, whichever of the two came up first, whether one node or two
+/// are at their far ends, and however each named the key; the key is told gone once, as the last
+/// link that said it ends, in one turn with the others or after them. Where the other link says
+/// nothing, or says another key, the end of the one link that said it tells it gone. The CONTROLs
+/// are the faces the listener holds and what was heard before the first end. Turned red by a
+/// retraction that asks no other face (`still_said`), one that asks whether the far end is
+/// the same node, one that asks whether another link stands and not for its key, one that compares
+/// what the wire named and not the key's text, and one that passes over a lost face whose
+/// retractions are owed. Run under each seed of `SEEDS`, the clock standing still: no link ends by
+/// a lease.
+#[cfg(all(feature = "liveliness", feature = "push"))]
+#[test]
+fn a_key_is_told_gone_as_the_last_link_that_says_a_token_on_it_ends() {
+    use wz_session_core::declare::liveliness_sample::LivelinessSampleKind::{self, Delete, Put};
+    const KEY: &str = "demo/links/node";
+    const OTHER: &str = "demo/links/other";
+    const NODE: u8 = 0xc1;
+    const AGAIN: u8 = 0xc2;
+    /// What the second node says.
+    #[derive(Clone, Copy)]
+    enum Says {
+        Nothing,
+        /// A token on the key, its text written whole.
+        Whole(&'static str),
+        /// A token on `KEY`, named by a prefix the node declared and the rest.
+        ByPrefix,
+    }
+    /// What a run does: the zid of the second node and what it says, whether the first link ends
+    /// before the second comes up, and the links ended after, by the turns they end in.
+    struct Run {
+        what: &'static str,
+        second: u8,
+        says: Says,
+        first_ended: bool,
+        ends: &'static [&'static [u8]],
+        told: &'static [(LivelinessSampleKind, &'static str)],
+    }
+    let runs = [
+        Run {
+            what: "the old link ends after the node's new one said the token",
+            second: NODE,
+            says: Says::Whole(KEY),
+            first_ended: false,
+            ends: &[&[3]],
+            told: &[(Put, KEY), (Put, KEY)],
+        },
+        Run {
+            what: "the new link ends and the old one stays",
+            second: NODE,
+            says: Says::Whole(KEY),
+            first_ended: false,
+            ends: &[&[4]],
+            told: &[(Put, KEY), (Put, KEY)],
+        },
+        Run {
+            what: "the old link ends before the new one comes up",
+            second: NODE,
+            says: Says::Whole(KEY),
+            first_ended: true,
+            ends: &[],
+            told: &[(Put, KEY), (Delete, KEY), (Put, KEY)],
+        },
+        Run {
+            what: "both links end, one after the other",
+            second: NODE,
+            says: Says::Whole(KEY),
+            first_ended: false,
+            ends: &[&[3], &[4]],
+            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+        },
+        Run {
+            what: "both links end in one turn",
+            second: NODE,
+            says: Says::Whole(KEY),
+            first_ended: false,
+            ends: &[&[3, 4]],
+            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+        },
+        Run {
+            what: "the node opened again says no token",
+            second: NODE,
+            says: Says::Nothing,
+            first_ended: false,
+            ends: &[&[3]],
+            told: &[(Put, KEY), (Delete, KEY)],
+        },
+        Run {
+            what: "the program started again, another node, says the key",
+            second: AGAIN,
+            says: Says::Whole(KEY),
+            first_ended: false,
+            ends: &[&[3]],
+            told: &[(Put, KEY), (Put, KEY)],
+        },
+        Run {
+            what: "two nodes say the key and both go",
+            second: AGAIN,
+            says: Says::Whole(KEY),
+            first_ended: false,
+            ends: &[&[4], &[3]],
+            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+        },
+        Run {
+            what: "the other node names the key by a prefix it declared",
+            second: AGAIN,
+            says: Says::ByPrefix,
+            first_ended: false,
+            ends: &[&[3], &[4]],
+            told: &[(Put, KEY), (Put, KEY), (Delete, KEY)],
+        },
+        Run {
+            what: "the other node says another key",
+            second: AGAIN,
+            says: Says::Whole(OTHER),
+            first_ended: false,
+            ends: &[&[3]],
+            told: &[(Put, KEY), (Put, OTHER), (Delete, KEY)],
+        },
+    ];
+    each_seed(|seed| {
+        for run in &runs {
+            let what = run.what;
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listening(&sim, |_| {});
+            let to: SocketAddr = endpoint
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("a stream endpoint");
+            let tokens = tokens_heard(&listener, "demo/links/**");
+            let owned = |told: &[(LivelinessSampleKind, &str)]| -> Vec<_> {
+                told.iter()
+                    .map(|&(kind, key)| (kind, key.to_owned()))
+                    .collect()
+            };
+            let told = || tokens.lock().unwrap().clone();
+            // Neither node dials again: each is let go of by the world before its link ends.
+            let open = |last: u8, id: u8, says: Says, faces: usize| {
+                let node = sim.open_ip_on(
+                    host(last),
+                    client_config()
+                        .with(|config| CoopConfig {
+                            zid: config_zid(id),
+                            ..config
+                        })
+                        .dial(vec![endpoint.clone()]),
+                );
+                let turned = sim.beside(&node);
+                match says {
+                    Says::Nothing => {}
+                    Says::Whole(key) => declare_token(&node, key),
+                    Says::ByPrefix => {
+                        let held = node.acquire_keyexpr("demo/links").expect("a row is free");
+                        let prefix = crate::tests::held_mapping(&held);
+                        node.declare_entity_on_wire(
+                            KEY,
+                            WireKey::aliased(prefix, Some("/node".to_owned())),
+                            Some(wz_session_core::declare_form::RetractionKey::declared(
+                                prefix, "/node",
+                            )),
+                            wz_capi_port::ListenerAsk::token(()),
+                        )
+                        .expect("the session declares the token");
+                        held.release(&*node);
+                    }
+                }
+                sim.turns_until("the node's face", || listener.faces_up() == faces);
+                sim.turns_to_rest();
+                drop(turned);
+                node
+            };
+            let end = |links: &[u8], faces: usize| {
+                for &last in links {
+                    let at = sim
+                        .dialled_from(host(last), to)
+                        .expect("the node dialled the listener");
+                    sim.end_stream_at(at);
+                }
+                sim.turns_until("the ended links' faces to go", || {
+                    listener.faces_up() == faces
+                });
+                sim.turns_to_rest();
+            };
+            let _first = open(3, NODE, Says::Whole(KEY), 1);
+            assert_eq!(told(), owned(&[(Put, KEY)]), "CONTROL: {what}: the first");
+            let mut up = 1;
+            if run.first_ended {
+                up = 0;
+                end(&[3], up);
+                assert_eq!(
+                    told(),
+                    owned(&[(Put, KEY), (Delete, KEY)]),
+                    "CONTROL: {what}: no link says it"
+                );
+            }
+            up += 1;
+            let _second = open(4, run.second, run.says, up);
+            assert_eq!(listener.faces_up(), up, "CONTROL: {what}: a face a link");
+            for links in run.ends {
+                up -= links.len();
+                end(links, up);
+            }
+            assert_eq!(told(), owned(run.told), "{what}");
+        }
+    });
+}
+
+/// Of two nodes that say a token on one key, the one that falls silent is let go of at its lease
+/// with nothing told of the key, and the key is told gone once, as the other falls silent in its
+/// turn. The CONTROLs are the two faces before and that the first loss waited for the lease. Turned
+/// red as the test above is, for a link ended by its lease. Run under each seed of `SEEDS`, the
+/// clock moved 10 ms a turn.
+#[cfg(all(feature = "liveliness", feature = "push"))]
+#[test]
+fn a_silent_node_takes_no_key_another_says_with_its_lease() {
+    use wz_session_core::declare::liveliness_sample::LivelinessSampleKind::{Delete, Put};
+    const KEY: &str = "demo/links/node";
+    const LEASE_MS: u64 = 600;
+    const TURN_MS: u64 = 10;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        let tokens = tokens_heard(&listener, KEY);
+        let told = || -> Vec<_> {
+            tokens
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(kind, _)| *kind)
+                .collect()
+        };
+        let open = |last: u8, id: u8| {
+            sim.open_ip_on(
+                host(last),
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(id),
+                        lease_ms: LEASE_MS,
+                        ..config
+                    })
+                    .dial(vec![endpoint.clone()]),
+            )
+        };
+        let silent = open(3, 0xc1);
+        let silent_turned = sim.beside(&silent);
+        declare_token(&silent, KEY);
+        let staying = open(4, 0xc2);
+        let staying_turned = sim.beside(&staying);
+        declare_token(&staying, KEY);
+        sim.turns_until("CONTROL: both nodes' tokens", || told() == [Put, Put]);
+        assert_eq!(listener.faces_up(), 2, "CONTROL: a face a node");
+        drop(silent_turned);
+        let mut looks = 0u64;
+        sim.turns_with_time(TURN_MS, "the silent node's lease to end its face", || {
+            looks += 1;
+            listener.faces_up() == 1
+        });
+        assert!(
+            looks * TURN_MS >= LEASE_MS / 2,
+            "CONTROL: ended by the lease, not at once: {looks} looks"
+        );
+        sim.turns_to_rest();
+        assert_eq!(told(), [Put, Put], "the other node says the key");
+        drop(staying_turned);
+        sim.turns_with_time(TURN_MS, "the other's lease to end its face", || {
+            listener.faces_up() == 0
+        });
+        sim.turns_to_rest();
+        assert_eq!(told(), [Put, Put, Delete], "no link says the key");
     });
 }
 

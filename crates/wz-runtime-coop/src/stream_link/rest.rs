@@ -320,6 +320,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.tx.take_took()
     }
 
+    // A datagram socket's stack counts nothing of its peer.
+    pub(crate) fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.stream()?;
+        self.stream_socket().peer_counts()
+    }
+
     // A send half another holder has is that holder's to tell of as it lets go. One that is free
     // answers what its last holder found of the ring as it let go, read with no hold of it: what
     // a send left owed is known where it wrote, as a write under a transmit lock knows it.

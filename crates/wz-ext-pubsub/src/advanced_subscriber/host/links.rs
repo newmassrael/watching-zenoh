@@ -67,6 +67,16 @@ unsafe fn with_gates<E: SubscriberHost, R>(
     unsafe { (*shared.links.get()).as_mut() }.map(with)
 }
 
+/// Whether the subscriber of `shared` gates its links, so each that comes up is asked its node's
+/// history.
+///
+/// # Safety
+/// As [`with_gates`]'s.
+pub(super) unsafe fn gates<E: SubscriberHost>(shared: &Shared<E>) -> bool {
+    // SAFETY: the caller's.
+    unsafe { with_gates(shared, |_| ()) }.is_some()
+}
+
 /// Whether `entry` stops at the gates of `shared` at the engine's time `now`: a live sample of
 /// a link whose gate is closed, which is dropped, and the end of a link's history get, which opens
 /// its gate. A sample of a link no gate names closes one and asks its history, and is dropped.

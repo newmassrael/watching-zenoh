@@ -356,6 +356,12 @@ pub trait Storage: 'static {
     /// its rows are inline.
     type DeclIds<V>: crate::id_map::PeerIds<V, Self::Keys> + Default;
 
+    /// [`Self::Pooled`] of the subscriber interests a peer asked: at most
+    /// [`caps::MAX_INBOUND_SUB_INTERESTS`](crate::caps::MAX_INBOUND_SUB_INTERESTS), and no more than
+    /// a table lays out in itself
+    /// ([`caps::INLINE_SUB_INTERESTS`](crate::caps::INLINE_SUB_INTERESTS)) where its rows are inline.
+    type Interests<T>: crate::row_pool::PeerSeq<T, Self::Keys>;
+
     /// A table a peer writes that is a sequence, of at most `N` rows: the policy's own sequence
     /// where it keeps its rows itself, and on the lent policy a list whose rows lie in a pool every
     /// face of the session shares ([`PooledRows`](crate::row_pool::PooledRows)), named by the
@@ -1228,6 +1234,7 @@ impl Storage for Heap {
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
     type KeyIds<V> = crate::id_map::GrowableIdMap<V>;
     type DeclIds<V> = crate::id_map::GrowableIdMap<V>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::MAX_INBOUND_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
     type Aliases =
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
@@ -1285,6 +1292,7 @@ impl Storage for Static {
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
     type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
     #[cfg(feature = "alloc")]
     type Aliases =
@@ -1362,12 +1370,16 @@ impl Storage for Lent {
     type KeyIds<V> = Self::Ids<V, { crate::caps::MAX_PEER_KEYEXPR_ALIASES }>;
     #[cfg(feature = "peer-row-pools")]
     type DeclIds<V> = Self::Ids<V, { crate::caps::MAX_REMOTE_DECLS }>;
+    #[cfg(feature = "peer-row-pools")]
+    type Interests<T> = Self::Pooled<T, { crate::caps::MAX_INBOUND_SUB_INTERESTS }>;
     #[cfg(not(feature = "peer-row-pools"))]
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     #[cfg(not(feature = "peer-row-pools"))]
     type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
     #[cfg(not(feature = "peer-row-pools"))]
     type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    #[cfg(not(feature = "peer-row-pools"))]
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     #[cfg(feature = "peer-row-pools")]
     type Pooled<T, const N: usize> = crate::row_pool::PooledRows<crate::row_pool::Seq<T>, N>;
     #[cfg(not(feature = "peer-row-pools"))]
@@ -1432,6 +1444,7 @@ impl Storage for Region {
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
     type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
     #[cfg(feature = "alloc")]
     type Aliases =
@@ -1514,6 +1527,7 @@ impl Storage for OnUse {
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
     type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, OnUse>;
     type Aliases =
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;

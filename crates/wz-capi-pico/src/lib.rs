@@ -922,6 +922,15 @@ mod link_stability_tests;
     )
 ))]
 mod refusal_slot;
+// The puts of a message sent in pieces, for the doors that cut one.
+#[cfg(any(
+    feature = "segment-sender",
+    all(
+        any(feature = "replay-cache", feature = "transfer-sender"),
+        not(wz_additional_apart)
+    )
+))]
+mod piece_put;
 #[cfg(feature = "replay-cache")]
 #[cfg(not(wz_additional_apart))]
 pub mod replay_publisher;
@@ -1020,15 +1029,25 @@ mod sim_world;
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base",
-    feature = "transfer-endpoint",
-    feature = "publication-fallback",
-    feature = "face-send-places",
-    feature = "link-peer",
     feature = "config-policy",
-    feature = "config-limits"
+    feature = "config-limits",
+    any(
+        all(
+            feature = "multi-thread",
+            feature = "transfer-endpoint",
+            feature = "publication-fallback",
+            feature = "face-send-places",
+            feature = "link-peer"
+        ),
+        all(
+            feature = "segment-sender",
+            feature = "transfer-sender",
+            feature = "replay-cache",
+            feature = "link-facts"
+        )
+    )
 ))]
 mod sim_world_surface;
 // A scouting group of a test's own, which a window and an open's lookup ask in place of the host's

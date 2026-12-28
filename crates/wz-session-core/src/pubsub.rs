@@ -100,6 +100,12 @@ use alloc::string::String;
 use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 // Not every build reads a held chain here: the arms that do are gated on the body codecs.
 use crate::caps;
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+use crate::declare_form::DeclaredKind;
 #[cfg(any(
     feature = "alloc",
     all(feature = "storage-profile", wz_lent_records),
@@ -567,6 +573,88 @@ impl OwnZid {
     }
 }
 
+/// Which of the session's subscribers a link's peer is told of beside those its Interests ask for.
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Unasked {
+    /// None. The byte zero, which a side of zero bytes holds.
+    None = 0,
+    /// Every one that comes and goes since a FUTURE Interest of its found no row, so nothing says
+    /// which ones it is to be told of.
+    Since,
+    /// Every one, those that stood as its link came up among them.
+    Every,
+}
+
+/// Whether a link's peer that is told of the subscribers as it asks is told one itself, beside what
+/// answers its AGGREGATE Interests (`SubscriberPeer::itself`).
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Itself {
+    /// It is not.
+    No,
+    /// An Interest of its asks for it, or one that found no row may.
+    Asked,
+    /// No Interest of its does: it is told every one, as the end of the initial declarations says it
+    /// was.
+    Unasked,
+}
+
+/// A subscriber or a queryable of the session's that came or went
+/// (`SubscriberPeer::settle_aggregates`).
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[derive(Clone, Copy, Debug)]
+pub struct Moved<'a> {
+    /// Which of the two.
+    pub kind: DeclaredKind,
+    /// The key it is declared on.
+    pub key: &'a str,
+    /// Whether it is complete where it stands, a subscriber never; `None` where it went.
+    pub stands: Option<bool>,
+}
+
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare",
+    feature = "declare-queryable"
+))]
+impl Moved<'_> {
+    /// Whether a peer told `told` of the queryables on a key may be owed another word for this one:
+    /// not where it stands as what was told, which it leaves true, nor where it went and nothing was.
+    /// One that is not complete may be the one whose completeness was told (`entity-change`).
+    fn may_change(&self, told: Option<bool>) -> bool {
+        match (self.stands, told) {
+            (Some(complete), Some(told)) => complete != told,
+            (Some(_), None) => true,
+            (None, told) => told.is_some(),
+        }
+    }
+}
+
+/// What tells a peer a declaration that answers an AGGREGATE Interest of its, by its kind, its id
+/// and its key: that it stands and whether it is complete, or its end at `None`; whether it was told
+/// (`SubscriberPeer::settle_aggregates`).
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+pub type TellAggregate<'t> = dyn FnMut(DeclaredKind, u32, &str, Option<bool>) -> bool + 't;
+
 /// What a session's peer asked to be told about our subscriptions. See [`SubscriberPeer`].
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 struct InterestSide<P: Storage = Profile> {
@@ -577,8 +665,8 @@ struct InterestSide<P: Storage = Profile> {
     /// The keyexpr a row holds is what an AGGREGATE declaration is made under, and what a
     /// subscription declared later is matched against for the interest's FUTURE half.
     ///
-    /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's rows
-    /// (`Storage::Pooled`): on the lent policy each row lies in a pool every face of the session
+    /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's interests
+    /// (`Storage::Interests`): on the lent policy each row lies in a pool every face of the session
     /// shares (`INTEREST_SHAPE`), so a face holds the interests its peer asked and not the most it
     /// could.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -599,11 +687,10 @@ struct InterestSide<P: Storage = Profile> {
     /// creator resolved ([`SubscriberPeer::limit_keys_to`]), the build's value until it does.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     key_quota: crate::limits::MaxKeyexprBytesHeld,
-    /// Whether a FUTURE Interest of the peer's link found no row, so nothing says which subscribers
-    /// it is to be told of: it is told every one that comes and goes from then on, until its link
-    /// is lost.
+    /// Which subscribers the peer is told of beside those its Interests ask for, until its link is
+    /// lost.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    tells_every: bool,
+    unasked: Unasked,
     /// The link of the face this side answers: a subscription restricted to some links is told
     /// to it only where they admit it (`RowLinks::admits`). Zero-sized without `link-sets`.
     face: FaceLink,
@@ -613,10 +700,9 @@ struct InterestSide<P: Storage = Profile> {
     _policy: core::marker::PhantomData<P>,
 }
 
-/// The rows of a side's interests, in the policy's sequence of a peer's rows.
+/// The rows of a side's interests, in the policy's sequence of them.
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-type InterestTable<P> =
-    <P as Storage>::Pooled<InboundSubInterest<P>, { caps::MAX_INBOUND_SUB_INTERESTS }>;
+type InterestTable<P> = <P as Storage>::Interests<InboundSubInterest<P>>;
 
 /// A side's interest rows lent its keys, to write ([`PeerSeq::lend`]).
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -743,8 +829,8 @@ pub struct LinkInterest<'k> {
     pub aggregate: bool,
     /// The key it restricts the declarations to.
     pub key: LinkKey<&'k str>,
-    /// The id the row kept of its FUTURE half took, which its aggregated subscribers are declared
-    /// by; `None` where no row keeps it.
+    /// The id its aggregated declarations take: its kept row's, or one whose end is never told;
+    /// `None` where it has none.
     pub kept: Option<u32>,
 }
 
@@ -867,6 +953,17 @@ enum Unkept {
     Full,
 }
 
+#[cfg(all(
+    test,
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+std::thread_local! {
+    /// How many times this thread held a subscriber's key against a kept Interest's.
+    pub(crate) static MATCHED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// R311y530 — one remembered inbound SUBSCRIBER `Interest`.
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 struct InboundSubInterest<P: Storage = Profile> {
@@ -881,6 +978,8 @@ struct InboundSubInterest<P: Storage = Profile> {
     /// `_z_keyexpr_equals` against THIS keyexpr (`session/interest.c:274-276`),
     /// so a reply carrying a concrete subscription keyexpr matches nothing.
     aggregate: bool,
+    /// The kinds its FUTURE half asks for, and what the peer holds of its aggregated queryables.
+    asks: RowAsks,
     /// The `DeclSubscriber.id` this session answers this interest with when the
     /// reply is aggregate. Non-zero and STABLE per registered interest: pico
     /// dedups a filter target by `(peer, decl_id)` (`net/filtering.c`
@@ -932,6 +1031,71 @@ struct InboundSubInterest<P: Storage = Profile> {
     owed: OwedCurrent,
 }
 
+/// What the FUTURE half of a kept Interest asks for ([`InboundSubInterest::asks`]), and, of one that
+/// asks for the queryables aggregated, whether the peer holds their declaration and as complete.
+#[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+#[derive(Clone, Copy)]
+struct RowAsks(u8);
+
+#[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+impl RowAsks {
+    /// The subscribers.
+    const SUBSCRIBERS: Self = Self(1);
+    /// The queryables, aggregated.
+    #[cfg(feature = "declare-undeclare")]
+    const QUERYABLES: Self = Self(2);
+    #[cfg(feature = "declare-undeclare")]
+    const TOLD: Self = Self(4);
+    #[cfg(feature = "declare-undeclare")]
+    const COMPLETE: Self = Self(8);
+
+    fn has(self, asked: Self) -> bool {
+        self.0 & asked.0 != 0
+    }
+
+    /// The kinds a linked peer's Interest is kept for: `None` where nothing is to follow it, as every
+    /// queryable is told a link's peer as itself, whatever it asks.
+    #[cfg(all(feature = "declare-undeclare", feature = "storage-profile"))]
+    fn of(subscribers: bool, aggregated_queryables: bool) -> Option<Self> {
+        match (subscribers, aggregated_queryables) {
+            (false, false) => None,
+            (true, false) => Some(Self::SUBSCRIBERS),
+            (false, true) => Some(Self::QUERYABLES),
+            (true, true) => Some(Self(Self::SUBSCRIBERS.0 | Self::QUERYABLES.0)),
+        }
+    }
+
+    /// Whether the peer holds the declaration of the aggregated queryables, and as complete.
+    #[cfg(feature = "declare-undeclare")]
+    fn told(self) -> Option<bool> {
+        self.has(Self::TOLD).then(|| self.has(Self::COMPLETE))
+    }
+
+    /// Hold the declaration of the aggregated queryables as `told` ([`Self::told`]).
+    #[cfg(feature = "declare-undeclare")]
+    fn tell(&mut self, told: Option<bool>) {
+        let bit = |set: bool, bit: Self| if set { bit.0 } else { 0 };
+        self.0 = self.0 & (Self::SUBSCRIBERS.0 | Self::QUERYABLES.0)
+            | bit(told.is_some(), Self::TOLD)
+            | bit(told == Some(true), Self::COMPLETE);
+    }
+}
+
+/// Which declarations of a kept AGGREGATE Interest an answer told its peer by the row's id, which
+/// the row then holds as told.
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeptTold {
+    /// The aggregated subscribers.
+    pub subscribers: bool,
+    /// The aggregated queryables, and whether as complete.
+    pub queryables: Option<bool>,
+}
+
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 impl<P: Storage> InboundSubInterest<P> {
     /// Whether the row keeps a FUTURE half: every row but one that keeps the CURRENT half alone of
@@ -951,7 +1115,19 @@ impl<P: Storage> InboundSubInterest<P> {
     /// Whether the row's FUTURE half asks for a subscriber on `key`, by itself or aggregated.
     #[cfg(feature = "declare-undeclare")]
     fn asks_for(&self, key: &str) -> bool {
-        self.keeps_future() && subscription_matches_interest(key, Some(&*self.keyexpr))
+        #[cfg(test)]
+        MATCHED.set(MATCHED.get().saturating_add(1));
+        self.keeps_future()
+            && self.asks.has(RowAsks::SUBSCRIBERS)
+            && subscription_matches_interest(key, Some(&*self.keyexpr))
+    }
+
+    /// Whether the row's FUTURE half asks for a queryable on `key`, aggregated.
+    #[cfg(all(feature = "declare-undeclare", feature = "declare-queryable"))]
+    fn asks_for_queryable(&self, key: &str) -> bool {
+        self.keeps_future()
+            && self.asks.has(RowAsks::QUERYABLES)
+            && subscription_matches_interest(key, Some(&*self.keyexpr))
     }
 
     /// Whether the row keeps its Interest under `key`: a key past the bound is kept as every key.
@@ -972,9 +1148,9 @@ impl<P: Storage> InboundSubInterest<P> {
 ))]
 crate::thin_fn_mut! {
     /// What a linked peer's CURRENT Interest is handed to where it is read
-    /// (`SubscriberPeer::take_link_interest`), with the tables it is answered from: whether the
-    /// peer was told the declaration of the aggregated subscribers by the kept row's id.
-    pub struct OnLinkInterest<L>: FnMut(subs: &L, asked: &LinkInterest<'_>) -> bool where [L: ?Sized];
+    /// (`SubscriberPeer::take_link_interest`), with the tables it is answered from: which
+    /// aggregated declarations the peer was told by the kept row's id.
+    pub struct OnLinkInterest<L>: FnMut(subs: &L, asked: &LinkInterest<'_>) -> KeptTold where [L: ?Sized];
 }
 
 /// How a linked peer's CURRENT Interest is answered (`SubscriberPeer::read_link_interest`).
@@ -985,8 +1161,7 @@ crate::thin_fn_mut! {
     feature = "declare-undeclare"
 ))]
 enum LinkAnswer<'a, L: ?Sized> {
-    /// Now, by the body, which says whether it told the peer the declaration of the aggregated
-    /// subscribers by the kept row's id.
+    /// Now, by the body, which says what it told the peer by the kept row's id.
     Now(OnLinkInterest<'a, L>),
     /// Later, while the answer to an earlier Interest of the peer is under way: kept owed from
     /// this entity id on.
@@ -1065,9 +1240,8 @@ impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for LinkAnswer<'_, L> {
     ) {
         match self {
             LinkAnswer::Now(mut answer) => {
-                if answer.call(subs, read) {
-                    interests.mark_announced(keys, read.id);
-                }
+                let told = answer.call(subs, read);
+                interests.mark_told(keys, read.id, told);
             }
             #[cfg(wz_owes_interest)]
             LinkAnswer::Owed(made_from) => {
@@ -1167,13 +1341,13 @@ pub enum OnceRead {
 crate::thin_fn_mut! {
     /// How the caller of `TableViewMut::answer_owed_link_interest` answers an Interest kept owed:
     /// handed the Interest, the entity id from which a declaration was made after it was read, and
-    /// whether its kept row holds the aggregated subscribers as told already; whether it told them
-    /// by the kept row's id.
+    /// whether its kept row holds the aggregated subscribers as told already; what it told by the
+    /// kept row's id.
     pub struct OnOwedInterest: FnMut(
         asked: &LinkInterest<'_>,
         made_from: Option<crate::wire_id::EntityId>,
         told: bool,
-    ) -> bool;
+    ) -> KeptTold;
 }
 
 /// The CURRENT half of a peer's Interest a row keeps while the answer to another Interest of the
@@ -3467,7 +3641,7 @@ impl SubscriberPeer<crate::bounded::Static> {
 // the aliases are its ids table and the interests its pooled sequence (`ZeroEmpty`), each key arena handle its key handle of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
 // one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`),
-// the face's link is unnamed (`FaceLink`'s zero byte);
+// the face's link is unnamed (`FaceLink`'s zero byte), and it is told of nothing unasked (`Unasked::None`);
 // the shared-memory state is `ZeroEmpty`; every count and epoch is zero. Nothing drops a
 // value, every sequence holding none.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
@@ -3519,6 +3693,18 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
     pub fn each_aggregate_told(self, each: &mut dyn FnMut(u32, &str)) {
         let (table, keys) = self.parts();
         table.each_aggregate_told(keys, each);
+    }
+
+    /// Hand `each` the id, the key and the completeness of every declaration of aggregated queryables
+    /// the peer holds.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn each_queryables_told(self, each: &mut dyn FnMut(u32, &str, bool)) {
+        let (table, keys) = self.parts();
+        table.each_queryables_told(keys, each);
     }
 
     /// R311y739 — BOTH id spaces, for this registry and for every consumer the
@@ -3642,7 +3828,7 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
             .interests
             .rows_ref(keys)
             .into_rows()
-            .filter(|row| row.keyed && row.keeps_future())
+            .filter(|row| row.keyed && row.keeps_future() && row.asks.has(RowAsks::SUBSCRIBERS))
             .map(|row| &*row.keyexpr)
     }
 }
@@ -3668,7 +3854,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// Interest whose key names a declaration the peer never made is answered with nothing, as
     /// every sibling plane drops one. `answer` says whether it told the peer the declaration of
     /// the aggregated subscribers by the kept row's id, which the row then holds as told, so the
-    /// last subscriber it stood for retracts it (`ask_retracted`). `out` is where the
+    /// last subscriber it stood for retracts it (`settle_aggregates`). `out` is where the
     /// Interest's key is composed where it has to be, the session's one room of its own
     /// (`SlotObserverOf::room`).
     #[cfg(all(
@@ -3748,8 +3934,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// ([`Self::owe_link_interest`]), as [`Self::take_link_interest`] hands one it reads, with
     /// the entity id from which a declaration was made after it was read and whether its kept row
     /// holds the aggregated subscribers as told already, and let go of what was kept of it.
-    /// `answer` says whether it told the peer the declaration of the aggregated subscribers by the
-    /// kept row's id, which the row then holds as told. Whether one was owed.
+    /// `answer` says what it told the peer by the kept row's id, which the row then holds as told.
+    /// Whether one was owed.
     #[cfg(wz_owes_interest)]
     pub fn answer_owed_link_interest(&mut self, answer: OnOwedInterest<'_>) -> bool {
         let (table, keys) = self.parts();
@@ -3764,27 +3950,27 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         table.interests.full(keys)
     }
 
-    /// Hold the declaration of the aggregated subscribers of the Interest `id` keeps as told to
-    /// the peer: what an answer that stopped for room and went on after
-    /// [`Self::take_link_interest`] says once it declared them by the kept row's id, so the last
-    /// subscriber they stood for retracts them, as a whole answer leaves it.
+    /// Hold `told`, declared by the id of the row that keeps the Interest `id`, as told to the peer:
+    /// what an answer that stopped for room and went on after [`Self::take_link_interest`] says
+    /// once it declared them, so the last entity they stood for retracts them, as a whole answer
+    /// leaves it.
     #[cfg(all(
         feature = "storage-profile",
         feature = "interest-future",
         feature = "declare-undeclare"
     ))]
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    pub fn hold_link_interest_told(&mut self, id: u64) {
+    pub fn hold_link_interest_told(&mut self, id: u64, told: KeptTold) {
         let (table, keys) = self.parts();
-        table.interests.mark_announced(keys, id);
+        table.interests.mark_told(keys, id, told);
     }
 
     /// Whether an answer to the AGGREGATE Interest `id` that stopped for room and goes on is to
     /// tell the peer the declaration of its aggregated subscribers: `None` where no row of this
-    /// side keeps the Interest as an aggregate; otherwise whether the row holds that declaration
+    /// side keeps the Interest as an aggregate of them; otherwise whether the row holds that declaration
     /// as untold and a subscription of `subs` the peer may be told of meets its key now. A
     /// declaration of a subscriber made meanwhile told it by the row's id already
-    /// ([`Self::ask_declared`]), so the answer tells it no second time; and one of a subscriber
+    /// ([`Self::settle_aggregates`]), so the answer tells it no second time; and one of a subscriber
     /// gone meanwhile left none for it to stand for.
     #[cfg(all(
         feature = "storage-profile",
@@ -4616,7 +4802,9 @@ impl<P: Storage> SubscriberPeer<P> {
         keys: &'a P::Keys,
     ) -> impl Iterator<Item = (u64, Option<&'a str>, bool)> + 'a {
         let rows = self.interests.rows_ref(keys).into_rows();
-        rows.filter(|row| row.keeps_future()).map(|row| {
+        let subscribers =
+            rows.filter(|row| row.keeps_future() && row.asks.has(RowAsks::SUBSCRIBERS));
+        subscribers.map(|row| {
             (
                 row.interest_id,
                 row.keyed.then_some(&*row.keyexpr),
@@ -4772,7 +4960,7 @@ impl<P: Storage> Default for InterestSide<P> {
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-            tells_every: false,
+            unasked: Unasked::None,
             face: FaceLink::UNNAMED,
             #[cfg(not(feature = "interest-future"))]
             _policy: core::marker::PhantomData,
@@ -4830,7 +5018,7 @@ impl InterestSide<crate::bounded::Static> {
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-            tells_every: false,
+            unasked: Unasked::None,
             face: FaceLink::UNNAMED,
             #[cfg(not(feature = "interest-future"))]
             _policy: core::marker::PhantomData,
@@ -4840,8 +5028,8 @@ impl InterestSide<crate::bounded::Static> {
 
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 impl<P: Storage> InterestSide<P> {
-    /// Keep a row of interest `interest_id` on `pattern` (`None` for every key), aggregated as
-    /// `aggregate` says, drawing its declaration's id from `subs`, the session's own subscribers:
+    /// Keep a row of interest `interest_id` on `pattern` (`None` for every key) for the kinds
+    /// `asks` says, aggregated as `aggregate` says, drawing its declaration's id from `subs`, the session's own subscribers:
     /// the id of the row held, the one already held under that id where the peer asks it again
     /// (refreshed rather than stacked, which keeps pico's `(peer, decl_id)` target dedup
     /// meaningful), or why no row holds it.
@@ -4853,6 +5041,7 @@ impl<P: Storage> InterestSide<P> {
         interest_id: u64,
         pattern: Option<&str>,
         aggregate: bool,
+        asks: RowAsks,
     ) -> Result<u32, Unkept> {
         if let Some(row) = self
             .rows_ref(keys)
@@ -4910,6 +5099,7 @@ impl<P: Storage> InterestSide<P> {
                 interest_id,
                 keyexpr,
                 aggregate,
+                asks,
                 aggregate_decl_id: decl_id,
                 keyed: pattern.is_some(),
                 // A u32 id one up in a u64, which holds it.
@@ -4928,7 +5118,7 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// Count one FUTURE interest no row could hold: a subscription declared later is not told to
-    /// its peer, unless the peer is a link's told every one from then on (`Self::tells_every`).
+    /// its peer, unless the peer is a link's told every one from then on ([`Unasked::Since`]).
     #[cfg(feature = "interest-future")]
     fn count_unkept_future(&mut self) {
         self.refusals.future_interests = self.refusals.future_interests.saturating_add(1);
@@ -4961,7 +5151,8 @@ impl<P: Storage> InterestSide<P> {
         }
         // The row is kept FIRST: the CURRENT dump's aggregate declaration is made by the id the
         // row takes, so a CURRENT-only interest needs it too.
-        let decl_id = match self.keep(keys, subs, interest_id, pattern, aggregate) {
+        let asks = RowAsks::SUBSCRIBERS;
+        let decl_id = match self.keep(keys, subs, interest_id, pattern, aggregate, asks) {
             Ok(decl_id) => Some(decl_id),
             Err(Unkept::Key) => {
                 // A keyexpr past the bounded field, or with no room where the side keeps its
@@ -5007,7 +5198,14 @@ impl<P: Storage> InterestSide<P> {
             return 0;
         }
         #[cfg(feature = "declare-undeclare")]
-        self.mark_announced(keys, interest_id);
+        self.mark_told(
+            keys,
+            interest_id,
+            KeptTold {
+                subscribers: true,
+                queryables: None,
+            },
+        );
         let _ = answers.send_declare_final_reply(interest_id);
         1
     }
@@ -5101,21 +5299,27 @@ impl<P: Storage> InterestSide<P> {
         Self::rows_mut(&mut self.rows, keys).retain(|row| row.interest_id != interest_id);
     }
 
-    /// Hold the AGGREGATE declaration of the row of `interest_id` as told to the peer, so the
-    /// retirement of the last subscription it stood for retracts it.
+    /// Hold what `told` says of the AGGREGATE declarations of the row of `interest_id` as told to
+    /// the peer, so the retirement of the last entity one stood for retracts it.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    fn mark_announced(&mut self, keys: &P::Keys, interest_id: u64) {
+    fn mark_told(&mut self, keys: &P::Keys, interest_id: u64, told: KeptTold) {
+        if told == KeptTold::default() {
+            return;
+        }
         let mut rows = Self::rows_mut(&mut self.rows, keys);
         let aggregate = rows
             .iter_mut()
             .find(|row| row.interest_id == interest_id && row.aggregate);
         if let Some(row) = aggregate {
-            row.announced = true;
+            row.announced |= told.subscribers;
+            if told.queryables.is_some() {
+                row.asks.tell(told.queryables);
+            }
         }
     }
 
-    /// Whether the AGGREGATE row of `interest_id` holds its declaration as untold while a
-    /// subscription of `subs` its peer may be told of meets its key; `None` for no such row.
+    /// Whether the AGGREGATE row of `interest_id`, which asks for the subscribers, holds their
+    /// declaration as untold while a subscription of `subs` its peer may be told of meets its key; `None` for no such row.
     #[cfg(all(
         feature = "storage-profile",
         feature = "interest-future",
@@ -5132,7 +5336,8 @@ impl<P: Storage> InterestSide<P> {
         let mut rows = Self::rows_mut(&mut self.rows, keys);
         let row = rows
             .iter_mut()
-            .find(|row| row.interest_id == interest_id && row.aggregate)?;
+            .find(|row| row.interest_id == interest_id && row.aggregate)
+            .filter(|row| row.asks.has(RowAsks::SUBSCRIBERS))?;
         Some(!row.announced && any_matches(subs, Some(&*row.keyexpr), face))
     }
 
@@ -5140,7 +5345,7 @@ impl<P: Storage> InterestSide<P> {
     fn forget(&mut self, keys: &P::Keys) {
         #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
         {
-            self.tells_every = false;
+            self.unasked = Unasked::None;
         }
         // The rows the keys lend are kept interests', which a build without them has none of.
         #[cfg(not(feature = "interest-future"))]
@@ -5242,6 +5447,7 @@ impl<P: Storage> InterestSide<P> {
                     interest_id: read.id,
                     keyexpr,
                     aggregate: false,
+                    asks: RowAsks::SUBSCRIBERS,
                     aggregate_decl_id: 0,
                     keyed,
                     watermark: 0,
@@ -5278,19 +5484,18 @@ impl<P: Storage> InterestSide<P> {
         })
     }
 
-    /// Whether the side holds as many rows as its quota admits: an Interest read now could keep
-    /// nothing of what it is owed.
+    /// Whether the side holds as many rows as its quota admits, or finds none more where its peers'
+    /// rows lie: an Interest read now could keep nothing of what it is owed.
     fn full(&self, keys: &P::Keys) -> bool {
-        !self
-            .quota
-            .admits_in::<P>(self.rows_ref(keys).len().saturating_add(1))
+        let rows = self.rows_ref(keys);
+        !self.quota.admits_in::<P>(rows.len().saturating_add(1)) || !rows.has_room()
     }
 
     /// Hand `answer` the first Interest a row keeps owed (`Self::owe`), with the entity id from
     /// which a declaration was made after it was read and whether the row holds the aggregated
     /// subscribers as told already, and let go of what the row kept of it: the row itself where it
-    /// kept nothing else. `answer` says whether it told the peer the declaration of the aggregated
-    /// subscribers by the row's id, which the row then holds as told. Whether one was owed.
+    /// kept nothing else. `answer` says what it told the peer by the row's id, which the row then
+    /// holds as told. Whether one was owed.
     fn answer_owed(&mut self, keys: &P::Keys, mut answer: OnOwedInterest<'_>) -> bool {
         let mut rows = Self::rows_mut(&mut self.rows, keys);
         let Some(row) = rows.iter_mut().find(|row| row.owed.asks(OwedCurrent::OWES)) else {
@@ -5317,8 +5522,11 @@ impl<P: Storage> InterestSide<P> {
         // already: the answer, which meets the ones held as it was read, does not tell it again.
         let made_from = owed.made_from.map(core::num::NonZeroU32::get);
         let told = answer.call(&read, made_from, row.aggregate && row.announced);
-        if told && row.aggregate {
-            row.announced = true;
+        if row.aggregate {
+            row.announced |= told.subscribers;
+            if told.queryables.is_some() {
+                row.asks.tell(told.queryables);
+            }
         }
         if !future {
             rows.retain(|row| row.keeps_future() || row.interest_id != id);
@@ -5367,23 +5575,42 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         table.answer_subscriber_interest(keys, subs, ask, answers)
     }
 
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// How the FUTURE Interests this side keeps ask for a subscriber on `key`, just declared:
-    /// whether a plain one asks for it, so its peer is told the declaration itself; and each
-    /// AGGREGATE one it meets whose declaration the peer was not told yet, handed to `aggregate`
-    /// with the id and the key it is declared by, and held as told when `aggregate` says it told
-    /// the peer (a frame with no room leaves it untold, for the next declaration to tell).
-    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    pub fn ask_declared(
+    /// Tell the peer, through `tell`, each declaration that answers an AGGREGATE Interest of its and
+    /// says another thing now than it was told, of those `moved` may have changed or of all:
+    /// `tell` is handed the kind, the id and the key it is declared by, and whether as complete, or
+    /// `None` for its end. `queryable` says what stands for the queryables on a key, handed the
+    /// peer's link. Whether all of them are settled: the first `tell` says was not told ends the
+    /// walk, and is told by the next.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-answer",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn settle_aggregates<L: LocalSubscribers + ?Sized>(
         &mut self,
-        key: &str,
-        aggregate: &mut dyn FnMut(u32, &str) -> bool,
+        subs: &L,
+        moved: Option<Moved<'_>>,
+        queryable: &dyn Fn(&str, FaceLink) -> Option<bool>,
+        tell: &mut TellAggregate<'_>,
     ) -> bool {
         let (table, keys) = self.parts();
-        table.ask_declared(keys, key, aggregate)
+        table.settle_aggregates(keys, subs, moved, queryable, tell)
     }
 
-    /// Whether the peer is told every subscriber, an Interest of its having found no row: one that
+    /// Whether the peer is told a subscriber on `key` itself, and for what.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-answer",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn itself(&mut self, key: &str) -> Itself {
+        let (table, keys) = self.parts();
+        table.itself(keys, key)
+    }
+
+    /// Whether the peer is told every subscriber since an Interest of its found no row: one that
     /// stood before that may be one it was told nothing of.
     #[cfg(all(
         feature = "declare-subscriber",
@@ -5393,24 +5620,20 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     ))]
     pub fn tells_every(&mut self) -> bool {
         let (table, _) = self.parts();
-        table.interests.tells_every
+        table.interests.unasked == Unasked::Since
     }
 
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    /// How the FUTURE Interests this side keeps asked for a subscriber on `key`, just gone from
-    /// `subs`: whether a plain one asked for it, so its peer is told the retraction itself; and
-    /// each AGGREGATE one it met whose declaration the peer was told and that no subscription of
-    /// `subs` its peer may be told of meets any more, handed to `gone` with the id it was
-    /// declared by, and held as untold when `gone` says it told the peer.
-    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    pub fn ask_retracted<L: LocalSubscribers + ?Sized>(
-        &mut self,
-        subs: &L,
-        key: &str,
-        gone: &mut dyn FnMut(u32) -> bool,
-    ) -> bool {
-        let (table, keys) = self.parts();
-        table.ask_retracted(keys, subs, key, gone)
+    /// The peer's link came up and is told every subscriber the session holds, whatever it asks, as
+    /// the end of that push says (the `DeclareFinal` of the initial interest).
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-answer",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn tell_every_unasked(&mut self) {
+        let (table, _) = self.parts();
+        table.interests.unasked = Unasked::Every;
     }
 }
 
@@ -5541,7 +5764,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// Interest whose key names a declaration the peer never made is answered with nothing, as
     /// every sibling plane drops one. `answer` says whether it told the peer the declaration of
     /// the aggregated subscribers by the kept row's id, which the row then holds as told, so the
-    /// last subscriber it stood for retracts it ([`Self::ask_retracted`]).
+    /// last subscriber it stood for retracts it ([`Self::settle_aggregates`]).
     #[cfg(all(
         feature = "storage-profile",
         feature = "interest-future",
@@ -5690,36 +5913,59 @@ impl<P: Storage> SubscriberPeer<P> {
             kept: None,
         };
         answer.settle(interests, keys, &asked, interest.c());
-        let to_keep = keeps && interest.f() && body.su();
-        // A key past the bound is held by no row, and its CURRENT half reaches no subscription.
-        let kept = pattern
-            .filter(|_| to_keep)
-            .and_then(|pattern| interests.keep(keys, subs, id, pattern, body.ag()).ok());
-        let unkept = to_keep && kept.is_none();
+        let to_keep =
+            RowAsks::of(body.su(), body.qu() && body.ag()).filter(|_| keeps && interest.f());
+        // A key past the bound is held by no row, and its CURRENT half reaches no declaration.
+        let kept = pattern.zip(to_keep).and_then(|(pattern, asks)| {
+            interests
+                .keep(keys, subs, id, pattern, body.ag(), asks)
+                .ok()
+        });
+        let unkept = to_keep.is_some() && kept.is_none();
         if unkept {
             interests.count_unkept_future();
-            interests.tells_every = true;
+            if body.su() && interests.unasked == Unasked::None {
+                interests.unasked = Unasked::Since;
+            }
         }
         if !interest.c() {
             return A::ENDED;
         }
-        // An aggregate is retracted by the id of its row. With no row the answer declares each
-        // subscriber by its own id, which its end names.
+        // An aggregate no row holds is answered under its key too, by an id no other declaration
+        // has, and its end is never told: its asker reads its answer by equality of keys and would
+        // send nothing to an entity told on a wider one, where it now sends on past the last.
+        let own_id = if unkept && asked.aggregate {
+            subs.take_entity_id()
+        } else {
+            None
+        };
         let read = LinkInterest {
-            kept,
-            aggregate: asked.aggregate && !unkept,
+            kept: kept.or(own_id),
             ..asked
         };
         answer.answer(interests, keys, &*subs, &read)
     }
 
     /// Whether a plain FUTURE Interest this side keeps asks for a subscriber on `key`, or its peer
-    /// is told every one, so its peer is told the subscriber itself and its end
-    /// ([`Self::ask_declared`], [`Self::ask_retracted`]).
+    /// is told every one, so its peer is told the subscriber itself and its end ([`Self::itself`]).
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
     pub(crate) fn tells_itself(&self, keys: &P::Keys, key: &str) -> bool {
+        self.itself(keys, key) != Itself::No
+    }
+
+    /// Whether the peer is told a subscriber on `key` itself, and for what.
+    #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
+    pub(crate) fn itself(&self, keys: &P::Keys, key: &str) -> Itself {
         let mut rows = self.interests.rows_ref(keys).into_rows();
-        self.interests.tells_every || rows.any(|row| !row.aggregate && row.asks_for(key))
+        if self.interests.unasked == Unasked::Since
+            || rows.any(|row| !row.aggregate && row.asks_for(key))
+        {
+            return Itself::Asked;
+        }
+        match self.interests.unasked {
+            Unasked::None => Itself::No,
+            Unasked::Since | Unasked::Every => Itself::Unasked,
+        }
     }
 
     /// Hand `each` the id and the key of every AGGREGATE declaration the peer holds: told it and
@@ -5733,64 +5979,83 @@ impl<P: Storage> SubscriberPeer<P> {
         }
     }
 
-    /// How the FUTURE Interests this side keeps ask for a subscriber on `key`, just declared:
-    /// whether a plain one asks for it or the peer is told every subscriber, so its peer is told the
-    /// declaration itself; and each AGGREGATE one it meets whose declaration the peer was not told
-    /// yet, handed to `aggregate` with the id and the key it is declared by, and held as told when
-    /// `aggregate` says it told the peer (a frame with no room leaves it untold, for the next
-    /// declaration to tell).
+    /// Hand `each` the id, the key and the completeness of every declaration of aggregated queryables
+    /// the peer holds.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    pub(crate) fn ask_declared(
-        &mut self,
+    pub(crate) fn each_queryables_told(
+        &self,
         keys: &P::Keys,
-        key: &str,
-        aggregate: &mut dyn FnMut(u32, &str) -> bool,
-    ) -> bool {
-        let mut plain = self.interests.tells_every;
-        let InterestSide { rows, .. } = &mut self.interests;
-        for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.asks_for(key) {
-                continue;
-            }
-            if !row.aggregate {
-                plain = true;
-            } else if !row.announced && aggregate(row.aggregate_decl_id, &row.keyexpr) {
-                row.announced = true;
+        each: &mut dyn FnMut(u32, &str, bool),
+    ) {
+        for row in self.interests.rows_ref(keys).into_rows() {
+            if let Some(complete) = row.asks.told() {
+                each(row.aggregate_decl_id, &row.keyexpr, complete);
             }
         }
-        plain
     }
 
-    /// How the FUTURE Interests this side keeps asked for a subscriber on `key`, just gone from
-    /// `subs`: whether a plain one asked for it or the peer is told every subscriber, so its peer is
-    /// told the retraction itself; and each AGGREGATE one it met whose declaration the peer was told
-    /// and that no subscription of `subs` its peer may be told of meets any more, handed to `gone`
-    /// with the id it was declared by, and held as untold when `gone` says it told the peer.
+    /// Tell the peer, through `tell`, each declaration it holds or lacks in answer to an AGGREGATE
+    /// Interest this side keeps that says another thing now than it was told: that a subscriber of
+    /// `subs` stands for it, or that a queryable does and whether as complete, as `queryable` says,
+    /// handed the declaration's key and the peer's link; `None` for its end. What `tell` says was
+    /// told is held as told, and the first it says was not ends the walk: whether all of them are
+    /// settled. With `moved`, only those its going or coming may have changed. The one place that
+    /// holds what stands against what was told, so a declaration told in part whose entity went, and
+    /// one told twice, are both settled by it.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    pub(crate) fn ask_retracted<L: LocalSubscribers + ?Sized>(
+    pub(crate) fn settle_aggregates<L: LocalSubscribers + ?Sized>(
         &mut self,
         keys: &P::Keys,
         subs: &L,
-        key: &str,
-        gone: &mut dyn FnMut(u32) -> bool,
+        moved: Option<Moved<'_>>,
+        queryable: &dyn Fn(&str, FaceLink) -> Option<bool>,
+        tell: &mut TellAggregate<'_>,
     ) -> bool {
+        #[cfg(not(feature = "declare-queryable"))]
+        let _ = queryable;
         let face = self.interests.face;
-        let mut plain = self.interests.tells_every;
-        let InterestSide { rows, .. } = &mut self.interests;
-        for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
-            if !row.asks_for(key) {
+        let of = |kind| moved.is_none_or(|moved| moved.kind == kind);
+        for row in InterestSide::<P>::rows_mut(&mut self.interests.rows, keys).iter_mut() {
+            if !row.aggregate {
                 continue;
             }
-            if !row.aggregate {
-                plain = true;
-            } else if row.announced
-                && !any_matches(subs, Some(&*row.keyexpr), face)
-                && gone(row.aggregate_decl_id)
+            let key = moved.map_or(&*row.keyexpr, |moved| moved.key);
+            // One whose peer was told what the change leaves it saying is not matched against its key.
+            if of(DeclaredKind::Subscriber)
+                && moved.is_none_or(|moved| moved.stands.is_some() != row.announced)
+                && row.asks_for(key)
             {
-                row.announced = false;
+                let now = moved.is_some_and(|moved| moved.stands.is_some())
+                    || any_matches(subs, Some(&*row.keyexpr), face);
+                if now != row.announced {
+                    let word = now.then_some(false);
+                    if !tell(
+                        DeclaredKind::Subscriber,
+                        row.aggregate_decl_id,
+                        &row.keyexpr,
+                        word,
+                    ) {
+                        return false;
+                    }
+                    row.announced = now;
+                }
+            }
+            #[cfg(feature = "declare-queryable")]
+            if of(DeclaredKind::Queryable)
+                && moved.is_none_or(|moved| moved.may_change(row.asks.told()))
+                && row.asks_for_queryable(key)
+            {
+                let now = queryable(&row.keyexpr, face);
+                if now != row.asks.told() {
+                    let kind = DeclaredKind::Queryable;
+                    if !tell(kind, row.aggregate_decl_id, &row.keyexpr, now) {
+                        return false;
+                    }
+                    row.asks.tell(now);
+                }
             }
         }
-        plain
+        true
     }
 
     /// Forget this peer's interests, because its
@@ -6708,7 +6973,7 @@ mod tests {
         let mut peer: SubscriberPeer = SubscriberPeer::default();
         peer.dispatch(
             &Default::default(),
-            &mut tables,
+            &mut *tables,
             &mut (),
             &NetworkMessage::Push(Box::new(push_with_keyexpr("topic/a"))),
             Reliability::Reliable,
@@ -6717,7 +6982,7 @@ mod tests {
         );
         peer.dispatch(
             &Default::default(),
-            &mut tables,
+            &mut *tables,
             &mut (),
             &NetworkMessage::Push(Box::new(push_with_keyexpr("topic/b"))),
             Reliability::Reliable,
@@ -8079,7 +8344,9 @@ mod tests {
             spaces.peer().get(&7).is_none(),
             "the one peer of a link reads nothing of a member's id"
         );
-        let most = u16::try_from(crate::caps::MAX_MEMBER_KEYEXPRS).expect("the bound fits an id");
+        let bound = crate::caps::MAX_MEMBER_KEYEXPRS;
+        // A member that may declare every id is asked for some past a microcontroller's 16.
+        let most = u16::try_from(bound.min(40)).expect("the bound fits an id");
         let mut declare = |id: u16| {
             let wire = fx::stamped(fx::declare(fx::decl_kexpr(id.into(), "theirs/more")))
                 .try_as_borrowed()
@@ -8107,14 +8374,15 @@ mod tests {
         for id in 100..100 + most - 1 {
             assert_eq!(declare(id).1, 0, "id {id} is within the member's bound");
         }
+        let one_more = if bound > 40 { (41, 0) } else { (bound, 1) };
         assert_eq!(
             declare(99),
-            (crate::caps::MAX_MEMBER_KEYEXPRS, 1),
+            one_more,
             "past the member's bound: nothing bound, one refusal counted"
         );
         assert_eq!(
             declare(7),
-            (crate::caps::MAX_MEMBER_KEYEXPRS, 1),
+            one_more,
             "CONTROL: an id it holds is declared again"
         );
     }
@@ -11125,7 +11393,7 @@ mod fixed_backing_interest_tests {
     fn a_future_interest_the_full_table_cannot_hold_is_counted() {
         let mut reg = registry_with(0);
         let written = Recorder::default();
-        for id in 0..caps::MAX_INBOUND_SUB_INTERESTS as u64 {
+        for id in 0..caps::INLINE_SUB_INTERESTS as u64 {
             ask(&mut reg, id, (false, false, true), &written);
         }
         assert_eq!(reg.interest_refusals().future_interests, 0);
@@ -11145,7 +11413,7 @@ mod fixed_backing_interest_tests {
     fn an_aggregate_current_interest_without_its_row_is_refused_not_answered_empty() {
         let mut reg = registry_with(1);
         let written = Recorder::default();
-        for id in 0..caps::MAX_INBOUND_SUB_INTERESTS as u64 {
+        for id in 0..caps::INLINE_SUB_INTERESTS as u64 {
             ask(&mut reg, id, (false, false, true), &written);
         }
         assert!(written.take().is_empty());
@@ -11683,8 +11951,8 @@ mod match_memo_position_tests {
 }
 
 /// The announcements a heap table writes: every row of its interests is read where the table's
-/// moves are reconciled, so a heap table holding more rows than `MAX_INBOUND_SUB_INTERESTS`
-/// announces to every one of them, where a list of the build's fixed policy would stop at that
+/// moves are reconciled, so a heap table holding more rows than a table of the fixed policy
+/// (`INLINE_SUB_INTERESTS`) announces to every one of them, where a list of the build's fixed policy would stop at that
 /// many without counting the rest.
 ///
 /// Only a build whose interest tables may grow past that count has the case: a fixed build, and
@@ -11712,7 +11980,7 @@ mod heap_table_interest_answer_tests {
     }
 
     /// One interest more than a table of the fixed policy holds.
-    const INTERESTS: u64 = caps::MAX_INBOUND_SUB_INTERESTS as u64 + 1;
+    const INTERESTS: u64 = caps::INLINE_SUB_INTERESTS as u64 + 1;
 
     /// Ask `reg` the match-all interest `interest_id` of these flags, its answer written into
     /// `answers`.

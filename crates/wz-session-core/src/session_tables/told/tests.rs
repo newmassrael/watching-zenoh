@@ -49,7 +49,8 @@ impl RowCallbacks for NotKept {
     type Published<Row> = Unpublished;
 }
 
-type Tables = SessionTables<Kept, Built>;
+type OfFaces = SessionTables<Kept, Built>;
+type Tables = std::boxed::Box<OfFaces>;
 
 const FACE: ToldFace = ToldFace::of(FaceLink::UNNAMED);
 
@@ -274,7 +275,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
     let mut from = 0;
     let mut walked = std::vec::Vec::new();
     while let Some(row) = next(&mut from, &|_| true) {
-        let place = Tables::told_place(row).expect("a told row's place");
+        let place = OfFaces::told_place(row).expect("a told row's place");
         assert_eq!(from, place + 1, "the walk moved past {row:?}");
         let mut again = place;
         assert_eq!(next(&mut again, &|_| true), Some(row), "the row at {place}");
@@ -287,7 +288,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
         Some(rows[2]),
         "a row not wanted is passed over"
     );
-    let past = Tables::told_place(rows[0]).expect("a place") + 1;
+    let past = OfFaces::told_place(rows[0]).expect("a place") + 1;
     let mut past = past;
     assert_eq!(next(&mut past, &|_| true), Some(rows[1]), "from a place on");
 }
@@ -1136,7 +1137,7 @@ fn a_row_in_a_slot_taken_again_is_told_to_no_face() {
 /// CONTROL is the row declared. Turned red by a state of no bytes that answers a face owed.
 #[test]
 fn tables_that_keep_nothing_owe_nothing() {
-    let mut tables: SessionTables<NotKept, Built> = of_build();
+    let mut tables = of_build::<NotKept>();
     let declared = tables
         .declare_subscriber("demo/none", Locality::Any, KeyForm::default(), 0)
         .expect("CONTROL");
@@ -1680,7 +1681,7 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
     tables.owe_face(5);
     assert_eq!(tables.next_owing_face(0), Some(5));
     assert_eq!(tables.next_owing_face(6), None);
-    let mut untold: SessionTables<NotKept, Built> = of_build();
+    let mut untold = of_build::<NotKept>();
     let row = DeclaredRow::of(
         untold
             .declare_subscriber("demo/faces", Locality::Any, KeyForm::default(), 0)
@@ -1744,7 +1745,7 @@ fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
     assert_eq!(tables.told.owed, 0..usize::MAX, "CONTROL");
     let first = subscribe(&mut tables, "demo/marks/a");
     let place =
-        |row: &Declared<kind::Subscriber>| Tables::told_place(sub_row(row)).expect("a told row");
+        |row: &Declared<kind::Subscriber>| OfFaces::told_place(sub_row(row)).expect("a told row");
     let at = place(&first);
     assert_eq!(
         tables.told.owed,
@@ -2140,13 +2141,13 @@ fn the_entities_are_told_one_kind_after_another_and_a_stopped_walk_goes_on_at_th
         |_, _| true,
         &mut None,
     ) {
-        assert_eq!(Tables::told_place(row), Some(from - 1), "{row:?}");
+        assert_eq!(OfFaces::told_place(row), Some(from - 1), "{row:?}");
         walked.push(row);
         assert!(walked.len() < 64, "a walk that does not end");
     }
     assert_eq!(walked, told, "subscribers, then queryables, then the token");
     for (stopped_past, next) in [(second_sub, first_queryable), (second_queryable, token)] {
-        let mut from = Tables::told_place(stopped_past).expect("a place") + 1;
+        let mut from = OfFaces::told_place(stopped_past).expect("a place") + 1;
         assert_eq!(
             tables.next_declared::<Said<'_>>(
                 &mut from,
@@ -2206,7 +2207,7 @@ fn a_walk_of_some_tables_reads_no_row_of_another() {
             |_, _| true,
             &mut None,
         ) {
-            assert_eq!(Tables::told_place(row), Some(from - 1), "{row:?}");
+            assert_eq!(OfFaces::told_place(row), Some(from - 1), "{row:?}");
             rows.push(row);
             assert!(rows.len() < 64, "a walk that does not end");
         }
@@ -2245,7 +2246,7 @@ fn a_walk_of_some_tables_reads_no_row_of_another() {
         ToldPasses::NONE,
         "no row of a matching listener is told"
     );
-    let mut past = Tables::told_place(sub).expect("a place") + 1;
+    let mut past = OfFaces::told_place(sub).expect("a place") + 1;
     assert_eq!(
         tables.next_declared::<Said<'_>>(
             &mut past,
@@ -2309,7 +2310,7 @@ fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
         assert_eq!(stage(&tables), KeyexprStage::OnWire);
     }
 
-    let mut none: SessionTables<NotKept, Built> = of_build();
+    let mut none = of_build::<NotKept>();
     none.rule(&ruled(DeclaredKeyAnnounce::AtDeclare));
     let key = none.declare_keyexpr("demo/k").expect("a key").handle;
     none.untell_keyexprs(&[Some(key)]);
@@ -2493,7 +2494,7 @@ fn a_tokens_word_finds_all_its_slot_says_in_one_look() {
     assert!(tables.undeclare_token(token.handle).is_some());
     assert!(tables.standing_token(word).is_none(), "a token gone");
 
-    let mut none: SessionTables<NotKept, Built> = of_build();
+    let mut none = of_build::<NotKept>();
     let token = none
         .declare_token("demo/t", KeyForm::default())
         .expect("a row");

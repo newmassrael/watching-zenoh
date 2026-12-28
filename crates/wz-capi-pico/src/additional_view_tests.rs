@@ -122,6 +122,7 @@ mod replay_types {
 
     stands_for!(
         view::ext_interface::zext_after_answer_t => crate::ext_interface::zext_after_answer_t,
+        view::ext_interface::zext_after_answer_link_t => crate::ext_interface::zext_after_answer_link_t,
         view::zid::z_id_t => crate::zid::z_id_t,
         view::pubsub::z_loaned_publisher_t => crate::pubsub::z_loaned_publisher_t,
         view::pubsub::z_publisher_put_options_t => crate::pubsub::z_publisher_put_options_t,
@@ -204,6 +205,32 @@ mod replay_sample_types {
     };
 }
 
+// The put of a message's pieces, and the report both it and the binding's put write.
+#[cfg(any(
+    feature = "replay-cache",
+    feature = "transfer-sender",
+    all(
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    )
+))]
+mod send_report_types {
+    use super::{view, InCore};
+
+    stands_for!(view::publication::zext_send_report_t => crate::publication::zext_send_report_t);
+}
+#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+mod piece_put_types {
+    use super::{view, InCore};
+
+    stands_for!(
+        view::publication::zext_publisher_put_options_t => crate::publication::zext_publisher_put_options_t,
+    );
+}
+
 // The publisher the transfer sender puts on, when the replay doors do not already name it.
 #[cfg(all(feature = "transfer-sender", not(feature = "replay-cache")))]
 mod transfer_publisher_types {
@@ -264,7 +291,6 @@ mod transfer_binding_types {
         view::connectivity::z_owned_transport_events_listener_t => crate::connectivity::z_owned_transport_events_listener_t,
         view::connectivity::z_moved_transport_events_listener_t => crate::connectivity::z_moved_transport_events_listener_t,
         view::connectivity::z_transport_events_listener_options_t => crate::connectivity::z_transport_events_listener_options_t,
-        view::publication::zext_send_report_t => crate::publication::zext_send_report_t,
         view::publication::zext_put_options_t => crate::publication::zext_put_options_t,
     );
 
@@ -389,7 +415,6 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(pubsub::z_closure_sample(_, _, _, _));
     same_fn!(pubsub::z_closure_sample_move(_));
     same_fn!(pubsub::z_declare_subscriber(_, _, _, _, _));
-    same_fn!(pubsub::z_publisher_put(_, _, _));
     same_fn!(pubsub::z_sample_payload(_));
     same_fn!(pubsub::z_subscriber_loan(_));
     same_fn!(pubsub::z_subscriber_move(_));
@@ -477,10 +502,61 @@ fn every_function_and_value_of_the_sample_closure_is_the_core_s() {
     );
 }
 
-#[cfg(feature = "transfer-sender")]
+/// The put of a message's pieces: the function's signature, and the structs it is handed where the
+/// core reads and writes them.
+#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
 #[test]
-fn every_function_the_transfer_sender_imports_has_the_core_s_signature() {
-    same_fn!(pubsub::z_publisher_put(_, _, _));
+fn the_put_of_a_piece_has_the_core_s_signature_and_layout() {
+    same_fn!(publication::zext_publisher_put(_, _, _, _));
+    assert_eq!(
+        view::publication::ZEXT_SEND_SENT,
+        crate::publication::ZEXT_SEND_SENT
+    );
+    assert_eq!(
+        view::publication::ZEXT_SEND_PARTIAL,
+        crate::publication::ZEXT_SEND_PARTIAL
+    );
+    same_size!(
+        view::publication::zext_send_report_t,
+        crate::publication::zext_send_report_t
+    );
+    same_fields!(
+        view::publication::zext_send_report_t,
+        crate::publication::zext_send_report_t;
+        struct_size,
+        outcome,
+        reserved
+    );
+    same_fields!(
+        view::publication::zext_publisher_put_options_t,
+        crate::publication::zext_publisher_put_options_t;
+        struct_size,
+        report
+    );
+    assert_eq!(
+        offset_of!(
+            view::publication::zext_publisher_put_options_t,
+            how_unstated
+        ),
+        offset_of!(crate::publication::zext_publisher_put_options_t, qos)
+    );
+    assert_eq!(
+        offset_of!(
+            view::publication::zext_publisher_put_options_t,
+            whom_unstated
+        ),
+        offset_of!(
+            crate::publication::zext_publisher_put_options_t,
+            destination
+        )
+    );
+    // The struct the core takes from a program ends no earlier than its base.
+    let base = <crate::publication::zext_publisher_put_options_t as crate::sized_in::SizedIn>::BASE;
+    assert!(size_of::<view::publication::zext_publisher_put_options_t>() >= base);
+    assert_eq!(
+        view::publication::zext_publisher_put_options_t::default().struct_size,
+        size_of::<view::publication::zext_publisher_put_options_t>()
+    );
 }
 
 #[cfg(feature = "transfer-receiver")]
@@ -640,6 +716,10 @@ fn every_function_and_value_the_transfer_binding_imports_is_the_core_s() {
         view::publication::ZEXT_SEND_HELD_BACK,
         crate::publication::ZEXT_SEND_HELD_BACK
     );
+    assert_eq!(
+        view::publication::ZEXT_SEND_PARTIAL,
+        crate::publication::ZEXT_SEND_PARTIAL
+    );
     same_size!(view::zid::z_id_t, crate::zid::z_id_t);
     same_size!(
         view::pubsub::z_owned_closure_sample_t,
@@ -795,6 +875,15 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         view::ext_interface::zext_after_answer_t,
         crate::ext_interface::zext_after_answer_t;
         run, context, reserved_next, reserved_waits, awaits
+    );
+    same_size!(
+        view::ext_interface::zext_after_answer_link_t,
+        crate::ext_interface::zext_after_answer_link_t
+    );
+    same_fields!(
+        view::ext_interface::zext_after_answer_link_t,
+        crate::ext_interface::zext_after_answer_link_t;
+        after, publisher, link, reserved_words, reserved, passes_from, gives_up
     );
     same_size!(view::query::z_owned_query_t, crate::query::z_owned_query_t);
     same_size!(
@@ -981,12 +1070,16 @@ fn every_constant_the_replay_doors_read_is_the_core_s() {
             view_ext::ZEXT_AFTER_ANSWER_ROOM,
             view_ext::ZEXT_AFTER_ANSWER_OVER_SHORT,
             view_ext::ZEXT_AFTER_ANSWER_PUTS,
+            view_ext::ZEXT_AFTER_ANSWER_LEFT,
+            view_ext::ZEXT_AFTER_ANSWER_AGAIN,
         ],
         [
             core_ext::ZEXT_AFTER_ANSWER_OVER,
             core_ext::ZEXT_AFTER_ANSWER_ROOM,
             core_ext::ZEXT_AFTER_ANSWER_OVER_SHORT,
             core_ext::ZEXT_AFTER_ANSWER_PUTS,
+            core_ext::ZEXT_AFTER_ANSWER_LEFT,
+            core_ext::ZEXT_AFTER_ANSWER_AGAIN,
         ]
     );
     assert_eq!(view::zid::Z_ID_SIZE, crate::zid::Z_ID_SIZE);

@@ -1432,13 +1432,14 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
-    /// The lease the link's established session adopted, in milliseconds: the longest a link that
-    /// waits for its stream to take what it owes may see none of it taken before it ends as lost,
-    /// as upstream's link ends once its lease runs out
+    /// The lease the link's established session adopted, the one its peer said, in milliseconds: the
+    /// longest a link that waits for its stream to take what it owes may see none of it taken before
+    /// it ends as lost, as upstream's link ends once its lease runs out
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
-    /// A driver that never waits for its stream has nothing to bound. A driver that WRAPS another
-    /// must forward this.
+    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`), and
+    /// all a peer says of how long it is silent, which a close listens for ([`CloseWait::PeerEnd`]).
+    /// A driver that waits for neither has nothing to bound. A driver that WRAPS another must
+    /// forward this.
     fn set_lease(&self, lease_ms: u64) {
         let _ = lease_ms;
     }
@@ -3946,8 +3947,8 @@ pub enum CloseWait {
     /// The stream's room for what the link holds, no longer than the close's wait
     /// ([`TxPipeline::close_wait_us`]), and not the peer's end.
     Room,
-    /// The room as [`Self::Room`], then the peer's end of its stream or its having every byte,
-    /// within the link's linger.
+    /// The room as [`Self::Room`], then the peer's end of its stream, or its silence for the lease it
+    /// said with every byte in its stack, within the link's linger.
     PeerEnd,
 }
 

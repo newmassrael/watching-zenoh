@@ -1223,6 +1223,7 @@ mod tests {
             remote_decls: 4,
             shared_decls: 0,
             interests: 4,
+            shared_interests: 0,
         };
         crate::peer_tables::lend_peer_pools(
             &mut arena(rows.arena_bytes().expect("small pools")),

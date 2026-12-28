@@ -575,9 +575,10 @@ const _: LimitDomain = MaxDeclaredKeyexprs::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxDeclaredKeyexprsHeld = Limited<MaxDeclaredKeyexprs, { MaxDeclaredKeyexprs::HELD }>;
 
-/// `MAX_INBOUND_SUB_INTERESTS`: The peers' interests in this session's subscribers that the
-/// session remembers, so that a subscriber declared later is announced to them: one per
-/// publisher a peer holds with a write filter.
+/// `MAX_INBOUND_SUB_INTERESTS`: The interests in this session's subscribers, and a client's
+/// aggregated ones in its queryables, that one peer may have it remember, so that what is
+/// declared later is announced to it: one per publisher or querier the peer holds with a
+/// write filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxInboundSubInterests;
 

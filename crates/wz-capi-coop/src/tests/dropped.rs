@@ -4,7 +4,8 @@
 //! What the log says of a message of the link's peer the session drops with the link kept: a
 //! network message whose id names no kind, as an error, and a reply or the end of the replies to a
 //! request no get waits for, as a warning; and a declaration its face's rows have no place for, or a
-//! query past those the session keeps, as a warning too. Each is told once with the link it came by, a repeat at each doubling, and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
+//! query past those the session keeps, as a warning too, and so is a message in fragments longer than
+//! the longest the session rejoins. Each is told once with the link it came by, a repeat at each doubling, and the link goes on: the CONTROL of each test is a get the peer answers after it, whose own
 //! reply and Final are told of nowhere.
 //!
 //! No build sends a kind it does not know, so the world rewrites one on its way
@@ -29,11 +30,21 @@ fn opened(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
 
 /// [`opened`], what the session states of its own made by `states`.
 fn opened_with(sim: &Sim, states: impl FnOnce(&mut Stated)) -> (StandIn, EngineHold<SimEngine>) {
-    warnings::keep();
-    let router = sim.stand_in(CatchAll::None);
     let mut config = sim.config();
     states(&mut config);
-    let engine = sim.open(config);
+    let policy = crate::engine::resolve_policy(&config);
+    opened_under(sim, config, policy)
+}
+
+/// [`opened`] of `config` under `policy`, the snapshot of the session's policies.
+fn opened_under(
+    sim: &Sim,
+    config: Stated,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> (StandIn, EngineHold<SimEngine>) {
+    warnings::keep();
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_under(config, policy);
     settle(
         sim,
         &router,
@@ -471,6 +482,182 @@ fn a_repeated_drop_is_told_at_each_doubling() {
         for (line, so_far) in warned.iter().zip([1, 2, 4]) {
             assert!(line.ends_with(&format!("; {so_far} so far")), "{warned:?}");
         }
+        answers_on(&sim, &engine);
+    });
+}
+
+/// The longest message the sessions below rejoin: past a stand-in's batch, so each message of the
+/// tests crosses in fragments, and within the build's own bound.
+const LONGEST: usize = 3_000;
+
+/// A payload whose message, its key and headers with it, is within [`LONGEST`].
+static WITHIN: [u8; LONGEST - 100] = [0x11; LONGEST - 100];
+
+/// A payload as long as [`LONGEST`], so its key and headers take its message past it.
+static PAST: [u8; LONGEST] = [0x22; LONGEST];
+
+/// Have the session rejoin no message past [`LONGEST`].
+fn bounded(config: &mut Stated) {
+    config.link_rx.max_message_size = LONGEST;
+}
+
+/// The line of a message past the bound names the limit that states it, and `dropped` messages
+/// received were dropped in all.
+fn told_overlong(engine: &EngineHold<SimEngine>, dropped: usize) {
+    told(false, "(PICO_FRAG_MAX_BYTES, ");
+    counted(engine, dropped);
+}
+
+/// The session counts `dropped` messages received and dropped, in a build that counts them.
+fn counted(engine: &EngineHold<SimEngine>, dropped: usize) {
+    #[cfg(feature = "transport-stats")]
+    assert_eq!(engine.transport_stats().rx.n_dropped, dropped);
+    #[cfg(not(feature = "transport-stats"))]
+    let _ = (engine, dropped);
+}
+
+/// What a subscriber of `engine` on `demo/in` hears: the length of each payload.
+#[cfg(feature = "push")]
+fn lengths_heard(engine: &EngineHold<SimEngine>) -> std::sync::Arc<std::sync::Mutex<Vec<usize>>> {
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = heard.clone();
+    engine
+        .declare_entity_on_wire(
+            "demo/in",
+            wz_capi_port::WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                wz_session_core::locality::Locality::Any,
+                wz_capi_port::SubscriberSink::shared(
+                    move |sample: &wz_session_core::sink::SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.len());
+                    },
+                ),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    heard
+}
+
+/// A put whose message is longer than the longest the session rejoins is dropped with a warning that
+/// names the limit, at the first and at each doubling, and counted each time; one just within it is
+/// heard, told of nowhere and not counted, before and after. Turned red by a drop said nowhere
+/// (`DirectSink::event` asking for the chains refused a buffer alone), not counted
+/// (`DirectSink::hand`), or by a bound that counts the payload alone.
+#[cfg(feature = "push")]
+#[test]
+fn a_put_past_the_longest_rejoined_is_told_and_counted_and_one_within_is_heard() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_with(&sim, bounded);
+        let heard = lengths_heard(&engine);
+        sim.rest(&engine);
+        settle(&sim, &router, &engine, Command::Push("demo/in", &WITHIN));
+        assert_eq!(*heard.lock().unwrap(), [WITHIN.len()], "CONTROL: rejoined");
+        assert_eq!(warnings::take(), [""; 0], "CONTROL: told of nowhere");
+        counted(&engine, 0);
+        settle(&sim, &router, &engine, Command::Push("demo/in", &PAST));
+        told_overlong(&engine, 1);
+        settle(&sim, &router, &engine, Command::Push("demo/in", &PAST));
+        told(false, "; 2 so far");
+        settle(&sim, &router, &engine, Command::Push("demo/in", &PAST));
+        assert_eq!(warnings::take(), [""; 0], "between two doublings");
+        counted(&engine, 3);
+        settle(&sim, &router, &engine, Command::Push("demo/in", &WITHIN));
+        assert_eq!(*heard.lock().unwrap(), [WITHIN.len(); 2]);
+        answers_on(&sim, &engine);
+    });
+}
+
+/// A reply longer than the longest the session rejoins is told and counted as a put is, and its get
+/// ends with none; one just within it answers its get. Turned red by a reply dropped in silence.
+#[test]
+fn a_reply_past_the_longest_rejoined_is_told_and_its_get_ends_with_none() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_with(&sim, bounded);
+        for (key, value) in [("demo/within", &WITHIN[..]), ("demo/past", &PAST[..])] {
+            settle(&sim, &router, &engine, Command::Answer(key, value));
+        }
+        let answers = |key| {
+            let (issued, leg) = ask(&engine, key, &remote_get(), None);
+            assert_eq!(issued, Ok(1), "one leg: the link's peer");
+            sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
+            let replies = leg.lock().unwrap().replies.len();
+            replies
+        };
+        assert_eq!(answers("demo/within"), 1, "CONTROL: rejoined");
+        assert_eq!(warnings::take(), [""; 0], "CONTROL: told of nowhere");
+        counted(&engine, 0);
+        assert_eq!(answers("demo/past"), 0, "the reply dropped");
+        told_overlong(&engine, 1);
+        answers_on(&sim, &engine);
+    });
+}
+
+/// A get of a peer whose request is longer than the longest the session rejoins asks no queryable and
+/// is told and counted as a put is; one just within it is asked. Turned red by a query dropped in
+/// silence.
+#[cfg(all(wz_owes_answers, not(wz_one_lock)))]
+#[test]
+fn a_query_past_the_longest_rejoined_is_told_and_asks_no_queryable() {
+    use super::queryable::declare;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_with(&sim, bounded);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let seen = asked.clone();
+        declare(&engine, "demo/asked", move |_, _query, _row| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        let query = |rid, bytes| {
+            settle(
+                &sim,
+                &router,
+                &engine,
+                Command::QueryLong(rid, "demo/asked", bytes),
+            );
+        };
+        query(1, WITHIN.len());
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "CONTROL: rejoined");
+        assert_eq!(warnings::take(), [""; 0], "CONTROL: told of nowhere");
+        counted(&engine, 0);
+        query(2, PAST.len());
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the query dropped");
+        told_overlong(&engine, 1);
+        answers_on(&sim, &engine);
+    });
+}
+
+/// Where the session's faces rejoin in Routers (`reassembly-router` on), the Router says the first
+/// message past the bound in the one line there is of it, the session adding none, and each is
+/// counted. Turned red by a session that says it beside the Router (`dropped::tell` without its look at
+/// the policy), or that counts what its links' own buffers dropped alone.
+#[cfg(all(feature = "push", feature = "reassembly-router"))]
+#[test]
+fn a_put_past_the_longest_a_router_rejoins_is_told_in_one_line_and_counted() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut config = sim.config();
+        bounded(&mut config);
+        let policy = super::in_routers(crate::engine::resolve_policy(&config));
+        let (router, engine) = opened_under(&sim, config, policy);
+        settle(&sim, &router, &engine, Command::Push("demo/in", &WITHIN));
+        assert_eq!(warnings::take(), [""; 0], "CONTROL: rejoined");
+        counted(&engine, 0);
+        settle(&sim, &router, &engine, Command::Push("demo/in", &PAST));
+        let said = warnings::take();
+        assert_eq!(said.len(), 1, "one line: {said:?}");
+        assert!(
+            said[0].starts_with("reassembly: ") && said[0].contains("(PICO_FRAG_MAX_BYTES "),
+            "{said:?}"
+        );
+        counted(&engine, 1);
+        settle(&sim, &router, &engine, Command::Push("demo/in", &PAST));
+        assert_eq!(warnings::take(), [""; 0], "said once");
+        counted(&engine, 2);
         answers_on(&sim, &engine);
     });
 }

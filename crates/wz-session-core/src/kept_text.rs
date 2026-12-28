@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a reader keeps of a text it read, in bytes another holds for it: a value of the reader's
-//! own type and the numbers after it ([`keep`], [`kept`]), alone or past the whole text they were
+//! own type and the numbers after it (`keep`, `kept`), alone or past the whole text they were
 //! read of ([`keep_text`], [`text_kept`]), so a reader handed the same text again answers what it
 //! did with the text compared and nothing read.
 //!

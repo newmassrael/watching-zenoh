@@ -5,11 +5,13 @@
 //! file of `files/` is named here by hand, in order.
 
 mod admin_space_roundtrip;
+mod advanced_history_paced;
 mod advanced_publisher_timestamp;
 mod advanced_subscriber_faces;
 mod advanced_subscriber_held_pieces;
 mod advanced_subscriber_lent_hold_back;
 mod advanced_subscriber_many_publishers;
+mod advanced_subscriber_relinked;
 mod advertised_pico_numbers;
 mod app_transport_doors;
 mod attachment_absent_reads_as_empty;

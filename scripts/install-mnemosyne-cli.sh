@@ -198,11 +198,16 @@ _mn_is_the_pin() {
 }
 
 # Copies $1 to $2 by a name of its own beside it: the pin's root is one place for every run of a
-# machine, and a run that reads it while another writes it is given a whole binary or none.
+# machine, and a run that reads it while another writes it is given a whole binary or none. The
+# name is mktemp's: runs that are each in a pid namespace of their own share a $$.
 _mn_place() {
+    local new
     mkdir -p "$(dirname "$2")"
-    cp -f "$1" "$2.$$"
-    mv -f "$2.$$" "$2"
+    new="$(mktemp "$2.XXXXXX")"
+    if ! { cp -f "$1" "$new" && chmod 755 "$new" && mv -f "$new" "$2"; }; then
+        rm -f "$new"
+        return 1
+    fi
 }
 
 # WHERE A BUILD OF THE PINNED REV MAY ALREADY BE, each taken instead of a build that costs minutes:
@@ -272,9 +277,20 @@ fi
 # directory name is the pin string VERBATIM (`pinned_root` joins it unmodified),
 # which is why this uses "$MNEMOSYNE_REV" and not a shortened form.
 if [ -x "$_mn_shared_cli" ]; then
-    # Not written over itself: a run beside this one may be running it.
-    if [ "$_mn_kept" != "$_mn_pin_root" ]; then
-        _mn_place "$_mn_shared_cli" "$_mn_pin_root/bin/mnemosyne-cli"
+    # Written only where no build of the pin stands: a run beside this one may be running it, and
+    # on a build machine it is a link the machine's tool store made. A file put over that link
+    # reads there as the tool missing, and every run that needs the tool is held until it is back.
+    # A link that does not run here as the pin is its maker's to mend: it is said and left as it
+    # is, and the binary checked below is the one PATH resolves.
+    _mn_stands="$_mn_pin_root/bin/mnemosyne-cli"
+    if ! _mn_is_the_pin "$_mn_stands"; then
+        if [ -L "$_mn_stands" ]; then
+            echo "install-mnemosyne-cli: $_mn_stands is a link to $(readlink "$_mn_stands")," \
+                 "which does not run here as the pin; left as it is" >&2
+            _mn_stands="$_mn_shared_cli"
+        else
+            _mn_place "$_mn_shared_cli" "$_mn_stands"
+        fi
     fi
     # Self-check the copy the way the handover will: `--version` stamps a short
     # `git describe` hash, and the pin is matched by PREFIX on the shorter of the
@@ -286,18 +302,18 @@ if [ -x "$_mn_shared_cli" ]; then
     # anything, so folding "unreadable" into the prefix test would silently turn
     # this self-check into a no-op — the hollow-gate shape R311y416/y417 kept
     # finding. Not knowing is refused, exactly as the handover refuses it.
-    _mn_stamp="$(_mn_stamp_of "$_mn_pin_root/bin/mnemosyne-cli")"
+    _mn_stamp="$(_mn_stamp_of "$_mn_stands")"
     if [ -z "$_mn_stamp" ]; then
-        echo "install-mnemosyne-cli: FAIL — the copy at $_mn_pin_root/bin does not" >&2
+        echo "install-mnemosyne-cli: FAIL — the binary at $_mn_stands does not" >&2
         echo "  answer \`--version\` with a revision stamp, so the handover would" >&2
         echo "  refuse it as unverifiable and name this path in the error." >&2
         exit 1
     fi
     case "$MNEMOSYNE_REV" in
         "$_mn_stamp"*)
-            echo "install-mnemosyne-cli: pin root ready — $_mn_pin_root/bin/mnemosyne-cli ($_mn_stamp)" ;;
+            echo "install-mnemosyne-cli: pin ready — $_mn_stands ($_mn_stamp)" ;;
         *)
-            echo "install-mnemosyne-cli: FAIL — the copy at $_mn_pin_root/bin stamps" >&2
+            echo "install-mnemosyne-cli: FAIL — the binary at $_mn_stands stamps" >&2
             echo "  '$_mn_stamp', which is not a prefix of the pinned" >&2
             echo "  $MNEMOSYNE_REV. The handover would refuse it and blame this path." >&2
             exit 1 ;;

@@ -152,6 +152,17 @@ impl<
         *self.left = self.after;
         false
     }
+
+    // A stretch whose records are all handed ends here, asked for no other.
+    #[inline(always)]
+    fn more(&mut self) -> bool {
+        if self.after.is_empty() {
+            *self.left = self.after;
+            return false;
+        }
+        self.engine.keep_links();
+        true
+    }
 }
 
 /// The Push a link's read keeps, with the one subscriber's row it reached.
@@ -412,6 +423,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     left = after;
                     if repeats.row.is_none() {
+                        if !left.is_empty() {
+                            self.keep_links();
+                        }
                         continue;
                     }
                 }
@@ -825,6 +839,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if owed {
                 // Told as one more event, a count no other asking answers.
                 next.cut_at = next.cut_at.wrapping_sub(1);
+            }
+            if !next.more() {
+                break;
             }
         }
     }

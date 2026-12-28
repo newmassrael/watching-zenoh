@@ -2968,9 +2968,10 @@ pub enum UnsentShared {
 /// lane where that is what it met (`$lane_held`), told as no room where a group's
 /// (`$of_group`), told its sender where the queue profile tells a drop (`HeldDrop::tells`), and
 /// settled as the expiry of its wait where it is a blocking one. One whose sender is always told of
-/// its loss (`$told`) is refused as that expiry, and one answered as sent is
-/// `$messages` lost. The body of the send's own arm, written once for it and for a send held
-/// back, and not a function: one inlined there grows the send of every build that holds none back.
+/// its loss (`$told`) is refused as that expiry. It is `$messages` lost on its link, a group's
+/// left to its sender to count. The body of the send's own arm, written once for it and for a send
+/// held back, and not a function: one inlined there grows the send of every build that holds none
+/// back.
 #[cfg(wz_data_send)]
 macro_rules! answer_no_room {
     (
@@ -2980,12 +2981,24 @@ macro_rules! answer_no_room {
     ) => {{
         #[cfg(feature = "transport-stats")]
         Self::count_congestion_drop($actions, &$route, $reliability, $priority, $count.class());
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        let of_group = $of_group;
+        // Lost on the link it was for, whatever its sender is told: it may have left on another. A
+        // group's is its sender's to count.
+        #[cfg(feature = "link-loss-count")]
+        {
+            #[cfg(not(all(feature = "session-multicast", feature = "alloc")))]
+            let of_group = false;
+            if !of_group {
+                Self::count_lost($actions, $messages, &$route, $reliability, $priority);
+            }
+        }
         #[cfg(feature = "alloc")]
         if $lane_held {
             return Err(SendWireError::HeldConduit);
         }
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        if $of_group {
+        if of_group {
             return Ok(Dispatched::NoRoom);
         }
         if $droppable {
@@ -2998,10 +3011,6 @@ macro_rules! answer_no_room {
         if $told == crate::transport_tx::LossAnswer::Always {
             return Err(SendWireError::Expired);
         }
-        // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
-        // above holds no message the session accepted.
-        #[cfg(feature = "link-loss-count")]
-        Self::count_lost($actions, $messages, &$route, $reliability, $priority);
         Ok(Dispatched::Sent)
     }};
 }
@@ -7023,7 +7032,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// envelope the link and the compression wrap put around the frame, and a frame that
     /// filled the whole batch would reach the peer as a batch past what it negotiated.
     ///
-    /// Settled when this link was established ([`crate::transport_tx::TxLimits`]) and published
+    /// Settled when this link was established (`crate::transport_tx::TxLimits`) and published
     /// by the data-send gate's opening: `None` while the gate is shut, before the establishment,
     /// from a reopen until the next one, and while the link is lost, when every data send is
     /// refused too.
@@ -7097,7 +7106,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Enter the established state on this bundle's link: what the session machine's
     /// `Established` entry does to the bundle, and the one door a test takes to stand a bundle
     /// where a session that completed its handshake stands. Stamps the establishment, settles
-    /// the link's send limits ([`crate::transport_tx::TxLimits`]) from what the handshake
+    /// the link's send limits (`crate::transport_tx::TxLimits`) from what the handshake
     /// negotiated, lets go of the held handshake answer, opens the data-send gate and shapes the
     /// link's outbound queue. Entered again, after a reconnect, it does all of it again.
     pub fn enter_established(&self) {
@@ -7222,7 +7231,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Write the peer's capabilities ([`HandshakeFacts::inbound_peer_init_caps`]). The send
     /// limits are settled from them when the link is established
-    /// ([`crate::transport_tx::TxLimits`]), so a write after establishment reaches the sends at
+    /// (`crate::transport_tx::TxLimits`), so a write after establishment reaches the sends at
     /// the next establishment; the inbound gates take the ring they give at the admitted Open's
     /// seed.
     pub fn set_peer_init_caps(&self, caps: Option<PeerInitCaps>) {
@@ -7323,7 +7332,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Init put on the wire — 0 never reaches a peer),
     /// and the peer side reads the captured [`PeerInitCaps`], the size as
     /// the peer stated it. A stated 0 is refused at the Init
-    /// ([`Self::peer_takes_open`]), so no session is sized by it.
+    /// (`Self::peer_batch_holds_session`), so no session is sized by it.
     ///
     /// R311kl — feature-independent: the peer projection honors the
     /// advertisement in every build (the former R311cb
@@ -7550,17 +7559,61 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Count `messages` lost on the link that were refused for want of its room, each a message of its
+    /// own its sender was told to send again and will not
+    /// ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
+    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    pub fn count_refused_lost(&self, messages: u32) {
+        #[cfg(all(feature = "link-loss-count", wz_data_send))]
+        self.count_lost(
+            u64::from(messages),
+            &self.route(),
+            crate::reliability::Reliability::Reliable,
+            Priority::DEFAULT,
+        );
+        #[cfg(not(all(feature = "link-loss-count", wz_data_send)))]
+        let _ = messages;
+    }
+
     /// Have the chain a send place of this session keeps for `sender`
     /// ([`Self::keeps_chain_for`]) be no one's: a sender that will not come back with its message
     /// says so, and the next message its link has room for cuts it.
     #[cfg(all(feature = "alloc", feature = "replay-cache"))]
     pub fn disown_chain(&self, sender: u64) {
+        if sender != 0 {
+            self.give_chain(&|kept| kept == sender, 0);
+        }
+    }
+
+    /// Have the chain a send place of this session keeps under a name `of` answers for be kept under
+    /// `to` from here on: zero, the name of no sender, gives it up as [`Self::disown_chain`] does, and
+    /// one given up is held again for the sender that says it comes back with its message, one of many
+    /// messages ([`crate::tx_deadline::MANY_MESSAGES`]).
+    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[inline(never)]
+    pub fn give_chain(&self, of: &dyn Fn(u64) -> bool, to: u64) {
         #[cfg(feature = "tx-kept-chain")]
-        if !R::SENDS_END_IN_CALL && sender != 0 {
-            self.tx.conduits.disown_chain(sender);
+        if !R::SENDS_END_IN_CALL {
+            self.tx.conduits.give_chain(of, to);
         }
         #[cfg(not(feature = "tx-kept-chain"))]
-        let _ = sender;
+        let _ = (of, to);
+    }
+
+    /// Whether a send place of this session keeps a chain under a name `of` answers for
+    /// ([`Self::keeps_chain_for`]).
+    #[cfg(all(feature = "alloc", feature = "replay-cache"))]
+    #[inline(never)]
+    pub fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            !R::SENDS_END_IN_CALL && self.tx.conduits.keeps_chain_of(of)
+        }
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            let _ = of;
+            false
+        }
     }
 
     /// How many fragments left of the chain a send place of this session keeps for `sender`
@@ -8853,7 +8906,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (the session is up while ≥1 link is live — a dead link fails over); for a
     /// SINGLE-link session (empty set) it is this binding's own `self.link` F2
     /// gate, byte-identical to the pre-multilink behavior. Read on the data send
-    /// hot path ([`Self::dispatch_network_message_at`]).
+    /// hot path (`Self::dispatch_network_message_at`).
     #[cfg(feature = "transport-multilink")]
     pub fn session_send_available(&self) -> bool {
         if self.link_count() > 0 {
@@ -11693,7 +11746,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// [`Self::wait_before_close`] in microseconds: the wait this link's statement states where it
     /// states one, else the session's.
-    fn close_wait_us(&self) -> u64 {
+    pub fn close_wait_us(&self) -> u64 {
         #[cfg(feature = "link-times")]
         if let Some(wait_us) = self.stated_send_wait_us() {
             return wait_us;
@@ -11783,23 +11836,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// Whether the peer of `init` takes this session's Open in the batch size it stated, its cookie
-    /// echoed behind an InitAck. The Open is the longest of the messages a session cannot do
-    /// without (a KeepAlive is one byte, a Close two), and is counted as it is written, with a
-    /// number of the ring's widest, which the head of the session's frames takes as well. An Init
-    /// that states no size takes the wire's default, which holds it.
+    /// Whether the batch size the peer of `init` stated holds what a session cannot do without. The
+    /// longest of that is an Open with no cookie (a KeepAlive is one byte, a Close two), counted as
+    /// it is written, with a number of the ring's widest, which the head of the session's frames
+    /// takes as well. An Init that states no size takes the wire's default, which holds it.
     ///
-    /// The exchange of the Inits is what the size is agreed by, so no Init is held to it, as
-    /// upstream's is not (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
-    /// `let mtu = link.get_mtu();`).
+    /// The size bounds what a link carries once it is open. No message of the handshake is held to
+    /// it, so the cookie an OpenSyn echoes is no part of the count: zenoh reads and writes the whole
+    /// handshake by the link's MTU (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `mtu: link.get_mtu(),`, `io/zenoh-transport/src/unicast/establishment/accept.rs` @
+    /// `let mtu = link.get_mtu();`), so a listener of a batch shorter than the cookie it gives
+    /// opens with every zenoh and zenoh-pico that dials it.
     // Called from the admission of a frame walk alone (`drive::refused_init`).
     #[cfg(all(feature = "codec-init-body", wz_frame_admission))]
-    pub(crate) fn peer_takes_open(&self, init: &crate::inbound::InitFacts<'_>) -> bool {
+    pub(crate) fn peer_batch_holds_session(&self, init: &crate::inbound::InitFacts<'_>) -> bool {
         #[cfg(feature = "codec-open-body")]
         if let Some(stated) = init.s {
             let caps = PeerInitCaps::from_init_body(Some((stated.sn_res, stated.batch_size)));
-            // The lease the Open announces: the one stated for the node this link answers, where
-            // one is stated for it, else the session's.
+            // The lease this session's Open announces: the one stated for the node this link
+            // answers, where one is stated for it, else the session's.
             #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
             let lease_ms = init
                 .zid
@@ -11815,8 +11870,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                 lease_ms,
                 crate::sn::to_wire(self.sn_mask_for(Some(caps))),
-                !init.is_ack,
-                init.cookie,
+                true,
+                None,
                 false,
             );
             return open.counted() <= usize::from(stated.batch_size);
@@ -18400,7 +18455,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// What the lease the peer may hold this link for, the smaller of its own and the one it holds
-    /// its peer for ([`Self::paced_lease_of`]), leaves past the intervals
+    /// its peer for (`Self::paced_lease_of`), leaves past the intervals
     /// ([`Self::keepalive_interval_ms`]) its `keep-alive-pace` may be silent for: the longest a
     /// message that may not be dropped keeps the link's KeepAlive behind its wait
     /// ([`crate::lease::lease_left_us`]). Read on every such send, from one reading of the terms.

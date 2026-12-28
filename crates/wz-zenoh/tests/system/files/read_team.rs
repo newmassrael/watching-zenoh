@@ -33,7 +33,7 @@ use wz_host_test_support::stall::until;
 use zenoh::pubsub::{Publisher, Subscriber};
 use zenoh::{Session, Wait};
 
-use super::{listening, matched, opened, peer};
+use super::{listening, matched, opened, peer, reached_at};
 
 /// The process's receive runtime for one test whose callbacks wait, until the guard drops. Its
 /// workers turn the faces of every session of the process, so a callback of another such test that
@@ -155,11 +155,24 @@ fn two_peers_callbacks_run_at_once_on_the_receive_runtime() {
 /// wait. The replies are sent once every get reached that peer and `refused` callbacks were refused,
 /// so the others wait at once until then. Never answers where the waits leave no thread, or no
 /// receive buffer, to read the link the replies come by.
-fn replies_waited_for_in_callbacks(asking: usize, refused: usize) -> Vec<Result<String, String>> {
+/// `buffers` is how many receive buffers the listener's links share.
+fn replies_waited_for_in_callbacks(
+    asking: usize,
+    refused: usize,
+    buffers: usize,
+) -> Vec<Result<String, String>> {
     const ASKED: &str = "lab/team/asked";
     const PUT: &str = "lab/team/asking";
     let _alone = the_receive_runtime_alone();
-    let (listener, at) = listening();
+    let mut config = peer(&["tcp/127.0.0.1:0"], &[]);
+    config
+        .insert_json5(
+            "zext/limits",
+            &format!(r#"{{ "RX_POOL_BUFFERS": {buffers} }}"#),
+        )
+        .expect("a limit a session may lower");
+    let listener = opened(config);
+    let at = reached_at(&listener);
     let answerer = peer_of_its_own(&at);
     let queries = Arc::new(Mutex::new(Vec::new()));
     let _queryable = answerer
@@ -225,21 +238,21 @@ fn replies_waited_for_in_callbacks(asking: usize, refused: usize) -> Vec<Result<
 #[test]
 fn replies_waited_for_in_as_many_callbacks_as_there_are_workers_and_one_more_arrive() {
     for asking in 1..=3 {
-        let got = replies_waited_for_in_callbacks(asking, 0);
+        let got = replies_waited_for_in_callbacks(asking, 0, 4);
         assert_eq!(got, vec![Ok("answer".to_owned()); asking]);
     }
 }
 
 /// The callback whose wait would hold the last receive buffer the session's links share is refused,
 /// told so and how many may wait, and the others get their replies: upstream's callbacks, past its two
-/// workers, would all wait until their gets' timeouts. The number is the limit's of the build
+/// workers, would all wait until their gets' timeouts. The number is the limit's the session states
 /// (`RX_POOL_BUFFERS`). Never answers with a wait that is not refused, which leaves no buffer for the
 /// replies' link.
 #[cfg(unix)]
 #[test]
 fn the_callback_that_would_hold_the_last_receive_buffer_is_refused_its_wait() {
-    let buffers = wz_session_core::caps::RX_POOL_BUFFERS;
-    let got = replies_waited_for_in_callbacks(buffers, 1);
+    let buffers = 4;
+    let got = replies_waited_for_in_callbacks(buffers, 1, buffers);
     let (refused, answered) = got.split_first().expect("a callback a buffer");
     let refused = refused
         .as_ref()

@@ -298,7 +298,7 @@ fn a_replay_whose_datagram_is_lost_is_told_again_on_its_link() {
 #[test]
 fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
     use super::listener_heap::{link_blocks, FACES_LIE_IN_THE_OPENS_MEMORY};
-    use super::redial_heap::counted;
+    use super::redial_heap::{counted, FIRST_MESSAGE_BLOCKS};
     if !FACES_LIE_IN_THE_OPENS_MEMORY {
         return;
     }
@@ -323,7 +323,7 @@ fn the_steps_that_open_a_session_allocate_nothing_of_their_own() {
         );
         assert_eq!(
             taken,
-            link_blocks(false),
+            link_blocks(false) + FIRST_MESSAGE_BLOCKS,
             "seed {seed:#x}: the opening's steps allocated"
         );
         SessionDrive::close(&*engine);

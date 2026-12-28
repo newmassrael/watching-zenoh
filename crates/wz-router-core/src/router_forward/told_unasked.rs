@@ -40,10 +40,16 @@ where
                     .is_some_and(|asked| asked.to() && !asked.su() && !asked.qu()))
     }
 
-    /// The interest a declaration told as the current half of the interest `id` names: none where
-    /// the node answers none, whose declarations answer nothing.
-    pub(super) fn in_answer_to(&self, id: u64) -> Option<u64> {
-        self.answers_interests().then_some(id)
+    /// Whether what `face` is told answers what it asked: of the node's own session, which asks the
+    /// tables itself, always, and of any other face as the node answers the Interests its links bring.
+    fn answers(&self, face: FaceId) -> bool {
+        face == LOCAL_FACE || self.answers_interests()
+    }
+
+    /// The interest a declaration told `face` as the current half of the interest `id` names: none
+    /// where the node answers the face none ([`Self::answers`]), whose declarations answer nothing.
+    pub(super) fn in_answer_to(&self, face: FaceId, id: u64) -> Option<u64> {
+        self.answers(face).then_some(id)
     }
 
     /// Tell `face` everything the node holds, and hold it as one told all that is declared later,
@@ -95,7 +101,7 @@ where
 
     /// Of the keys `held` a face is about to be told, and to be told the end of where `future`,
     /// those `store` says it was told already, with the value each has, left out where the node
-    /// answers no Interest: nothing asked for them again.
+    /// answers the face no Interest ([`Self::answers`]): nothing asked for them again.
     pub(super) fn leave_told_out<V: Copy + PartialEq>(
         &self,
         store: &FutureInterestStore<V>,
@@ -103,7 +109,7 @@ where
         future: bool,
         held: &mut HashMap<String, V>,
     ) {
-        if future && !self.answers_interests() {
+        if future && !self.answers(face) {
             held.retain(|key, value| !store.told_as(&self.tables.keys, face, key, *value));
         }
     }

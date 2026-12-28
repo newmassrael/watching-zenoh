@@ -632,6 +632,48 @@ dropped alone.
 A change of meaning, approved by the owner's delegate, 2026-12-28: the owner's principle, of 2026-12-24, is that a defect of the original is not to be followed; that a get cut short in silence is such a defect of zenoh's is the judgment of the owner's delegate, not of the owner: its program reads a part of an answer as the whole. The approval is of what a session does where its program states no value, and of nothing else.
 '''
 
+[[revision]]
+revision = 44
+major = 1
+records = ["capi-c-get-tells-link-full"]
+summary = '''
+A get, a querier's too, that asks some of its peers and leaves one out, whose link has no room for the
+request to the end of the send's wait or refuses it, calls its reply closure once more, after its
+last reply and before the drop, with an error reply: the text `Link full`, encoded as `zenoh/string`,
+as `Timeout` and `Link lost` are. Before, the closure was dropped alone, as after a whole answer. Of
+more than one cause one is told: the deadline's where it ended the get, else the first. A get no link took is refused by its call as it was.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rules: no defect of the reference is copied (2026-12-24), and an existing public contract is put right (2026-12-26). The delegate's judgement: get-tells-cut-short tells a get that a peer's answer is not whole, and a peer a full link kept from being asked is the same silence.
+'''
+
+[[revision]]
+revision = 45
+major = 1
+records = ["capi-c-get-calls-in-turn"]
+summary = '''
+A get, a querier's too, whose reply closure one thread runs while another thread takes a further reply
+of it: that reply waits whole, in the order the replies came, and the thread the running call is of hands
+it once the call returned, so the closure is called for one reply of a get at a time and its end follows
+the last. Before, a session whose policy lets its links be read at once called the closure for both at
+once. A reply the session has no room to keep that long is let go of, and the closure is called once more,
+before the drop, with an error reply: `Reply lost`, of the form of `Timeout`, `Link lost` and
+`Link full`. Of more than one cause one is told: the deadline's where it ended the get, else the first.
+The session policy `get-tells-cut-short` stated `off` tells none.
+A change of meaning, approved by the owner's delegate, 2026-12-28: The owner's standing rule: an existing public contract is put right (2026-12-26). The delegate's judgement: the calls of one get come one at a time, and a reply let go of for want of room is told as every other cut answer is.
+'''
+
+[[revision]]
+revision = 46
+major = 1
+records = ["pieces-go-on-c"]
+summary = '''
+`wz_capi_c_segment_sender_put` goes on past a piece that one peer took and another missed: every
+piece is put, and the code of the first such piece is answered once, at the end, with
+`result->sent` equal to `result->pieces`. It stopped there and answered that code after
+`result->sent` pieces. A piece no link took stops the message as before.
+A change of meaning, approved by the owner's delegate, 2026-12-28: A peer that took a piece joins the message only from all of them, so stopping at the first piece
+another peer missed cut the message for the peer that reads.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

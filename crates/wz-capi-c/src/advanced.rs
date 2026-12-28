@@ -1952,7 +1952,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
 /// listener handle in the C side's hands nothing can retract it, so the closure
 /// is released when the subscriber's own state drops. That is exactly upstream's
 /// "background" contract, and it is why this does NOT allocate a
-/// [`MissListenerState`] — a state whose only job is to be dropped by a call
+/// `MissListenerState` — a state whose only job is to be dropped by a call
 /// that cannot happen would be a leak dressed as a lifecycle.
 ///
 /// # Safety
