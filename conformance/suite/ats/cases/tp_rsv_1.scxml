@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-RSV-1 (purposes/network.toml): what a node sends has no reserved bit
+  TP-RSV-1 (purposes/network): what a node sends has no reserved bit
   set.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -50,9 +50,15 @@ above which library and what keeps the others out.
 
 `cargo run --quiet -p wz-conformance-suite --example requirement_coverage` prints each sentence of the
 requirements with the test cases that ask it, and why none does where none does: not written yet,
-waiting for something, or shown by nothing a test case sees (`conformance/suite/unasked.toml`). A
-purpose quotes the words of a requirement its test case asks (`asks`), and a word that neither a
-purpose quotes nor a row of that file has is refused.
+waiting for something, or shown by nothing a test case sees
+(`conformance/suite/unasked/<requirement>.toml`). A purpose quotes the words of a requirement its test
+case asks (`asks`), and a word that neither a purpose quotes nor a row has is refused.
+
+A test case is files of its own and an entry in no list: the purpose
+`conformance/suite/purposes/<part>/<id>.toml`, the documents `<id>*.scxml` under
+`conformance/suite/ats` (`cases`, `components` and `configurations`), and what each library is expected to
+answer, `ats/expected/<id>.toml`. The document of the whole suite is written from them when it is read;
+`cargo run --quiet -p wz-conformance-suite --example suite_document` prints it.
 
 ## One run
 

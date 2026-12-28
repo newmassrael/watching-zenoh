@@ -1,0 +1,14 @@
+[[unasked]]
+text = "(do not batch)"
+because = "unwritten"
+why = "The case reads that the bit is set, and not that the Push went out on its own."
+
+[[unasked]]
+text = "bit 5 (F) is block for the first message only"
+because = "unwritten"
+why = "No case asks for it, and no primitive does."
+
+[[unasked]]
+text = ", whatever the message's kind"
+because = "unwritten"
+why = "The case that reads it left out, and sends a message without it, does so of a Push alone."

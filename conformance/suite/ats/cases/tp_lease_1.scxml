@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-LEASE-1 (purposes/transport.toml): a link its peer says nothing on ends with the lease.
+  TP-LEASE-1 (purposes/transport): a link its peer says nothing on ends with the lease.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

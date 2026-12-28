@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-RESP-3", words = ["and the answering side ends ... at once."] },
+    { of = "B-RESP-2", words = ["ResponseFinal", "Then the request id it ends"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-END"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on c/d with request id 5, then one on a/b with request id 6; the UT ends the query it is indicated with no reply."
+then = "The UT indicates the query on a/b alone; the LT reads one ResponseFinal of request id 5 before the one of request id 6, and no Response."

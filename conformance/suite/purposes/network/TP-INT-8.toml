@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-INT-1", words = ["bit 6 M", "and when R is set, the wire expression."] },
+    { of = "B-INT-2", words = ["A node that receives an Interest", "or current and future, ... the same id."] },
+    { of = "B-NET-3", words = ["A wire expression ... followed by its suffix."] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE"]
+with = "The UT has opened a peer session that listens, declared a subscriber on a/b and one on c/d, and the LT has established a session with it."
+when = "The LT declares the key expression a under the expression id 7 and sends an Interest of mode current and future for subscribers, restricted to the scope 7, M set, with the suffix /**, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of the subscriber on a/b and none of c/d, then the final declaration."

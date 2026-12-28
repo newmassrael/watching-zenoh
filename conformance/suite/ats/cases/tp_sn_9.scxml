@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-9 (purposes/transport.toml): a receiver takes the Frames of each of the eight priorities, from
+  TP-SN-9 (purposes/transport): a receiver takes the Frames of each of the eight priorities, from
   0, control, to 7, background, as those of a channel of its own.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-INT-2", words = ["of mode current", "answers with a Declare ... the same id."] },
+    { of = "B-INT-1", words = ["0b01 current", "bit 3 T (tokens)"] },
+]
+configuration = "CF-UC-LT-DIALS"
+selection = "N-INTEREST and N-TOKEN"
+primitives = ["SESSION-OPEN", "TOKEN-DECLARE"]
+with = "The UT has opened a peer session that listens, declared liveliness tokens on a/b and c/d, and the LT has established a session with it."
+when = "The LT sends an Interest of mode current, restricted to a/**, for tokens, with interest id 9."
+then = "Of the Declares carrying interest id 9 the LT reads one of the token on a/b and none of c/d, then the final declaration."

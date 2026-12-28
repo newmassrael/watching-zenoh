@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INT-7 (purposes/network.toml): an Interest that asks for aggregated replies is answered with
+  TP-INT-7 (purposes/network): an Interest that asks for aggregated replies is answered with
   one declaration, on its own key expression, for every subscriber it matches.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
