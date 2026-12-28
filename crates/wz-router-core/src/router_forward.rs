@@ -10411,7 +10411,7 @@ impl<
                         suffix: Some(ke),
                     }
                     .written_as(form)
-                    .in_interest(self.in_answer_to(id))
+                    .in_interest(self.in_answer_to(inbound, id))
                     .read_back()
                 } else {
                     LentDeclaration::Subscriber {
@@ -10514,7 +10514,7 @@ impl<
                         info,
                     }
                     .written_as(form)
-                    .in_interest(self.in_answer_to(id))
+                    .in_interest(self.in_answer_to(inbound, id))
                     .read_back()
                 } else {
                     LentDeclaration::Queryable {
@@ -10589,7 +10589,7 @@ impl<
                         suffix: Some(ke),
                     }
                     .written_as(form)
-                    .in_interest(self.in_answer_to(id))
+                    .in_interest(self.in_answer_to(inbound, id))
                     .read_back()
                 } else {
                     LentDeclaration::Token {

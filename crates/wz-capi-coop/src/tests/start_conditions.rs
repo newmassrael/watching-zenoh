@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{ListenerAsk, LivelinessSink, WireKey};
 use wz_router_core::gossip::GossipPolicy;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, STAND_IN_AT};
@@ -69,32 +70,55 @@ enum At {
     Started,
 }
 
-/// What a subscriber without history of the session `asked` opens is told, declared `at`, a hub of `hub_role` dialled and a peer the hub names
-/// to it each holding a token before: of the two, once the world rests, and of a token the peer
-/// declares after.
-fn told_once_started(
-    seed: u64,
+/// A session that dialled a hub, and the peer the hub names to it, each of the two holding a token
+/// from before the session.
+struct Reached {
+    session: HandedSession,
+    far: HandedSession,
+    /// Up for as long as the session is judged.
+    _hub: HandedSession,
+}
+
+/// The session `asked` opens in `sim` under the policies `state` makes of its config's, a hub of
+/// `hub_role` dialled, run until `at`.
+fn reached(
+    sim: &Sim,
     hub_role: WhatAmI,
     at: At,
     asked: impl Fn(super::Stated) -> super::Stated,
-) -> (Vec<String>, Vec<String>) {
-    let sim = Sim::new(seed);
-    let (hub, hub_at) = holding(&sim, hub_role, (2, 0xa1), None, "held/hub");
-    let (far, _) = holding(&sim, WhatAmI::Peer, (3, 0xb2), Some(&hub_at), "held/far");
+    state: impl FnOnce(&mut SessionPolicy),
+) -> Reached {
+    let (hub, hub_at) = holding(sim, hub_role, (2, 0xa1), None, "held/hub");
+    let (far, _) = holding(sim, WhatAmI::Peer, (3, 0xb2), Some(&hub_at), "held/far");
     sim.turns_until("the hub to hold the far peer", || hub.faces_up() == 1);
     sim.turns_to_rest();
 
-    let opened = sim.open_ip_on(
-        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)),
-        asked(node(WhatAmI::Peer, 0xc3, Some(&hub_at))),
-    );
+    let config = asked(node(WhatAmI::Peer, 0xc3, Some(&hub_at)));
+    let mut policy = crate::engine::resolve_policy(&config);
+    state(&mut policy);
+    let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+    let opened = sim
+        .open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
+        .expect("the session opens");
     let session = sim.hand(opened);
     let conditions = StartWindow::of_a_peer(true);
     sim.turns_until("the turn the subscriber is declared at", || match at {
         At::FirstFace => session.faces_up() > 0,
         At::Started => conditions.started(&*session),
     });
-    let told = Arc::new(Mutex::new(Vec::new()));
+    Reached {
+        session,
+        far,
+        _hub: hub,
+    }
+}
+
+/// The keys a subscriber is told of, as it is told them.
+type Told = Arc<Mutex<Vec<String>>>;
+
+/// A liveliness subscriber of `session` on every token here, with `history` or without.
+fn hearing(session: &IpEngine, history: bool) -> Told {
+    let told = Told::default();
     let into = Arc::clone(&told);
     session
         .declare_entity_on_wire(
@@ -102,19 +126,39 @@ fn told_once_started(
             WireKey::literal(),
             None,
             ListenerAsk::liveliness_subscriber(
-                false,
+                history,
                 LivelinessSink::shared(move |change: LivelinessSample<'_>| {
                     into.lock().unwrap().push(change.keyexpr.to_owned());
                 }),
             ),
         )
         .expect("the subscriber stands");
+    told
+}
+
+/// What `told` holds since it was last read, the keys in their order.
+fn since(told: &Told) -> Vec<String> {
+    let mut keys = std::mem::take(&mut *told.lock().unwrap());
+    keys.sort_unstable();
+    keys
+}
+
+/// What a subscriber without history of a session [`reached`] is told, declared `at`: of the two
+/// tokens, once the world rests, and of a token the peer declares after.
+fn told_once_started(
+    seed: u64,
+    hub_role: WhatAmI,
+    at: At,
+    asked: impl Fn(super::Stated) -> super::Stated,
+) -> (Vec<String>, Vec<String>) {
+    let sim = Sim::new(seed);
+    let reached = reached(&sim, hub_role, at, asked, |_| {});
+    let told = hearing(&reached.session, false);
     sim.turns_to_rest();
-    let before = std::mem::take(&mut *told.lock().unwrap());
-    alive(&far, "held/late");
+    let before = since(&told);
+    alive(&reached.far, "held/late");
     sim.turns_to_rest();
-    let after = std::mem::take(&mut *told.lock().unwrap());
-    (before, after)
+    (before, since(&told))
 }
 
 /// The start conditions are met once the peer dialled ended its initial declarations and the node
@@ -187,15 +231,69 @@ fn a_peer_that_never_ends_its_declarations_holds_the_conditions_that_wait_for_th
 
 /// A session whose router reads its faces asks the router what each peer told
 /// (`Session::routed_connectors_told`): its own tables hold nothing of theirs. Turned red by
-/// conditions read off the session's tables, which are met never, or by ones that ask nobody.
+/// conditions read off the session's tables, which are met never, or by ones that ask nobody; and,
+/// where the node answers its faces no Interest, by a router that tells the session's own subscriber
+/// the tokens that stand as ones that came alive (`OnTables::in_answer_to` of wz-router-core).
 #[cfg(feature = "router")]
 #[test]
 fn the_start_conditions_of_a_node_are_read_off_its_router() {
-    each_seed(|seed| {
-        let (before, after) = told_once_started(seed, WhatAmI::Peer, At::Started, routed);
-        assert_eq!(before, Vec::<String>::new(), "seed {seed:#x}");
-        assert_eq!(after, ["held/late"], "seed {seed:#x}: CONTROL");
+    each_answer(|which, sim, reached| {
+        let told = hearing(&reached.session, false);
+        sim.turns_to_rest();
+        assert_eq!(since(&told), Vec::<String>::new(), "{which}");
+        alive(&reached.far, "held/late");
+        sim.turns_to_rest();
+        assert_eq!(since(&told), ["held/late"], "{which}: CONTROL");
     });
+}
+
+/// A subscriber with history of a session whose router reads its faces is told each token that
+/// stands, and so is a second one, whatever the first was told; each is told a later one once.
+/// Turned red, where the node answers its faces no Interest, by a router that leaves out what it
+/// told the session before (`OnTables::leave_told_out` of wz-router-core).
+#[cfg(feature = "router")]
+#[test]
+fn each_subscriber_with_history_of_a_node_is_told_the_tokens_that_stand() {
+    each_answer(|which, sim, reached| {
+        let subscribers = ["first", "second"].map(|name| {
+            let told = hearing(&reached.session, true);
+            sim.turns_to_rest();
+            assert_eq!(since(&told), ["held/far", "held/hub"], "{which}, {name}");
+            told
+        });
+        alive(&reached.far, "held/late");
+        sim.turns_to_rest();
+        for told in &subscribers {
+            assert_eq!(since(told), ["held/late"], "{which}: later");
+        }
+    });
+}
+
+/// `judge` a session whose router reads its faces, its start conditions met, under each seed and
+/// each value of `interest-answer` the build holds.
+#[cfg(feature = "router")]
+fn each_answer(judge: impl Fn(&str, &Sim, Reached)) {
+    use wz_session_core::policy::InterestAnswer;
+    let mut judged = 0;
+    for answer in [InterestAnswer::Off, InterestAnswer::On] {
+        if SessionPolicy::defaults()
+            .select_interest_answer(answer)
+            .is_err()
+        {
+            continue;
+        }
+        judged += 1;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let reached = reached(&sim, WhatAmI::Peer, At::Started, routed, |policy| {
+                policy
+                    .select_interest_answer(answer)
+                    .expect("the build holds the value");
+            });
+            judge(&format!("seed {seed:#x}, {answer:?}"), &sim, reached);
+        });
+    }
+    assert_ne!(judged, 0, "the build holds a value");
 }
 
 /// `config` of a session whose router reads its faces.
