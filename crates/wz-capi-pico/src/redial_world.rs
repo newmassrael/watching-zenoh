@@ -1724,3 +1724,50 @@ fn a_session_started_before_the_node_it_dials_reaches_it_once_it_is_there() {
         }
     }
 }
+
+/// A session whose open leaves its dials to its first step (`link-activation`) and whose first
+/// InitSyn is lost on the way dials again once that try's time is over, though no error told it of
+/// the loss, and holds its link: a client as a peer, over a stream and over datagrams, with no
+/// connect key stated. The CONTROL is the same session with nothing lost, which dials once. Turned
+/// red by a client's one try read into an open that no longer waits for it (`UnstatedKeys`), which
+/// ends the session as the try's time is over.
+#[cfg(feature = "config-policy")]
+#[test]
+fn a_session_whose_first_handshake_goes_unanswered_dials_again() {
+    const LATE: [&[(&CStr, &CStr)]; 2] = [
+        &[(c"link-activation", c"at-first-run")],
+        &[(c"link-activation", c"dials-at-first-run")],
+    ];
+    type Carries = fn() -> std::sync::Arc<World>;
+    let worlds: &[(&str, Carries)] = &[
+        ("streams", World::new),
+        #[cfg(feature = "udp-listen")]
+        ("datagrams", World::datagram),
+    ];
+    for (carried, world_of) in worlds {
+        for stated in LATE {
+            for (peer, lost) in [(false, false), (false, true), (true, false), (true, true)] {
+                let cell = format!("{carried}, {stated:?}, peer {peer}, lost {lost}");
+                let world = world_of();
+                let listening = world.listening();
+                if peer {
+                    world.peer_next_open();
+                }
+                policies_next_open(&world, stated);
+                let dialling = world.driven();
+                assert_eq!(world.dials(), 0, "{cell}: the open dialled");
+                if lost {
+                    // Taken whole by the program's stack, and carried nowhere.
+                    world.answer_next_send(
+                        &dialling,
+                        crate::transport::ZEXT_LINK_OK,
+                        crate::sim_world::Taken::All,
+                    );
+                }
+                world.turns_until("the link", || faces_up(&dialling) == 1);
+                assert_eq!(world.dials(), if lost { 2 } else { 1 }, "{cell}");
+                world.end([dialling, listening]);
+            }
+        }
+    }
+}
