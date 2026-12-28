@@ -183,37 +183,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// Whether the node the lost link of the face at `at` reached says a token on `key` over another
+/// face's link: a token lives while one link says it, and which of a node's links ends first says
+/// nothing of the node. Read under the hold that took the token out of its own face's rows
+/// (`registry::Departed::take_lost_token`): the other link may have said it since the loss, and a
+/// lost link whose own retractions are owed counts as well, so of a node's links that all ended,
+/// on whichever threads, the hold that takes the last row finds none and tells it gone.
+// Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame would
+// otherwise carry through every callback it makes.
 #[cfg(all(feature = "liveliness", wz_counts_others))]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    EngineState<L, C, Abi>
-{
-    /// Whether the node the lost link of the face at `at` reached says a token on `key` over
-    /// another face's link: a token lives while one link says it, and which of a node's links ends
-    /// first says nothing of the node. Read as each token is taken, since the other link may have
-    /// said it since the loss. A lost link whose own retractions are owed counts as well, so of a
-    /// node's links that all ended the last alone tells it gone.
-    // Out of line: the walk of the faces is made at a loss alone, by a body its caller's frame
-    // would otherwise carry through every callback it makes.
-    #[inline(never)]
-    fn node_still_says(&self, at: usize, key: &str) -> bool {
-        let Some(lost) = self.faces.get(at) else {
+#[inline(never)]
+fn node_still_says<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &EngineState<L, C, Abi>,
+    at: usize,
+    key: &str,
+) -> bool {
+    let Some(lost) = core.faces.get(at) else {
+        return false;
+    };
+    let Some(node) = lost.facts.node() else {
+        return false;
+    };
+    core.faces.held_places().any(|(other, place)| {
+        // A row may hear the links of one slot alone, so a link of another speaks for no row that
+        // hears this one.
+        #[cfg(feature = "link-sets")]
+        if link_sets::face_link(&place.row).slot() != link_sets::face_link(&lost.row).slot() {
             return false;
-        };
-        let Some(node) = lost.facts.node() else {
-            return false;
-        };
-        self.faces.held_places().any(|(other, place)| {
-            // A row may hear the links of one slot alone, so a link of another speaks for no row
-            // that hears this one.
-            #[cfg(feature = "link-sets")]
-            if link_sets::face_link(&place.row).slot() != link_sets::face_link(&lost.row).slot() {
-                return false;
-            }
-            other != at
-                && place.facts.node() == Some(node)
-                && place.row.peer.tokens().iter().any(|(_, held)| held == key)
-        })
-    }
+        }
+        other != at
+            && place.facts.node() == Some(node)
+            && place.row.peer.tokens().iter().any(|(_, held)| held == key)
+    })
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -234,7 +239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// once the lock is let go of ([`Self::hand_peer_token`]). A session the loss ended is owed
     /// them too: they are taken whether it is open or closed. A token the same node still says
     /// over another link is alive, and its row goes with nothing told
-    /// (`EngineState::node_still_says`).
+    /// (`node_still_says`).
     #[cfg(feature = "liveliness")]
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
@@ -251,7 +256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             #[cfg(wz_counts_others)]
-            if core.node_still_says(at, news.sample().keyexpr) {
+            if node_still_says(core, at, news.sample().keyexpr) {
                 continue;
             }
             #[cfg(feature = "liveliness-by-key")]

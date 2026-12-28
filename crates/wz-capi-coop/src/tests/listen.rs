@@ -1082,7 +1082,7 @@ fn a_node_that_opens_again_takes_its_silent_sessions_place_under_link_takeover()
 /// is told gone at the end of the one link that said it where the node's other link, a node opened
 /// again under the same zid that declares none, says nothing, or where another node says the same
 /// key. The CONTROLs are the faces the listener holds and what was heard before the first end.
-/// Turned red by a retraction that asks no other face (`EngineState::node_still_says`), by one
+/// Turned red by a retraction that asks no other face (`node_still_says`), by one
 /// that asks for the node alone and not for the key, or for the key alone and not for the node, by
 /// one that passes over a lost face whose retractions are owed, and by facts that keep no node past
 /// their link's loss (`HeldFacts::node`). Run under each seed of `SEEDS`, the clock standing

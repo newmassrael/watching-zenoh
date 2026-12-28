@@ -92,6 +92,13 @@ pub(super) struct HeldFacts {
     lost: bool,
 }
 
+// The mark lies in the bytes the facts' alignment leaves beside the end's: a face is no larger for
+// the node it keeps.
+#[cfg(all(feature = "liveliness", wz_counts_others, feature = "queryable"))]
+const _: () = assert!(
+    core::mem::size_of::<HeldFacts>() == core::mem::size_of::<(ZeroOption<UpFacts>, bool)>()
+);
+
 impl Default for HeldFacts {
     /// The facts of a face whose link has not come up.
     // Not a constant: a constant of this size is copied from the image's read-only data wherever
