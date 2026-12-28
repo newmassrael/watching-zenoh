@@ -97,8 +97,8 @@ const DEFAULT_SN_RES: u8 = 2 | (2 << 2);
 /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
 /// `.min(init_syn.batch_size)`, `vendor/zenoh-pico/src/transport/unicast/transport.c`
 /// @ `iam._body._init._batch_size = tmsg._body._init._batch_size;`). A session
-/// refuses such a peer at its Init, whose Open no batch of it holds
-/// (`SessionLinkActions::peer_takes_open`).
+/// refuses such a peer at its Init, as no batch of it holds a session
+/// (`SessionLinkActions::peer_batch_holds_session`).
 fn decode_wire_caps(s: Option<(u8, u16)>) -> (u8, u8, u16) {
     let (sn_res, batch_size) = s.unwrap_or((DEFAULT_SN_RES, 65535));
     (sn_res & 0x03, (sn_res >> 2) & 0x03, batch_size)

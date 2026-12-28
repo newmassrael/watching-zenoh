@@ -14,7 +14,7 @@ Read by `scripts/size-verdict.sh` of that commit against its base.
 | `nostd` | +256 | `drive::read_control_in_place`, +249 |
 | `pdef`, `api` | +416 each | three bodies of `SessionLinkActions` that take a handshake message, +378, +248 and +245, a fourth +127; `drive::read_control_in_place`, 608 fewer |
 
-The Open is counted by its own writer: `SessionLinkActions::peer_takes_open` runs
+The Open is counted by its own writer: `SessionLinkActions::peer_batch_holds_session` runs
 `handshake_encode::encode_open_head_into` over `Layout::count`, inside the admission of the Init. So
 the image holds that writer twice: once where the Open is written, over a buffer, and once here,
 over a count.

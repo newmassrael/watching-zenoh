@@ -245,9 +245,10 @@ pub enum DriverLoopOutcome {
     /// the peer is the node itself, so no later message of it would be another.
     #[cfg(feature = "codec-init-body")]
     InitOfOwnZid,
-    /// An Init stated a batch size this session's Open does not fit in: the dispatcher has injected
-    /// `FramingError`, and the session closes with `CloseReason::Invalid` before it answers the
-    /// Init, on the wire only where that batch holds the Close. Either side refuses it, as an
+    /// An Init stated a batch size no session fits in, whose longest message it cannot do without is
+    /// an Open with no cookie: the dispatcher has injected `FramingError`, and the session closes
+    /// with `CloseReason::Invalid` before it answers the Init, on the wire only where that batch
+    /// holds the Close. Either side refuses it, as an
     /// InitAck past the sizes offered is refused ([`Self::InitAckCapsRejected`]).
     #[cfg(feature = "codec-init-body")]
     InitBatchTooSmall,
