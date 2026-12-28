@@ -428,6 +428,75 @@ fn a_take_past_a_spent_tail_is_answered_by_the_lists() {
     assert_eq!(tlsf.take(128).map(|(place, _)| place), Some(first));
 }
 
+/// An area whose pages wait hands out blocks to its last byte, each committed before it is handed out:
+/// a take past what is committed asks for a chunk, or for all of a block wider than one, a take the
+/// committed part holds asks nothing, a refused page is a take refused with the area as it was, and
+/// one the column has no room for asks for none. Turned red by a tail that runs past what is
+/// committed, by a commit before the allocator's own refusal, or by an end short of the column's.
+#[test]
+fn an_area_committed_in_parts_is_handed_out_whole() {
+    use crate::late_commit::recorded::{door, refuse_after, taken, Block};
+    use crate::late_commit::{LateBlock, LateRef, OpenCommit, CHUNK, PAGE};
+    const PAGES: usize = 100;
+    /// Where the column starts in the block, and the area past the column's own head.
+    const COLUMN: usize = PAGE + 48;
+    const HEAD: usize = 96;
+    let block = Block::of(PAGES);
+    let account = LateBlock::new(door);
+    let room = PAGES * PAGE - COLUMN;
+    let (_control, control) = span(Tlsf::<2, 1>::control_bytes(room));
+    // SAFETY: the column lies in the block, which with its account and the control outlives the
+    // allocator; the control is apart from it.
+    let (column, mut late, mut tlsf) = unsafe {
+        let mut walk = OpenCommit::new(block.0, 0, LateRef::new(NonNull::from(&account)));
+        let late = walk.column(COLUMN, 1, room, 0).expect("the door answers");
+        assert!(walk.finish(PAGES * PAGE));
+        let rows = block.0.add(COLUMN);
+        let tlsf = Tlsf::<2, 1>::new(control, rows.add(HEAD), room - HEAD).expect("an allocator");
+        ((rows, room), late, tlsf)
+    };
+    assert_eq!(taken(), [(0, 2 * PAGE)], "the pages the column shares");
+    // SAFETY: made over the column past its head, no block taken.
+    unsafe { tlsf.end_at_committed(column, &late) };
+    let whole = room - HEAD;
+    let mut take = |tlsf: &mut Tlsf<2, 1>, bytes| {
+        // SAFETY: the column the area was ended by, its rows kept by this call alone.
+        let taken = unsafe { tlsf.take_reaching(bytes, 0, column, &mut late) };
+        if let Some((place, bytes)) = taken {
+            let ends = place.as_ptr() as usize - block.0.as_ptr() as usize + bytes;
+            assert!(ends <= PAGES * PAGE - late.waiting(), "ends at {ends}");
+        }
+        taken
+    };
+    assert!(take(&mut tlsf, 1000).is_some() && take(&mut tlsf, 0).is_none());
+    assert_eq!(
+        taken(),
+        [],
+        "what is committed holds the first, and no bytes ask nothing"
+    );
+    // A page the memory has not.
+    refuse_after(Some(0));
+    let before = (tlsf.free_bytes(), tlsf.reached_bytes());
+    assert!(take(&mut tlsf, PAGE).is_none());
+    assert_eq!((tlsf.free_bytes(), tlsf.reached_bytes()), before);
+    assert!(take(&mut tlsf, PAGE).is_some(), "asked again");
+    assert_eq!(taken(), [(2 * PAGE, CHUNK)]);
+    // A block given back is taken again before a page is asked for.
+    let (place, bytes) = take(&mut tlsf, CHUNK / 2).expect("a block");
+    // SAFETY: a block this allocator handed out, given once.
+    assert!(unsafe { tlsf.give(place) }.is_some());
+    assert_eq!(take(&mut tlsf, CHUNK / 2), Some((place, bytes)));
+    assert_eq!(taken(), []);
+    let (_, wide) = take(&mut tlsf, 2 * CHUNK).expect("a block wider than a chunk");
+    assert!(wide >= 2 * CHUNK && taken().len() == 1, "by one commit");
+    assert!(take(&mut tlsf, whole).is_none());
+    assert_eq!(taken(), [], "no room for it in the column");
+    while take(&mut tlsf, 1000).is_some() {}
+    assert_eq!(account.waiting(), 0);
+    assert!(tlsf.free_bytes() < 1000 + 2 * GRANULE, "the area is spent");
+    assert!(whole - tlsf.reached_bytes() == tlsf.free_bytes());
+}
+
 /// A cut from the tail and a give back to it take as many steps whatever the area's size and the
 /// blocks before the tail: no walk of the tail or of the blocks. Turned red by a take or a give
 /// whose steps grow with the area or with the blocks held.
