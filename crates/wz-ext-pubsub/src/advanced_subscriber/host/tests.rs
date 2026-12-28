@@ -165,6 +165,9 @@ pub(crate) struct Script {
     get_rows: Mutex<Option<usize>>,
     /// Whether the engine tells its columns of room for a get it refused them.
     tells_room: AtomicBool,
+    /// Whether the session reaches no node, whose gets have no leg, and tells its columns once it
+    /// does.
+    lone: AtomicBool,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
     cancels: Mutex<Vec<bool>>,
     /// What was declared and retracted, in order.
@@ -748,7 +751,12 @@ impl wz_capi_port::SessionApi for Script {
         });
         let kept = Arc::downgrade(&callback);
         let mut legs = Vec::new();
-        for _ in 0..*self.legs.lock().unwrap() {
+        let reached = if self.lone.load(Ordering::SeqCst) {
+            0
+        } else {
+            *self.legs.lock().unwrap()
+        };
+        for _ in 0..reached {
             legs.push(Arc::new(Mutex::new(Some(Arc::clone(&callback)))));
         }
         let count = legs.len();
@@ -780,6 +788,10 @@ impl wz_capi_port::SessionApi for Script {
 
     fn tells_get_room(&self) -> bool {
         self.tells_room.load(Ordering::SeqCst)
+    }
+
+    fn awaits_node(&self) -> bool {
+        self.lone.load(Ordering::SeqCst)
     }
 
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
@@ -3759,6 +3771,108 @@ fn a_refused_startup_get_is_asked_once_there_is_room() {
     assert_eq!(keys_asked(&script), ["demo/data/@adv/**"]);
     script.end_leg(0, 0);
     assert_eq!(*delivered.lock().unwrap(), [15]);
+}
+
+/// A subscriber declared while its session reaches no node on `script`, which reaches one from
+/// where the test says so.
+fn declared_alone(script: &Arc<Script>) -> Recorded {
+    script.lone.store(true, Ordering::SeqCst);
+    let recorded = told_of_room(script);
+    assert_eq!(keys_asked(script), ["demo/data/@adv/**"], "the startup get");
+    recorded
+}
+
+/// The startup get of a session that reaches no node is asked once it reaches one, however late:
+/// told by the engine, with no sample of the node come, it goes out once, and the wait of a refused
+/// get that ends meanwhile does not end this one's. Turned red by a get that asked nobody taken for
+/// one that was answered (`State::await_node`), or by a deadline that gives the wait up.
+#[test]
+fn a_history_with_no_node_to_ask_is_asked_once_there_is_one() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = declared_alone(&script);
+    tell_room(&script, false);
+    tell_room(&script, true);
+    assert_eq!(script.get_count(), 1, "CONTROL: no node came");
+    script.lone.store(false, Ordering::SeqCst);
+    tell_room(&script, false);
+    tell_room(&script, false);
+    assert_eq!(
+        keys_asked(&script),
+        ["demo/data/@adv/**", "demo/data/@adv/**"]
+    );
+    script.reply(1, 0, &reply(3, 13));
+    script.reply(1, 0, &reply(4, 14));
+    assert!(delivered.lock().unwrap().is_empty(), "held to its end");
+    script.end_leg(1, 0);
+    assert_eq!(*delivered.lock().unwrap(), [13, 14]);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 2, "nothing is owed any more");
+}
+
+/// A live sample that comes before the engine told of its node asks the history itself and is held
+/// for it, so the older ones come first and none is lost. Turned red by a first sample handed on
+/// at once, past which the whole history is a duplicate.
+#[test]
+fn the_first_sample_of_a_node_asks_the_history_no_node_was_asked() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, misses) = declared_alone(&script);
+    script.lone.store(false, Ordering::SeqCst);
+    script.callback(0)(&sample(5, 15).record());
+    assert_eq!(keys_asked(&script)[1], "demo/data/@adv/**");
+    assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+    for sn in 2..=5 {
+        script.reply(1, 0, &reply(sn, 10 + sn as u8));
+    }
+    for get in 1..script.get_count() {
+        script.end_leg(get, 0);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [12, 13, 14, 15]);
+    assert!(misses.lock().unwrap().is_empty());
+    tell_room(&script, false);
+    assert_eq!(
+        keys_asked(&script)
+            .iter()
+            .filter(|key| *key == "demo/data/@adv/**")
+            .count(),
+        2,
+        "the engine's word asks no more"
+    );
+}
+
+/// While a session reaches no node, its own samples go on as they are put, with no get asked for
+/// each. Turned red by a wait for a node that holds them back.
+#[test]
+fn a_lone_sessions_own_samples_are_not_held_for_a_history() {
+    let script = Script::new(1);
+    let (_subscriber, delivered, _misses) = declared_alone(&script);
+    for sn in 0..3 {
+        script.callback(0)(&sample(sn, 10 + sn as u8).record());
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    assert_eq!(script.get_count(), 1, "the startup get alone");
+}
+
+/// A subscriber that asks for no history, or asks its own session alone, waits for no node. Turned
+/// red by a wait made for either, which asks a get nobody chose.
+#[test]
+fn a_subscriber_that_asks_no_node_waits_for_none() {
+    let recovers = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+    let of_itself = recovers
+        .clone()
+        .with_history(HistoryConfig::new())
+        .with_get_locality(wz_session_core::locality::Locality::SessionLocal);
+    for (options, gets) in [(recovers, 0), (of_itself, 1)] {
+        let script = Script::new(1);
+        script.lone.store(true, Ordering::SeqCst);
+        script.tells_room.store(true, Ordering::SeqCst);
+        let (_subscriber, delivered, _misses) = recording(&script, options);
+        assert_eq!(script.get_count(), gets, "CONTROL: what its options ask");
+        script.lone.store(false, Ordering::SeqCst);
+        tell_room(&script, false);
+        script.callback(0)(&sample(5, 15).record());
+        assert_eq!(script.get_count(), gets);
+        assert_eq!(*delivered.lock().unwrap(), [15]);
+    }
 }
 
 /// A late publisher that finds every source row busy has its history asked for by the get of every

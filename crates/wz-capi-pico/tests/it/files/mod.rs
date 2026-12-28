@@ -5,6 +5,7 @@
 //! file of `files/` is named here by hand, in order.
 
 mod admin_space_roundtrip;
+mod advanced_history_paced;
 mod advanced_publisher_timestamp;
 mod advanced_subscriber_faces;
 mod advanced_subscriber_held_pieces;

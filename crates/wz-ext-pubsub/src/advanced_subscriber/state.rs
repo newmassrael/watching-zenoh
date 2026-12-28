@@ -1679,6 +1679,11 @@ pub struct State {
     /// above meanwhile, so what is live is held back for it as for one that is out.
     #[cfg(feature = "engine-host")]
     history_owed: bool,
+    /// Whether a get of every publisher's history found no node to ask: it is owed once there is
+    /// one ([`Self::node_came`]), and not counted above until then, as what is live meanwhile is
+    /// this node's own.
+    #[cfg(feature = "engine-host")]
+    history_awaits_node: bool,
     /// Whether a source's recovery get is owed ([`Self::owe_recovery`]), and the low bits of the
     /// millisecond the first of them is given up at.
     #[cfg(feature = "engine-host")]
@@ -1775,6 +1780,8 @@ impl State {
             #[cfg(feature = "engine-host")]
             history_owed: false,
             #[cfg(feature = "engine-host")]
+            history_awaits_node: false,
+            #[cfg(feature = "engine-host")]
             recoveries_owed: None,
             #[cfg(feature = "advanced-history")]
             max_history_depth: usize::MAX,
@@ -1868,6 +1875,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).retransmission).write(retransmission);
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
             left_empty(core::ptr::addr_of_mut!((*at).history_owed));
+            left_empty(core::ptr::addr_of_mut!((*at).history_awaits_node));
             core::ptr::addr_of_mut!((*at).recoveries_owed).write(None);
             core::ptr::addr_of_mut!((*at).max_history_depth).write(max_history_depth);
             core::ptr::addr_of_mut!((*at).source_jobs).write(source_jobs);
@@ -1893,6 +1901,7 @@ impl State {
                 retransmission: _,
                 global_pending_queries: _,
                 history_owed: _,
+                history_awaits_node: _,
                 recoveries_owed: _,
                 max_history_depth: _,
                 source_jobs: _,
@@ -2869,6 +2878,28 @@ impl State {
             self.global_pending_queries = 2;
         }
         takes
+    }
+
+    /// The get of every publisher's history about to be asked finds no node: it is asked again once
+    /// there is one, however long that takes, as no node was asked for what it holds.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn await_node(&mut self) {
+        self.history_awaits_node = true;
+    }
+
+    /// Whether a history waits for a node to ask ([`Self::await_node`]).
+    #[cfg(feature = "engine-host")]
+    pub(super) fn awaits_node(&self) -> bool {
+        self.history_awaits_node
+    }
+
+    /// There is a node to ask for the history that waited for one: it is owed from here, so what is
+    /// live is held back for it.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn node_came(&mut self) {
+        if core::mem::take(&mut self.history_awaits_node) {
+            self.owe_history(false);
+        }
     }
 
     /// Count the asking of a get of the source `tag` names beside the get's own count, so a get

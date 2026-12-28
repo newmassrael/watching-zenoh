@@ -1973,12 +1973,52 @@ unsafe fn pay_history<E: SubscriberHost>(shared: &Shared<E>, last: bool) {
     if !unsafe { decide(shared, State::takes_owed_history) } {
         return;
     }
+    // Asked all the same, of this session's own caches where the engine asks them.
+    // SAFETY: the caller's.
+    if !last && unsafe { lacks_node(shared) } {
+        // SAFETY: the caller's.
+        unsafe { decide(shared, State::await_node) };
+    }
     // SAFETY: the caller's.
     if !last && unsafe { ask_history(shared, GetOn::History, Finish::History, true) } {
         return;
     }
     for _ in 0..1 + u8::from(last) {
         finish_get(shared, Finish::History);
+    }
+}
+
+/// Whether a get of every publisher's history has no node to ask, of one the subscriber asks nodes
+/// for: its engine tells the column once there is one ([`Entry::GetRoom`]).
+///
+/// # Safety
+/// In the column's turn, the gates borrowed for no call of this.
+unsafe fn lacks_node<E: SubscriberHost>(shared: &Shared<E>) -> bool {
+    // The gate of each link that comes up asks its node's history.
+    // SAFETY: the caller's.
+    #[cfg(feature = "link-history-gate")]
+    if unsafe { links::gates(shared) } {
+        return false;
+    }
+    shared.dest.allows_remote()
+        && E::upgrade(&shared.engine).is_some_and(|engine| engine.awaits_node())
+}
+
+/// Ask for the history that found no node to ask, if there is one now. Called before the entry of a
+/// walk is read, so the first live sample of a node is held back for the history asked of it,
+/// whichever of the two the engine tells the column of first.
+///
+/// # Safety
+/// As [`decide`]'s.
+#[cold]
+#[inline(never)]
+unsafe fn ask_awaited<E: SubscriberHost>(shared: &Shared<E>) {
+    // SAFETY: the caller's.
+    if !unsafe { lacks_node(shared) } {
+        // SAFETY: the caller's.
+        unsafe { decide(shared, State::node_came) };
+        // SAFETY: the caller's.
+        unsafe { pay_history(shared, false) };
     }
 }
 
@@ -2214,6 +2254,11 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     #[cfg(feature = "link-history-gate")]
     if unsafe { links::stops(shared, &entry, now) } {
         return;
+    }
+    // SAFETY: as above.
+    if unsafe { decide(shared, |state| state.awaits_node()) } {
+        // SAFETY: as above.
+        unsafe { ask_awaited(shared) };
     }
     let room = match entry {
         Entry::GetRoom { last: false } => RoomWord::Came,

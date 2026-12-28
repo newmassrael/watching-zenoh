@@ -1886,6 +1886,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             let at = self.records.face.at();
             group.notes.tell_member(&event, &held.0.watchers, at);
         }
+        #[cfg(all(feature = "group", feature = "advanced", feature = "query"))]
+        if matches!(event, IterationEvent::MulticastPeerArrived(_)) {
+            held.0.engine.node_came();
+        }
         self.engine
             .dispatch_records(&mut held, &self.records, event);
         // What the event owes the program is called by this read with the session free: the gets
