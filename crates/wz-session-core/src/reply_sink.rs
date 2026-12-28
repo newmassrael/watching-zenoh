@@ -351,7 +351,7 @@ pub const fn link_full_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static
 
 /// The error reply a get is handed before its end where a reply to it was let go of: it came while
 /// the get's callback ran for another, the session had no room to keep it till that call ended, and
-/// the thread it came on was inside a callback, which may not wait for that.
+/// it came by no link whose read could stop before it.
 /// Shaped as [`timeout_reply`].
 pub const fn reply_lost_reply(rid: crate::wire_id::RequestId) -> ReplyRef<'static> {
     session_error(rid, b"Reply lost")

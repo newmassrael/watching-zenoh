@@ -285,10 +285,11 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  *                had no room for the request to the end of the send's wait, or
  *                refused it;
  *   "Reply lost" a reply came while the closure ran for another, the session
- *                had no room to keep it till that call returned, and the
- *                thread it came on could not wait for that: it was inside a
- *                closure of the session's itself. A thread that reads a link
- *                waits, and the link's peer is held back meanwhile.
+ *                had no room to keep it till that call returned, and no
+ *                link brought it whose read could stop before it: it is of
+ *                a queryable or a token of the session itself, of a member
+ *                of a group, or passed on by the session as a router. A
+ *                reply a link brings is not lost so (A SLOW CLOSURE).
  * One is told: "Timeout" where the deadline ended the get, else the first of
  * the other three that came. A z_close made after the get ended changes nothing
  * of it. Not told: a get with no node to ask as it was made, whose
@@ -296,6 +297,26 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * code tells; and a get the program ended itself, by z_close, its querier's
  * undeclaration or z_cancellation_token_cancel. A session whose policy
  * get-tells-cut-short is off ends each by the drop alone, as zenoh-pico does.
+ *
+ * A SLOW CLOSURE. The reply closure of one get is called for one reply at a
+ * time. While it runs, what other links bring for the get waits in the
+ * session's room for replies; a link whose next reply finds none is read no
+ * further till a reply that waited was handed and the link's turn came, and its
+ * node is held back meanwhile by the link's own transport. So a closure slower
+ * than the nodes that answer it makes their replies late, and loses none, each
+ * node's in the order it sent them. What follows from that:
+ *   - everything else such a link carries waits behind the reply, the values of
+ *     its node, its answers to other gets and its close among them. The other
+ *     links are read on while the closure runs, where a second thread of the
+ *     session reads and a receive buffer is free: in a build for no operating
+ *     system, whose links share two buffers by default, they may wait too;
+ *   - a closure that itself waits for something such a link is yet to bring
+ *     waits till the get's deadline ends the get, which has the link read on;
+ *   - a node whose answers are taken too slowly may be refused its next one by
+ *     its own session once its link had no room for as long as a send waits:
+ *     z_query_reply there answers the error, and the get ends short of it;
+ *   - a datagram link (udp) holds nobody back: what its socket has no room for
+ *     while it is not read is lost, as any datagram is.
  *
  * destination (get-to-peer): the one node the get is asked of, by its zenoh
  * id: it is asked on the link that reaches that node and on no other, not of
