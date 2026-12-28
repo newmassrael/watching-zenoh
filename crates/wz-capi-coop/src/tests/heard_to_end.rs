@@ -209,8 +209,8 @@ fn a_silent_peers_link_ends_at_its_lease_though_new_sources_come() {
 /// Of two peers of a `udp/` port the one gone silent ends at its lease and the one that speaks
 /// stands, while new sources ask without end and hang, more than the port has room for, and one
 /// handshake at a time is admitted, so the rest wait for the port. Turned red by a source that
-/// waits for the port in the last room its links are read into (`PortRows::give_way`), by one
-/// counted as the silent peer heard, and by a held port that tells its links of its sources
+/// waits for the port in the last room its links are read into (`PortRows::give_way`), which
+/// leaves the silent peer's lease unjudged for as long as they wait, and by a held port that tells its links of its sources
 /// (`UdpPort::hold`), whose wait then names nothing.
 #[cfg(feature = "udp-listen")]
 #[test]
