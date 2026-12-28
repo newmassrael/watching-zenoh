@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, WireKey};
-#[cfg(feature = "replay-cache")]
+#[cfg(any(feature = "replay-cache", wz_owes_answers))]
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;

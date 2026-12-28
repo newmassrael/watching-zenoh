@@ -4863,7 +4863,13 @@ mod long_request_tests {
     }
 }
 
-#[cfg(all(test, feature = "reassembly"))]
+#[cfg(all(
+    test,
+    feature = "reassembly",
+    feature = "codec-push",
+    feature = "codec-declare",
+    feature = "codec-response"
+))]
 mod left_answer_tests {
     use super::leaves_answer;
     use crate::driver_loop::{EventSink, IterationEvent};
