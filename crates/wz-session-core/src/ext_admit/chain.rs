@@ -468,9 +468,10 @@ impl ExtAdmission {
     }
 }
 
-/// The set of rules a chain is judged by under `rules`, its unknown mandatory entries as
-/// `scouting` says: the sets of the documents by these names (`pico`, `strict` and the two a
-/// scouting message reads past by), which a test holds these to.
+/// The set of rules a chain is judged by under `rules`, or, where `scouting` reads an unknown
+/// mandatory entry past, the one a scouting message is: the sets of the documents by these names
+/// (`pico`, `strict` and `read-past`), which a test holds these to. A build without
+/// `scouting-ext-read-past` reads none past.
 #[inline(always)]
 const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static AdmissionSet {
     const PICO: AdmissionSet = AdmissionSet {
@@ -481,25 +482,16 @@ const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static
         refuse_unread_body: true,
         ..PICO
     };
-    match (rules.adds_body_rules(), scouting) {
-        (false, ScoutingExtRule::Refuse) => &PICO,
-        (false, ScoutingExtRule::ReadPast) => {
-            &const {
-                AdmissionSet {
-                    refuse_unknown_mandatory: false,
-                    ..PICO
-                }
-            }
-        }
-        (true, ScoutingExtRule::Refuse) => &STRICT,
-        (true, ScoutingExtRule::ReadPast) => {
-            &const {
-                AdmissionSet {
-                    refuse_unknown_mandatory: false,
-                    ..STRICT
-                }
-            }
-        }
+    const READ_PAST: AdmissionSet = AdmissionSet {
+        refuse_unknown_mandatory: false,
+        ..PICO
+    };
+    if cfg!(feature = "scouting-ext-read-past") && matches!(scouting, ScoutingExtRule::ReadPast) {
+        &READ_PAST
+    } else if rules.adds_body_rules() {
+        &STRICT
+    } else {
+        &PICO
     }
 }
 
@@ -743,7 +735,8 @@ mod tests {
     /// The set the hook hands a read is the one its rules and its scouting rule name, and each is
     /// the set of the documents by that name, its body rules left to this hook. Turned red by a
     /// hook that answers one set whatever its rules, by the codec runtime's own set handed for
-    /// one, or by a document whose set refuses otherwise.
+    /// one, by a document whose set refuses otherwise, or by a build without
+    /// `scouting-ext-read-past` that reads an entry past.
     #[test]
     fn the_hook_hands_the_set_its_rules_choose() {
         let chosen = |rules, scouting| *admission_set(rules, scouting);
@@ -764,13 +757,16 @@ mod tests {
         }
         #[cfg(feature = "codec-hello")]
         {
-            use wz_codecs::scouting_hello::{ADMISSION_READ_PAST, ADMISSION_STRICT_READ_PAST};
-            let past = ScoutingExtRule::ReadPast;
-            assert_eq!(chosen(ChainRules::PICO, past), ADMISSION_READ_PAST);
-            #[cfg(feature = "ext-body-rules")]
-            assert_eq!(chosen(ChainRules::BODY, past), ADMISSION_STRICT_READ_PAST);
-            #[cfg(not(feature = "ext-body-rules"))]
-            let _ = ADMISSION_STRICT_READ_PAST;
+            use wz_codecs::scouting_hello::{ADMISSION_PICO, ADMISSION_READ_PAST};
+            let read_past = cfg!(feature = "scouting-ext-read-past");
+            assert_eq!(
+                chosen(ChainRules::PICO, ScoutingExtRule::ReadPast),
+                if read_past {
+                    ADMISSION_READ_PAST
+                } else {
+                    ADMISSION_PICO
+                }
+            );
         }
         for &rules in every_rules() {
             let hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Push));
@@ -1069,8 +1065,8 @@ mod tests {
         );
     }
 
-    /// A session that reads a Hello's unknown mandatory entry past reads the Hello, and one that
-    /// refuses it does not. Turned red by a hook whose set ignores its scouting rule.
+    /// A session that reads a Hello's unknown mandatory entry past reads the Hello, in a build that
+    /// can, and one that refuses it does not. Turned red by a hook whose set ignores its scouting rule.
     #[cfg(all(
         feature = "scouting-active",
         feature = "alloc",
@@ -1084,7 +1080,10 @@ mod tests {
         let mid = wz_codecs::wire_const::S_MID_HELLO;
         let wire = [mid | wz_codecs::wire_const::FLAG_T_Z, 9, 0x01, 0x07, 0x1f];
         for (rule, taken) in [
-            (ScoutingExtRule::ReadPast, true),
+            (
+                ScoutingExtRule::ReadPast,
+                cfg!(feature = "scouting-ext-read-past"),
+            ),
             (ScoutingExtRule::Refuse, false),
         ] {
             let mut hook = ChainAdmission::scouting(rule, mid);

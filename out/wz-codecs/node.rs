@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 6018ecee84be551b9b760c35214f4188d7f7bc9b6176ba5c8fd59c21221e7417
+// source-hash: dd393f42a65cba69e3089bd1a58b8512a57a69f035c8b0df5247840876b86ac0
 // source: close.scxml
 // source: cobs_decode.scxml
 // source: cobs_encode.scxml
