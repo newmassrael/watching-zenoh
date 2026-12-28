@@ -6433,8 +6433,9 @@ mod cut {
 
     /// A reply a member's queryable makes while its group's socket is full and the group's link has
     /// no room left to keep it is refused to the queryable in its call (`ReplyError::NoRoom`), as
-    /// a link's is, and the query's Final still leaves once the socket takes datagrams again: the
-    /// get hears every reply answered `Ok`, which the link kept, and none refused. The CONTROL is
+    /// a link's is, and the query's Final still leaves once the socket takes datagrams again, behind
+    /// an Err that says the answer was cut: the get hears every reply answered `Ok`, which the link
+    /// kept, and none refused. The CONTROL is
     /// a reply made with room, answered `Ok` and heard. Turned red by a group's reply answered
     /// `Ok` though it was dropped (`GroupPush::reply`).
     #[cfg(all(feature = "query", feature = "queryable"))]
@@ -6543,11 +6544,12 @@ mod cut {
         until("the get to end by its Final", || {
             Arc::strong_count(&heard) == 1
         });
-        let kept: Vec<Vec<u8>> = (0..went.len()).map(|at| [at as u8; 512].to_vec()).collect();
+        let kept = (0..went.len()).map(|at| [at as u8; 512].to_vec());
+        let cut = wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD.to_vec();
         assert_eq!(
             *heard.lock().unwrap(),
-            kept,
-            "every reply answered Ok, and none refused, was heard"
+            kept.chain([cut]).collect::<Vec<_>>(),
+            "every reply answered Ok, none refused, and the Err of a cut answer were heard"
         );
         SessionDrive::close(&*second.engine);
         SessionDrive::close(&*first);

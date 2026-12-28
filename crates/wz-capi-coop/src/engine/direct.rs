@@ -18573,14 +18573,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Ask for the room of the link the query `row` names came by, for a program that goes on with its
-    /// answer: whether it will be told (`Self::room_asked`), once the link's next look sent what it
-    /// was owed before. Not where the link's wait for room is spent or the link is gone, nor for a query
+    /// answer, making the reply it was refused again: whether it will be told (`Self::room_asked`), once
+    /// the link's next look sent what it was owed before. Not where the link's wait for room is spent or the link is gone, nor for a query
     /// no link brought.
     #[cfg(all(wz_owes_answers, feature = "replay-cache"))]
     pub(super) fn ask_room(&self, row: wz_capi_port::QueryRow) -> bool {
         let Some(face) = self.face_answered(row).filter(|face| !face.owed_spent()) else {
             return false;
         };
+        self.plane
+            .with_holds(|holds| holds.makes_again(row.generation, row.rid));
         self.answers_owed.ask_room(&face.words.owes);
         // The reader looks again by itself at the end of the pass that asked.
         if !self.waits_for_no_room() {

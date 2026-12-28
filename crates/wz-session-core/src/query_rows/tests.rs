@@ -589,6 +589,68 @@ fn a_final_owed_is_read_with_whether_its_query_fell_short() {
     assert_eq!(holds.row_final_at(3), read(fine, false, false));
 }
 
+/// A query one reply of which was refused to its maker takes others, and its Final leaves behind an
+/// Err; one whose maker waits to make the reply again is whole, unless another was refused beside it.
+/// The CONTROLS are the query nothing was refused of, and a query given up after a refusal, which
+/// takes no other. Turned red by a refusal that ends the query's replies, by one read of another
+/// query, by an Err told that is owed again, or by an ask that lets go of two refusals.
+#[test]
+fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
+    // What the query of request id `rid` is read as while it is held, and as its turn ends.
+    let ends = |refusals: usize, asks: usize| {
+        let mut holds = holds(2);
+        assert!(holds.arrive(1, 7, 3));
+        assert!(holds.arrive(1, 8, 4));
+        for _ in 0..refusals {
+            holds.refuse_reply(1, 7);
+        }
+        #[cfg(feature = "replay-cache")]
+        for _ in 0..asks {
+            holds.makes_again(1, 7);
+        }
+        #[cfg(not(feature = "replay-cache"))]
+        assert_eq!(asks, 0, "no maker waits in this build");
+        assert!(
+            !holds.answer_of(1, 7).expect("the row").short,
+            "it takes others"
+        );
+        for rid in [7, 8] {
+            holds.owe(1, rid, QosLevel::DEFAULT);
+        }
+        let other = holds.end_turn(1, 8, Some(false), true);
+        assert_eq!((other.short, other.due.is_some()), (false, true), "CONTROL");
+        let turn = holds.end_turn(1, 7, Some(false), true);
+        let owed = holds.row_final_at(3);
+        assert_eq!(turn.due.is_some(), owed.is_some());
+        if let Some(owed) = owed {
+            assert_eq!((owed.short, owed.untold), (turn.short, turn.short));
+            holds.cut_told(&owed.of);
+            let told = holds.row_final_at(3).expect("the Final alone");
+            assert!(!told.untold, "told once");
+        } else {
+            assert!(cfg!(not(feature = "query-reply-err")), "no Err can say it");
+        }
+        turn.short
+    };
+    assert!(!ends(0, 0), "CONTROL: nothing was refused");
+    assert!(ends(1, 0) && ends(2, 0) && ends(3, 0));
+    #[cfg(feature = "replay-cache")]
+    {
+        assert!(!ends(1, 1), "made again");
+        assert!(ends(2, 1) && ends(2, 2), "the other was not");
+        let mut holds = holds(1);
+        assert!(holds.arrive(1, 7, 3));
+        holds.refuse_reply(1, 7);
+        holds.give_up(1, 7);
+        holds.refuse_reply(1, 7);
+        holds.makes_again(1, 7);
+        assert!(holds.answer_of(1, 7).expect("the row").short, "CONTROL");
+    }
+    let mut none = holds(1);
+    none.refuse_reply(1, 7);
+    assert!(none.is_empty(), "a query of no row");
+}
+
 /// A Final no row holds names its query by its link, its place and its request id, and its link by
 /// the first two, whatever its QoS. Turned red by either comparison reading one part fewer.
 #[test]

@@ -2904,11 +2904,13 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
 
 /// While the session's link to the router takes no bytes, a callback's replies past the ones the
 /// session holds for that link are refused to it, the first of them counted, and the replies held
-/// reach the router once the link takes bytes again, the query's Final after them. The CONTROL is
+/// reach the router once the link takes bytes again, an Err that says the answer was cut and the
+/// query's Final after them. The CONTROL is
 /// every reply before the first refused, each answered `Ok`. Turned red by a reply past the
 /// replies held answered `Ok` and dropped, by a refusal not counted, by a held reply lost, or, where
 /// a send waits behind what a link is owed, by the last of it leaving with no ring
-/// (`Session::write_owed`).
+/// (`Session::write_owed`), or by a Final read as the end of the whole answer
+/// (`Session::reply_refused`).
 #[cfg(feature = "queryable")]
 #[cfg(wz_owes_answers)]
 #[test]
@@ -2966,12 +2968,13 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
             "the last of what the link was owed rings the sends it held back"
         );
         let mut heard = vec!["reply"; sent.len()];
-        heard.push("final");
+        heard.extend(["reply", "final"]);
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             heard,
-            "every reply answered `Ok` reaches the router, the Final after them"
+            "every reply answered `Ok` reaches the router, an Err and the Final after them"
         );
+        assert_eq!(heard_of(&router, 5), (sent.len(), 1, 1), "the Err last");
     });
 }
 
@@ -3049,6 +3052,136 @@ fn what_waits_for_room_runs_once_the_replies_held_left() {
         SessionDrive::close(&*engine);
         assert_eq!(ran.load(Ordering::SeqCst), 2, "no room comes any more");
     });
+}
+
+/// A query one reply of which was refused in its callback ends with an Err before its Final though its
+/// program, which kept it, makes that reply again once the link has room: whether it is the same one
+/// is not the session's to know. The CONTROL is the query after it, answered whole, whose Final alone
+/// is sent. Turned red by a reply refused after the first refusal (`FinalHolds::is_short` read of one
+/// refused for want of room), by a Final with nothing said before it, or by an Err said of the next
+/// query.
+#[cfg(wz_owes_answers)]
+#[test]
+fn a_query_whose_refused_reply_its_program_makes_again_still_ends_with_an_error() {
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xf4),
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let kept: Arc<Mutex<Option<(QueryRow, usize)>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/again/**", move |engine, query, row| {
+            if query.keyexpr.ends_with("whole") {
+                reply_own(engine, query, row, b"whole").expect("a link with room");
+                return;
+            }
+            let went = (0..REPLIES_AT_MOST)
+                .take_while(|_| reply_own(engine, query, row, &[0x5a; 512]).is_ok())
+                .count();
+            let row = engine.keep_query(row).expect("room to keep the query");
+            *slot.lock().unwrap() = row.map(|row| (row, went));
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::Query(5, "demo/again/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        let (row, went) = kept.lock().unwrap().take().expect("the kept query");
+        assert!(went < REPLIES_AT_MOST, "CONTROL: a reply was refused");
+        reply_kept(&engine, row, "demo/again/a", &[0x5a; 512]).expect("a link with room");
+        engine.release_query(row);
+        sim.rest(&engine);
+        assert_eq!(heard_of(&router, 5), (went + 1, 1, 1), "an Err last");
+        router.send(Command::Query(6, "demo/again/whole"));
+        sim.rest(&engine);
+        assert_eq!(heard_of(&router, 6), (1, 0, 1), "CONTROL: a whole answer");
+    });
+}
+
+/// A program that waits for the room to make a reply again, once it was refused it, ends its answer by
+/// the Final alone: the reply is made late, and none is missing. The CONTROL is the same answer whose
+/// other reply was refused before it, which nobody made again: an Err leaves before its Final. Turned
+/// red by an Err behind a whole answer, or by an ask that lets go of another's refusal
+/// (`FinalHolds::makes_again`).
+#[cfg(all(wz_owes_answers, feature = "replay-cache"))]
+#[test]
+fn a_refused_reply_made_again_once_there_is_room_leaves_the_answer_whole() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use wz_capi_port::{AfterAnswer, Awaited};
+    unsafe extern "C" fn count(context: *mut core::ffi::c_void) {
+        // SAFETY: the counter of the test, which outlives its session.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 1000;
+    for refusals in [1_usize, 2] {
+        each_seed(|seed| {
+            let ran = AtomicUsize::new(0);
+            let context = core::ptr::from_ref(&ran).cast_mut().cast();
+            let node = AfterAnswer::awaiting(count, context, Awaited::Room);
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xf5),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            );
+            let kept: Arc<Mutex<Option<(QueryRow, usize)>>> = Arc::default();
+            let slot = kept.clone();
+            declare(&engine, "demo/resumed/**", move |engine, query, row| {
+                let went = (0..REPLIES_AT_MOST)
+                    .take_while(|_| reply_own(engine, query, row, &[0x5a; 512]).is_ok())
+                    .count();
+                for _ in 1..refusals {
+                    assert!(reply_own(engine, query, row, &[0x5a; 512]).is_err());
+                }
+                let row = engine.keep_query(row).expect("room to keep the query");
+                *slot.lock().unwrap() = row.map(|row| (row, went));
+            });
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            sim.rest(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            router.send(Command::Query(5, "demo/resumed/a"));
+            sim.steps_until(&engine, 0, "the callback to keep the query", || {
+                kept.lock().unwrap().is_some()
+            });
+            let (row, went) = kept.lock().unwrap().take().expect("the kept query");
+            assert!(went < REPLIES_AT_MOST, "CONTROL: a reply was refused");
+            // SAFETY: the node outlives the session, which runs it for the wait below.
+            let waits = unsafe { engine.after_answer(row, core::ptr::NonNull::from(&node)) };
+            assert_eq!(waits, Ok(()));
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&engine);
+            assert_eq!(ran.load(Ordering::SeqCst), 1, "the room came");
+            reply_kept(&engine, row, "demo/resumed/a", &[0x5a; 512]).expect("a link with room");
+            engine.release_query(row);
+            sim.rest(&engine);
+            assert_eq!(
+                heard_of(&router, 5),
+                (went + 1, refusals - 1, 1),
+                "{refusals} refused, one made again (seed {seed:#x})"
+            );
+        });
+    }
 }
 
 /// How many replies and Errs and Finals of the query `rid` the router heard.
@@ -3219,8 +3352,9 @@ fn a_reply_made_while_its_link_is_owed_a_declaration_is_held_behind_it() {
         assert_eq!(engine.replies_unheld(), 1, "the refused reply is counted");
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
+        // The Err of an answer cut short behind the replies that went.
         let mut heard = vec!["reply"; sent.len()];
-        heard.push("final");
+        heard.extend(["reply", "final"]);
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             heard,
@@ -3443,13 +3577,15 @@ fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_er
         let heard: Vec<Option<Vec<u8>>> = sent
             .iter()
             .map(|(unwritable, _)| unwritable.then(|| ReplyParts::UNWRITABLE_PAYLOAD.to_vec()))
+            .chain([Some(ReplyParts::CUT_PAYLOAD.to_vec())])
             .collect();
         assert_eq!(
             router.seen(|s| s.responses.clone()),
             heard,
-            "each reply answered `Ok` reaches the router in its order, an unwritable one as its Err"
+            "each reply answered `Ok` reaches the router in its order, an unwritable one as its Err, \
+             and last the Err of the one refused"
         );
-        let mut answers = vec!["reply"; sent.len()];
+        let mut answers = vec!["reply"; heard.len()];
         answers.push("final");
         assert_eq!(
             router.seen(|s| s.answers.clone()),
@@ -3694,12 +3830,13 @@ fn a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_pla
         sim.give_room(STAND_IN_AT);
         sim.rest(&engine);
         let mut heard = vec!["reply"; sent.len()];
-        heard.push("final");
+        heard.extend(["reply", "final"]);
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             heard,
-            "every reply answered `Ok` reaches the router, the Final after them"
+            "every reply answered `Ok` reaches the router, an Err and the Final after them"
         );
+        assert_eq!(heard_of(&router, 8), (sent.len(), 1, 1), "the Err last");
     });
 }
 
@@ -3952,8 +4089,8 @@ fn keeping_a_query(
 /// A Put, a Del and an Err made outside the read on a link that takes no byte for the whole of its
 /// wait for room is each refused to the queryable that made it, as the put whose wait is spent is:
 /// it is on no wire and no one keeps it. The session stands, each reply answered `Ok` before the
-/// first refused is heard once the link takes bytes again, no refused one among them, and the
-/// Final after them. CONTROL: the link held a reply before it was full. Turned red by a reply whose
+/// first refused is heard once the link takes bytes again, no refused one among them, and an Err
+/// that says the answer was cut and the Final after them. CONTROL: the link held a reply before it was full. Turned red by a reply whose
 /// wait was spent answered `Ok` (`SessionLinkActions::reply_went`), or by one that found the
 /// link's room behind a reply its query waits for and was written by no pass
 /// (`AnswerReply::told`).
@@ -3985,11 +4122,16 @@ fn a_reply_whose_wait_for_room_is_spent_is_refused_whatever_its_kind() {
             engine.release_query(row);
             sim.rest(&engine);
             let mut heard = vec!["reply"; taken];
-            heard.push("final");
+            heard.extend(["reply", "final"]);
             assert_eq!(
                 router.seen(|s| s.answers.clone()),
                 heard,
-                "the {kind:?} answered as sent, the Final after them (seed {seed:#x})"
+                "the {kind:?} answered as sent, an Err and the Final after them (seed {seed:#x})"
+            );
+            assert_eq!(
+                router.seen(|s| s.responses.last().cloned().flatten()),
+                Some(wz_session_core::reply_stage::ReplyParts::CUT_PAYLOAD.to_vec()),
+                "the Err says the answer was cut (seed {seed:#x})"
             );
         });
     }
