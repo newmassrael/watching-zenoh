@@ -11272,12 +11272,11 @@ aggregated answer, as the publisher and the querier of a zenoh-pico client ask.
 asks no aggregated answer counts them, so a peer that declares a wider key and
 answers no Interest opens it; an answer a router aggregated for another filter
 of the session whose key meets this one's opens it too. `equals`, as
-zenoh-pico reads a router's answer: of a peer that answers the session's
-Interests, only a declaration on the filter's own key, which is the key a
-router's aggregated answer names; a peer that answers no Interest aggregates
-nothing, so each declaration it pushes opens the filter where its key meets
-the filter's, where zenoh-pico's filter stays closed and holds every write
-back. A filter that asks no aggregated answer is counted the same under
+zenoh-pico reads a router's answer: of a peer that ended its answer to the
+filter's own Interest, only a declaration on the filter's own key, which is the
+key a router's aggregated answer names; until then, and always of a peer that
+answers no Interest, each declaration opens the filter where its key meets the
+filter's, where zenoh-pico's filter stays closed and holds every write back. A filter that asks no aggregated answer is counted the same under
 either value.
 '''
 
@@ -13305,7 +13304,9 @@ Which remotes a peer session pushes its declarations to as it meets them, the
 push the DeclareFinal of the initial interest ends. `any-role`, as zenoh-pico,
 pushes to every peer link it adds, whatever role the remote announced: a router
 and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
-meets as a north-bound peer. Which of the session's links the push goes to at
+meets as a north-bound peer. A client that is pushed to is told every
+subscriber and the end, and its Interests are answered beside them where the
+session answers any (interest-answer). Which of the session's links the push goes to at
 all is its initial-final-every-peer-link policy; a client session pushes to
 none under either value.
 A build without the zenoh-session-rules capability has only any-role.

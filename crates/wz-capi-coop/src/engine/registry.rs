@@ -104,7 +104,7 @@ use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::link_life::{LinkRole, LinkTimes};
 use wz_session_core::policy::AggregateFilterMatch;
 use wz_session_core::policy_binding::{Bound, PolicyValue};
-use wz_session_core::session_tables::told::ToldAll;
+use wz_session_core::session_tables::told::{FaceMarks, ToldAll};
 use wz_session_core::session_tables::{PeerDeclarations, Plane};
 
 #[allow(unused_imports)]
@@ -1204,8 +1204,9 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
 
     // Out of line, as `each` is: every reader of a verdict asks this one walk.
     #[inline(never)]
-    fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
-        standing(self).any(|(_, place)| face_declares(&place.row, plane, keyexpr, rule))
+    fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule, equals: FaceMarks) -> bool {
+        standing(self)
+            .any(|(at, place)| face_declares(&place.row, plane, keyexpr, rule_at(at, rule, equals)))
     }
 
     // Out of line, as `any_declares` is.
@@ -1304,10 +1305,10 @@ pub(super) trait FaceSets {
     fn each(&self, each: OnFace<'_>);
 
     /// Whether the peer of any face the table holds declared what `plane` counts on `keyexpr`, its
-    /// key read as `rule` says ([`face_declares`]): the walk a write filter's verdict reads. A
+    /// key read as `rule` says ([`face_declares`]), and by equality at the places `equals` names: the walk a write filter's verdict reads. A
     /// walk of its own, not a closure handed to [`Self::each`], which would be a body of its own
     /// called for each face.
-    fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool;
+    fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule, equals: FaceMarks) -> bool;
 
     /// Whether the peer of a face that is up, whose link `links` admits and whose id `asked` takes, is
     /// still to say it told all it holds ([`face_told_all`]). No group's: no one member speaks for it.
@@ -2202,12 +2203,12 @@ impl<'a, Rec: RowParts> Peers<'a, FaceTable<Rec>> {
 impl<'a, F: FaceSets> Peers<'a, F> {
     /// These peers, a write filter that asked them for an aggregated answer counting their
     /// declarations as the session's `aggregate-filter-match` policy says: with `Equals`, of a
-    /// peer that answers the session's Interests only one on the filter's own key, which is the key
-    /// a router's aggregated answer names, as zenoh-pico hands a declaration to an aggregate
+    /// peer that ended its answer to the filter's Interest only one on the filter's own key, which is
+    /// the key a router's aggregated answer names, as zenoh-pico hands a declaration to an aggregate
     /// Interest (`vendor/zenoh-pico/src/session/interest.c` @
-    /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`), and of a peer that answers none,
-    /// which aggregates nothing, every one whose key meets the filter's (`KeyRule::Aggregated`);
-    /// with `Intersects` every one whose key meets the filter's, as every other filter counts them.
+    /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`), and of a peer that has not, or answers
+    /// none, every one whose key meets the filter's, as what it declared was aggregated for no
+    /// filter or for another; with `Intersects` every one whose key meets the filter's, as every other filter counts them.
     pub(super) fn aggregating(self, rule: AggregateFilterMatch) -> Self {
         // The session's value is inside the build's domain, which its policy was selected in.
         match Bound::select(rule) {
@@ -2250,27 +2251,28 @@ impl<'a, F: FaceSets> Peers<'a, F> {
         }
     }
 
-    /// [`PeerDeclarations::declares`] with each face's declarations read by `rule`: the one body
+    /// [`PeerDeclarations::declares`] with each face's declarations read by `rule`, and by equality
+    /// at the places `equals` names: the one body
     /// both an ordinary filter and an aggregated one are read by. The router's own tables answer
     /// once it speaks for the session, by its rule for any filter.
     // In line at both of its callers, as each reader of a verdict holds the verdict in line: the
     // read is a call of the face table's one walk (`FaceSets::any_declares`), not a body of its
     // own between them.
     #[inline(always)]
-    fn declares_by(&self, plane: Plane, key: &str, rule: KeyRule) -> bool {
+    fn declares_by(&self, plane: Plane, key: &str, rule: KeyRule, equals: FaceMarks) -> bool {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
         #[cfg(feature = "router")]
         if let Some(routed) = self.routed {
             return routed.declares(plane, key);
         }
-        self.faces.any_declares(plane, key, rule)
+        self.faces.any_declares(plane, key, rule, equals)
     }
 }
 
 impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
     fn declares(&self, plane: Plane, key: &str) -> bool {
-        self.declares_by(plane, key, KeyRule::Meets)
+        self.declares_by(plane, key, KeyRule::Meets, FaceMarks::NONE)
     }
 
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
@@ -2324,12 +2326,12 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
         })
     }
 
-    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
-        let rule = match (aggregate, self.aggregate.get()) {
-            (true, AggregateFilterMatch::Equals) => KeyRule::Aggregated,
-            _ => KeyRule::Meets,
+    fn declares_asked(&self, plane: Plane, key: &str, aggregated: Option<FaceMarks>) -> bool {
+        let equals = match (aggregated, self.aggregate.get()) {
+            (Some(answered), AggregateFilterMatch::Equals) => answered,
+            _ => FaceMarks::NONE,
         };
-        self.declares_by(plane, key, rule)
+        self.declares_by(plane, key, KeyRule::Meets, equals)
     }
 
     #[cfg(feature = "key-matching-listener")]
@@ -2356,6 +2358,16 @@ impl<F: FaceSets> PeerDeclarations for Peers<'_, F> {
 
     fn written(&self) -> u64 {
         self.matching.written()
+    }
+}
+
+/// The rule the declarations of the peer at place `at` are read by: equality where `equals` names the
+/// place, and `rule` elsewhere.
+fn rule_at(at: usize, rule: KeyRule, equals: FaceMarks) -> KeyRule {
+    if equals.has(at) {
+        KeyRule::Equals
+    } else {
+        rule
     }
 }
 
@@ -4077,12 +4089,20 @@ pub(super) mod test_faces {
             self.walk(each);
         }
 
-        fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
-            let mut declared = false;
-            self.walk(OnFace::new(&mut |_, face| {
-                declared = declared || super::face_declares(face, plane, keyexpr, rule);
-            }));
-            declared
+        fn any_declares(
+            &self,
+            plane: Plane,
+            keyexpr: &str,
+            rule: KeyRule,
+            equals: FaceMarks,
+        ) -> bool {
+            (0..self.ids.len())
+                .filter(|&at| self.ids[at].is_some())
+                .any(|at| {
+                    // SAFETY: a held place holds a whole set.
+                    let face: &FaceRow = unsafe { self.sets[at].assume_init_ref() };
+                    super::face_declares(face, plane, keyexpr, super::rule_at(at, rule, equals))
+                })
         }
 
         fn any_untold(

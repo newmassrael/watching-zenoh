@@ -263,7 +263,7 @@ use wz_session_core::session_init_params::{
     ZidError, ZID_MAX,
 };
 use wz_session_core::session_settings::{LentLimits, LentPolicy, SettingsRoom};
-use wz_session_core::session_tables::told::{MadeSays, ToldFace};
+use wz_session_core::session_tables::told::{FaceMarks, MadeSays, ToldFace};
 use wz_session_core::session_timeouts::SessionTimeouts;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::KeyIds;
@@ -7614,7 +7614,9 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Dec
 fn peer_reaches(faces: &impl registry::FaceSets, key: &str) -> bool {
     [Plane::Subscribers, ANY_QUERYABLE]
         .into_iter()
-        .any(|plane| registry::FaceSets::any_declares(faces, plane, key, KeyRule::Beneath))
+        .any(|plane| {
+            registry::FaceSets::any_declares(faces, plane, key, KeyRule::Beneath, FaceMarks::NONE)
+        })
 }
 
 /// Every queryable, one that answers part of its key alone among them.

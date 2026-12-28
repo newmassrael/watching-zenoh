@@ -40,8 +40,8 @@
 //! that closes right after its put leaves its put behind it.
 //!
 //! The replay a link comes up with ends, when the session and the remote meet as the peer hat's
-//! two north-bound peers and the session's rule says so (`CoopConfig::initial_final`), with
-//! the `DeclareFinal` of the initial interest: upstream's peer sends it to a new face right after
+//! two north-bound peers, or wherever the session pushes to any remote (`initial-push-remote`), and
+//! the session's rule says so (`CoopConfig::initial_final`), with the `DeclareFinal` of the initial interest: upstream's peer sends it to a new face right after
 //! it has propagated what it holds to it
 //! (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), and a zenoh peer's
 //! open waits for it. It goes out once, after the last owed declaration and in that declaration's
@@ -52,7 +52,9 @@
 //! sends it whether or not it answers its peers' Interests (`interest-answer`), as zenoh-pico's
 //! peer ends its push to a new peer with it (`vendor/zenoh-pico/src/session/interest.c` @
 //! `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`): a build that does neither,
-//! a client that only dials, owes no face the Final, whatever its config says. Under zenoh-pico's
+//! a client that only dials, owes no face the Final, whatever its config says. The Final says that the
+//! peer was told all the session holds, so a client it is sent is told every subscriber, and not only
+//! those its Interests ask for (`told_as_asked`). Under zenoh-pico's
 //! rule the session's first transport, to which zenoh-pico pushes nothing, is owed none
 //! (`InitialFinal::BESIDE_THE_FIRST_TRANSPORT`).
 
@@ -2232,15 +2234,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .policy
                 .initial_push_remote()
                 .pushes_to(self.engine.config.whatami, peer_hat);
-        // A face told a subscriber only where it asks for one is not told the end of a push that
-        // tells it none: the Final says the session told all it holds, and a client would hold back
-        // what it publishes for want of the match it was never told of.
+        // The Final says the session told the peer all it holds, and a client holds back from then on
+        // what matches nothing it was told: it is told each subscriber, whatever it asks for.
         #[cfg(feature = "interest-answer")]
-        let owed = owed
-            && !self
-                .faces
-                .get(at)
-                .is_some_and(|place| told_as_asked(self.engine.asks_faces(), place.facts.get()));
+        if owed {
+            let asks = self.engine.asks_faces();
+            if let Some(face) = self.faces.face_mut(at) {
+                if told_as_asked(asks, face.facts.get()) {
+                    face.row.peer.subscribers_mut().tell_every_unasked();
+                }
+            }
+        }
         // The push the Final ends carries the id the peer hat's push does, to whichever remote the
         // session's `initial-push-remote` pushes: zenoh-pico writes it whatever the remote's role.
         let push_id = PushId::settled(declaration_interest(
@@ -4153,7 +4157,8 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
 /// Whether the peer of a face is told a subscriber only where a FUTURE Interest its row keeps asks
 /// for it: a client's held south of the session (`facts`, what its link
 /// said as it came up), of a session that asks its faces (`asks`, [`EngineHalf::asks_faces`]); any
-/// other face is told every change. What it is not told counts as told in the tables, which owe it nothing
+/// other face is told every change. One of them sent the end of the initial declarations is told every
+/// subscriber too, beside what its Interests ask for (`Replays::start_link_replay`). What it is not told counts as told in the tables, which owe it nothing
 /// of it, so what its peer holds is read through its Interests ([`Replays::held_by_peer`]).
 #[cfg(feature = "interest-answer")]
 fn told_as_asked(asks: bool, facts: Option<&super::UpFacts>) -> bool {
@@ -4299,7 +4304,8 @@ type TellOne<'t> = dyn FnMut(&Delta<'_>) -> Option<bool> + 't;
 /// under that Interest's own key where none was told yet; its retraction as itself where a plain
 /// one asked for it, and as an aggregate's retraction where no subscriber left in `tables` meets
 /// it. An aggregate whose message was not taken stays untold, so the face's next write tells it. A
-/// peer that asked more than its face keeps is told every subscriber as itself, and its end with
+/// peer told every subscriber unasked is told each as itself. One that asked more than its face keeps
+/// is told every one since, and its end with
 /// its declaration ahead: one that stood before that was not told to it, and the end of an id it
 /// does not know ends zenoh-pico's session (`vendor/zenoh-pico/src/session/interest.c` @
 /// `if (prev_decl == NULL) {`), where a declaration of one it holds replaces it. A queryable and a

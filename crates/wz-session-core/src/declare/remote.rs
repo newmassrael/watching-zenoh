@@ -332,13 +332,6 @@ pub enum KeyRule {
     Includes,
     /// The row's key is the entity's own: what zenoh-pico hands an aggregate Interest.
     Equals,
-    /// [`Self::Equals`] for a peer that answers the session's Interests, whose answer to an
-    /// aggregate Interest names the Interest's own key, and [`Self::Meets`] for one that answers
-    /// none: what such a peer declares was aggregated by nobody, so a declaration whose key meets
-    /// the entity's is one for it. What opens a write filter that asked for an aggregated answer
-    /// under the `equals` value of `aggregate-filter-match`; resolved by the peer's tables,
-    /// which know which kind of peer declared their rows ([`Self::for_peer`]).
-    Aggregated,
     /// The row's key meets the entity's or a key beneath it ([`reaches_from`]): what tells a key
     /// expression held back under the `at-first-match` value of `declared-key-announce`, which
     /// names every key it begins.
@@ -364,16 +357,6 @@ impl KeyRule {
             Self::Includes
         } else {
             Self::Meets
-        }
-    }
-
-    /// The rule a peer's rows are read by, `answers_interests` whether that peer answers the
-    /// session's Interests: [`Self::Aggregated`] as it says, every other rule as itself.
-    pub const fn for_peer(self, answers_interests: bool) -> Self {
-        match self {
-            Self::Aggregated if answers_interests => Self::Equals,
-            Self::Aggregated => Self::Meets,
-            rule => rule,
         }
     }
 }
@@ -540,14 +523,6 @@ pub struct RemoteDeclPeer<P: Storage = Profile> {
     /// subscribers when the link is lost.
     #[cfg(feature = "storage-profile")]
     initial_final: bool,
-    /// Whether the peer has answered an Interest of this session: it sent a declaration or a final
-    /// that names an Interest other than the initial one. Only a node that answers Interests
-    /// aggregates its answer to an aggregate one on the Interest's key; a peer that answers none
-    /// (zenoh-pico's unicast peer) pushes each of its declarations as it holds it, whatever the
-    /// session asked, and is read so ([`KeyRule::Aggregated`]). Cleared with the initial final
-    /// when the link is lost.
-    #[cfg(feature = "storage-profile")]
-    answers_interests: bool,
     /// Names the policy where no field above does. Zero-sized.
     _policy: core::marker::PhantomData<P>,
 }
@@ -575,8 +550,6 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
             aliases: ByTabled::from_fn(crate::id_map::DeclaredAliases::default),
             #[cfg(feature = "storage-profile")]
             initial_final: false,
-            #[cfg(feature = "storage-profile")]
-            answers_interests: false,
             _policy: core::marker::PhantomData,
         }
     }
@@ -585,8 +558,8 @@ impl<P: Storage> Default for RemoteDeclPeer<P> {
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
 // the declarations of each kind are its ids table and the repeats its table of aliases (both
 // `ZeroEmpty`); the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
-// states them; every count is zero with no declaration missed, the initial final not yet seen and
-// the answer not yet heard are `false` and each epoch is its epoch of zero bytes.
+// states them; every count is zero with no declaration missed, the initial final not yet seen is
+// `false` and each epoch is its epoch of zero bytes.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteDeclPeer<P> {}
 
 impl RemoteDeclPeer<Static> {
@@ -617,8 +590,6 @@ impl RemoteDeclPeer<Static> {
             },
             #[cfg(feature = "storage-profile")]
             initial_final: false,
-            #[cfg(feature = "storage-profile")]
-            answers_interests: false,
             _policy: core::marker::PhantomData,
         }
     }
@@ -681,29 +652,10 @@ impl<P: Storage> RemoteDeclPeer<P> {
         first
     }
 
-    /// A Declare that names `interest_id` arrived: one that names an Interest other than the
-    /// initial one answers an Interest of the session's, so the peer answers them. The counters of
-    /// the kinds a write filter counts move, because an answer kept against them reads the peer's
-    /// rows by this ([`KeyRule::for_peer`]).
-    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-    pub(crate) fn interest_named(&mut self, interest_id: Option<u64>) -> bool {
-        let learnt = answers_an_interest(interest_id) && !self.answers_interests;
-        if learnt {
-            // Once for each link of a peer.
-            core::hint::cold_path();
-            self.answers_interests = true;
-            self.changed(DeclKind::Subscriber);
-            self.changed(DeclKind::Queryable);
-        }
-        learnt
-    }
-
-    /// The link was lost: the peer declares again from the start, and ends it again; the node it
-    /// is reached again by may answer Interests or not, and says it again.
+    /// The link was lost: the peer declares again from the start, and ends it again.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn final_forgotten(&mut self) {
         self.initial_final = false;
-        self.answers_interests = false;
     }
 
     /// How many declarations of `kind` the peer holds now.
@@ -862,7 +814,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
             keyexpr,
             locality,
             complete_required,
-            rule.for_peer(self.answers_interests),
+            rule,
         )
     }
 
@@ -1898,9 +1850,6 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         let mut ended = false;
         for message in messages {
             if let NetworkMessage::Declare(decl) = message {
-                // Read before the declaration is bound, so a row that answers an Interest is read
-                // as the answer it is from the first.
-                peer.interest_named(decl.interest_id.as_option().copied());
                 ended |= ends_first_declarations(
                     matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)),
                     decl.interest_id.as_option().copied(),
@@ -1921,8 +1870,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     /// One Declare lent where its frame lies, through the table of `kind`, read as
     /// [`Self::dispatch_declare_view_with_local`] reads it. Whether it moved what the session reads
     /// the peer's declarations for: a row `reads` answers for, or what the record says of the peer
-    /// beside it, that it answers Interests or that its first declarations ended; and whether the
-    /// rows refused the declaration. The subscribers' kind is the one whose reader takes the records
+    /// beside it, that its first declarations ended; and whether the rows refused the declaration. The subscribers' kind is the one whose reader takes the records
     /// that declare nothing, so the final of the initial interest is taken with it.
     // Written into its caller: a dispatch that tells the record's kind hands it to the one table
     // of that kind from one place (`SlotObserverOf::declarations_of_record`).
@@ -1941,15 +1889,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
     ) -> DeclareCame {
         let sender = declare.sender();
         let declare = declare.view();
-        // A peer learnt to answer Interests reads every row it holds by another rule
-        // (`KeyRule::for_peer`), whatever key the record names.
         let interest_id = declare.interest_id.as_option().copied();
-        let learnt = peer.interest_named(interest_id);
-        if learnt {
-            core::hint::cold_path();
-            reads.watches.unread();
-        }
-        let came = self.dispatch_declare_view_with_local(
+        self.dispatch_declare_view_with_local(
             kind,
             peer,
             keys,
@@ -1958,8 +1899,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             MappingSpaces::from_sender(peer_keyexpr_table.into(), sender),
             reads,
             out,
-        );
-        DeclareCame::moving(learnt) | came
+        )
     }
 }
 
@@ -2028,8 +1968,7 @@ impl<'r> Watches<'r> {
         self.meets.call(key, row).met()
     }
 
-    /// The peer's rows are read by another rule than the one the filters' answers were kept under,
-    /// or miss a declaration the filters were told of: each asks the peers again.
+    /// The peer's rows miss a declaration the filters were told of: each asks the peers again.
     fn unread(&self) {
         self.meets.call("", RowMove::Unread);
     }
@@ -2208,16 +2147,6 @@ pub fn ended_interest(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u
         }
         _ => None,
     }
-}
-
-/// Whether a Declare that names `interest_id` answers an Interest of the session's: it names one,
-/// and not the initial one ([`crate::extbound::INITIAL_INTEREST_ID`]), under which a peer tells
-/// what it holds whatever was asked, as zenoh-pico reads it
-/// (`vendor/zenoh-pico/src/session/interest.c` @ `ignore 0 id, since it is the one initially used`).
-#[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
-#[inline(always)]
-fn answers_an_interest(interest_id: Option<u64>) -> bool {
-    interest_id.is_some_and(|id| id != crate::extbound::INITIAL_INTEREST_ID)
 }
 
 #[cfg(all(test, feature = "alloc", feature = "codec-declare"))]
@@ -2825,25 +2754,6 @@ mod tests {
             FilterMoves::UNCOUNTED,
             "CONTROL: the ceiling was reached"
         );
-    }
-
-    /// A peer is learnt to answer Interests once, by the first Declare that names one other than
-    /// the initial: what its dispatch answers as a move whatever key it names. Turned red by
-    /// `RemoteDeclPeer::interest_named` answering a peer it already knew as learnt.
-    #[cfg(feature = "storage-profile")]
-    #[test]
-    fn a_peer_is_learnt_to_answer_interests_once() {
-        let mut peer = RemoteDeclPeer::<Profile>::default();
-        assert!(
-            !peer.interest_named(None),
-            "an unsolicited Declare names none"
-        );
-        assert!(
-            !peer.interest_named(Some(crate::extbound::INITIAL_INTEREST_ID)),
-            "the initial interest is answered whatever was asked"
-        );
-        assert!(peer.interest_named(Some(5)));
-        assert!(!peer.interest_named(Some(6)), "known already");
     }
 
     /// A subscriber of the peer's on the `M=0` id `mapping`, an id of OUR space `own` names,

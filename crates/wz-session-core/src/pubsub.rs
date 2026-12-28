@@ -567,6 +567,24 @@ impl OwnZid {
     }
 }
 
+/// Which of the session's subscribers a link's peer is told of beside those its Interests ask for.
+#[cfg(all(
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Unasked {
+    /// None. The byte zero, which a side of zero bytes holds.
+    None = 0,
+    /// Every one that comes and goes since a FUTURE Interest of its found no row, so nothing says
+    /// which ones it is to be told of.
+    Since,
+    /// Every one, those that stood as its link came up among them.
+    Every,
+}
+
 /// What a session's peer asked to be told about our subscriptions. See [`SubscriberPeer`].
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
 struct InterestSide<P: Storage = Profile> {
@@ -599,11 +617,10 @@ struct InterestSide<P: Storage = Profile> {
     /// creator resolved ([`SubscriberPeer::limit_keys_to`]), the build's value until it does.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     key_quota: crate::limits::MaxKeyexprBytesHeld,
-    /// Whether a FUTURE Interest of the peer's link found no row, so nothing says which subscribers
-    /// it is to be told of: it is told every one that comes and goes from then on, until its link
-    /// is lost.
+    /// Which subscribers the peer is told of beside those its Interests ask for, until its link is
+    /// lost.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    tells_every: bool,
+    unasked: Unasked,
     /// The link of the face this side answers: a subscription restricted to some links is told
     /// to it only where they admit it (`RowLinks::admits`). Zero-sized without `link-sets`.
     face: FaceLink,
@@ -3477,7 +3494,7 @@ impl SubscriberPeer<crate::bounded::Static> {
 // the aliases are its ids table and the interests its pooled sequence (`ZeroEmpty`), each key arena handle its key handle of none; the bounds are `Limited` (`ZeroEmpty`), bounds of nothing until the session
 // states them; the own id space and the shared key ids are `ZeroOption`s of none, the own zid is
 // one of no bytes (`OwnZid::NONE`), the class is `None` (`ClassId` is a transparent `NonZeroU16`),
-// the face's link is unnamed (`FaceLink`'s zero byte);
+// the face's link is unnamed (`FaceLink`'s zero byte), and it is told of nothing unasked (`Unasked::None`);
 // the shared-memory state is `ZeroEmpty`; every count and epoch is zero. Nothing drops a
 // value, every sequence holding none.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for SubscriberPeer<P> {}
@@ -4782,7 +4799,7 @@ impl<P: Storage> Default for InterestSide<P> {
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-            tells_every: false,
+            unasked: Unasked::None,
             face: FaceLink::UNNAMED,
             #[cfg(not(feature = "interest-future"))]
             _policy: core::marker::PhantomData,
@@ -4840,7 +4857,7 @@ impl InterestSide<crate::bounded::Static> {
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-            tells_every: false,
+            unasked: Unasked::None,
             face: FaceLink::UNNAMED,
             #[cfg(not(feature = "interest-future"))]
             _policy: core::marker::PhantomData,
@@ -4938,7 +4955,7 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// Count one FUTURE interest no row could hold: a subscription declared later is not told to
-    /// its peer, unless the peer is a link's told every one from then on (`Self::tells_every`).
+    /// its peer, unless the peer is a link's told every one from then on ([`Unasked::Since`]).
     #[cfg(feature = "interest-future")]
     fn count_unkept_future(&mut self) {
         self.refusals.future_interests = self.refusals.future_interests.saturating_add(1);
@@ -5150,7 +5167,7 @@ impl<P: Storage> InterestSide<P> {
     fn forget(&mut self, keys: &P::Keys) {
         #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
         {
-            self.tells_every = false;
+            self.unasked = Unasked::None;
         }
         // The rows the keys lend are kept interests', which a build without them has none of.
         #[cfg(not(feature = "interest-future"))]
@@ -5392,7 +5409,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         table.ask_declared(keys, key, aggregate)
     }
 
-    /// Whether the peer is told every subscriber, an Interest of its having found no row: one that
+    /// Whether the peer is told every subscriber since an Interest of its found no row: one that
     /// stood before that may be one it was told nothing of.
     #[cfg(all(
         feature = "declare-subscriber",
@@ -5402,7 +5419,20 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     ))]
     pub fn tells_every(&mut self) -> bool {
         let (table, _) = self.parts();
-        table.interests.tells_every
+        table.interests.unasked == Unasked::Since
+    }
+
+    /// The peer's link came up and is told every subscriber the session holds, whatever it asks, as
+    /// the end of that push says (the `DeclareFinal` of the initial interest).
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-answer",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    pub fn tell_every_unasked(&mut self) {
+        let (table, _) = self.parts();
+        table.interests.unasked = Unasked::Every;
     }
 
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
@@ -5707,7 +5737,9 @@ impl<P: Storage> SubscriberPeer<P> {
         let unkept = to_keep && kept.is_none();
         if unkept {
             interests.count_unkept_future();
-            interests.tells_every = true;
+            if interests.unasked == Unasked::None {
+                interests.unasked = Unasked::Since;
+            }
         }
         if !interest.c() {
             return A::ENDED;
@@ -5728,7 +5760,8 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
     pub(crate) fn tells_itself(&self, keys: &P::Keys, key: &str) -> bool {
         let mut rows = self.interests.rows_ref(keys).into_rows();
-        self.interests.tells_every || rows.any(|row| !row.aggregate && row.asks_for(key))
+        self.interests.unasked != Unasked::None
+            || rows.any(|row| !row.aggregate && row.asks_for(key))
     }
 
     /// Hand `each` the id and the key of every AGGREGATE declaration the peer holds: told it and
@@ -5755,7 +5788,7 @@ impl<P: Storage> SubscriberPeer<P> {
         key: &str,
         aggregate: &mut dyn FnMut(u32, &str) -> bool,
     ) -> bool {
-        let mut plain = self.interests.tells_every;
+        let mut plain = self.interests.unasked != Unasked::None;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
             // An aggregate its peer holds says nothing more, whatever the key: not matched against it.
@@ -5785,7 +5818,7 @@ impl<P: Storage> SubscriberPeer<P> {
         gone: &mut dyn FnMut(u32) -> bool,
     ) -> bool {
         let face = self.interests.face;
-        let mut plain = self.interests.tells_every;
+        let mut plain = self.interests.unasked != Unasked::None;
         let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
             // Nor has one its peer holds nothing of an end to tell.

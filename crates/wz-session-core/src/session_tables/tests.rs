@@ -538,9 +538,9 @@ impl PeerDeclarations for Peers {
         }
     }
 
-    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
-        match (aggregate, self.aggregated.get()) {
-            (true, Some(answer)) => {
+    fn declares_asked(&self, plane: Plane, key: &str, aggregated: Option<FaceMarks>) -> bool {
+        match (aggregated, self.aggregated.get()) {
+            (Some(_), Some(answer)) => {
                 self.asked.set(self.asked.get() + 1);
                 answer
             }
@@ -16797,8 +16797,8 @@ impl PeerDeclarations for Holding {
         self.any(|held| plane == Plane::Subscribers && keyexpr_intersects(held, key))
     }
 
-    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
-        if aggregate {
+    fn declares_asked(&self, plane: Plane, key: &str, aggregated: Option<FaceMarks>) -> bool {
+        if aggregated.is_some() {
             return self.any(|held| plane == Plane::Subscribers && held == key);
         }
         self.declares(plane, key)
@@ -16856,7 +16856,7 @@ fn a_filter_keeps_what_the_peers_answer_through_every_order_of_their_moves() {
             reads += 1;
             assert_eq!(
                 open,
-                Some(peers.declares_asked(plane, key, aggregate)),
+                Some(peers.declares_asked(plane, key, aggregate.then_some(FaceMarks::NONE))),
                 "{key} after {:?}, order {order}",
                 peers.held.borrow()
             );
@@ -16938,6 +16938,48 @@ fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one()
         Some(true),
         "and opens when that answer does"
     );
+}
+
+/// The end of a peer's answer to the Interest of a filter that asked an aggregated answer has that
+/// filter ask the peers again, as their rows are read by another rule for it, and leaves what every
+/// other filter was answered, though the end moves the count no declaration moved. The CONTROL is the
+/// end of a filter that asked for answers one by one, which asks nothing again. Turned red by an
+/// answer kept past the end that changed its rule, or one lost to another filter's
+/// (`SessionTables::filter_answered`).
+#[test]
+fn the_end_of_an_aggregated_answer_has_its_filter_alone_read_again() {
+    let mut tables = of_build::<Calls>();
+    let mut filter = |key, aggregate| {
+        tables
+            .declare_write_filter_as(Plane::Subscribers, key, false, Some(aggregate), None)
+            .unwrap()
+            .handle
+    };
+    let filters = [
+        filter("demo/agg/a", true),
+        filter("demo/agg/b", true),
+        filter("demo/agg/c", false),
+    ];
+    let peers = Peers::default();
+    peers.declares.set(true);
+    peers.aggregated.set(Some(true));
+    let open = || filters.map(|filter| tables.write_filter_open(filter, &peers));
+    assert_eq!(open(), [Some(true); 3]);
+    // What an aggregated filter is answered from here on, which one that is not read again keeps from.
+    peers.aggregated.set(Some(false));
+    let end = |filter| {
+        let interest = tables
+            .filter_interest(tables.write_filters().get(filter).unwrap())
+            .expect("it asks")
+            .id;
+        let next = peers.written.get() + 1;
+        assert!(tables.filter_answered(interest, 0, core::num::NonZeroU64::new(next)));
+        peers.written.set(next);
+    };
+    end(filters[2]);
+    assert_eq!(open(), [Some(true); 3], "CONTROL");
+    end(filters[0]);
+    assert_eq!(open(), [Some(false), Some(true), Some(true)]);
 }
 
 /// A write filter's key is met where a peer's declaration opens the filter, asked once, and where
