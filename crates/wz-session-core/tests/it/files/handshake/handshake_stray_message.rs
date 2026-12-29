@@ -22,7 +22,7 @@ use super::world::{
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::link::{BoxedLinkDriver, CloseWait, LinkEvent, LinkSendOutcome, RxFrame};
-use wz_session_core::policy::HandshakeStrayMessage;
+use wz_session_core::policy::{HandshakeCookie, HandshakeStrayMessage, PolicyValue};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
@@ -50,7 +50,15 @@ fn session_over(
     value: HandshakeStrayMessage,
     outbound: Arc<dyn BoxedLinkDriver + Send + Sync>,
 ) -> Option<(Arc<SessionLinkActions>, TestEngine)> {
-    let mut params = fixture_session_init_params();
+    session_of(fixture_session_init_params(), value, outbound)
+}
+
+/// [`session_over`], of `params`.
+fn session_of(
+    mut params: SessionInitParams,
+    value: HandshakeStrayMessage,
+    outbound: Arc<dyn BoxedLinkDriver + Send + Sync>,
+) -> Option<(Arc<SessionLinkActions>, TestEngine)> {
     params.policy.select_handshake_stray_message(value).ok()?;
     let actions =
         new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
@@ -270,19 +278,27 @@ fn an_init_syn_that_came_again_is_answered_by_the_same_init_ack() {
     }
     let (first, other) = (craft_initsyn_wire(), craft_initsyn_wire_with_patch(1));
     assert_ne!(first, other, "CONTROL");
-    for (again, over_a_stream, answered) in [
+    let cases = [
         (&first, false, true),
         (&other, false, false),
         (&first, true, false),
-    ] {
-        let case = format!("over a stream {over_a_stream}, answered {answered}");
+    ];
+    for (cookie, (again, over_a_stream, answered)) in HandshakeCookie::ALL
+        .iter()
+        .flat_map(|cookie| cases.map(|case| (*cookie, case)))
+    {
+        let mut params = fixture_session_init_params();
+        if params.policy.select_handshake_cookie(cookie).is_err() {
+            continue;
+        }
+        let case = format!("{cookie:?}, over a stream {over_a_stream}, answered {answered}");
         let recorder = Arc::new(LifecycleRecordingDriver::default());
         let link: Arc<dyn BoxedLinkDriver + Send + Sync> = if over_a_stream {
             Arc::new(Stream)
         } else {
             recorder.clone()
         };
-        let (actions, mut engine) = session_over(HandshakeStrayMessage::Fail, link)
+        let (actions, mut engine) = session_of(params, HandshakeStrayMessage::Fail, link)
             .expect("the build's domain holds the value");
         engine.process_event(E::InboundStart);
         let _ = deliver(&actions, &mut engine, first.clone());
