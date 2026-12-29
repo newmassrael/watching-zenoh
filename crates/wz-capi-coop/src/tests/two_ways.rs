@@ -65,6 +65,9 @@ fn open_sayer(
             if linked {
                 config.set_dial([format!("tcp/{LINK_AT}")]);
             }
+            if !linked {
+                config.max_faces = 0;
+            }
             if !grouped {
                 config.groups.clear();
             }
