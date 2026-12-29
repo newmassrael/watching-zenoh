@@ -4900,7 +4900,7 @@ fn a_put_kept_for_the_other_face_leaves_ahead_of_the_close() {
 /// next bare put asks again and keeps the plan, and the put after it is written from the plan.
 /// The place is held by the test's own thread, as a send holds it. The session states
 /// `held-publish-drop = held-faces`, the one under which a droppable put is dropped on the held
-/// face alone: under the build's default, zenoh-pico's `every-face`, no face is sent it. Turned
+/// face alone: under `every-face`, which a build may state, no face is sent it. Turned
 /// red by a try under the deciding take that a debug build fails on (`found_held`), by a plan kept
 /// past a face not asked, or by one not kept once the place is free. Run under each seed of
 /// `SEEDS`, every session handed to the world.
