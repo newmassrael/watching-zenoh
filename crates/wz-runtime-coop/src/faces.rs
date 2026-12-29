@@ -11535,6 +11535,79 @@ mod tests {
         assert_eq!(wakes(), 2, "a tell made once is not made again");
     }
 
+    /// A reader that tries the place of its link as it is woken, and tells its holder again where it
+    /// finds it held yet: what a walk that waits for the place does each time it wakes.
+    #[cfg(any(unix, windows))]
+    #[derive(Default)]
+    struct TellsAgain {
+        site: std::sync::OnceLock<alloc::sync::Weak<FaceSite<crate::sync::Shared, ReadParts>>>,
+        wakes: core::sync::atomic::AtomicU32,
+        /// The wakes that found the place held.
+        held: core::sync::atomic::AtomicU32,
+    }
+
+    #[cfg(any(unix, windows))]
+    impl alloc::task::Wake for TellsAgain {
+        fn wake(self: alloc::sync::Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+            /// The wakes after which a reader woken without end tells no more.
+            const MOST: u32 = 8;
+            let wakes = self.wakes.fetch_add(1, Ordering::SeqCst) + 1;
+            let site = self.site.get().and_then(alloc::sync::Weak::upgrade);
+            if wakes < MOST && site.is_some_and(|site| site.tell_reader_if_held()) {
+                self.held.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The holder a tell was left with wakes the reader once the place is free, and once: a reader
+    /// that tells the holder again where it finds the place held has nobody to tell. So whether the
+    /// place holds the link's parts or lets go of them with the tell, by the holder of a send as by
+    /// that of a placing.
+    /// Turned red by a tell carried out under the hold (`FaceSite::carry_left`), which brings the
+    /// two round again for as long as the reader waits.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_tell_wakes_the_reader_once_the_place_is_free_and_not_under_the_hold() {
+        for (parts_go, placing) in [(false, false), (true, false), (false, true), (true, true)] {
+            let reader = alloc::sync::Arc::new(TellsAgain::default());
+            let site = alloc::sync::Arc::new(FaceSite::<crate::sync::Shared, ReadParts>::empty());
+            let known = reader.site.set(alloc::sync::Arc::downgrade(&site));
+            assert!(known.is_ok(), "the reader knows its place");
+            let mut parts = read_parts(&alloc::sync::Arc::new(WakeTally(
+                core::sync::atomic::AtomicU32::new(0),
+            )));
+            parts.1 = core::task::Waker::from(alloc::sync::Arc::clone(&reader));
+            assert!(site.hold(parts).is_none());
+            let leave = || {
+                assert!(site.tell_reader_if_held(), "CONTROL: the place is held");
+                if parts_go {
+                    site.empty_or_next();
+                }
+                assert_eq!(reader.wakes.load(Ordering::SeqCst), 0, "CONTROL");
+            };
+            if placing {
+                let held = site.hold_for_placing();
+                leave();
+                drop(held);
+            } else {
+                let held = site.hold_send().expect("a free place is held");
+                leave();
+                drop(held);
+            }
+            let (wakes, held) = (&reader.wakes, &reader.held);
+            assert_eq!(
+                (wakes.load(Ordering::SeqCst), held.load(Ordering::SeqCst)),
+                (1, 0),
+                "wakes, and those that found the place held: parts go {parts_go}, placing {placing}"
+            );
+            assert_eq!(holds_read_parts(&site), !parts_go, "CONTROL");
+        }
+    }
+
     /// A read that owes something asks whether a holder has the place: one found held keeps a tell,
     /// which wakes the reader as the holder lets go, and one found free is left free with nobody
     /// woken, so the read that waits for its link's room is not brought back at once. Turned red by
