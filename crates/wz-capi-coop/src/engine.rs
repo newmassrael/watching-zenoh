@@ -583,7 +583,7 @@ use pinned::HeldKeys;
 #[cfg(feature = "gossip")]
 pub(crate) mod gossip;
 // The messages that reach a node both on a link and through a group, handed once.
-#[cfg(feature = "group-link-once")]
+#[cfg(wz_two_ways)]
 mod two_ways;
 // The router role: the router core's router over the session's faces, owned by the engine.
 #[cfg(feature = "router")]
@@ -9528,7 +9528,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The numbers of what is sent and heard both on a link and through a group
     /// (`WayNumbers`): `None` for a session whose `group-link-once` policy is off, and for one
     /// of links alone or of groups alone.
-    #[cfg(feature = "group-link-once")]
+    #[cfg(wz_two_ways)]
     two_ways: Option<wz_heap::Block<wz_session_core::way_number::WayNumbers>>,
     /// When the engine's router next ticks, on the session's clock in microseconds: a due of the
     /// session's own entry (`Timing::own_timers_us`), zero once a router is made, and moved a period
@@ -9848,10 +9848,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// The node at the other end of the link of the face at place `at` of `faces`, while its link is
     /// up: not that of a link that has yet to come up (`FaceLinks::say_ahead`), and still that of one
     /// whose session ended, whose tokens stand until its loss is told.
-    #[cfg(any(
-        all(feature = "liveliness", wz_counts_others),
-        feature = "group-link-once"
-    ))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn peer_at(faces: &FaceTable<Self>, at: usize) -> Option<SessionZid> {
         let face = faces.face(at)?;
         Self::came_up(face)?;
@@ -10106,10 +10103,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
         group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::no_places()
     }
 
-    #[cfg(any(
-        all(feature = "liveliness", wz_counts_others),
-        feature = "group-link-once"
-    ))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn node_at(faces: &FaceTable<Self>, at: usize, sender: u64) -> Option<SessionZid> {
         let Some(row) = sender.checked_sub(1) else {
             return Self::peer_at(faces, at);
@@ -10140,10 +10134,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
         wz_session_core::face_table::NoPlaces
     }
 
-    #[cfg(any(
-        all(feature = "liveliness", wz_counts_others),
-        feature = "group-link-once"
-    ))]
+    #[cfg(any(all(feature = "liveliness", wz_counts_others), wz_two_ways))]
     fn node_at(faces: &FaceTable<Self>, at: usize, _: u64) -> Option<SessionZid> {
         Self::peer_at(faces, at)
     }
@@ -16555,7 +16546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 link_sets::named_by_peer(own, peer_rows(&self.engine.config), peer.as_deref());
             link_sets::set_face_link(&mut place.row, named);
         }
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         if let Some(ways) = self.engine.two_ways.as_deref_mut() {
             ways.link_up(at);
         }
@@ -17869,7 +17860,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // The numbers of what goes both on a link and to a group, begun where the session's one
         // source says, for a session of both whose policy is on: any other draws nothing for them.
-        #[cfg(feature = "group-link-once")]
+        #[cfg(wz_two_ways)]
         let (two_ways, entropy) = {
             let mut entropy = entropy;
             let groups = endpoints.groups.len();
@@ -18024,7 +18015,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
-            #[cfg(feature = "group-link-once")]
+            #[cfg(wz_two_ways)]
             addr_of_mut!((*at).engine.two_ways).write(two_ways);
             #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.router_keys).write(router_keys);
@@ -18680,7 +18671,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         face_chains: _,
                         #[cfg(feature = "gossip")]
                             gossip: _,
-                        #[cfg(feature = "group-link-once")]
+                        #[cfg(wz_two_ways)]
                             two_ways: _,
                         #[cfg(feature = "router")]
                             router_tick_us: _,

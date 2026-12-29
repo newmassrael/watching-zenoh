@@ -5401,16 +5401,17 @@
 
 # A value a session says both on a link and through a group (`group-link-once`), handed once by the
 # policy and twice without it, with the subscribers that hear some links alone (`link-sets`).
-"wz-capi-coop:tests::two_ways:::2d581cc0" = "wz-capi-coop|hook|tests::two_ways::|"
-"wz-capi-coop:tests::two_ways:::2d581cc0 app-transport" = ""
-"wz-capi-coop:tests::two_ways:::2d581cc0 declare" = ""
-"wz-capi-coop:tests::two_ways:::2d581cc0 face-send-places" = ""
-"wz-capi-coop:tests::two_ways:::2d581cc0 group-link-once" = ""
-"wz-capi-coop:tests::two_ways:::2d581cc0 link-sets" = ""
-"wz-capi-coop:tests::two_ways:::2d581cc0 listen" = ""
-"wz-capi-coop:tests::two_ways:::2d581cc0 push" = ""
-"wz-capi-coop:tests::two_ways:::2d581cc0 query" = ""
-"wz-capi-coop:tests::two_ways:::2d581cc0 queryable" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9" = "wz-capi-coop|hook|tests::two_ways::|"
+"wz-capi-coop:tests::two_ways:::e134efa9 app-transport" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 declare" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 face-send-places" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 group" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 group-link-once" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 link-sets" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 listen" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 push" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 query" = ""
+"wz-capi-coop:tests::two_ways:::e134efa9 queryable" = ""
 
 # How long a message that may not be dropped waits for room on the links it goes out on, each for
 # its own statement's (`link-times`): where each face has a send place and where the session has the
