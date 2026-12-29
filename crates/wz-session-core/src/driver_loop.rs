@@ -1365,6 +1365,20 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         }
     }
 
+    /// The key of the Push this record lends, or of the publication of the Request it does, as the
+    /// parts it was sent with. `None` when the record is of another kind.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "codec-push",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
+    pub fn push_key(&self) -> Option<crate::wireexpr_resolve::ViewedParts<'f>> {
+        let push = self.push_read()?;
+        Some(crate::wireexpr_resolve::ViewedParts::of(
+            &push.keyexpr().body,
+        ))
+    }
+
     /// The Request, as its view: its keyexpr and body ranges of the frame, and its extension chains as
     /// the bytes they occupy, walked where they lie (a chain is not held, so a Request is a few words
     /// however many extensions it may carry). `None` when the record is of another kind, and for a

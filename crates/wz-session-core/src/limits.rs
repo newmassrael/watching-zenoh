@@ -46,6 +46,18 @@ impl LimitIds for RuntimeLimits {
     const IDS: &'static str = id_str(&RUNTIME_ID_TEXT);
 }
 
+impl MaxKeyexprBytesHeld {
+    /// Whether a session of this bound keeps a key of `len` bytes a peer declared under an id: one
+    /// it admits of its own, and, where its creator stated none under the build's, one of up to
+    /// [`PEER_KEYEXPR_BYTES`](crate::caps::PEER_KEYEXPR_BYTES). Asked only where the row that keeps
+    /// the key has room for it.
+    pub fn admits_peer_key(&self, len: usize) -> bool {
+        self.admits(len)
+            || (len <= crate::caps::PEER_KEYEXPR_BYTES
+                && self.get() == <MaxKeyexprBytes as crate::limit_binding::LimitSpec>::DEFAULT)
+    }
+}
+
 impl SessionLimits {
     /// Whether a session opens under the build's values and no other: every limit's domain is one
     /// value, so no word of the snapshot holds any. What such a session lays out is the build's, so

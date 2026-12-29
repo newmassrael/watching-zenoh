@@ -1036,7 +1036,7 @@ fn passed_over(event: &IterationEvent<'_, '_>) -> bool {
 #[cfg(feature = "queryable")]
 enum AskedAt<'q> {
     /// The record, where its frame lies, its key composed in the buffer where it has to be.
-    Lent(Option<&'q mut wz_session_core::wireexpr_resolve::KeyexprBuf>),
+    Lent(Option<wz_session_core::wireexpr_resolve::KeyexprOut<'q>>),
     /// The record's owned projection, for one the lent form does not represent.
     Projected(&'q mut Projection<'q>),
 }
@@ -2337,7 +2337,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     .pushes_handed
                     .fetch_add(1, Ordering::Relaxed);
                 self.engine
-                    .hand_lent_push_held(held, self.records.face, record);
+                    .hand_lent_push_held(held, self.records.face, record, None);
                 false
             }
             #[cfg(feature = "queryable")]
@@ -2794,7 +2794,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
         if let Some(held) = self.for_own_link(Some(super::LiveCore::of(held))) {
             self.engine
-                .hand_lent_push_held(held, self.records.face, record);
+                .hand_lent_push_held(held, self.records.face, record, None);
         }
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
@@ -2813,7 +2813,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let face = self.records.face;
         record.lend_publication(|push| {
             if let Some(held) = self.take_session() {
-                engine.hand_lent_push_held(held, face, push);
+                engine.hand_lent_push_held(held, face, push, None);
             }
         });
     }
@@ -2845,11 +2845,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     // Request its reader kept is handed here too.
     #[cfg_attr(wz_owes_answers, inline(never))]
     #[cfg_attr(not(wz_owes_answers), inline(always))]
-    fn request(&mut self, held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
+    fn request(&mut self, mut held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
+        use wz_session_core::wireexpr_resolve::{
+            KeyexprBuf, COMPOSES_LONG_KEYS, KEYEXPR_BUF_IS_FIXED,
+        };
         let owed = if record.asks_by_whole_key() {
             self.request_in(held, record, AskedAt::Lent(None))
         } else {
-            self.request_composed(held, record)
+            // A buffer that grows composes a key of any length.
+            let len = if COMPOSES_LONG_KEYS && KEYEXPR_BUF_IS_FIXED {
+                self.request_key_len(&mut held, record)
+            } else {
+                None
+            };
+            match len {
+                Some(len) if len > KeyexprBuf::CAPACITY => self.request_long(held, record, len),
+                _ => self.request_composed(held, record),
+            }
         };
         if wz_session_core::driver_loop::OwedToProjection::BUILT && owed {
             self.request_projected(record);
@@ -2894,7 +2906,55 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         record: &InPlaceRecord<'_, '_>,
     ) -> bool {
         let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
-        self.request_in(held, record, AskedAt::Lent(Some(&mut room)))
+        self.request_in(held, record, AskedAt::Lent(Some((&mut room).into())))
+    }
+
+    /// The bytes of the key the Request `record` names, under `held`, composed nowhere
+    /// (`Hand::composed_key_len`).
+    #[cfg(feature = "queryable")]
+    fn request_key_len(
+        &self,
+        held: &mut LiveCore<'_, L, C, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> Option<usize> {
+        let (_, parts) = record.request_key()?;
+        let (face, sender) = (self.records.face, record.sender());
+        held.0.hand().composed_key_len(face, sender, &parts)
+    }
+
+    /// [`Self::request_composed`] of one whose key of `len` bytes is past that body's room, in a
+    /// build with no owned projection to read it off: composed in the longer row of this frame. One
+    /// past that too is told in the log, and its requester is answered an Err before its Final,
+    /// which alone would read as an answer of nothing.
+    // Cold and out of line, as `request_composed` is, for the longer row's sake.
+    #[cfg(feature = "queryable")]
+    #[cold]
+    #[inline(never)]
+    fn request_long(
+        &mut self,
+        mut held: LiveCore<'_, L, C, Abi>,
+        record: &InPlaceRecord<'_, '_>,
+        len: usize,
+    ) -> bool {
+        use wz_session_core::wireexpr_resolve::LongKeyexprRow;
+        if len <= LongKeyexprRow::CAPACITY {
+            let mut room = LongKeyexprRow::new_static();
+            return self.request_in(held, record, AskedAt::Lent(Some((&mut room).into())));
+        }
+        super::dropped::tell(
+            &mut held.0,
+            self.records.face,
+            #[cfg(wz_group_senders)]
+            self.sender(),
+            wz_session_core::dropped::Dropped::KeyLength(len),
+        );
+        drop(held);
+        if let Some((rid, qos)) = wz_session_core::query::request_final(record) {
+            let qos = self.engine.wire_dialect.final_qos(qos);
+            self.records.leave_refused(rid, qos);
+            self.records.refuse_with_err();
+        }
+        false
     }
 
     /// The one body of [`Self::request`]: the query of `record` read off `at` under `held`, then
