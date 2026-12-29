@@ -1602,9 +1602,9 @@ pub unsafe extern "C" fn z_queryable_keyexpr(
 /// does whatever congestion control the get stated, for as long as the peer takes what it is sent, and
 /// is answered `_Z_ERR_TRANSPORT_TX_FAILED`, not sent, once it took nothing for the time a send waits
 /// before it closes; the next ones to that peer are answered so at once until it takes more. The
-/// session's other links are read meanwhile. It is answered so at once, with no wait, where the
-/// `callback-reply-waits` policy is off, in a step the program makes (`zext_session_step`), and where
-/// the build has no thread to read the other links with: to answer more there, keep the query
+/// session's other links are read meanwhile, by this call itself where the build has no thread of its
+/// own. It is answered so at once, with no wait, where the `callback-reply-waits` policy is off, and in
+/// a step the program makes (`zext_session_step`): to answer more there, keep the query
 /// (`z_query_clone`) and reply outside the callback.
 ///
 /// R311y562 — of `options`, `attachment`, `encoding`, `timestamp` AND
