@@ -280,6 +280,11 @@ mod world {
             world.faces_up(&listener) == 2
         });
         assert_eq!(peers(&listener), 2, "the listener lists both peers");
+        // The listener is up as it reads a dialler's last word and answers it. The dialler is once it
+        // reads that answer, and until then holds no transport to put on, as its open did not wait.
+        world.until("each peer's own link", || {
+            world.faces_up(&first) == 1 && world.faces_up(&second) == 1
+        });
 
         let up = Heard::default();
         let down_first = Heard::default();
