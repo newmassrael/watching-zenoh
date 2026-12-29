@@ -9891,17 +9891,17 @@
 "wz-runtime-coop:stream_link::tests:::43f3d306" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::43f3d306 quic-datagram" = ""
 
+# A stream link whose end is told by the kinds that fit it (`call-cause`): a stream that ends
+# inside a unit is told apart from one that ends between two.
+"wz-runtime-coop:stream_link::tests:::468c8ec5" = "wz-runtime-coop|hook|stream_link::tests::|"
+"wz-runtime-coop:stream_link::tests:::468c8ec5 alloc" = ""
+"wz-runtime-coop:stream_link::tests:::468c8ec5 session-unicast" = ""
+"wz-runtime-coop:stream_link::tests:::468c8ec5 wz-session-core/call-cause" = ""
+
 # A stream link's promise of room on its ring (`room-promises`): held from every sender that asks
 # for room until the permit drops, and taken by the promise's own frame.
 "wz-runtime-coop:stream_link::tests:::561b2707" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::561b2707 room-promises" = ""
-
-# A stream link whose end is told by the kinds that fit it (`call-cause`): a stream that ends
-# inside a unit is told apart from one that ends between two.
-"wz-runtime-coop:stream_link::tests:::a8a471df" = "wz-runtime-coop|hook|stream_link::tests::|"
-"wz-runtime-coop:stream_link::tests:::a8a471df alloc" = ""
-"wz-runtime-coop:stream_link::tests:::a8a471df session-unicast" = ""
-"wz-runtime-coop:stream_link::tests:::a8a471df wz-session-core/call-cause" = ""
 
 # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
 # reads each batch behind a length of four bytes, and a length past its buffer ends it.
@@ -10844,9 +10844,9 @@
 
 # The table where a link's end is told by the kinds that fit it (`call-cause`), with a place of a
 # stream's storage lent: a commit or a send past what was handed out is told as this side's finding.
-"wz-session-core:app_link_table:::2cafb46d" = "wz-session-core|hook|app_link_table::|"
-"wz-session-core:app_link_table:::2cafb46d app-link-lend" = ""
-"wz-session-core:app_link_table:::2cafb46d call-cause" = ""
+"wz-session-core:app_link_table:::10617039" = "wz-session-core|hook|app_link_table::|"
+"wz-session-core:app_link_table:::10617039 app-link-lend" = ""
+"wz-session-core:app_link_table:::10617039 call-cause" = ""
 
 # The table where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a wake is made
 # in its hold, the waker kept by its side until a wait or the release, and counted as every other.
@@ -11339,8 +11339,8 @@
 
 # Why a link was lost where its end is told by the kinds that fit it (`call-cause`): an end inside
 # a unit apart from one between two, and what each lets a session do with its peer.
-"wz-session-core:link::tests:::d4da4fcd" = "wz-session-core|hook|link::tests::|"
-"wz-session-core:link::tests:::d4da4fcd call-cause" = ""
+"wz-session-core:link::tests:::e7f3f7d3" = "wz-session-core|hook|link::tests::|"
+"wz-session-core:link::tests:::e7f3f7d3 call-cause" = ""
 
 # A failed channel told with its own number (`call-cause`), and below, in the same build, an end
 # inside a unit told apart from one between two and the notes of a link's life by its endpoint.
