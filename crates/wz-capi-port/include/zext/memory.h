@@ -1039,10 +1039,13 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * holes, recovered or told as any other. Under ZEXT_HISTORY_REFUSE_NEW it is
  * neither held nor delivered and what is held stays: a sequenced source's
  * sample is then a hole its recovery asks for again, or tells the miss
- * listeners of once given up. Under either, a timestamped source lets its own
- * newest go so, asks for its history again as the wait ends until what went
- * is in, and delivers nothing of a later time before it; what no answer
- * brings back is lost, and counted (zext_advanced_subscriber_get_losses). The
+ * listeners of once given up. Under either, a timestamped source, which is
+ * every publisher of its node that numbers nothing, delivers what its
+ * history's answers bring as they come once the bytes are full: each
+ * publisher's in order, though no longer in one order of time across them.
+ * Its live samples wait for the last answer; one let go of for the room is
+ * asked for again as the wait ends, and what no answer brings back is lost,
+ * and counted (zext_advanced_subscriber_get_losses). The
  * history's max_samples bounds what each cache gives of such a source, not
  * what is held of it meanwhile.
  *

@@ -6468,14 +6468,16 @@ fn asking_history_in(
     (unsafe { place.assume_init_read() }, delivered)
 }
 
-/// A history is asked for once where the hold-back has room for it, and a numbered publisher's however
-/// long it is: that goes on as it comes. Turned red by a history asked for again with nothing let go.
+/// A history is asked for once however much longer than the hold-back it is, of a publisher that numbers
+/// its samples or not: it goes on as it comes. Turned red by a history asked for again with no live
+/// sample let go of.
 #[test]
 fn a_history_that_goes_on_whole_is_asked_for_once() {
     for (named, numbered, long) in [
         ("numbered", true, 4),
         ("numbered, longer than the hold-back", true, 40),
         ("of no number", false, 4),
+        ("of no number, longer than the hold-back", false, 40),
     ] {
         let given = AtomicU64::new(0);
         let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();

@@ -1097,7 +1097,8 @@ impl SourceState {
     ///
     /// A source ordered by time waits for as long as any is out, and until what was let go of meanwhile
     /// is asked for: its publishers of one node share it, whose caches answer one after another, each
-    /// from its own oldest on, and no number tells what one of them left behind.
+    /// from its own oldest on, and no number tells what one of them left behind. What the answers brought
+    /// goes on meanwhile where the room is wanted ([`Self::passes`]).
     #[cfg(feature = "advanced-recovery")]
     fn waits(&self, source: &SourceKey, history_pending: bool) -> bool {
         let out = history_pending || self.pending_queries != 0;
@@ -1609,8 +1610,9 @@ pub(crate) struct HoldIn {
 /// the source that holds the most waits on is told as a [`Miss`], what follows it goes on, and so
 /// until there is room.
 /// Under [`Overflow::RefuseNew`] it is not held and not handed on, and what is held stays: a sequenced
-/// source's sample is then a hole its recovery asks for again. A timestamped source lets go of its own
-/// newest but the last, under either, while its history is out.
+/// source's sample is then a hole its recovery asks for again. A timestamped source, under either while
+/// its history is out, hands on the oldest of what the answers brought, and lets go of its own newest but
+/// the last where only live samples are held.
 ///
 /// What a timestamped source lets go of is asked for again once its wait is over, and counted lost where
 /// no answer brings it ([`State::next_rest`]).
