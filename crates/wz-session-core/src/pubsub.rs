@@ -5713,19 +5713,6 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         table.interests_past_rows()
     }
 
-    /// Whether the peer is told every subscriber since an Interest of its found no row: one that
-    /// stood before that may be one it was told nothing of.
-    #[cfg(all(
-        feature = "declare-subscriber",
-        feature = "interest-answer",
-        feature = "interest-future",
-        feature = "declare-undeclare"
-    ))]
-    pub fn tells_every(&mut self) -> bool {
-        let (table, _) = self.parts();
-        table.interests.unasked == Unasked::Since
-    }
-
     /// The peer's link came up and is told every subscriber the session holds, whatever it asks, as
     /// the end of that push says (the `DeclareFinal` of the initial interest).
     #[cfg(all(
