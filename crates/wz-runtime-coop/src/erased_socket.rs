@@ -1973,6 +1973,9 @@ fn datagram_send_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: match lost_datagram {
             Some(_) => None,
+            #[cfg(feature = "dtls")]
+            None => Some(S::unsealed_cause_of(&error)),
+            #[cfg(not(feature = "dtls"))]
             None => Some(S::lost_cause_of(&error).unwrap_or(LostCause::OsError(0))),
         },
         lost_datagram,
