@@ -682,6 +682,15 @@ struct NetState {
     /// How many datagrams are carried before the one that is lost ([`Sim::lose_datagram`]).
     #[cfg(any(wz_two_ways, all(feature = "push", feature = "udp-listen")))]
     loses: Option<usize>,
+    /// Whether every datagram arrives twice ([`Sim::double_datagrams`]).
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    ))]
+    doubles: bool,
     /// The end the network's datagrams are late to, and those held for it (`Sim::hold_datagrams_at`).
     #[cfg(wz_two_ways)]
     late: Option<(SocketAddr, Vec<Datagram>)>,
@@ -1755,6 +1764,16 @@ impl Net {
             return;
         }
         state.arrive(from, to, bytes, ahead);
+        #[cfg(all(
+            feature = "push",
+            feature = "udp-listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "connectivity"
+        ))]
+        if state.doubles {
+            state.arrive(from, to, bytes, 0);
+        }
     }
 
     /// The datagram first in line at `at`, written into the front of `buf` (cut to it, as a
@@ -6064,6 +6083,19 @@ impl Sim {
         self.net.state().loses = Some(before);
     }
 
+    /// From now on every datagram arrives twice, the second right after the first, as a network that
+    /// carries it on two paths delivers it.
+    #[cfg(all(
+        feature = "push",
+        feature = "udp-listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "connectivity"
+    ))]
+    pub(super) fn double_datagrams(&self) {
+        self.net.state().doubles = true;
+    }
+
     /// Quiet every wake of the world's stack, as the waits that find them do: what a test that
     /// asserts a wake made after this reads (`Self::woken_wakes`).
     #[cfg(all(
@@ -7385,7 +7417,18 @@ impl Sim {
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
-    #[cfg(any(feature = "paced-window", feature = "query", feature = "ticker"))]
+    #[cfg(any(
+        feature = "paced-window",
+        feature = "query",
+        feature = "ticker",
+        all(
+            feature = "listen",
+            feature = "push",
+            feature = "link-facts",
+            wz_drop_marks,
+            wz_owes_answers
+        )
+    ))]
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);

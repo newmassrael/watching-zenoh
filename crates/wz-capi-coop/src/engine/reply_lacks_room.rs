@@ -101,7 +101,7 @@ where
             no_room.insert(at);
             self.until_room(
                 0,
-                &SendWait::past_the_store(),
+                &SendWait::past_the_store().of_a_late_answer(!self.reads_here()),
                 ((), no_room),
                 EachPass::new(&mut pass),
                 |(), _| (),
