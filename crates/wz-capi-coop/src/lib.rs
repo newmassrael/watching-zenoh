@@ -371,6 +371,28 @@ pub mod scout_port;
 pub mod look_up;
 #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
 pub mod tls;
+
+/// Give back what the engine keeps for the process past its sessions, as the image of the library
+/// that carries it is unloaded: the pool of the threads that own faces, each owner's set of links
+/// with it, and what the TLS library was started on. The rows of the process's table of engines lie
+/// on pages the host gives back (`wz_host_sync::image::let_go_of_kept_pages`). Nothing here waits.
+///
+/// # Safety
+/// The image is being unloaded: no thread of the library's runs, no session is open, and nothing of
+/// the engine is called after.
+#[cfg(windows)]
+pub unsafe fn let_go_at_unload() {
+    #[cfg(wz_owners)]
+    // SAFETY: the caller's contract.
+    unsafe {
+        engine::let_go_of_owners();
+    }
+    #[cfg(feature = "tls-mbedtls")]
+    // SAFETY: the caller's contract.
+    unsafe {
+        tls::let_go_at_unload();
+    }
+}
 /// The session shell's links over a transport the program supplies, which an ABI opens this
 /// engine with in place of its host's sockets (`Session::open_made_in` over
 /// `app_link::AppLinks`).

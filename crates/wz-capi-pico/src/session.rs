@@ -8382,6 +8382,16 @@ impl Drop for HostChannels {
     }
 }
 
+/// The code of an open whose TLS material makes no channel, `refused` told in the library's log: the
+/// code is every such refusal's, so the log alone says which of the config's keys is at fault.
+#[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+#[cold]
+#[inline(never)]
+fn material_refused(refused: impl core::fmt::Display) -> ZResult {
+    wz_session_core::diag_error!("z_open: {refused}");
+    crate::result::Z_EINVAL
+}
+
 impl LinkSources<'_> {
     /// Whether a link of the session may ride the host's sockets: not where the program's
     /// transport carries every one.
@@ -8433,7 +8443,7 @@ impl LinkSources<'_> {
             // SAFETY: a field of the caller's place, which nothing else reaches.
             unsafe { &mut *core::ptr::addr_of_mut!((*at).tls) },
         )
-        .map_err(|_| crate::result::Z_EINVAL)?;
+        .map_err(material_refused)?;
         // The sessions of the `dtls/` links, each of the key its endpoint states: a key the
         // library refuses fails the open, as a `tls/` link's does, and the channel written above
         // is let go of where it lies.

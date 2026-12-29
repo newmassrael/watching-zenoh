@@ -31,6 +31,37 @@ pub fn reserve(bytes: usize) -> Option<NonNull<u8>> {
     sys::map_pages(bytes)
 }
 
+/// The bytes at the end of a block [`reserve_kept`] gives that are the host's: the note it finds
+/// the block by as it gives it back. None where the system gives a process's pages back itself.
+#[cfg(windows)]
+pub const KEPT_NOTE: usize = crate::host::KEPT_NOTE;
+/// The bytes at the end of a block [`reserve_kept`] gives that are the host's: none here, where
+/// the system gives a process's pages back as it ends.
+#[cfg(not(windows))]
+pub const KEPT_NOTE: usize = 0;
+
+/// [`reserve`] of a block kept for the process's life, but for its last [`KEPT_NOTE`] bytes, the
+/// host's. On Windows it is given back as the image that reserved it is unloaded
+/// (`image::let_go_of_kept_pages`): a program may load a library as often as it likes, and
+/// what the library keeps is not kept past it. `bytes` is a multiple of a word and holds the note;
+/// `None` too where it is not.
+#[inline]
+pub fn reserve_kept(bytes: usize) -> Option<NonNull<u8>> {
+    #[cfg(windows)]
+    {
+        if bytes < KEPT_NOTE || !bytes.is_multiple_of(align_of::<usize>()) {
+            return None;
+        }
+        let base = reserve(bytes)?;
+        // SAFETY: the block reserved above, whose end is the note's; the caller of a kept block
+        // has no call that gives it back.
+        unsafe { crate::host::image::keep(base, bytes) };
+        Some(base)
+    }
+    #[cfg(not(windows))]
+    reserve(bytes)
+}
+
 /// The addresses of a block of `bytes` bytes, aligned to [`ALIGN`], none of its pages committed:
 /// each part of it is memory once [`commit`] answers for it, every byte zero. `None` as
 /// [`reserve`] answers it. Given back whole by [`release`], whatever was committed.
@@ -105,6 +136,22 @@ mod tests {
         );
         // SAFETY: given back once, and `block` is not used after.
         unsafe { release(base, bytes) };
+    }
+
+    /// A block kept is zero up to the host's note at its end, and holds what is written there
+    /// while a block kept after it is linked. Turned red by a note laid over the owner's bytes.
+    #[test]
+    fn a_kept_blocks_bytes_are_its_owners_up_to_the_note() {
+        let bytes = ALIGN;
+        let first = reserve_kept(bytes).expect("the system has the page");
+        let owned = bytes - KEPT_NOTE;
+        // SAFETY: the bytes before the note are this test's alone, for the process's life.
+        let block = unsafe { core::slice::from_raw_parts_mut(first.as_ptr(), owned) };
+        assert!(block.iter().all(|byte| *byte == 0), "zero up to the note");
+        block.fill(0xa5);
+        let second = reserve_kept(bytes).expect("the system has the page");
+        assert_ne!(first, second);
+        assert!(block.iter().all(|byte| *byte == 0xa5));
     }
 
     /// A block reserved by its addresses is memory part by part as each is committed: each reads zero
