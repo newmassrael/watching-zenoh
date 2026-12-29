@@ -13,7 +13,8 @@
 //!
 //! A node may say its run puts what its program held back for the answer ([`AfterAnswer::putting`]).
 //! Such a run stops at a put a link had no room for and comes again for it, so what it holds leaves
-//! in its order: one such node of a session has its turn at a time ([`AnswerWaits::end_run`]).
+//! in its order: one such node of a session has its turn at a time ([`AnswerWaits::end_run`]). It
+//! stops at its [`MOST_PUTS`] too, as its program may be given more to put faster than it puts it.
 
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -547,6 +548,11 @@ pub struct PutStands<const WORDS: usize> {
     /// A link the put would go to was passed over for the node that stands for it ([`LINK`]), so it is
     /// sent there by that one's run and is not lost where nothing else took it.
     passed: bool,
+    /// The run stopped for its count and not for a link's room: `faces` are those it comes again
+    /// behind a look at, and no put stands on them.
+    paused: bool,
+    /// The puts the run began.
+    begun: u32,
 }
 
 #[cfg(feature = "alloc")]
@@ -560,6 +566,8 @@ impl<const WORDS: usize> PutStands<WORDS> {
         lost: false,
         untaken: false,
         passed: false,
+        paused: false,
+        begun: 0,
     };
 
     /// The faces the put waits for.
@@ -567,9 +575,42 @@ impl<const WORDS: usize> PutStands<WORDS> {
         &self.faces
     }
 
-    /// Whether the run's last put found a link with no room, so none is made behind it.
+    /// Whether the run's last put found a link with no room, or the run stopped for its count, so none
+    /// is made behind it.
     pub const fn lacked(&self) -> bool {
         self.lacked
+    }
+
+    /// Whether the run began its [`MOST_PUTS`] and goes on still: its next put is made where there is no
+    /// link to come again behind a look at ([`Self::pauses`]), and counts anew.
+    pub const fn counted_out(&self) -> bool {
+        self.begun >= MOST_PUTS && !self.lacked
+    }
+
+    /// The run makes no other put for its count, and comes again behind a look at `faces`, whose links
+    /// may have room all along.
+    pub const fn pauses(&mut self, faces: &FaceSlots<WORDS>) {
+        self.faces = *faces;
+        self.lacked = true;
+        self.paused = true;
+    }
+
+    /// Whether the run stopped for its count ([`Self::pauses`]).
+    pub const fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Begin a put of the run: `false` where it is sent nowhere now ([`Self::lacked`]).
+    pub const fn begins(&mut self) -> bool {
+        if self.lacked {
+            return false;
+        }
+        self.begun = if self.begun >= MOST_PUTS {
+            1
+        } else {
+            self.begun.saturating_add(1)
+        };
+        true
     }
 
     /// The put found no room on `faces`, and a link or a group took it where `took`.
@@ -641,6 +682,7 @@ impl<const WORDS: usize> PutStands<WORDS> {
     const fn after_a_put(&self, taken: bool) -> Self {
         Self {
             lost: self.lost && !taken,
+            begun: self.begun,
             ..Self::NONE
         }
     }
@@ -652,12 +694,14 @@ impl<const WORDS: usize> PutStands<WORDS> {
         left
     }
 
-    /// The run ended: the faces its put stands on, and whether it comes again for them. One that came
-    /// again and did not make its put comes for them no more. `None` where no put stands on any.
+    /// The run ended: the faces its put stands on, and whether it comes again for them, or for a look at
+    /// them where it stopped for its count, its next put then one like any. One that came again and did
+    /// not make its put comes for them no more. `None` where no put stands on any.
     pub fn end_run(&mut self) -> Option<(FaceSlots<WORDS>, bool)> {
         if self.lacked {
             self.lacked = false;
-            self.resumes = true;
+            self.resumes = !core::mem::take(&mut self.paused);
+            self.begun = 0;
             return Some((self.faces, true));
         }
         let left = self.resumes.then_some((self.faces, false));
@@ -1034,6 +1078,46 @@ mod tests {
         let (faces, again) = stands.end_run().expect("given up");
         assert_eq!((places(&faces), again), (vec![2], false));
         assert!(stands.end_run().is_none());
+    }
+
+    /// A run makes [`MOST_PUTS`] puts and stops, to come again behind a look at the links it is told of,
+    /// where its count is a new one and its put goes wherever a put does; with no link to look at it goes
+    /// on. The CONTROL is a run a link stopped before its count, whose put goes there alone. Turned red by
+    /// a run with no end, by a put made again to the looked at link alone, or by a count one run leaves
+    /// the next.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_run_that_puts_stops_for_its_count_and_comes_again() {
+        let mut on = FaceSlots::<1>::none(0);
+        on.insert(2);
+        let puts = |stands: &mut PutStands<1>| {
+            let mut made = 0;
+            while !stands.counted_out() && stands.begins() {
+                made += 1;
+                assert_eq!(stands.end_put(Ok::<_, &str>(1), "back"), Ok(1));
+            }
+            made
+        };
+        let mut stands = PutStands::<1>::NONE;
+        for _ in 0..2 {
+            assert_eq!(puts(&mut stands), MOST_PUTS);
+            assert!(stands.counted_out() && !stands.paused());
+            stands.pauses(&on);
+            assert!(stands.paused() && !stands.counted_out() && !stands.begins());
+            let (faces, again) = stands.end_run().expect("it comes again");
+            assert!(again && faces.contains(2) && stands.faces().contains(2));
+            assert!(!stands.paused() && !stands.lacked() && !stands.took_before());
+            assert!(stands.left(|_| true).is_none(), "it goes to every link");
+        }
+        assert_eq!(puts(&mut stands), MOST_PUTS);
+        assert!(stands.begins(), "no link is up");
+        assert_eq!(stands.end_put(Ok::<_, &str>(1), "back"), Ok(1));
+        assert_eq!(puts(&mut stands), MOST_PUTS - 1, "counted anew");
+        assert!(stands.begins());
+        stands.lacks(&on, false);
+        assert!(!stands.counted_out() && !stands.paused(), "CONTROL");
+        assert!(stands.end_run().is_some_and(|(_, again)| again));
+        assert!(stands.left(|_| true).is_some_and(|left| left.contains(2)));
     }
 
     /// A put of the run that nothing took went nowhere, and one its filter holds back behind it is lost

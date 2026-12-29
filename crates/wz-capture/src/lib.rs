@@ -24918,13 +24918,10 @@ mod tls_flow_tests {
         // the datagram coordinate path and whose framed bytes this reader
         // keeps. An empty cell here means the two axes have collapsed into one
         // again, whichever direction it collapsed in. `stream/no` is filled by
-        // a message whose body was let go, and a build without the network
-        // codecs decodes no message that has one.
-        let decodes_bodies = cfg!(feature = "network-codecs");
+        // a message whose body was let go, in every build: one without the
+        // network codecs lists the message all the same.
         assert!(
-            grid.iter()
-                .enumerate()
-                .all(|(cell, n)| (*n > 0) == (cell != 2 || decodes_bodies)),
+            grid.iter().all(|n| *n > 0),
             "every combination of coordinate space and byte source must be \
              reached, and this corpus filled {grid:?} \
              (packet/no, packet/yes, stream/no, stream/yes). The two are \

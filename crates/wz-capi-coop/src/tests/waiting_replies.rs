@@ -181,6 +181,8 @@ fn a_callback_waits_once_for_a_peer_that_takes_nothing() {
         sim.rest(&engine);
         let (went, errs, finals) = heard_of(&router, RID);
         assert_eq!((went, errs, finals), (told.len() - refused.len(), 1, 1));
+        #[cfg(feature = "session-counts")]
+        assert_eq!(lost(&engine), refused.len() as u64, "each, seed {seed:#x}");
     });
 }
 
@@ -271,8 +273,9 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
 /// session holds of the same answer, each told as sent, reach the router once the link has room, the
 /// Err that says the answer is short and its Final after them. The next reply waits for nothing, as the
 /// peer took nothing since. The CONTROLS are the replies held and the wait made. Turned red by a
-/// last ask that spends what the link is owed with the reply (`Session::reply_behind_owed`), or by a form
-/// that writes no plan and refuses the reply at once (`Session::reply_waits`).
+/// last ask that spends what the link is owed with the reply (`Session::reply_behind_owed`), by a form
+/// that writes no plan and refuses the reply at once (`Session::reply_waits`), or by a refusal no
+/// link counts (`Session::refused_reply_lost`).
 #[test]
 fn a_reply_whose_wait_is_spent_is_refused_alone() {
     use super::queryable::reply_kept;
@@ -309,7 +312,7 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
         assert_eq!(heard_of(&router, RID), (0, 0, 0), "CONTROL: none left");
         for made in 1..=2 {
             let began = sim.clock().now_us();
-            let spent = reply_kept(&engine, row, "demo/held/a", &[0xa5; LONG]);
+            let spent = reply_kept(&engine, row, "demo/held/a", &[made; LONG]);
             assert_eq!(spent, Err(ReplyError::NoRoom), "seed {seed:#x}");
             let waited = sim.clock().now_us() - began;
             assert_eq!(
@@ -324,6 +327,55 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
         engine.release_query(row);
         sim.rest(&engine);
         assert_eq!(heard_of(&router, RID), (held, 1, 1), "seed {seed:#x}");
+        #[cfg(feature = "session-counts")]
+        assert_eq!(lost(&engine), 2, "each refused, seed {seed:#x}");
+    });
+}
+
+/// A reply the program makes outside a callback on a link that still owes its peer declarations, which
+/// leave before it, is refused once its wait is spent, and lost on that link once. The CONTROL is that
+/// the declarations were owed throughout: the router hears them once the link has room. Turned red by
+/// the last pass over such a link, which hands it no reply to refuse (`OwnMsg::passed_over`).
+#[cfg(all(wz_plans, feature = "session-counts"))]
+#[test]
+fn a_reply_refused_behind_declarations_owed_is_lost_once() {
+    use super::queryable::reply_kept;
+    use wz_capi_port::QueryRow;
+    const DECLARED: usize = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let (engine, _) = answering(&sim, &[STAND_IN_AT]);
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let into = kept.clone();
+        declare(&engine, "demo/held/**", move |engine, _, row| {
+            let row = engine.keep_query(row).expect("room to keep the query");
+            into.lock().unwrap().extend(row);
+        });
+        sim.steps_until(&engine, 0, "the router to see each queryable", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        router.send(Command::Query(RID, "demo/held/a"));
+        sim.steps_until(&engine, 0, "the query to be kept", || {
+            !kept.lock().unwrap().is_empty()
+        });
+        sim.rest(&engine);
+        let row = kept.lock().unwrap()[0];
+        let before = router.seen(|s| s.declares);
+        sim.withhold_room(STAND_IN_AT);
+        for number in 0..DECLARED {
+            declare(&engine, &format!("demo/beside/{number}"), |_, _, _| {});
+        }
+        assert_eq!(lost(&engine), 0, "CONTROL, seed {seed:#x}");
+        let spent = reply_kept(&engine, row, "demo/held/a", &[0xa5; 512]);
+        assert_eq!(spent, Err(ReplyError::NoRoom), "seed {seed:#x}");
+        assert_eq!(router.seen(|s| s.declares), before, "CONTROL: owed");
+        sim.give_room(STAND_IN_AT);
+        engine.release_query(row);
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.declares), before + DECLARED, "CONTROL");
+        assert_eq!(heard_of(&router, RID), (0, 1, 1), "seed {seed:#x}");
+        assert_eq!(lost(&engine), 1, "seed {seed:#x}");
     });
 }
 

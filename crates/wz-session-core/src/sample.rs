@@ -472,6 +472,40 @@ pub struct EncodingRef<'a> {
     pub schema: Option<&'a [u8]>,
 }
 
+/// An encoding stated by address: what an [`EncodingRef`] states, its schema named and not borrowed,
+/// so that it may lie in the very place the encoding is kept in ([`BoundedEncoding::write_at`]).
+#[derive(Debug, Clone, Copy)]
+pub struct EncodingAt {
+    /// The packed wire word, as [`EncodingRef::packed_id`].
+    pub packed_id: u32,
+    /// Where the schema's bytes lie.
+    pub schema: Option<core::ptr::NonNull<[u8]>>,
+}
+
+impl EncodingAt {
+    /// The address of the schema's first byte and how many there are: none of them for no schema.
+    #[inline(always)]
+    pub fn schema_bytes(self) -> (*const u8, usize) {
+        self.schema.map_or(
+            (
+                core::ptr::NonNull::<u8>::dangling().as_ptr().cast_const(),
+                0,
+            ),
+            |schema| (schema.as_ptr().cast_const().cast(), schema.len()),
+        )
+    }
+}
+
+impl From<EncodingRef<'_>> for EncodingAt {
+    #[inline(always)]
+    fn from(encoding: EncodingRef<'_>) -> Self {
+        Self {
+            packed_id: encoding.packed_id,
+            schema: encoding.schema.map(core::ptr::NonNull::from),
+        }
+    }
+}
+
 /// The encoding a hint holds, read where it holds it: what an answer that names an owned hint
 /// carries ([`crate::query_sink::AnswerParts`]).
 #[cfg(feature = "alloc")]
@@ -609,31 +643,43 @@ impl BoundedEncoding {
         room: &'room mut core::mem::MaybeUninit<Self>,
         encoding: EncodingRef<'_>,
     ) -> Result<&'room mut Self, SchemaPastBound> {
-        let bytes = encoding.schema.unwrap_or_default();
-        let past = SchemaPastBound { len: bytes.len() };
+        // SAFETY: `room` is a kept encoding's place, borrowed for the write, and the schema's
+        // bytes are borrowed beside it.
+        unsafe { Self::write_at(room.as_mut_ptr(), encoding.into()) }?;
+        // SAFETY: the write answered, so the room holds a whole kept encoding.
+        Ok(unsafe { room.assume_init_mut() })
+    }
+
+    /// [`Self::write_into`] of an encoding stated by address into the place at `at`: its schema may
+    /// be some of the bytes of the schema kept there, each read before it is written over. A refused
+    /// one touches nothing at `at`.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a kept encoding, and the schema's bytes for reads: apart from
+    /// that place, or within the schema kept in it.
+    pub unsafe fn write_at(at: *mut Self, encoding: EncodingAt) -> Result<(), SchemaPastBound> {
+        let (bytes, count) = encoding.schema_bytes();
+        let past = SchemaPastBound { len: count };
         let bound = crate::bounded::room::<{ crate::caps::MAX_ENCODING_SCHEMA_BYTES }>();
-        if bytes.len() > bound {
+        if count > bound {
             return Err(past);
         }
-        let len = u8::try_from(bytes.len()).map_err(|_| past)?;
-        let at = room.as_mut_ptr();
+        let len = u8::try_from(count).map_err(|_| past)?;
         // Only the bytes past the schema are cleared: a write of the whole room is a write of the
         // build's length, which the compiler lays out apart for each length, where a write of the
         // schema's run-time length is one body for all.
-        // SAFETY: `at` is valid for writes of a kept encoding, borrowed through `room`. Each field
-        // is written once through a pointer to it, the schema's room as the schema's bytes and then
-        // zeros to its end, which the check above holds within the room: the room then holds a whole
-        // kept encoding.
+        // SAFETY: the caller's. Each field is written once through a pointer to it, the schema's room
+        // as the schema's bytes, copied as bytes that may be some of the room's own, and then zeros
+        // to its end, which the check above holds within the room: the place then holds a whole kept
+        // encoding.
         unsafe {
             core::ptr::addr_of_mut!((*at).packed_id).write(encoding.packed_id);
             core::ptr::addr_of_mut!((*at).len).write(encoding.schema.map(|_| len));
             let schema = core::ptr::addr_of_mut!((*at).schema).cast::<u8>();
-            schema.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-            schema
-                .add(bytes.len())
-                .write_bytes(0, bound.wrapping_sub(bytes.len()));
-            Ok(room.assume_init_mut())
+            schema.copy_from(bytes, count);
+            schema.add(count).write_bytes(0, bound.wrapping_sub(count));
         }
+        Ok(())
     }
 
     /// The kept encoding, read where it lies.
