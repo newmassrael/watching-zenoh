@@ -1163,11 +1163,12 @@ alone stops at the record that left it owing, and the link is waited on for room
 the bound a blocking message has everywhere else, past which the session's expiry policy settles
 it as it settles a blocking publish (`tx_queue.expiry_keeps_session`).
 
-What the rows cost, stated: a callback that makes more replies than the session holds for a link
-with no room is refused the rest (`_Z_ERR_TRANSPORT_TX_FAILED` at the pico door), where
-zenoh-pico's reply would have waited for room; to answer more from the reader's context the
-program keeps the query and replies outside the callback, where a reply waits for room, in a build
-of several threads for as long as the peer acknowledges what it is sent. A Request
+What the rows cost, stated: a reply past those the session holds for a link with no room waits in
+its callback as zenoh-pico's does, for as long as the peer acknowledges what it is sent, and is
+refused (`_Z_ERR_TRANSPORT_TX_FAILED` at the pico door) once it acknowledged nothing for
+`wait_before_close`, where zenoh-pico's has no bound. It is refused at once where no other thread is
+left to read the session's other links: one thread with two links or more, or every reading thread
+in such a wait. To answer more there the program keeps the query and replies outside the callback. A Request
 refused for want of a row is answered with a Final where zenoh-pico answers nothing, so its
 requester ends the query at once rather than at its timeout.
 
