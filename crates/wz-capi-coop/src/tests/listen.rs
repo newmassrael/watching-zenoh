@@ -611,13 +611,13 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
                 config.accept_pending = at_once;
                 config.hold_at_most(most);
             });
-            let told: Arc<Mutex<Vec<FaceEventKind>>> = Arc::default();
+            let told = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
             let into = told.clone();
             let end: &IpEngine = &listener;
             SessionApi::watch_faces(
                 end,
                 FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
-                    into.lock().unwrap().push(kind);
+                    into.lock().push(kind);
                 })),
             )
             .expect("an open session watches its faces");
@@ -633,7 +633,7 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
                 sim.turns_until("CONTROL: the second to come up", || {
                     listener.faces_up() == 2
                 });
-                assert_eq!(*told.lock().unwrap(), [FaceEventKind::Up; 2]);
+                assert_eq!(*told.lock(), [FaceEventKind::Up; 2]);
                 continue;
             }
             let mut read = Vec::new();
@@ -643,7 +643,7 @@ fn a_link_past_the_count_its_address_states_never_comes_up() {
             sim.turns_to_rest();
             assert_eq!(listener.faces_up(), 1, "the first stands");
             assert_eq!(
-                *told.lock().unwrap(),
+                *told.lock(),
                 [FaceEventKind::Up],
                 "nothing is told of the second"
             );

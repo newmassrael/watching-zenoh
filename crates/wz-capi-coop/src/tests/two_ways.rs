@@ -8,8 +8,9 @@
 //! network holds up, breaks or fills as a test asks.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+use wz_host_sync::Mutex;
 use wz_runtime_coop::udp_link::DatagramSocket;
 
 use wz_capi_port::{ListenerAsk, PeerLists, SessionDrive, SubscriberSink, WireKey};
@@ -87,7 +88,7 @@ fn subscribe(engine: &MemberEngine, links: Option<u8>) -> Heard {
     let ask = ListenerAsk::subscriber(
         Locality::Any,
         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-            into.lock().unwrap().push(sample.payload.to_vec());
+            into.lock().push(sample.payload.to_vec());
         }),
     );
     let declared = match links {
@@ -109,7 +110,7 @@ fn subscribe(engine: &MemberEngine, links: Option<u8>) -> Heard {
 
 /// What `heard` holds, taken out of it.
 fn taken(heard: &Heard) -> Vec<Vec<u8>> {
-    core::mem::take(&mut *heard.lock().unwrap())
+    core::mem::take(&mut *heard.lock())
 }
 
 /// Put `value` on [`KEY`] from `engine`, by `opts`.
@@ -219,39 +220,35 @@ impl Late {
 /// reader's seat, beside which no other step reads. CONTROL: the callback of the second value
 /// returned before that of the first. Turned red by a value known as handed though the other way's
 /// callback ran beside it (`WayNumbers::begun`).
-#[cfg(all(wz_leaders, feature = "std"))]
+#[cfg(all(wz_leaders, feature = "model"))]
 #[test]
 fn the_value_heard_last_is_the_one_put_last_where_both_ways_callbacks_run_at_once() {
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
+    use wz_host_sync::{model::scope, Parker};
     use wz_session_core::policy::ConcurrentReads;
 
-    /// More steps than either way's datagrams and frames take, and longer than any step runs.
+    /// More steps than either way's datagrams and frames take.
     const STEPS: usize = 64;
-    const BOUND: Duration = Duration::from_secs(10);
 
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let nodes = Nodes::open_hearing(&sim, GroupLinkOnce::On, |policy| {
+    super::sim::every_schedule(|sim| {
+        let nodes = Nodes::open_hearing(sim, GroupLinkOnce::On, |policy| {
             policy
                 .select_concurrent_reads(ConcurrentReads::On)
                 .expect("a build whose reads lead and follow admits it");
         });
         let returned = Heard::default();
-        let (begins, begun) = channel::<()>();
-        let (lets_go, let_go) = channel::<()>();
-        let held = Mutex::new(Some((begins, let_go)));
+        let (begun, let_go) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+        let held = Mutex::new(Some((begun.clone(), let_go.clone())));
         let into = Arc::clone(&returned);
         let ask = ListenerAsk::subscriber(
             Locality::Any,
             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 // The first callback alone is held, until the test lets it go.
-                let first = held.lock().unwrap().take();
-                if let Some((begins, let_go)) = first {
-                    let _ = begins.send(());
-                    let _ = let_go.recv_timeout(BOUND);
+                let first = held.lock().take();
+                if let Some((begun, let_go)) = first {
+                    begun.unpark();
+                    let_go.park();
                 }
-                into.lock().unwrap().push(sample.payload.to_vec());
+                into.lock().push(sample.payload.to_vec());
             }),
         );
         nodes
@@ -269,35 +266,34 @@ fn the_value_heard_last_is_the_one_put_last_where_both_ways_callbacks_run_at_onc
         drop(hears_turned);
         let step_until = |heard: usize| {
             for _ in 0..STEPS {
-                if returned.lock().unwrap().len() >= heard {
+                if returned.lock().len() >= heard {
                     return;
                 }
                 SessionDrive::step_once(&*hears, 0).expect("the session is read");
             }
         };
-        Late::Group.hold(&sim);
+        Late::Group.hold(sim);
         put(&says, &[1]);
         sim.turns_to_rest();
-        std::thread::scope(|scope| {
-            let reading = scope.spawn(|| step_until(1));
-            begun
-                .recv_timeout(BOUND)
-                .expect("the first value's callback runs on the other thread");
-            Late::Link.hold(&sim);
+        scope(|threads| {
+            let reading = threads.spawn(|| step_until(1));
+            // The first value's callback runs on the other thread.
+            begun.park();
+            Late::Link.hold(sim);
             put(&says, &[2]);
-            Late::Group.carry(&sim);
+            Late::Group.carry(sim);
             step_until(1);
             assert_eq!(
                 taken(&returned),
                 payloads([2]),
                 "CONTROL: the second value's callback returned first"
             );
-            let _ = lets_go.send(());
-            reading.join().expect("the other thread's read returned");
+            let_go.unpark();
+            reading.join();
         });
         assert_eq!(taken(&returned), payloads([1]));
         let hears_turned = sim.beside(&hears);
-        Late::Link.carry(&sim);
+        Late::Link.carry(sim);
         assert_eq!(taken(&returned), payloads([2]), "the last value again");
         Nodes {
             says,
@@ -649,7 +645,7 @@ fn a_get_answered_both_ways_is_heard_twice_unless_it_keeps_the_latest() {
             let asked = Arc::new(Mutex::new(0));
             let count = Arc::clone(&asked);
             declare(&nodes.hears, KEY, move |engine, query, row| {
-                *count.lock().unwrap() += 1;
+                *count.lock() += 1;
                 reply_own(engine, query, row, b"answer").expect("the query is answered");
             });
             sim.turns_to_rest();
@@ -661,14 +657,14 @@ fn a_get_answered_both_ways_is_heard_twice_unless_it_keeps_the_latest() {
                 let (sent, get) = ask(&*nodes.says, KEY, &opts, None);
                 sent.expect("the get goes");
                 sim.turns_to_rest();
-                let get = get.lock().unwrap();
+                let get = get.lock();
                 assert!(get.ended, "{once:?}, {mode:?}: the get is over");
                 assert_eq!(
                     get.replies.len(),
                     heard,
                     "{once:?}, {mode:?}: answers heard"
                 );
-                assert_eq!(core::mem::take(&mut *asked.lock().unwrap()), 2, "both ways");
+                assert_eq!(core::mem::take(&mut *asked.lock()), 2, "both ways");
             }
             nodes.close();
         }

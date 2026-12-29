@@ -331,7 +331,7 @@ fn what_waits_behind_a_part_of_a_reply_goes_once_that_went() {
 
 /// Two answers that wait for the room of one link, of whose program the first to go on has another
 /// thread ask for a run of the node that stands for the link, as a put of its own does.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "model"))]
 struct TwoWait {
     session: crate::engine::EngineHandle<IpEngine>,
     link: *const wz_capi_port::AfterLink,
@@ -341,7 +341,7 @@ struct TwoWait {
     beside: Cell<Option<usize>>,
 }
 
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "model"))]
 impl TwoWait {
     unsafe extern "C" fn goes_on(context: *mut c_void) {
         use std::sync::atomic::Ordering;
@@ -355,12 +355,12 @@ impl TwoWait {
         };
         let link = this.link.expose_provenance();
         let engine = &*engine;
-        let asked = std::thread::scope(|threads| {
+        let asked = wz_host_sync::model::scope(|threads| {
             let put = threads.spawn(move || {
                 let link = core::ptr::with_exposed_provenance_mut(link);
                 engine.link_again(NonNull::new(link).expect("the node"))
             });
-            put.join().expect("the call came back")
+            put.join()
         });
         assert_eq!(asked, Ok(()));
         this.beside.set(Some(this.went_on.load(Ordering::SeqCst)));
@@ -371,12 +371,15 @@ impl TwoWait {
 /// the room one waits for was found and nobody ran it yet: the reader that found it does, in the read
 /// it is in. The CONTROL is that both had room by one look. Turned red by a put that takes the answers
 /// other readers have ready, which it sends for as long as the peers ask.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "model"))]
 #[test]
 fn a_put_beside_the_reader_goes_on_with_no_answer() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    each_seed(|seed| {
-        let world = Dialled::new(seed);
+    use wz_host_test_support::seeds::SEEDS;
+
+    // The world of each run is the one its session is dialled in.
+    super::super::sim::every_schedule(|_| {
+        let world = Dialled::new(SEEDS[0]);
         let (sim, engine) = (&world.sim, &world.engine);
         let link = wz_capi_port::AfterLink::new(nothing, core::ptr::null_mut(), Awaited::Over);
         link.pass_from(1);
@@ -408,8 +411,8 @@ fn a_put_beside_the_reader_goes_on_with_no_answer() {
         let kept = unsafe { engine.after_answer_link(first, NonNull::from(&link), filter) };
         assert_eq!(kept, Ok(()));
         // Let go of before the session is closed, which waits for the threads that hold on by it.
-        let reads = Arc::<std::sync::RwLock<()>>::default();
-        let _reads = reads.write().expect("no thread has it");
+        let reads = Arc::new(wz_host_sync::RwLock::new(()));
+        let _reads = reads.write();
         engine
             .start_reader(false, |body| {
                 let reads = reads.clone();
@@ -427,24 +430,16 @@ fn a_put_beside_the_reader_goes_on_with_no_answer() {
                 Ok(())
             );
         }
-        assert_eq!(
-            program.went_on.load(Ordering::SeqCst),
-            0,
-            "seed {seed:#x}: not looked at"
-        );
+        assert_eq!(program.went_on.load(Ordering::SeqCst), 0, "not looked at");
         let _ = SessionDrive::read(&**engine, false);
         assert_eq!(
             program.went_on.load(Ordering::SeqCst),
             2,
-            "CONTROL: one look, seed {seed:#x}"
+            "CONTROL: one look"
         );
-        assert_eq!(
-            program.beside.get(),
-            Some(1),
-            "seed {seed:#x}: the put went on with one"
-        );
+        assert_eq!(program.beside.get(), Some(1), "the put went on with one");
     });
 }
 
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", feature = "model"))]
 unsafe extern "C" fn nothing(_: *mut c_void) {}
