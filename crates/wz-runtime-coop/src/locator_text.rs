@@ -214,7 +214,8 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 ///
 /// Refused before the resolver: a scheme no link here carries and a `#config` part no link here
 /// reads ([`DialRefused::Unsupported`]), as [`read_dial_target`] refuses them; no port, a port of
-/// 0 or past 65535, no host, and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
+/// 0 or past 65535, no host, a host in brackets that holds a `:` and is no IPv6 address, which the
+/// resolver would look up as a name, and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
 /// resolver's buffer would not hold or would read shorter ([`DialRefused::BadAddress`]). A host the
 /// resolver answers no address for is the dial's refusal of a link the other end did not take, as a
 /// name's is.
@@ -1001,10 +1002,10 @@ fn socket_addr<const IPV6: bool>(
     // read by the build's rule as zenoh-pico's links read it, for a dial and a listener alike
     // (`vendor/zenoh-pico/src/link/endpoint.c` @
     // `unsigned long port_val = strtoul(port, &endptr, 10);`).
-    if !IPV6 && parts.address.starts_with('[') {
+    let (host, bracketed, port) = parts.address_parts().ok_or(DialRefused::BadAddress)?;
+    if !IPV6 && bracketed {
         return Err(DialRefused::Unsupported);
     }
-    let (host, bracketed, port) = parts.address_parts().ok_or(DialRefused::BadAddress)?;
     let read = if IPV6 {
         socket_addr_at(host.as_bytes(), bracketed, port)
     } else {
@@ -1658,6 +1659,8 @@ mod tests {
             ("tcp/[::1]:7447", "::1", 7447),
             ("tcp/[fe80::1%eth0]:7447", "fe80::1%eth0", 7447),
             ("tcp/localhost:00080", "localhost", 80),
+            ("tcp/[localhost]:7447", "localhost", 7447),
+            ("tcp/[127.0.0.1]:7447", "127.0.0.1", 7447),
             ("tls/127.0.0.1:7447", "127.0.0.1", 7447),
             ("tls/router.example:7447", "router.example", 7447),
         ] {
@@ -1672,6 +1675,8 @@ mod tests {
             ("tcp/localhost:65536", DialRefused::BadAddress),
             ("tcp/:7447", DialRefused::BadAddress),
             ("tcp/[]:7447", DialRefused::BadAddress),
+            ("tcp/[::zz]:7447", DialRefused::BadAddress),
+            ("udp/[::zz]:7447", DialRefused::BadAddress),
             ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
             ("tcp/127.0.0.1:7447?;", MALFORMED_METADATA),
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
@@ -1680,6 +1685,18 @@ mod tests {
         }
         let past = std::format!("tcp/{}:7447", "a".repeat(HOST_NAME_MAX + 1));
         std::assert_eq!(hands_on(&past), Err(DialRefused::BadAddress));
+        for resolves in [true, false] {
+            std::assert_eq!(
+                read_listen_target("tcp/[::zz]:7447", resolves),
+                Err(DialRefused::BadAddress),
+                "a port to listen on, {resolves}"
+            );
+            std::assert_eq!(
+                read_dial_target("tcp/[::zz]:7447", resolves),
+                Err(DialRefused::BadAddress),
+                "read by the reader of addresses, {resolves}"
+            );
+        }
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
         std::assert_eq!(
             dial_reader(false, false)("tcp/127.0.0.1:7447"),
@@ -1704,7 +1721,7 @@ mod tests {
         for text in [
             "tcp/localhost: 7447",
             "tcp/localhost:+7447",
-            "udp/[localhost]:\t\x0b+7447",
+            "udp/localhost:\t\x0b+7447",
         ] {
             let read = read_dial_host(text).map(|target| match target {
                 DialTarget::Named(name) => (name.host(), name.port()),
@@ -1788,9 +1805,9 @@ mod tests {
     }
 
     /// An IPv6 address is read in the brackets zenoh writes it in, with a numeric scope inside
-    /// them, on every scheme; the same address without brackets, an empty pair, a scope that names
-    /// no interface of the host and a bracketed IPv4 address are not a socket address's text and
-    /// are refused.
+    /// them, on every scheme; the same address without brackets, an empty pair, and a scope that
+    /// names no interface of the host are not a socket address's text and are refused. An IPv4
+    /// address in brackets is read as without them.
     #[test]
     fn udp_tcp_or_tls_to_a_bracketed_ipv6_address_is_dialable() {
         use core::net::{Ipv6Addr, SocketAddrV6};
@@ -1817,13 +1834,17 @@ mod tests {
             parse_listen_locator("tcp/[::]:0"),
             Ok(Locator::tcp(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))))
         );
+        std::assert_eq!(
+            parse_locator("tcp/[127.0.0.1]:7447"),
+            parse_locator("tcp/127.0.0.1:7447")
+        );
+        std::assert!(parse_locator("tcp/[127.0.0.1]:7447").is_ok());
         for (text, why) in [
             ("tcp/::1:7447", DialRefused::BadAddress),
             ("tcp/[]:7447", DialRefused::BadAddress),
             ("tcp/[::1]", DialRefused::BadAddress),
             ("tcp/[::1]:0", DialRefused::BadAddress),
             ("tcp/[fe80::1%wz-no-such-if0]:7447", DialRefused::BadAddress),
-            ("tcp/[127.0.0.1]:7447", DialRefused::BadAddress),
             ("tcp/[::1]:7447?;", MALFORMED_METADATA),
             ("udp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
         ] {
@@ -1963,6 +1984,8 @@ mod tests {
             "udp/001.0.0.1:7447",
             "quic/1.2.3.4:5",
             "udp/1.2.3.4:5?prio=1",
+            "tcp/[127.0.0.1]:7447",
+            "tcp/[]:7447",
         ] {
             std::assert_eq!(
                 parse_locator_for(text, false),
@@ -1974,8 +1997,7 @@ mod tests {
         for text in [
             "tcp/[::1]:7447",
             "udp/[fe80::1%3]:7447",
-            "tcp/[]:7447",
-            "tcp/[127.0.0.1]:7447",
+            "tcp/[::zz]:7447",
             "tcp/[::1]:0",
         ] {
             std::assert_eq!(
