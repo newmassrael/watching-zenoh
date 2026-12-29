@@ -287,6 +287,46 @@ fn a_word_of_room_before_the_session_steps_is_not_lost() {
     }
 }
 
+/// A client whose one link has no room for a put that may be dropped tells it dropped at once, the
+/// clock where it stood, and the link counts each; a blocking one is refused and counted by none.
+/// Turned red by a refusal its link does not count, or by one answered as sent.
+#[cfg(feature = "link-facts")]
+#[test]
+fn a_droppable_put_the_clients_link_has_no_room_for_is_told_and_counted() {
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::qos::CongestionControl;
+
+    for (congestion, told, counts) in [
+        (CongestionControl::Drop, FanoutError::HeldConduit, true),
+        (CongestionControl::Block, FanoutError::NoRoom, false),
+    ] {
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::Held);
+        let client = Client::of(&sim);
+        client.wire.full.store(true, Ordering::Relaxed);
+        let options = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(congestion);
+        let from_us = sim.clock().now_us();
+        let refused = (0..TURNS)
+            .filter_map(|_| {
+                let sent = client.engine.publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    &[7; 512],
+                    &options,
+                );
+                sent.err()
+            })
+            .take(3)
+            .collect::<Vec<_>>();
+        assert_eq!(refused, [told; 3], "{congestion:?}");
+        assert_eq!(sim.clock().now_us(), from_us, "{congestion:?}: no wait");
+        let lost = client.engine.session_link_counts().messages_lost_this_life;
+        assert_eq!(lost, if counts { 3 } else { 0 }, "{congestion:?}");
+    }
+}
+
 /// What a put, a put that may be dropped and a declaration answer.
 type Said = (
     Result<usize, FanoutError>,

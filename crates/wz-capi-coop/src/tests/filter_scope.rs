@@ -60,14 +60,19 @@ fn on_two_faces(sim: &Sim, policy: SessionPolicy) -> (StandIn, StandIn, EngineHo
 
 /// A publisher's write filter on [`KEY`] that asks its peers.
 fn publisher_filter(engine: &Engine) -> wz_capi_port::FilterId {
+    publisher_filter_on(engine, KEY)
+}
+
+/// A publisher's write filter on `key` that asks its peers.
+fn publisher_filter_on(engine: &Engine, key: &str) -> wz_capi_port::FilterId {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
-            KEY,
+            key,
             &WireKey::literal(),
             Some(InterestAsk {
                 mapping_id: 0,
-                suffix: Some(KEY),
+                suffix: Some(key),
                 aggregate: false,
             }),
             Locality::Remote,
@@ -560,21 +565,7 @@ fn under_link_a_put_on_a_pattern_within_a_chunk_reaches_the_face_it_takes_in() {
         ] {
             let sim = Sim::new(seed);
             let (first, second, engine) = on_two_faces(&sim, under(scope));
-            let filter = engine
-                .declare_write_filter(
-                    FilterPlane::Subscribers,
-                    WITHIN_A_CHUNK,
-                    &WireKey::literal(),
-                    Some(InterestAsk {
-                        mapping_id: 0,
-                        suffix: Some(WITHIN_A_CHUNK),
-                        aggregate: false,
-                    }),
-                    Locality::Remote,
-                    None,
-                )
-                .expect("a session with ids left declares")
-                .id;
+            let filter = publisher_filter_on(&engine, WITHIN_A_CHUNK);
             first.send(Command::DeclareSubscriber(1, TAKEN_IN));
             sim.reads_until(
                 &engine,
@@ -602,6 +593,67 @@ fn under_link_a_put_on_a_pattern_within_a_chunk_reaches_the_face_it_takes_in() {
                 "{scope:?}: (first, second) puts"
             );
             SessionDrive::close(&*engine);
+        }
+    });
+}
+
+/// Under `link` a `$*` beside a `*` and a `**` picks the face as it does alone: of two peers that
+/// both subscribed, the put goes to the one whose key meets the filter's and not to the one whose
+/// key fails it in the `$*` chunk alone. The pattern is the filter's, the subscribers', or both;
+/// under `session`, the CONTROL, both peers are sent the put. Turned red by a match that takes `$*`
+/// for a whole chunk's `*`, or that leaves the `$*` chunk unread beside a `**`
+/// (`FilterMatch::declared_on`).
+#[test]
+fn under_link_a_key_of_every_wildcard_reaches_the_face_it_meets_and_no_other() {
+    // The filter's key, a key that meets it, and one that does not.
+    let cases = [
+        ("demo/*/$*b/**", "demo/x/ab/c/d", "demo/x/ba/c/d"),
+        ("demo/x/ab/c/d", "demo/*/$*b/**", "demo/*/$*c/**"),
+        ("demo/**/$*a/*", "demo/x/b$*/y", "demo/x/$*b/y"),
+    ];
+    each_seed(|seed| {
+        for (key, met, missed) in cases {
+            for (scope, expected) in [
+                (WriteFilterScope::Link, (1, 0)),
+                (WriteFilterScope::Session, (1, 1)),
+            ] {
+                let sim = Sim::new(seed);
+                let (first, second, engine) = on_two_faces(&sim, under(scope));
+                let filter = publisher_filter_on(&engine, key);
+                second.send(Command::DeclareSubscriber(1, missed));
+                sim.rest(&engine);
+                assert!(
+                    engine.write_filter_active(filter),
+                    "{key}: a subscriber on {missed} opens the filter"
+                );
+                first.send(Command::DeclareSubscriber(1, met));
+                sim.reads_until(
+                    &engine,
+                    "the first router's subscriber to open the filter",
+                    || !engine.write_filter_active(filter),
+                );
+                sim.rest(&engine);
+                let put = engine.publish_filtered(
+                    filter,
+                    b"x",
+                    wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+                );
+                assert!(
+                    matches!(put, FilteredPut::Sent(Ok(_))),
+                    "{key} under {scope:?}: {put:?}"
+                );
+                barrier(&engine);
+                sim.reads_until(&engine, "both routers to receive the barrier", || {
+                    first.seen(|s| s.pushes) > expected.0 && second.seen(|s| s.pushes) > expected.1
+                });
+                sim.rest(&engine);
+                assert_eq!(
+                    (first.seen(|s| s.pushes) - 1, second.seen(|s| s.pushes) - 1),
+                    expected,
+                    "{key} under {scope:?}: puts to the subscribers on {met} and on {missed}"
+                );
+                SessionDrive::close(&*engine);
+            }
         }
     });
 }

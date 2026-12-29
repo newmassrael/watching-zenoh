@@ -2043,6 +2043,11 @@ typedef uint8_t wz_capi_c_link_cause_kind_t;
 #define WZ_CAPI_C_LINK_CAUSE_TIMEOUT 3
 #define WZ_CAPI_C_LINK_CAUSE_UNREACHABLE 4
 #define WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER 5
+#define WZ_CAPI_C_LINK_CAUSE_NAME_NOT_FOUND 11 /* the host name stands for no
+                                                  address */
+#define WZ_CAPI_C_LINK_CAUSE_SECURE 12 /* the secure channel was not agreed */
+#define WZ_CAPI_C_LINK_CAUSE_NO_SOCKET 17 /* the host gave no socket, port or
+                                             memory for it */
 #define WZ_CAPI_C_LINK_CAUSE_OTHER 255
 
 /* Why a link went (wz_capi_c_transport_failed): a kind, and the stack's

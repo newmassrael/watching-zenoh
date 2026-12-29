@@ -184,6 +184,7 @@ impl<'t> OwedAs<'t> for Said<'t> {
         _: Option<(ExprId, &'t str)>,
         _: Option<&'t str>,
         _: Option<(ExprId, &'t str)>,
+        _: bool,
     ) -> Self {
         Self::EntityGone(kind, id)
     }

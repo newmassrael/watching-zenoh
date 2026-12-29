@@ -64,6 +64,7 @@
 "class group-answer-resume" = "wire"
 "class group-host" = "wire"
 "class group-join-retry" = "wire"
+"class group-link-once" = "wire"
 "class group-own-source-filter" = "wire"
 "class group-port-kept" = "wire"
 "class group-rx-burst" = "wire"
