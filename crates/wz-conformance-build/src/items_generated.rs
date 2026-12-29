@@ -1009,7 +1009,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "held-publish-drop",
         "WZ_POLICY_HELD_PUBLISH_DROP",
         &["held-faces", "every-face"],
-        "every-face",
+        "held-faces",
     ),
     (
         "write-filter-scope",
@@ -1569,8 +1569,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "zenoh",
         "south-on-interest",
     ),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh-c", "held-faces"),
-    ("WZ_POLICY_HELD_PUBLISH_DROP", "zenoh", "held-faces"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh-c", "peer-told"),
     ("WZ_POLICY_WRITE_FILTER_SCOPE", "zenoh", "peer-told"),
     ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
