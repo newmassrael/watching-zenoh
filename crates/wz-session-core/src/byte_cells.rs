@@ -246,6 +246,10 @@ pub struct CountedByteCells<F: CellFlag = Cell<bool>> {
     size: usize,
     stride: usize,
     count: usize,
+    /// How far the table's memory is committed, where the open left part of it for the first use
+    /// ([`Self::leave`]).
+    #[cfg(wz_rows_late)]
+    late: Option<wz_heap::late_commit::SharedRef>,
     form: core::marker::PhantomData<F>,
 }
 
@@ -294,8 +298,47 @@ impl<F: CellFlag> CountedByteCells<F> {
             size,
             stride,
             count,
+            #[cfg(wz_rows_late)]
+            late: None,
             form: core::marker::PhantomData,
         })
+    }
+
+    /// Have the table commit the memory of a buffer as a claim first comes to it, where `late` says it
+    /// is not committed yet. Said before the table lends one; every copy made after says the same.
+    ///
+    /// # Safety
+    /// `late` was made for the column these cells are (`OpenCommit::column_of_many`), of the block they
+    /// lie in, and stands as long as any copy of the table.
+    #[cfg(wz_rows_late)]
+    pub(crate) unsafe fn leave(&mut self, late: wz_heap::late_commit::SharedRef) {
+        self.late = Some(late);
+    }
+
+    /// How many buffers, from the first, lie in memory that is committed: no other has a holder.
+    #[inline(always)]
+    fn reached(&self) -> usize {
+        #[cfg(wz_rows_late)]
+        if let Some(late) = &self.late {
+            return late.rows().committed_rows(self.stride, self.count);
+        }
+        self.count
+    }
+
+    /// Whether no buffer is free: every one has a holder, or each whose memory is committed where the
+    /// system had none to give for another.
+    #[inline(never)]
+    pub fn is_dry(&self) -> bool {
+        #[cfg(wz_rows_late)]
+        if let Some(late) = &self.late {
+            let had = if late.rows().is_refused() {
+                self.reached()
+            } else {
+                self.count
+            };
+            return self.in_use() >= had;
+        }
+        self.in_use() >= self.count
     }
 
     /// A table of no buffer, which lends none: what a lender that refused a table hands out.
@@ -305,6 +348,8 @@ impl<F: CellFlag> CountedByteCells<F> {
             size: 0,
             stride: CELL_HEAD,
             count: 0,
+            #[cfg(wz_rows_late)]
+            late: None,
             form: core::marker::PhantomData,
         }
     }
@@ -334,8 +379,11 @@ impl<F: CellFlag> CountedByteCells<F> {
     /// body for each form of the flag: the scan is a loop, which each site would carry whole.
     #[inline(never)]
     pub fn claim(&self) -> Option<CountedBuf<F>> {
-        let at = (0..self.count).find(|&at| self.refs(at).take())?;
-        let head = self.head_at(at);
+        let reached = self.reached();
+        let taken = (0..reached).find(|&at| self.refs(at).take());
+        #[cfg(wz_rows_late)]
+        let taken = taken.or_else(|| self.claim_past(reached));
+        let head = self.head_at(taken?);
         // SAFETY: the head lies in the table's bytes, and the count this call moved from 0 makes it
         // the buffer's one holder: a holder reads this word only while it holds its count, so
         // nothing reads it now.
@@ -347,6 +395,29 @@ impl<F: CellFlag> CountedByteCells<F> {
             head,
             len: self.size,
         })
+    }
+
+    /// Take a buffer at `from` or past it, the memory of the next committed here where no one before has:
+    /// `None` where the table has none past it, or the system no memory to give.
+    #[cfg(wz_rows_late)]
+    #[cold]
+    fn claim_past(&self, from: usize) -> Option<usize> {
+        let late = self.late.as_ref()?.rows();
+        let mut from = from;
+        while from < self.count {
+            let needed = self.stride.saturating_mul(from.saturating_add(1));
+            // SAFETY: the cells are the column `late` was made for (`Self::leave`), whose block stands
+            // as they do, and a cell below the count lies in it.
+            if !unsafe { late.reach(self.cells, needed) } {
+                return None;
+            }
+            let reached = self.reached();
+            if let Some(at) = (from..reached).find(|&at| self.refs(at).take()) {
+                return Some(at);
+            }
+            from = reached;
+        }
+        None
     }
 
     /// The length of every buffer.
@@ -362,7 +433,7 @@ impl<F: CellFlag> CountedByteCells<F> {
     /// How many buffers have a holder. Out of line, as [`Self::claim`] is.
     #[inline(never)]
     pub fn in_use(&self) -> usize {
-        (0..self.count)
+        (0..self.reached())
             .filter(|&at| self.refs(at).get(Ordering::Relaxed) != 0)
             .count()
     }
@@ -385,7 +456,7 @@ impl<F: CellFlag> CountedByteCells<F> {
     // Out of line: asked where a payload is kept, never where one is handed.
     #[inline(never)]
     fn shared_head(&self, at: *const u8) -> Option<NonNull<CellHead<F::Count>>> {
-        if self.in_use() >= self.count {
+        if self.is_dry() {
             return None;
         }
         self.head_of(at)
@@ -844,6 +915,12 @@ impl<F: CellFlag> LentByteCells<F> {
     /// How many buffers the table holds.
     pub const fn capacity(&self) -> usize {
         self.class.capacity()
+    }
+
+    /// The first byte of the table's first buffer, which the others follow; `None` for a table of
+    /// none.
+    pub fn first(&self) -> Option<NonNull<u8>> {
+        self.class.first()
     }
 
     /// Whether a buffer of the table is free now, taking nothing.
@@ -1628,6 +1705,79 @@ mod tests {
         drop(again);
     }
 
+    /// A counted table whose memory waits lends the buffers that are committed first, commits a chunk
+    /// where none of them is free, and is dry only while the system has none to give for the next: a
+    /// claim made once it has takes one. Turned red by a claim that reads the head of a buffer that
+    /// waits, by one that commits while a buffer is free, or by a refusal that stands for good.
+    #[cfg(wz_rows_late)]
+    #[test]
+    fn a_counted_table_commits_a_buffer_as_a_claim_first_comes_to_it() {
+        use wz_heap::late_commit::{LateBlock, LateRef, OpenCommit, SharedRef, CHUNK, PAGE};
+        std::thread_local! {
+            static DOOR: Cell<(bool, usize)> = const { Cell::new((true, 0)) };
+        }
+        unsafe fn door(_at: NonNull<u8>, bytes: usize) -> bool {
+            let (gives, given) = DOOR.get();
+            if gives {
+                DOOR.set((gives, given + bytes));
+            }
+            gives
+        }
+        #[repr(C, align(4096))]
+        struct Pages([u8; 64 * PAGE]);
+        const COUNT: usize = 40;
+        let size = PAGE - CELL_HEAD;
+        let mut memory = std::boxed::Box::new(Pages([0; 64 * PAGE]));
+        let base = NonNull::from(&mut memory.0).cast::<u8>();
+        let account = LateBlock::new(door);
+        // SAFETY: the block and the account outlive the walk and what it hands back.
+        let rows = unsafe {
+            let mut walk = OpenCommit::new(base, 0, LateRef::new(NonNull::from(&account)));
+            let rows = walk
+                .column_of_many(0, PAGE, COUNT, 2)
+                .expect("the door answers");
+            assert!(walk.finish(64 * PAGE));
+            rows
+        };
+        // SAFETY: the cells are zero, the column the count was made for, and both outlive the table.
+        let table = unsafe {
+            let mut table = CountedByteCells::<Cell<bool>>::within(base, COUNT, size)
+                .expect("buffers of bytes");
+            table.leave(SharedRef::new(NonNull::from(&rows)));
+            table
+        };
+        let opened = DOOR.get().1;
+        let mut held: std::vec::Vec<_> =
+            (0..2).map(|_| table.claim().expect("committed")).collect();
+        assert_eq!(DOOR.get().1, opened, "nothing committed for the first two");
+        assert!(!table.is_dry(), "the system was not asked yet");
+
+        DOOR.set((false, opened));
+        assert!(table.claim().is_none(), "the system gives none");
+        assert!(table.is_dry());
+        held.pop();
+        assert!(!table.is_dry(), "one was given back");
+        held.push(table.claim().expect("the one given back"));
+
+        DOOR.set((true, opened));
+        held.push(table.claim().expect("the system gives again"));
+        assert_eq!(
+            DOOR.get().1,
+            opened + CHUNK,
+            "a chunk for the first past them"
+        );
+        while let Some(more) = table.claim() {
+            held.push(more);
+        }
+        assert_eq!((held.len(), table.in_use()), (COUNT, COUNT));
+        assert!(table.is_dry());
+        let starts: std::collections::BTreeSet<_> = held
+            .iter()
+            .map(|buffer| buffer.head.as_ptr() as usize)
+            .collect();
+        assert_eq!(starts.len(), COUNT, "no two holders share one");
+    }
+
     /// A claimed buffer's room is its cell's past the head, a whole number of heads, where its
     /// length is not one: a payload block's head reads it by the mask it reads its own room by,
     /// and the buffer lends its length alone. Turned red by a claim that writes the buffer's length
@@ -2103,6 +2253,10 @@ mod tests {
         assert_eq!(claims.len(), 3);
         assert_eq!(starts[1] - starts[0], 8, "in order, one after another");
         assert_eq!(starts[2] - starts[1], 8);
+        assert_eq!(
+            table.first().map(|first| first.as_ptr() as usize),
+            Some(starts[0])
+        );
         claims[1].as_mut_slice().fill(9);
         drop(claims.remove(1));
         assert!(table.has_free());
@@ -2119,7 +2273,7 @@ mod tests {
     #[test]
     fn a_table_of_no_cell_lends_none_and_writes_nothing() {
         let none = LentByteCells::<Cell<bool>>::none();
-        assert!(none.claim().is_none());
+        assert!(none.claim().is_none() && none.first().is_none());
         assert_eq!((none.size(), none.capacity(), none.in_use()), (0, 0, 0));
         assert!(!none.has_free());
         let mut cell = [0u32; 1];

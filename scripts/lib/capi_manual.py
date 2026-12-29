@@ -994,11 +994,79 @@ def pico_headers(root: Path) -> list[Path]:
     return files
 
 
-def pico_names(root: Path) -> set[str]:
+C_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+PASTED = re.compile(r"\w+(?:\s*##\s*\w+)+")
+
+
+def call_arguments(code: str, opened: int) -> tuple[list[str], int] | None:
+    """The arguments of the call whose '(' is at `opened`, and where the text after it starts; None
+    for one that is not closed."""
+    out, depth, start = [], 0, opened + 1
+    for at in range(opened, len(code)):
+        if code[at] == "(":
+            depth += 1
+        elif code[at] == ")":
+            depth -= 1
+            if depth == 0:
+                return out + [code[start:at].strip()], at + 1
+        elif code[at] == "," and depth == 1:
+            out.append(code[start:at].strip())
+            start = at + 1
+    return None
+
+
+def made_names(texts: list[str]) -> set[str]:
+    """The names the calls in `texts`, C headers with no comments, make by pasting ('##'): zenoh-pico
+    declares the functions and types of its owned types so, and none of them is written out. A macro
+    the headers define more than once, an arm of the configuration each, is read in every one."""
+    macros: dict[str, list[tuple[list[str], str]]] = {}
+    code = []
+    for text in texts:
+        lines = re.sub(r"\\\r?\n", " ", text).split("\n")
+        for line in lines:
+            given = re.match(rf"\s*#\s*define\s+({C_NAME})\(([^)]*)\)(.*)", line)
+            if given:
+                one = ([p.strip() for p in given[2].split(",")], given[3])
+                if one not in macros.setdefault(given[1], []):
+                    macros[given[1]].append(one)
+        code.append("\n".join(line for line in lines if not line.lstrip().startswith("#")))
+    # The macros that paste, or reach one that does: the others make no name.
+    pasting = {name for name, given in macros.items() if any("##" in body for _, body in given)}
+    grown = True
+    while grown:
+        more = {name for name, given in macros.items() if name not in pasting
+                and any(pasting & set(re.findall(C_NAME, body)) for _, body in given)}
+        pasting |= more
+        grown = bool(more)
     names: set[str] = set()
-    for path in pico_headers(root):
-        names.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*",
-                                strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))))
+
+    def read(text: str, inside: frozenset[str]) -> None:
+        for call in re.finditer(rf"({C_NAME})\s*\(", text):
+            if call[1] not in pasting or call[1] in inside:
+                continue
+            given = call_arguments(text, call.end() - 1)
+            for params, body in macros[call[1]] if given else []:
+                if len(params) != len(given[0]):
+                    continue
+                stated = dict(zip(params, given[0]))
+                made = re.sub(r"\w+", lambda word: stated.get(word[0], word[0]), body)
+                made = re.sub(r"\s*##\s*", "", made)
+                names.update(re.findall(C_NAME, made))
+                read(made, inside | {call[1]})
+
+    for text in code:
+        read(text, frozenset())
+    return names
+
+
+def pico_names(root: Path) -> set[str]:
+    """The names zenoh-pico's headers hold: those written in them, a part of a pasted one being none,
+    and those their macros make (made_names)."""
+    texts = [strip_c_comments(path.read_text(encoding="utf-8", errors="replace"))
+             for path in pico_headers(root)]
+    names = made_names(texts)
+    for text in texts:
+        names.update(re.findall(C_NAME, PASTED.sub(" ", text)))
     return names
 
 
@@ -2388,7 +2456,11 @@ FIXTURE_REGISTER = ("family = \"capi-pico\"\nreleased_majors = []\n\n[[revision]
                     "[[correction]]\nrevision = 2\nsummary = '''\nThe second, as corrected.\n'''\n"
                     "reason = '''\nwhy\n'''\napproved_by = \"the coordinator\"\n\n"
                     "[[capability]]\nid = 1\nname = \"thing\"\n")
-FIXTURE_PICO = "typedef int z_result_t;\nz_result_t z_open(void *s);\n#define Z_OK 0\nvoid zp_read(void);\n"
+# Its last line declares, as zenoh-pico's own headers do, functions whose names two macros paste.
+FIXTURE_PICO = ("typedef int z_result_t;\nz_result_t z_open(void *s);\n#define Z_OK 0\nvoid zp_read(void);\n"
+                "#define _Z_DEF_PREFIX(prefix, name) \\\n    void prefix##_##name##_drop(prefix##_moved_##name##_t *obj);\n"
+                "#define _Z_DEF(name) _Z_DEF_PREFIX(z, name) \\\n    void z_internal_##name##_null(void);\n"
+                "_Z_DEF(session)\n")
 FIXTURE_TOML = """schema = "wz-manual/1"
 
 [title]
@@ -2637,6 +2709,8 @@ def selftest() -> int:
         for bad, needle in (("Call " + BT + "zext_nothing" + BT + ".", "names zext_nothing"),
                             ("Call " + BT + "zext_none_*" + BT + ".", "a prefix of nothing"),
                             ("Call " + BT + "z_nothing" + BT + ".", "zenoh-pico's headers"),
+                            ("Call " + BT + "z_other_drop" + BT + ".", "names z_other_drop"),
+                            ("Call " + BT + "z_internal_" + BT + ".", "names z_internal_"),
                             ("See [x](gone.md).", "page gone"),
                             ("See [x](use.md#nowhere).", "use#nowhere"),
                             ("See [x](ref-a.md#zext_gone).", "ref-a#zext_gone"),
@@ -2649,6 +2723,10 @@ def selftest() -> int:
             expect(f"a page with {bad!r} is a finding ({needle})", has(found, "en/index.md", needle), found)
         found = findings_with(index, FIXTURE_INDEX + "\nSet " + BT + "ZEXT_EXAMPLE_PORT" + BT + ".\n")
         expect("a name a package example defines is one a page may name", found == [], found)
+        made = ", ".join(BT + name + BT for name in ("z_session_drop", "z_moved_session_t",
+                                                     "z_internal_session_null", "z_internal_*"))
+        found = findings_with(index, FIXTURE_INDEX + f"\nCall {made}.\n")
+        expect("a name zenoh-pico's macros make is one its headers declare", found == [], found)
         found = findings_with(book / "en" / "extra.md", "# Extra\n")
         expect("a page manual.toml does not list is a finding", has(found, "extra.md", "does not list"), found)
         found = findings_with(book / "manual.toml", FIXTURE_TOML.replace('"use"]', '"use", "gone"]'))

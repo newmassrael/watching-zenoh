@@ -227,24 +227,31 @@ where
         promotion,
     });
     QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow, queryable: Id| {
+        let answered_by = |row, kept| AnsweredQuery::<H> {
+            engine: delivery.engine.clone(),
+            row,
+            kept,
+            key: view.keyexpr.into(),
+        };
         // A closed or gone session keeps nothing, and a reply on it would send nothing.
-        let kept = match H::upgrade(&delivery.engine)
+        let answered = match H::upgrade(&delivery.engine)
             .map_or(Err(Refusal::Closed), |engine| engine.keep_query(row))
         {
-            Ok(kept) => kept.map(|row| KeptQuery::<H> {
-                engine: delivery.engine.clone(),
-                row,
-                key: view.keyexpr.into(),
-            }),
+            Ok(kept) => kept.map(|row| answered_by(row, true)),
             Err(Refusal::Closed) => None,
+            // The callback's own call holds the query yet, so a reply made in it goes out; one made
+            // once nothing holds the query is refused to its maker by the engine.
             Err(refusal) => {
-                tracing::error!("a query could not be kept to be answered: {refusal}");
-                None
+                tracing::error!(
+                    "a query on {} could not be kept past its callback: {refusal}",
+                    view.keyexpr
+                );
+                Some(answered_by(row, false))
             }
         };
         match query_of(
             view,
-            kept,
+            answered,
             delivery.zid,
             queryable,
             #[cfg(feature = "unstable")]
@@ -258,42 +265,48 @@ where
     })
 }
 
-/// One keep of a query, by the row its engine answered: replies go out through the engine, and
-/// the keep is released when the last copy of the query is dropped, which is when its final
-/// goes out. The engine is held weakly, since it holds the queryable whose sink made this.
-struct KeptQuery<H: EngineHolder> {
+/// A query answered by the row its engine names it by: replies go out through the engine, and the
+/// keep of the query, where the engine gave one, is released when its last copy is dropped, which
+/// is when its final goes out. The engine is held weakly, since it holds the queryable whose sink
+/// made this.
+struct AnsweredQuery<H: EngineHolder> {
     engine: H::Handle,
     row: QueryRow,
+    /// Whether the engine keeps the query for this one: not where its row counts no more keeps.
+    kept: bool,
     /// The query's key, which the engine reads each reply under: an engine that keeps a query
     /// by row keeps no key of it.
     key: Box<str>,
 }
 
-impl<H: EngineHolder> KeptQuery<H> {
+impl<H: EngineHolder> AnsweredQuery<H> {
     /// Answer the query with what `answer` writes; one of an engine that has gone is answered
     /// with nothing.
     fn reply(&self, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         if let Some(engine) = H::upgrade(&self.engine) {
-            // The keep holds its row until the drop, so the engine finds the query.
+            // An engine that finds no query by the row refuses each answer to its writer.
             let _ = wz_capi_port::answer_query(&*engine, self.row, &self.key, answer);
         }
     }
 }
 
-impl<H: EngineHolder> Drop for KeptQuery<H> {
+impl<H: EngineHolder> Drop for AnsweredQuery<H> {
     fn drop(&mut self) {
+        if !self.kept {
+            return;
+        }
         if let Some(engine) = H::upgrade(&self.engine) {
             engine.release_query(self.row);
         }
     }
 }
 
-/// The query the engine's view of a request is, answered through `kept` (none for a query no
-/// session keeps, which answers nothing), its large replies copied into shared memory as
+/// The query the engine's view of a request is, answered through `answered` (none for a query of a
+/// closed session, which answers nothing), its large replies copied into shared memory as
 /// `promotion` says.
 fn query_of<H: EngineHolder>(
     query: &QueryRef<'_>,
-    kept: Option<KeptQuery<H>>,
+    answered: Option<AnsweredQuery<H>>,
     zid: ZenohId,
     eid: Id,
     #[cfg(feature = "unstable")] timestamps: &Arc<TimestampSource>,
@@ -337,7 +350,7 @@ where
     #[cfg(feature = "unstable")]
     let reply_timestamps = Arc::clone(timestamps);
     let replier: Replier = Box::new(move |answer| {
-        let Some(kept) = &kept else {
+        let Some(answered) = &answered else {
             return Ok(());
         };
         // A reply starts from the stack of its query and records its send, and its routing
@@ -352,7 +365,7 @@ where
             engine_stack_of(&stack)
         });
         let mut outcome = Ok(());
-        kept.reply(&mut |out: &mut dyn ReplyOut| {
+        answered.reply(&mut |out: &mut dyn ReplyOut| {
             outcome = write_answer(
                 out,
                 &answer,
