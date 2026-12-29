@@ -964,7 +964,11 @@ fn a_run_of_answered_gets_each_finds_its_faces_one_row_free() {
 
 /// The request ids the peer of a session of `config` reads off `gets` gets asked one after another,
 /// each answered once and ended before the next.
-#[cfg(feature = "handshake-offer")]
+#[cfg(all(
+    feature = "push",
+    feature = "handshake-offer",
+    feature = "negotiated-axes"
+))]
 pub(super) fn answered_ids(
     sim: &Sim,
     config: crate::tests::Stated,
