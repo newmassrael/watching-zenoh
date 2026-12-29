@@ -5324,6 +5324,11 @@ impl<
         self.session.owes_out_of_band()
     }
 
+    /// Whether the lease of the link's peer ended by `now_ms` ([`LinkSession::lease_came`]).
+    pub fn lease_came(&self, now_ms: u64) -> bool {
+        self.session.lease_came(now_ms)
+    }
+
     /// Keep the lease from ending a link whose input waits unread ([`LinkSession::hear_unread`]).
     pub fn hear_unread(&self, now_ms: u64) {
         self.session.hear_unread(now_ms);
@@ -5809,6 +5814,16 @@ impl<
     /// raises. Read only: the request stays for the service to take.
     pub fn owes_out_of_band(&self) -> bool {
         self.actions().out_of_band_owed()
+    }
+
+    /// Whether the lease of the link's peer ended by `now_ms`, as nothing read of the link since says
+    /// ([`wz_session_core::drive::lease_wake_deadline`]): asked of a link whose driver holds its input
+    /// back, it is the bound of that hold.
+    #[cold]
+    #[inline(never)]
+    pub fn lease_came(&self, now_ms: u64) -> bool {
+        wz_session_core::drive::lease_wake_deadline(self.actions())
+            .is_some_and(|due_ms| now_ms >= due_ms)
     }
 
     /// Count the peer heard at `now_ms` where its lease ends by then with input of the link unread
