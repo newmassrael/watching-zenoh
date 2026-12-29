@@ -2519,12 +2519,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 if let Some(id) = self.undeclared_beside(&held.0, declare) {
                     // What the member that sent it holds by that id waits for its answer.
                     let mut moved = false;
-                    let gone = wz_session_core::multicast_member_scope::Retraction::of_token(id);
-                    gone.lend(|record| {
-                        if let Some(gone) = record.lent_declare() {
-                            moved = self.declare_token(&mut taken, gone);
-                        }
-                    });
+                    if let Some(id) = id {
+                        use wz_session_core::multicast_member_scope::Retraction;
+                        Retraction::of_token(id).lend(|record| {
+                            if let Some(gone) = record.lent_declare() {
+                                moved = self.declare_token(&mut taken, gone);
+                            }
+                        });
+                    } else if let Some(group) = &self.group {
+                        group.notes.note_unread(declare.sender());
+                    }
                     if let Some(held) = taken {
                         self.end_declare(held, quiet && !moved);
                     }
@@ -3503,7 +3507,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         &self,
         core: &EngineState<L, C, Abi>,
         declare: LentDeclare<'_, '_, '_>,
-    ) -> Option<u64> {
+    ) -> Option<Option<u64>> {
         self.group.as_ref()?;
         let id = wz_session_core::declare::remote::undeclared_token(declare.view())?;
         super::registry::undeclared_beside(
