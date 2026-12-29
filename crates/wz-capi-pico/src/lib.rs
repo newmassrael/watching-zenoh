@@ -138,7 +138,7 @@ pub use wz_cdylib_runtime as c_runtime;
 #[macro_export]
 macro_rules! c_library_runtime {
     () => {
-        $crate::c_runtime::c_library_runtime!();
+        $crate::c_runtime::c_library_runtime!(at_unload = $crate::unload::let_go_at_unload);
     };
 }
 
@@ -1252,6 +1252,10 @@ pub mod transfer_sender;
     feature = "device-requires"
 ))]
 mod tls_config;
+// What the library gives back as a program unloads it on Windows (`c_library_runtime!`).
+#[cfg(all(any(windows, test), feature = "os-host"))]
+#[doc(hidden)]
+pub mod unload;
 pub mod whatami;
 mod write_filter;
 pub mod zid;

@@ -17,7 +17,7 @@ use sce_forge_runtime::codec::SceReader;
 /// and not past it, and whether `each` ended it with a record still unread. A transport message
 /// begins where the last record ends and is the batch's to read. `each` is asked whether it takes a
 /// record that follows one it was handed, and a Request, before it is read ([`EachRecord::takes`]),
-/// whether it leaves one that answers a get ([`EachRecord::leaves_answer`]),
+/// whether it leaves one that answers a get, or a Declare ([`EachRecord::leaves_answer`]),
 /// what it knows of a Push by its bytes ([`EachRecord::take_known`]), which it hands itself, and,
 /// once the read of a Request or of a reply has returned, whether it reads on
 /// ([`EachRecord::asked_read`]).
@@ -46,7 +46,10 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
             return Ok((at, true));
         }
         let ahead = payload.get(at..).unwrap_or_default();
-        if ahead.first().is_some_and(|header| super::answers(*header)) && each.leaves_answer(ahead)
+        if ahead
+            .first()
+            .is_some_and(|header| super::may_be_left(*header))
+            && each.leaves_answer(ahead)
         {
             core::hint::cold_path();
             return Ok((at, true));

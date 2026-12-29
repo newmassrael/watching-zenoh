@@ -671,3 +671,42 @@ one link, the rule of the room holds.
 
 A shared receive buffer is committed as a link first holds it (branch `rx-pool-late-1230`), for the
 bytes a Windows host commits at an open.
+
+## 9. The read of a link stops behind a declaration watch's callback
+
+### The defect
+
+One call of a session's declaration watches is out at a time, and what the reads hear while it runs
+waits in a room of two events (`HEARD_EVENTS`, `crates/wz-capi-coop/src/engine/decl_watch.rs`). Two
+are enough beside one read. Where threads read a session's links beside one another, or the call is the
+one that tells a watch, as it is declared, what the peers hold, the third event found no place and was
+counted lost: a program that asks each queryable it is told of asked one too few, and never learnt
+which.
+
+### The invariant
+
+While a watch is declared, the read of a link asks before each Declare, under the session's lock,
+whether the room has a place for the one event it may make (`DirectSink::leaves_declare`,
+`crates/wz-capi-coop/src/engine/direct/left.rs`). Where it has none the read of that link stops before
+the Declare, by the stop of section 8: the record stays where the link holds it, unread, and the
+thread goes on to its other links. The hold it asked under is the one the Declare is dispatched under,
+so no event of another link takes the place in between. No event is copied anywhere else, and no
+place is added. A session with no watch reads one word for each Declare.
+
+A place comes free only as a call ends, so the caller of the calls has the links left read on after each
+(`Session::read_left_declares`). A link notes itself in the one word that says whether a call is out,
+and asks again once it has: either the caller finds the note as its call ends, or the link finds the
+place.
+
+Its lease is that of section 8: what the peer sent and nobody read counts as heard, and the link's own
+KeepAlives leave meanwhile.
+
+### What it leaves
+
+- Everything behind the Declare waits with it, and a Declare that would reach no watch is left too: its
+  key is not read to ask. A callback that waits for what such a link is yet to bring waits for itself.
+- What finds no place is still told as a loss (`DeclWatchEvent::Lost`) in a build that carries no
+  `query`, whose links have no such stop, and in one of a single thread where the callback that tells a
+  watch what the peers hold steps the session itself. A group's members are not watched.
+- A session set to lose a link whose peer's declarations make no progress counts the time its own
+  callback stops them.
