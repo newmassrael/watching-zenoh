@@ -138,7 +138,11 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * it though the peer has room, as zenoh-pico's is in a client and on a group;
  * a zenoh-pico peer's waits there with no bound. A program whose threads put
  * beside one another and that does not want this states a short wait, as
- * 10000 (10 ms). A name zenoh's config does not have, a value of a form it
+ * 10000 (10 ms). At a wait_before_close of 0 a message that may not be dropped
+ * waits for nothing: it is given up at once where the link has no room for it. A
+ * wait no document states is the build's own, its limits WAIT_BEFORE_DROP_US
+ * (100 ms unless the build states another) and WAIT_BEFORE_CLOSE_US (5 seconds).
+ * A name zenoh's config does not have, a value of a form it
  * does not take (null for an object such as connect or scouting among them),
  * a member stated twice, mode "router", more than one locator of
  * listen/endpoints, an id or a namespace other than null and a scouting
