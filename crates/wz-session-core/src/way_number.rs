@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The number a put or a delete carries where its session sends it both on a link and to a group
-//! (policy `group-link-duplicates = drop`), and what a session that hears a node both ways keeps of
+//! (the policy `group-link-once`), and what a session that hears a node both ways keeps of
 //! the numbers it heard: the copy that comes first is told, whichever way it came, and the other is
 //! known by its number.
 //!
@@ -25,6 +25,11 @@
 //! A number told behind a newer one forgets the newer ones ([`ToldNumbers::tell`]), so the copies
 //! of those still to come are told once more: a program that keeps the last value of a key is left
 //! with the newest, as it is where both copies of every number are told.
+
+use core::cell::Cell;
+use core::num::NonZeroU32;
+
+use wz_heap::Block;
 
 use crate::ext_nodeid::EXT_ENC_Z64;
 
@@ -81,9 +86,168 @@ impl ToldNumbers {
     }
 }
 
+/// The numbers of one link's peer the program was handed.
+#[derive(Clone, Copy)]
+struct LinkWays {
+    told: ToldNumbers,
+    /// What the subscribers' rows were written under when the first of them was handed
+    /// (`SessionTables::rows_written`).
+    rows: u32,
+    /// The place of the group that is the link's other way, one added, once one is.
+    group: Option<NonZeroU32>,
+}
+
+impl LinkWays {
+    const NEW: Self = Self {
+        told: ToldNumbers::NONE,
+        rows: 0,
+        group: None,
+    };
+
+    /// Whether `number` was handed to the rows as they stand (`rows`), and handed from here on.
+    fn tell(&mut self, number: u32, rows: u32) -> bool {
+        if self.rows != rows {
+            self.told = ToldNumbers::NONE;
+            self.rows = rows;
+        }
+        let told = self.told.holds(number);
+        self.told.tell(number);
+        told
+    }
+}
+
+/// What a session of links and of groups whose policy is on keeps: the next number it gives, and of
+/// each link the numbers of its peer's the program was handed, by the place of the link's face.
+///
+/// A group is one of a link's two ways once a member that is the link's peer is heard with a number
+/// there: the first such group while the link stands. Of a second group both nodes are in, each copy
+/// is handed on, as with no number.
+pub struct WayNumbers {
+    next: Cell<u32>,
+    links: Block<[LinkWays]>,
+}
+
+/// What it takes, beside as much again for each place, and the handle of a session that keeps none.
+const _: () = {
+    assert!(size_of::<LinkWays>() == 24);
+    assert!(size_of::<WayNumbers>() <= 24);
+    assert!(size_of::<Option<Block<WayNumbers>>>() == size_of::<usize>());
+};
+
+impl WayNumbers {
+    /// Those of a session of `places` places of faces, which gives `first` first: one drawn, so a
+    /// node that comes again beside a link of its life before gives none of those the link's peer was
+    /// handed. `None` where no block is given.
+    pub fn of(places: usize, first: u32) -> Option<Block<Self>> {
+        let links = Block::try_from_fn(places, |_| LinkWays::NEW)?;
+        let next = Cell::new(first);
+        Block::try_new(Self { next, links }).ok()
+    }
+
+    /// How many places of faces it keeps numbers for.
+    pub fn places(&self) -> usize {
+        self.links.len()
+    }
+
+    /// The number of the next message sent both ways.
+    pub fn number(&self) -> u32 {
+        let number = self.next.get();
+        self.next.set(number.wrapping_add(1));
+        number
+    }
+
+    /// The link at place `at` came up: nothing its peer says was handed.
+    pub fn link_up(&mut self, at: usize) {
+        if let Some(link) = self.links.get_mut(at) {
+            *link = LinkWays::NEW;
+        }
+    }
+
+    /// The message numbered `number` came on the link at place `at` as the subscribers' rows stand at
+    /// `rows`: the place of the group its copy was handed from, `None` where none was. Handed from
+    /// here on.
+    pub fn on_link(&mut self, at: usize, number: u32, rows: u32) -> Option<usize> {
+        let link = self.links.get_mut(at)?;
+        let told = link.tell(number, rows);
+        let group = link.group.filter(|_| told)?.get();
+        Some(group.saturating_sub(1) as usize)
+    }
+
+    /// [`Self::on_link`] of a message a member of the group at place `group` said: the place of the
+    /// link its copy was handed from. `is_member` says whether the peer of the link at a place is
+    /// the member.
+    pub fn in_group(
+        &mut self,
+        group: usize,
+        number: u32,
+        rows: u32,
+        is_member: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let group = NonZeroU32::MIN.checked_add(u32::try_from(group).ok()?)?;
+        let mut told = None;
+        for (at, link) in self.links.iter_mut().enumerate() {
+            if link.group.is_some_and(|other| other != group) || !is_member(at) {
+                continue;
+            }
+            link.group = Some(group);
+            if link.tell(number, rows) {
+                told = told.or(Some(at));
+            }
+        }
+        told
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy is known by the way the other came on, either first, until the link comes up anew or
+    /// a row is written. The CONTROL is each first copy. Turned red by a link's record kept past
+    /// either.
+    #[test]
+    fn a_copy_is_known_until_the_link_or_the_rows_change() {
+        let mut ways = WayNumbers::of(3, 0).expect("a block");
+        let peer = |at| at == 1;
+        assert_eq!(
+            ways.in_group(2, 5, 9, peer),
+            None,
+            "CONTROL: the first copy"
+        );
+        assert_eq!(ways.on_link(1, 5, 9), Some(2));
+        assert_eq!(ways.on_link(1, 6, 9), None, "CONTROL: the first copy");
+        assert_eq!(ways.in_group(2, 6, 9, peer), Some(1));
+        assert_eq!(ways.in_group(2, 6, 10, peer), None, "a row was written");
+        assert_eq!(ways.on_link(1, 6, 10), Some(2));
+        ways.link_up(1);
+        assert_eq!(ways.on_link(1, 6, 10), None, "another link");
+    }
+
+    /// Of two groups a link's peer is in, the first it is heard in is the link's other way: what
+    /// the second brings is told. A member with no link has nothing known of it, and a place past
+    /// the session's none. Turned red by a second group paired beside the first.
+    #[test]
+    fn a_link_has_one_group_for_its_other_way() {
+        let mut ways = WayNumbers::of(4, 0).expect("a block");
+        let peer = |at| at == 0;
+        assert_eq!(ways.on_link(0, 1, 0), None);
+        assert_eq!(ways.in_group(2, 1, 0, peer), Some(0));
+        assert_eq!(ways.in_group(3, 1, 0, peer), None, "the second group");
+        assert_eq!(ways.on_link(0, 1, 0), Some(2), "still the first");
+        for _ in 0..2 {
+            assert_eq!(ways.in_group(2, 8, 0, |_| false), None, "no link");
+            assert_eq!(ways.on_link(4, 8, 0), None, "no such place");
+        }
+    }
+
+    /// The numbers given go on by one from the first, past the last to zero. Turned red by a number
+    /// given twice, or one that stops.
+    #[test]
+    fn the_numbers_given_go_round() {
+        let ways = WayNumbers::of(1, u32::MAX).expect("a block");
+        assert_eq!([(); 3].map(|()| ways.number()), [u32::MAX, 0, 1]);
+        assert_eq!(ways.places(), 1);
+    }
 
     /// A copy numbered `number` heard, and told where it was not before: whether it was.
     fn hear(told: &mut ToldNumbers, number: u32) -> bool {
