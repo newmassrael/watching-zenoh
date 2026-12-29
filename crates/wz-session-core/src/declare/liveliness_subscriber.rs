@@ -4167,7 +4167,9 @@ mod tests {
             assert_eq!(read, ids);
             assert!(reads < few, "{apart} apart, a lost link: {reads}");
         }
-        let far = [0, 7, 9_000, u64::MAX - 1, u64::MAX];
+        // Where a token declared under `0` is held under an id past the others, `0` is no row's id.
+        let least = u64::from(cfg!(feature = "sourced-tokens"));
+        let far = [least, 7, 9_000, u64::MAX - 1, u64::MAX];
         assert_eq!(history(&far), far);
         assert_eq!(lost(&far), far);
     }
