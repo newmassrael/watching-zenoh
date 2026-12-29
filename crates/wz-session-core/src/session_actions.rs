@@ -23592,15 +23592,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Answer the InitSyn this acceptor answered already, which came again, with the same InitAck,
     /// and give its peer the time for its OpenSyn anew ([`Self::take_init_repeated`]): the network
     /// brought the InitSyn twice, or lost the answer on its way to a peer that asks again. Whether
-    /// it did: not where nothing of the accept is held to write it from, its cookie carrying it
-    /// (`handshake-cookie = stateless`), nor where no accept is pending.
+    /// it did: not where no accept is pending. Under `handshake-cookie = stateless` the InitSyn was
+    /// read again first ([`Self::answers_by_init`]), as nothing of it was kept.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-init-body",
         feature = "session-unicast-accept"
     ))]
     pub(crate) fn answer_init_again(&self) -> bool {
-        if !self.fixed_cookie() || self.cookie_nonce().is_none() {
+        if self.cookie_nonce().is_none() {
             return false;
         }
         self.send_init_ack(None);
@@ -23610,6 +23610,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
         });
         true
+    }
+
+    /// Whether this acceptor writes the answer of an InitSyn that came again from that InitSyn, read
+    /// again: under `handshake-cookie = stateless` it let go of what the first made, and the nonce it
+    /// kept makes the cookie the same. Not where a method of the handshake drew a challenge into the
+    /// first answer: that challenge is in the cookie alone, and an answer without it would open a
+    /// session the method did not admit.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-init-body",
+        feature = "session-unicast-accept"
+    ))]
+    pub(crate) fn answers_by_init(&self) -> bool {
+        #[cfg(feature = "session-extauth")]
+        let by_method = R::with_mutex_mut(&self.auth, |d| d.method_count()) != 0;
+        #[cfg(not(feature = "session-extauth"))]
+        let by_method = false;
+        #[cfg(feature = "transport-multilink")]
+        let by_link = self.fact_multilink(|slot| slot.is_some());
+        #[cfg(not(feature = "transport-multilink"))]
+        let by_link = false;
+        !(self.fixed_cookie() || by_method || by_link)
     }
 
     /// Whether the link answered its peer's InitSyn again since this was last asked: the wait for its

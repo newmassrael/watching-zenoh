@@ -1779,7 +1779,9 @@ choice WZ_POLICY_HANDSHAKE_STRAY_MESSAGE
 	  batch size no Open fits in), ends the attempt under `ignore` too over a link
 	  that brings each message once (a stream), where its peer sends no other. An
 	  Init the step before took, brought again byte for byte by a link that may bring
-	  a message twice, says nothing new: `fail` drops it too. Under
+	  a message twice, is out of no step under any value: an initiator drops it, and
+	  an acceptor answers an InitSyn by the InitAck it sent and gives its peer the time
+	  for the OpenSyn anew. Under
 	  `ignore` an Init or Open that reaches an established session is dropped as well,
 	  and is not counted as a sign of the peer's life for the lease, nor does it change
 	  anything the session negotiated.
@@ -3166,7 +3168,8 @@ choice WZ_POLICY_LOSS_CLOSE
 	help
 	  What a session writes on a link it lets go of while it can still write to it:
 	  its own lease ran out, a send failed, the peer ended the stream, or the peer
-	  sent a Close.
+	  sent a Close over a stream. A Close over datagrams is answered by nothing: the
+	  answer would reach whatever dials from that address next.
 	  client-sessions: a client writes a Close with the reason EXPIRED before it lets
 	  the link go, as zenoh-pico's client does, so the peer ends the link at once
 	  rather than at its own lease; a peer or a router writes nothing, as

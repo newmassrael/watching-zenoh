@@ -1305,15 +1305,16 @@ impl Default for ZidDerivation {
 /// whose stated batch size no Open fits in), ends the attempt under `ignore` too over a
 /// link that brings each message once (a stream), where its peer sends no other. An Init
 /// the step before took, brought again byte for byte by a link that may bring a message
-/// twice, says nothing new: `fail` drops it too. Under `ignore` an Init or Open that
-/// reaches an established session is dropped as well, and is not counted as a sign of the
-/// peer's life for the lease, nor does it change anything the session negotiated.
-/// `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step this node
-/// last answered (an InitSyn after the InitAck went out, an InitAck after the OpenSyn went
-/// out) is sent that answer again, the very bytes first sent, so its cookie is the one
-/// already issued. A build whose domain allows this value holds one answer per
-/// establishment in flight, released when the establishment ends; an answer longer than the
-/// hold is not sent again.
+/// twice, is out of no step under any value: an initiator drops it, and an acceptor answers
+/// an InitSyn by the InitAck it sent and gives its peer the time for the OpenSyn anew.
+/// Under `ignore` an Init or Open that reaches an established session is dropped as well,
+/// and is not counted as a sign of the peer's life for the lease, nor does it change
+/// anything the session negotiated. `ignore-and-replay` is `ignore`, and in addition a peer
+/// that repeats the step this node last answered (an InitSyn after the InitAck went out, an
+/// InitAck after the OpenSyn went out) is sent that answer again, the very bytes first
+/// sent, so its cookie is the one already issued. A build whose domain allows this value
+/// holds one answer per establishment in flight, released when the establishment ends; an
+/// answer longer than the hold is not sent again.
 /// Upstream: Ends a unicast establishment, closing the link with INVALID, on any message
 /// but the one its current step reads next and on an OpenSyn whose cookie its acceptor
 /// refuses, and drops an Init or Open that reaches an established session while counting it
@@ -1899,14 +1900,16 @@ impl Default for Reconnect {
 
 /// `loss-close`: What a session writes on a link it lets go of while it can still write to
 /// it: its own lease ran out, a send failed, the peer ended the stream, or the peer sent a
-/// Close. client-sessions: a client writes a Close with the reason EXPIRED before it lets
-/// the link go, as zenoh-pico's client does, so the peer ends the link at once rather than
-/// at its own lease; a peer or a router writes nothing, as zenoh-pico's peer.
-/// every-session: every session writes that Close, a peer's and a router's too, so the node
-/// at the other end of any link learns at once that it ended. never: no session writes
-/// anything, as zenoh's. A link the network reset is let go of with nothing written
-/// whatever the value. The Close is code a build with the lease-expiry-close capability
-/// carries; a build without it writes nothing whatever the value.
+/// Close over a stream. A Close over datagrams is answered by nothing: the answer would
+/// reach whatever dials from that address next. client-sessions: a client writes a Close
+/// with the reason EXPIRED before it lets the link go, as zenoh-pico's client does, so the
+/// peer ends the link at once rather than at its own lease; a peer or a router writes
+/// nothing, as zenoh-pico's peer. every-session: every session writes that Close, a peer's
+/// and a router's too, so the node at the other end of any link learns at once that it
+/// ended. never: no session writes anything, as zenoh's. A link the network reset is let go
+/// of with nothing written whatever the value. The Close is code a build with the
+/// lease-expiry-close capability carries; a build without it writes nothing whatever the
+/// value.
 /// Upstream: zenoh-pico's client closes its transport with a Close carrying EXPIRED on
 /// every failure its lease task reads, the lease's expiry, a keepalive it could not send
 /// and a read that failed (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
