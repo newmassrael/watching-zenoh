@@ -4406,6 +4406,18 @@
 "wz-capi-coop:tests::owned_faces:::1e8d5006 ticker" = ""
 "wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
 
+# Whom an answer that waits for the room of a link another reader waits on wakes (`replay-cache`,
+# whose caches go on with their answers as the room comes), in the same form.
+"wz-capi-coop:tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader:12fbfbcc" = "wz-capi-coop|hook|tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader|"
+"wz-capi-coop:tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader:12fbfbcc driven-reader" = ""
+"wz-capi-coop:tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader:12fbfbcc listen" = ""
+"wz-capi-coop:tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader:12fbfbcc query" = ""
+"wz-capi-coop:tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader:12fbfbcc queryable" = ""
+"wz-capi-coop:tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader:12fbfbcc read-team" = ""
+"wz-capi-coop:tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader:12fbfbcc replay-cache" = ""
+"wz-capi-coop:tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader:12fbfbcc ticker" = ""
+"wz-capi-coop:tests::owned_faces::room_asked_for_on_another_owners_link_wakes_its_reader:12fbfbcc wz-session-core/limits-zenoh" = ""
+
 # What the checker searches of a path's receive task beside the stop that ends its run.
 "wz-capi-coop:tests::owned_faces::searches:::7f9edce6" = "wz-capi-coop|hook|tests::owned_faces::searches::|"
 "wz-capi-coop:tests::owned_faces::searches:::7f9edce6 driven-reader" = ""
@@ -10622,6 +10634,12 @@
 # module's path. NOT YET MEASURED.
 "wz-session-core:address_text::tests:::912fb12d" = "wz-session-core|hook|address_text::tests::|"
 "wz-session-core:address_text::tests:::912fb12d host-address-text" = ""
+
+# The turn to go on with the answers one node waits for the room of, ended while more room comes, under
+# the model checker's every schedule (`model`), which makes its word the checker's.
+"wz-session-core:after_answer::tests:::397137e2" = "wz-session-core|hook|after_answer::tests::|"
+"wz-session-core:after_answer::tests:::397137e2 model" = ""
+"wz-session-core:after_answer::tests:::397137e2 replay-cache" = ""
 
 # The table where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a wake is made
 # in its hold, the waker kept by its side until a wait or the release, and counted as every other.
