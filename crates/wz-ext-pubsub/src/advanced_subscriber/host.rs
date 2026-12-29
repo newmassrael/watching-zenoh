@@ -534,9 +534,10 @@ impl Finish {
     /// The step of the get's end, what it hands on handed by its host.
     fn run(self, state: &mut State) -> Run {
         match self {
-            Self::History => state.ended_beside_others(),
-            Self::Again(tag) => {
-                state.node_answered_again(tag);
+            Self::History | Self::Again(_) => {
+                if let Self::Again(tag) = self {
+                    state.node_answered_again(tag);
+                }
                 state.ended_beside_others()
             }
             Self::Source(tag) => state.recovery_ended(tag),
