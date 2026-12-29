@@ -161,8 +161,6 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
         "wait_before_drop_us",
         offset_of!(Engine, wait_before_drop_us),
     ));
-    #[cfg(wz_drop_rests)]
-    engine.push(("drop_rest", offset_of!(Engine, drop_rest)));
     #[cfg(all(feature = "push", wz_links_lent))]
     engine.push(("rx_shares", offset_of!(Engine, rx_shares)));
     #[cfg(not(wz_links_wait))]

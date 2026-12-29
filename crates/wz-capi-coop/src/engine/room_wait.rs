@@ -145,9 +145,12 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 /// `tx-no-progress-deadline` no longer than its window with nothing of it leaving: the window is
 /// whole again after any pass in which something of the message left on any face, a fragment of
 /// a chain a face's link keeps for it or the leg of a face whose link took it, never a face whose
-/// link is down, and the whole wait never is. A droppable one waits its `wait_before_drop`, extended for each fragment that left of such
-/// a chain (`PushDeadline::fragments_out`), as upstream's queue extends a droppable message's
-/// deadline for each fragment it pushed
+/// link is down, and the whole wait never is. A droppable one waits its `wait_before_drop`, what it
+/// waited behind another's wait among it ([`DropWait`]), and once for each peer: a link it was
+/// dropped on is waited for again once the peer took what it was behind with then
+/// (`Session::is_behind`). That wait is extended for each fragment that left of such a chain
+/// (`PushDeadline::fragments_out`), as upstream's queue extends a droppable message's deadline for
+/// each fragment it pushed
 /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// adopt deadline for the next fragment`):
 /// upstream drops a droppable message only once that deadline passes, never at a link's first
 /// want of room. The wait is spent once over the faces it is made for, so the face whose chain
@@ -158,6 +161,9 @@ type Owing = wz_runtime_coop::faces::OwingWaits;
 pub(super) struct SendWait {
     #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
     droppable: bool,
+    /// The one wait of a message that may be dropped, which a wait it made before this one began.
+    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+    began: DropWait,
     /// Whether the message is block-first and waits for its priority's place at a link
     /// ([`Self::goes_first`]).
     #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
@@ -212,6 +218,44 @@ pub(super) struct SendWait {
     /// ([`Self::past_the_store`]).
     #[cfg(wz_replies_wait)]
     past_store: bool,
+}
+
+/// The one wait of a message that may be dropped for its links' room, whatever it waits behind and
+/// however often it is asked: when it began, on the session's clock, zero before it did. A turn on a
+/// held send place is none of it (`Session::place_in_turn`): it ends with the write that holds the
+/// place, and not with what a peer takes.
+#[cfg(all(any(feature = "push", wz_face_writes), not(wz_one_link)))]
+pub(super) struct DropWait(core::cell::Cell<u64>);
+
+/// The one wait of a leg that may be dropped; `None` for one that may not be.
+#[cfg(any(wz_face_writes, all(feature = "push", wz_dial_alone, not(wz_one_link))))]
+pub(super) type Drops<'w> = Option<&'w DropWait>;
+
+#[cfg(all(any(feature = "push", wz_face_writes), not(wz_one_link)))]
+impl DropWait {
+    /// A wait that has not begun.
+    pub(super) const fn new() -> Self {
+        Self(core::cell::Cell::new(0))
+    }
+
+    /// What is left of `whole_us` at `now_us`, the wait begun now where it had not.
+    #[cfg(wz_behind_waiters)]
+    pub(super) fn left_us(&self, whole_us: u64, now_us: u64) -> u64 {
+        if self.0.get() == 0 {
+            self.0.set(now_us.max(1));
+        }
+        whole_us.saturating_sub(now_us.saturating_sub(self.0.get()))
+    }
+
+    /// When the wait began, or `now_us` where it has not: asked once, as the wait goes on by a
+    /// deadline of its own (`Spending`), which is made whole again from the time it is.
+    #[cfg(wz_send_waits)]
+    fn goes_on_from_us(&self, now_us: u64) -> u64 {
+        match self.0.replace(0) {
+            0 => now_us,
+            from_us => from_us.min(now_us),
+        }
+    }
 }
 
 /// Whether `outcome` is a link's failure to take a message, which leaves the message to the
@@ -292,6 +336,8 @@ impl SendWait {
         Self {
             #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
             droppable,
+            #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+            began: DropWait::new(),
             #[cfg(all(feature = "push", wz_link_pipeline, wz_send_waits))]
             first: core::cell::Cell::new(false),
             #[cfg(wz_promises)]
@@ -443,28 +489,22 @@ impl SendWait {
         !to_end
     }
 
-    /// How long the peer of each link the message waits on may rest (`Session::progress_left_us`),
-    /// under the session's queue `conf` and its bound of a message that may be dropped,
-    /// `drop_rest`: `None` where no rest bounds the wait, as of a message that goes on to the end
-    /// of a chain begun, which nothing but the loss of its links ends.
-    #[cfg(wz_peer_progress)]
-    fn rest(
-        &self,
-        conf: &TxQueueConf,
-        #[cfg(wz_drop_rests)] drop_rest: DropRest,
-    ) -> Option<RestBound> {
+    /// Whether the message waits for the peer of a link once, whatever is sent there after it, and is
+    /// dropped there past its wait (`Session::falls_behind`): not one that goes on to the end of a
+    /// chain begun.
+    #[cfg(wz_drop_marks)]
+    fn waits_once(&self) -> bool {
         #[cfg(wz_promises)]
         if self.to_end.get() {
-            return None;
+            return false;
         }
-        #[cfg(wz_drop_rests)]
-        if self.drops_past_its_wait() {
-            return drop_rest.bound_us().map(RestBound::Drops);
-        }
-        Some(RestBound::Blocks {
-            close_us: conf.wait_before_close_us,
-            window_us: conf.no_progress_us,
-        })
+        self.drops_past_its_wait()
+    }
+
+    /// The message's one wait where it may be dropped, begun or not.
+    #[cfg(all(feature = "push", not(all(wz_in_place, wz_send_lock))))]
+    pub(super) const fn began(&self) -> &DropWait {
+        &self.began
     }
 
     /// Whether the links whose own wait is spent end the wait of every other.
@@ -815,22 +855,6 @@ impl GroupsSent {
 #[cfg(wz_peer_progress)]
 const RESTS_READ: u64 = 8;
 
-/// How long the peer of a link may take nothing of what it was sent while a message waits there.
-#[cfg(wz_peer_progress)]
-#[derive(Clone, Copy)]
-enum RestBound {
-    /// For a message that may not be dropped: its `wait_before_close`, and its window with no
-    /// progress where one is stated, each the link's own where that states one. Nothing else bounds
-    /// its wait.
-    Blocks {
-        close_us: u64,
-        window_us: Option<u64>,
-    },
-    /// For one that may be (`DropRest`), within its whole wait.
-    #[cfg(wz_drop_rests)]
-    Drops(u64),
-}
-
 /// A send's deadline as its wait for room spends it (`Session::until_room`): spent by the
 /// session's clock up to `at_us`, extended by the fragments of the furthest chain kept for the
 /// send up to `counted` of them, and its window whole again after a pass in which something of
@@ -855,7 +879,7 @@ pub(super) struct Spending {
 
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 impl Spending {
-    /// The message's deadline (`SendWait::deadline`) at `now_us`, nothing of it spent.
+    /// The message's deadline (`SendWait::deadline`) from `now_us` on, nothing of it spent.
     const fn new(deadline: PushDeadline, now_us: u64) -> Self {
         Self {
             deadline,
@@ -1088,6 +1112,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _counted = SlotWaiting::begin(&self.takes);
         let mut waiting = self.rooms.waiting();
         let mut spending: Option<Spending> = None;
+        // Whether the send waited here for the links it is still owed on.
+        #[cfg(wz_drop_marks)]
+        let mut waited = false;
         loop {
             #[cfg(wz_holds_chains)]
             let untold = self.untold_of(&no_room);
@@ -1112,6 +1139,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.lost_in_wait(wait);
                 return PassesEnded::Done;
             };
+            #[cfg(wz_drop_marks)]
+            {
+                waited |= left_us != 0;
+            }
             // No bound of the message's is the lease of a peer it does not wait on.
             #[cfg(wz_keeps_between)]
             let left_us = self.keep_in_wait(left_us);
@@ -1160,6 +1191,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let apart = !ended.faces.is_empty() && !no_room.is_empty() && !wait.ends_whole();
             #[cfg(not(wz_links_end_apart))]
             let apart = false;
+            // The links the wait ended on in vain, the last to ask them being the pass at hand.
+            #[cfg(wz_drop_marks)]
+            if spent && waited && wait.waits_once() {
+                self.fall_behind(if ended.faces.is_empty() {
+                    &no_room
+                } else {
+                    &ended.faces
+                });
+            }
             // A send whose wait is spent is owed no room any more, and holds no send behind it.
             if spent && !apart {
                 waiting.leave_every_line();
@@ -1433,6 +1473,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait.goes_first(false);
         }
         let spending = spending.get_or_insert_with(|| {
+            #[cfg(feature = "push")]
+            let from_us = wait.began.goes_on_from_us(now_us);
+            #[cfg(not(feature = "push"))]
+            let from_us = now_us;
             Spending::new(
                 wait.deadline(
                     &config.tx_queue,
@@ -1447,23 +1491,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(not(feature = "link-settings"))]
                     || Self::session_lease_left_us(&core.0),
                 ),
-                now_us,
+                from_us,
             )
         });
         spending.after_pass(now_us, wait);
         // A set that names every face names no place to read a peer's rest at.
         #[cfg(wz_peer_progress)]
-        let rest = wait
-            .rest(
-                &config.tx_queue,
-                #[cfg(wz_drop_rests)]
-                self.drop_rest,
-            )
-            .filter(|_| !faces.0.is_every());
-        #[cfg(wz_links_end_apart)]
-        let (waited, ended) = faces;
-        #[cfg(wz_peer_progress)]
-        if let Some(rest @ RestBound::Blocks { .. }) = rest {
+        if wait.waits_for_progress() && !faces.0.is_every() {
+            let queue = &config.tx_queue;
+            let bounds = (queue.wait_before_close_us, queue.no_progress_us);
             // What a peer acknowledged is read under its link's send place, which is taken before the
             // session's lock.
             drop(core);
@@ -1489,6 +1525,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return Some(least_us.min(spending.asks_at_us.saturating_sub(now_us)));
         }
+        #[cfg(wz_links_end_apart)]
+        let (waited, ended) = faces;
         #[cfg(not(feature = "link-settings"))]
         let left_us = spending.left_us();
         #[cfg(feature = "link-settings")]
@@ -1524,89 +1562,87 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             least_us
         };
-        #[cfg(wz_drop_rests)]
-        if let Some(rest) = rest {
-            // As for one that may not be dropped above.
+        #[cfg(wz_drop_marks)]
+        if left_us != 0 && wait.waits_once() && !waited.is_every() {
+            // Read under the links' send places, as above.
             drop(core);
-            let ended = waited_out.then_some(ended);
-            return Some(left_us.min(self.rests_left_us(rest, now_us, spending, waited, ended)));
+            let (mut left_us, mut from) = (left_us, 0);
+            while let Some(at) = waited.next_from(from) {
+                from = at.saturating_add(1);
+                if self.is_behind(at) {
+                    left_us = 0;
+                    if waited_out {
+                        ended.insert(at);
+                        waited.set(at, false);
+                    }
+                }
+            }
+            return Some(left_us);
         }
-        #[cfg(all(wz_links_end_apart, not(any(feature = "link-settings", wz_drop_rests))))]
+        #[cfg(all(wz_links_end_apart, not(any(feature = "link-settings", wz_drop_marks))))]
         let _ = (waited, ended, waited_out);
         Some(left_us)
     }
 
-    /// How long a message may still wait at `now_us` for the links `waited` names by the rest of each
-    /// one's peer (`Self::progress_left_us`), which `rest` bounds: the least left of them, and no
-    /// longer than until `spending` asks the peers again. A link none is left of goes from `waited`
-    /// to `ended`, where that is handed. Asked with nothing of the session held.
-    #[cfg(wz_peer_progress)]
-    fn rests_left_us(
-        &self,
-        rest: RestBound,
-        now_us: u64,
-        spending: &mut Spending,
-        waited: &mut DroppedOn,
-        mut ended: Option<&mut DroppedOn>,
-    ) -> u64 {
-        let begins = spending.asks_at_us == 0;
-        let asks = now_us >= spending.asks_at_us;
-        let (mut least_us, mut next_us, mut from) = (u64::MAX, u64::MAX, 0);
-        while let Some(at) = waited.next_from(from) {
+    /// The links of `faces` were waited for in vain by a message that is dropped there
+    /// (`Self::falls_behind`), asked with nothing held.
+    #[cfg(wz_drop_marks)]
+    #[cold]
+    #[inline(never)]
+    fn fall_behind(&self, faces: &DroppedOn) {
+        if faces.is_every() {
+            return;
+        }
+        let mut from = 0;
+        while let Some(at) = faces.next_from(from) {
             from = at.saturating_add(1);
-            let limit_us = self.rest_bound_us(at, rest);
-            let left_us = self.progress_left_us(at, limit_us, now_us, (asks, begins));
-            if left_us == 0 {
-                if let Some(ended) = ended.as_deref_mut() {
-                    ended.insert(at);
-                    waited.set(at, false);
-                }
-            }
-            least_us = least_us.min(left_us);
-            next_us = next_us.min(limit_us / RESTS_READ);
+            self.falls_behind(at);
         }
-        if asks {
-            spending.asks_at_us = now_us.saturating_add(next_us.max(1));
-        }
-        least_us.min(spending.asks_at_us.saturating_sub(now_us))
     }
 
-    /// How long a message that may be dropped may still wait behind another's wait for the room of
-    /// the link at place `at`, by the rest of the link's peer; asked for the first time in that wait
-    /// where it `begins`.
+    /// How long a message that may be dropped, whose one wait is `wait`, may still wait for room: all
+    /// of its `wait_before_drop` where that wait has not begun, which begins it, and none on a closed
+    /// session.
     #[cfg(wz_behind_waiters)]
-    fn rest_left_us(&self, at: usize, begins: bool) -> u64 {
-        #[cfg(wz_drop_rests)]
-        if let Some(limit_us) = self.drop_rest.bound_us() {
-            #[cfg(any(feature = "listen", feature = "group"))]
-            let now_us = Some(self.due.now_us());
-            #[cfg(not(any(feature = "listen", feature = "group")))]
-            let now_us = self.live().map(|core| core.0.now_us());
-            return now_us.map_or(0, |now_us| {
-                let limit_us = self.rest_bound_us(at, RestBound::Drops(limit_us));
-                self.progress_left_us(at, limit_us, now_us, (true, begins))
-            });
-        }
-        let _ = (at, begins);
-        u64::MAX
+    fn drop_left_us(&self, wait: &DropWait) -> u64 {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let now_us = Some(self.due.now_us());
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let now_us = self.live().map(|core| core.0.now_us());
+        now_us.map_or(0, |now_us| wait.left_us(self.wait_before_drop_us, now_us))
     }
 
     /// Whether a message that may be dropped is dropped on the face at place `at` for another's wait
-    /// for its room (`BehindWaiters::drops`), asked with nothing of the session or the face held.
+    /// for its room (`BehindWaiters::drops`), asked with nothing of the session or the face held: at
+    /// once where the link's peer is behind still with what it had as it was last waited for.
     #[cfg(wz_behind_waiters)]
-    pub(super) fn drops_behind(&self, behind: &mut BehindWaiters, at: usize) -> bool {
+    pub(super) fn drops_behind(&self, behind: &mut BehindWaiters<'_>, at: usize) -> bool {
         behind.drops(
             &self.rooms,
             self.held_drop,
             at,
-            |left_us| self.at_most_stated(Some(at), left_us),
-            |begins| self.rest_left_us(at, begins),
+            |wait| {
+                #[cfg(wz_drop_marks)]
+                if self.is_behind(at) {
+                    return 0;
+                }
+                let left_us = wait.map_or(self.wait_before_drop_us, |wait| self.drop_left_us(wait));
+                self.at_most_stated(Some(at), left_us)
+            },
+            |waited_us| {
+                #[cfg(wz_drop_marks)]
+                if waited_us != 0 {
+                    self.falls_behind(at);
+                }
+                #[cfg(not(wz_drop_marks))]
+                let _ = waited_us;
+            },
         )
     }
 
     /// [`Self::drops_behind`], the drop counted on the face's link.
     #[cfg(wz_behind_waiters)]
-    pub(super) fn dropped_behind(&self, behind: &mut BehindWaiters, at: usize) -> bool {
+    pub(super) fn dropped_behind(&self, behind: &mut BehindWaiters<'_>, at: usize) -> bool {
         let dropped = self.drops_behind(behind, at);
         #[cfg(feature = "link-facts")]
         if dropped {
@@ -1693,15 +1729,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its `wait_before_close`, the link's own or else `close_us`, and no longer than its window with
     /// no progress where one is stated, the link's own or else `window_us`.
     #[cfg(wz_peer_progress)]
-    fn rest_bound_us(&self, at: usize, rest: RestBound) -> u64 {
-        let (close_us, window_us) = match rest {
-            RestBound::Blocks {
-                close_us,
-                window_us,
-            } => (close_us, window_us),
-            #[cfg(wz_drop_rests)]
-            RestBound::Drops(limit_us) => return limit_us,
-        };
+    fn rest_bound_us(&self, at: usize, (close_us, window_us): (u64, Option<u64>)) -> u64 {
         #[cfg(not(feature = "link-times"))]
         let _ = at;
         #[cfg(feature = "link-times")]

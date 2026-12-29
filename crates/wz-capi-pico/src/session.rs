@@ -780,29 +780,21 @@ pub(crate) struct StatedWaits {
     pub(crate) before_close_us: Option<u64>,
 }
 
-/// How long a peer may take nothing of what it was sent while a message that may be dropped waits
-/// for it, in microseconds, where the config states none: long beside a round trip of a network
-/// whose peer reads, and short beside what a caller may be held for one that does not. A judgement
-/// of this library's: zenoh-pico's put stands in the socket for as long as the peer rests.
-const DROP_REST_US: u64 = 100_000;
+/// How long a message that may be dropped waits in all for the room of its peers' links, in
+/// microseconds, where the config states none: long beside a round trip of a network whose peer
+/// reads, and short beside what a caller may be held for one that does not. A judgement of this
+/// library's: zenoh-pico's put stands in the socket for as long as the peer takes nothing.
+const WAIT_BEFORE_DROP_US: u64 = 100_000;
 
 impl StatedWaits {
     /// `queue` with the waits the document states: `wait_before_close` in the place of its own, and
-    /// the whole wait of a message that may be dropped, on a peer that goes on taking what it is
-    /// sent, no shorter than either.
+    /// `wait_before_drop` or else [`WAIT_BEFORE_DROP_US`].
     fn over(self, queue: TxQueueConf) -> TxQueueConf {
-        let before_close_us = self.before_close_us.unwrap_or(queue.wait_before_close_us);
         TxQueueConf {
-            wait_before_drop_us: queue.wait_before_drop_us.max(before_close_us),
-            wait_before_close_us: before_close_us,
+            wait_before_drop_us: self.before_drop_us.unwrap_or(WAIT_BEFORE_DROP_US),
+            wait_before_close_us: self.before_close_us.unwrap_or(queue.wait_before_close_us),
             ..queue
         }
-    }
-
-    /// The rest of a peer a message that may be dropped waits through: the document's
-    /// `wait_before_drop`, or else [`DROP_REST_US`].
-    fn drop_rest(self) -> wz_capi_coop::DropRest {
-        wz_capi_coop::DropRest::of_us(self.before_drop_us.unwrap_or(DROP_REST_US))
     }
 }
 
@@ -7093,7 +7085,6 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             redial_ms: reconnect.map(|(wait, _)| wait),
             reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
             idle_wait_ms: idle_wait_ms,
-            drop_rest: stated_waits.drop_rest(),
             // The bounds of an accept are the session's limits: the faces it holds besides
             // its dial (`MAX_FACES`) and the handshakes under way (`MAX_ACCEPT_PENDING`), at
             // the pico preset pico's own, ten peers and one handshake at a time.
@@ -11413,46 +11404,44 @@ mod build_numbers {
     }
 
     /// A wait the document states takes the place of the queue's own, zero among them, and one it
-    /// does not state leaves it. Turned red by an open that keeps pico's waits whatever is stated.
+    /// does not state leaves the queue's, or, of a message that may be dropped, this library's
+    /// default. Turned red by an open that keeps pico's waits whatever is stated.
     #[test]
     fn the_queue_waits_as_the_document_states() {
         let (queue, _) = pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults());
-        let over = |before_drop_us, before_close_us| {
-            StatedWaits {
-                before_drop_us,
-                before_close_us,
-            }
-            .over(queue)
-        };
-        assert_eq!(over(None, None), queue);
-        assert_eq!(over(Some(500_000), None), queue, "a rest is no whole wait");
-        assert_eq!(
-            over(Some(0), Some(700_000)),
-            TxQueueConf {
-                wait_before_close_us: 700_000,
-                ..queue
-            },
-            "a peer that takes what it is sent is waited for as before"
-        );
-        assert_eq!(
-            over(None, Some(9_000_000)),
-            TxQueueConf {
-                wait_before_drop_us: 9_000_000,
-                wait_before_close_us: 9_000_000,
-                ..queue
-            },
-            "and for no less than a message that may not be dropped"
-        );
-        let rest = |before_drop_us| {
-            StatedWaits {
-                before_drop_us,
-                before_close_us: Some(700_000),
-            }
-            .drop_rest()
-        };
-        assert_eq!(rest(None), wz_capi_coop::DropRest::of_us(DROP_REST_US));
-        assert_eq!(rest(Some(0)), wz_capi_coop::DropRest::of_us(0));
-        assert_eq!(rest(Some(500_000)), wz_capi_coop::DropRest::of_us(500_000));
+        for (stated, before_drop_us, before_close_us) in [
+            (
+                StatedWaits::default(),
+                WAIT_BEFORE_DROP_US,
+                queue.wait_before_close_us,
+            ),
+            (
+                StatedWaits {
+                    before_drop_us: Some(500_000),
+                    before_close_us: None,
+                },
+                500_000,
+                queue.wait_before_close_us,
+            ),
+            (
+                StatedWaits {
+                    before_drop_us: Some(0),
+                    before_close_us: Some(700_000),
+                },
+                0,
+                700_000,
+            ),
+        ] {
+            assert_eq!(
+                stated.over(queue),
+                TxQueueConf {
+                    wait_before_drop_us: before_drop_us,
+                    wait_before_close_us: before_close_us,
+                    ..queue
+                },
+                "{stated:?}"
+            );
+        }
     }
 
     /// Pico's group Join states the width the `sn-resolution` policy states, each value its own
