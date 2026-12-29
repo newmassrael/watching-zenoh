@@ -51,29 +51,44 @@ fn a_row_is_whole_once_its_set_is_written() {
 }
 
 /// The peer's tables of a row are reached through its place before its face is written, and a
-/// quota stated there holds once the row is whole. Turned red by a `write_set_over_zero` that does
-/// not hold the peer's tables to the session's limits.
+/// quota stated there holds once the row is whole, the one stated for a peer and the one stated for
+/// all of the session's alike, as no pool counts what lies in the row. Turned red by a
+/// `write_set_over_zero` that does not hold the peer's tables to the session's limits.
 #[test]
 fn a_rows_peer_is_held_to_the_limits_before_its_face_is_written() {
-    use crate::limit_binding::Quota;
-    let mut limits = SessionLimits::BUILD;
-    if limits
-        .select_max_peer_keyexpr_aliases(Quota::at_most(2))
-        .is_err()
-    {
-        // A build whose limits keep the build's value alone states no other quota.
-        return;
-    }
-    let block = Zeroed::<FaceRow<Region>>::new();
-    // SAFETY: as above; the peer's tables are read through the row's place before it is whole.
-    let quota = unsafe {
-        FaceRow::write_set_over_zero(block.at, &limits);
-        FaceRow::<Region>::peer_at(block.at)
-            .subscribers
-            .alias_quota()
-            .get()
+    use crate::limit_binding::{LimitSpec, Quota};
+    use crate::limits::MaxPeerKeyexprAliases;
+    let two = Quota::at_most(2);
+    let of_one_peer = {
+        let mut limits = SessionLimits::BUILD;
+        limits.select_max_peer_keyexpr_aliases(two).map(|()| limits)
     };
-    assert_eq!(quota, Quota::at_most(2));
-    // SAFETY: as above; the row is whole with its set columns written.
-    unsafe { core::ptr::drop_in_place(block.at) };
+    let of_all = {
+        let mut limits = SessionLimits::BUILD;
+        limits
+            .select_session_max_peer_keyexpr_aliases(two)
+            .map(|()| limits)
+    };
+    for limits in [of_one_peer, of_all] {
+        let Ok(limits) = limits else {
+            // A build whose limits keep the build's value alone states no other quota.
+            continue;
+        };
+        if MaxPeerKeyexprAliases::DOMAIN.is_singleton() {
+            // One whose bound of a peer is one value keeps no other of it.
+            continue;
+        }
+        let block = Zeroed::<FaceRow<Region>>::new();
+        // SAFETY: as above; the peer's tables are read through the row's place before it is whole.
+        let quota = unsafe {
+            FaceRow::write_set_over_zero(block.at, &limits);
+            FaceRow::<Region>::peer_at(block.at)
+                .subscribers
+                .alias_quota()
+                .get()
+        };
+        assert_eq!(quota, two);
+        // SAFETY: as above; the row is whole with its set columns written.
+        unsafe { core::ptr::drop_in_place(block.at) };
+    }
 }

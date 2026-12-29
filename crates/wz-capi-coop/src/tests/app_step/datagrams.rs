@@ -89,6 +89,40 @@ fn a_put_in_fragments_a_full_stack_stops_goes_on_where_it_stopped() {
     world.settles("the put to arrive", |_| *heard.lock().unwrap() == [6, 7]);
 }
 
+/// The link's KeepAlive that a stack full for longer than a tick has no room for waits for that room:
+/// the session asks for no step at once meanwhile, loses no frame for it however often it is
+/// stepped, and goes on once the stack has room. The CONTROL is that the link keeps no more behind
+/// what the program refused. Turned red by an owed KeepAlive that waits for room read as due at once
+/// (`SessionLinkActions::keep_alive_kept_out`), and by one counted as a frame the link did not write
+/// (`Handover::to`).
+#[test]
+fn a_keep_alive_a_full_stack_has_no_room_for_asks_for_no_step_at_once_and_loses_nothing() {
+    let world = world();
+    let heard = world.subscribed();
+    world.net.take_only(PEER, 0);
+    let peer = &world.peers[0];
+    let kept = (0..STEPS).take_while(|_| peer.try_put(&[1])).count();
+    assert!(kept < STEPS, "CONTROL: the link is full");
+    #[cfg(feature = "link-facts")]
+    let lost = || peer.engine.session_link_counts().lost_frames;
+    #[cfg(feature = "link-facts")]
+    let before = lost();
+    // The puts spoke in the tick that ends first, and nothing does in the one after it.
+    for _ in 0..8 {
+        world.clock.advance_ms(1_000);
+        world.subject.steps_until_not_due("the session it dialled");
+        peer.steps_until_not_due("a KeepAlive with no room");
+    }
+    #[cfg(feature = "link-facts")]
+    assert_eq!(lost(), before, "a KeepAlive that waits for room is no loss");
+    assert!(heard.lock().unwrap().is_empty(), "CONTROL: still full");
+    world.net.take_again(PEER);
+    world.settles("what the link kept to arrive", |_| {
+        heard.lock().unwrap().len() == kept
+    });
+    assert_eq!(peer.engine.faces_up(), 1, "the link stands");
+}
+
 /// The first message of a dial that the program has no room for is sent once it has, and the link
 /// comes up. The CONTROL is that it does not while the stack is full. Turned red by a link that
 /// loses what the program refuses, or by one told no time before it is established

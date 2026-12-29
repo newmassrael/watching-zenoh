@@ -830,6 +830,13 @@ pub mod node_publication {
             ) -> crate::result::ZResult;
         }
     }
+
+    /// Whether [`put_alone`] asks no policy: the core's door is all this library puts by, and asks
+    /// `targeted-publication` of every node named to it.
+    pub const ALONE_ASKS_NO_POLICY: bool = false;
+    // The core's tests compile this view beside their own doors, and put by none of it.
+    #[allow(unused_imports)]
+    pub use self::zext_put as put_alone;
 }
 
 /// The queryable the replay publisher answers through (`crate::query`).
@@ -1097,6 +1104,8 @@ pub mod decl_watch {
     pub const ZEXT_DECLARATION_UNDECLARED: u8 = 1;
     /// `kind` of an event: the listener lost events, `id` of them.
     pub const ZEXT_DECLARATION_LOST: u8 = 3;
+    /// `phase` of an event: a declaration the peer held when the listener was declared.
+    pub const ZEXT_DECLARATION_PHASE_INITIAL: u8 = 1;
     /// `entity` of a listener and an event: a queryable (`zext_entity_kind_t`).
     pub const ZEXT_ENTITY_QUERYABLE: u8 = 2;
 

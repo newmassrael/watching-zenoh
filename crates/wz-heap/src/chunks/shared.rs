@@ -883,6 +883,12 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
         (id.at() < self.shape().1).then(|| self.chunk(id.at()))
     }
 
+    /// The first byte of the class's first chunk, which the others follow; `None` for a class of no
+    /// chunk.
+    pub fn first(&self) -> Option<NonNull<u8>> {
+        (self.shape().1 != 0).then(|| self.chunk(0))
+    }
+
     /// The chunk whose first byte is `place`; `None` for a place that is no chunk's start.
     pub fn id_of(&self, place: NonNull<u8>) -> Option<ChunkId> {
         let (size, count) = self.shape();

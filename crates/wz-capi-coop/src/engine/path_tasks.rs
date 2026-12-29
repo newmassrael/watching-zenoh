@@ -41,7 +41,10 @@ use alloc::vec::Vec;
 use core::ffi::CStr;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
-#[cfg(feature = "time-base")]
+#[cfg(any(
+    feature = "time-base",
+    all(wz_group_rings, feature = "lease-beside-read")
+))]
 use core::task::{RawWaker, RawWakerVTable, Waker};
 
 #[cfg(feature = "link-dispatch")]
@@ -238,7 +241,10 @@ impl PathTask {
     }
 }
 
-#[cfg(feature = "time-base")]
+#[cfg(any(
+    feature = "time-base",
+    all(wz_group_rings, feature = "lease-beside-read")
+))]
 impl PathTask {
     /// What a lease task's waker does with its one word, the task's place: a wake owes the task a
     /// turn, a clone is the same word, and a drop lets go of nothing.
@@ -778,6 +784,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .position(|task| task.path == EVERY_LINK)
     }
 
+    /// What rings the session's own lease task ([`PathTask::ringer`]), `None` where its policy asks
+    /// none: held by the parts of the session's rows, which go before its tasks do.
+    #[cfg(all(wz_group_rings, feature = "lease-beside-read"))]
+    pub(super) fn own_lease_ringer(&self) -> Option<Waker> {
+        let task = self.paths.tasks.get(self.own_lease()?)?;
+        // SAFETY: the tasks are the session's from its open to its drop, which no send runs beside,
+        // and only a holder of a row's send place wakes what the row's parts hold.
+        Some(unsafe { task.ringer() })
+    }
+
     /// Whether the session's own lease task runs; `None` where its policy asks none.
     #[cfg(feature = "lease-beside-read")]
     pub(crate) fn own_lease_runs(&self) -> Option<bool> {
@@ -1126,7 +1142,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the read sends the KeepAlives due between two of its callbacks: no lease task of the
     /// session's own runs beside it.
-    #[cfg(all(test, feature = "std", wz_keeps_between, feature = "lease-beside-read"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "push",
+        feature = "listen",
+        feature = "model",
+        wz_keeps_between,
+        feature = "lease-beside-read"
+    ))]
     pub(crate) fn keeps_between_callbacks(&self) -> bool {
         self.due.keeps_in_read()
     }
@@ -1176,9 +1200,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let core = &live.0;
             lease.judge_at(core.engine.session_time.ms_at(core.now_us()));
         }
+        #[cfg(all(test, wz_group_rings, feature = "lease-beside-read"))]
+        self.takes.lease_turns.fetch_add(1, Ordering::Relaxed);
         #[cfg(all(wz_group_beside, feature = "lease-beside-read"))]
         if path == EVERY_LINK {
-            lease.groups_due(self.keep_groups(lease.now_ms()));
+            lease.groups_due(self.keep_groups_beside(lease.now_ms()));
         }
         #[cfg(test)]
         self.takes
