@@ -4545,7 +4545,11 @@ mod tests {
     ) -> Result<Held, LendRefused> {
         let limits = SessionLimits::defaults();
         let block = RegionMemory::zeroed();
-        let room = (1 << 20) + limits.key_arena_bytes();
+        // The rows of the application's half and the keys take what the build's limits say; the
+        // tables of a few faces, one row of each, fit the rest.
+        let room = (1 << 20)
+            + placed::app_row_bytes::<wz_capi_port::PortCallbacks>()
+            + limits.key_arena_bytes();
         let mut arena = SessionArena::of_bytes(room, AnyMemory::of(&AllocatorMemory))
             .expect("the host has the memory");
         let peers = test_peers(faces, pools);
