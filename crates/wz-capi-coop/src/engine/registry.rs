@@ -126,7 +126,7 @@ pub(super) const DIAL_FACE: FaceId = 1 << 62;
 
 /// The places of the face table a get may hold a leg on at once: every place the face table has.
 #[cfg(feature = "query")]
-const LEG_PLACES: usize = FACE_SETS;
+pub(super) const LEG_PLACES: usize = FACE_SETS;
 
 /// The places of a get's column: each place of the face table and, where the session answers its
 /// own gets, the session itself ([`LOCAL_PLACE`]), in the router role, the router, in a build whose
