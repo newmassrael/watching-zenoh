@@ -130,12 +130,6 @@ use wz_session_core::session_tables::told::{MadeSays, Telling};
 #[cfg(not(wz_told_at_once))]
 use wz_session_core::session_tables::told::{Owed, KEY_BESIDE};
 use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
-#[cfg(any(
-    feature = "interest-answer",
-    feature = "group",
-    feature = "liveliness",
-    all(feature = "gossip", not(wz_told_at_once))
-))]
 use wz_session_core::wire_id::EntityId;
 #[cfg(any(feature = "group", feature = "push", feature = "query"))]
 use wz_session_core::wire_id::ExprId;
@@ -3098,6 +3092,19 @@ fn tried<C: ClockSource + 'static, D: ?Sized + DynSink>(
         true => Wrote::Took,
         false => Wrote::Refused,
     }
+}
+
+/// Ask the peer of `actions` for all it declares under `id`, or, with `ends`, end that ask
+/// (`SessionLinkActions::ask_declarations`), with room asked for once: what the link did with it.
+#[cold]
+#[inline(never)]
+pub(super) fn ask_declarations<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    id: EntityId,
+    ends: bool,
+) -> Wrote {
+    let ask = || actions.ask_declarations(id.into(), ends).is_ok();
+    tried(actions, Some(RoomAsk::Tries), &mut false, ask)
 }
 
 /// Send `change` over `actions`, or the end of the link's transfer where there is none, the

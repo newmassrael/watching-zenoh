@@ -11509,6 +11509,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.close_and_take_down(CloseReason::Generic);
     }
 
+    /// Close this session for another to the same peer in its place, over which the peer says its keys
+    /// again ([`crate::reask::Turn::Reopen`]). The three steps of [`Self::close_for_capacity`], with
+    /// `GENERIC`: a peer that read no Close would hold the link until its lease and refuse the next.
+    pub fn close_to_reopen(&self) {
+        self.close_and_take_down(CloseReason::Generic);
+    }
+
     /// Give this link a place in its node's admission ([`crate::link_admission::LinkAdmission`]),
     /// before the handshake runs: the handshake then asks the node twice, when the remote's zid is
     /// known and (the initiator) when the OpenAck is about to be taken, and a link the node refuses
@@ -19603,6 +19610,77 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             let _ = interest_id;
             Ok(())
+        }
+    }
+
+    /// What paces the asks of the peer of this link for what it declares, where the link may have
+    /// lost some of it ([`Self::ask_declarations`]): `None` where it is not asked. The two are to
+    /// meet as peers, the only pair whose peer answers such an ask whole, and the link to carry both
+    /// the ask and its end.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    #[cold]
+    #[inline(never)]
+    pub fn declarations_pace(&self) -> Option<crate::reask::Pace> {
+        use crate::extbound::InterestSent;
+        let asks = cfg!(all(feature = "declare-interest", feature = "alloc"))
+            && self.meets_remote_as_peer_hat() == Some(true)
+            && self.carries_interest(InterestSent::Final)
+            && self.carries_interest(InterestSent::Ask {
+                current: true,
+                future: true,
+                entities: true,
+                tokens: true,
+            });
+        asks.then(|| {
+            crate::reask::Pace::of_link(
+                self.keepalive_interval_ms(),
+                self.adopted_lease_ms(),
+                self.params.limits.declaration_sync_final_timeout_ms() as u64,
+            )
+        })
+    }
+
+    /// Ask the peer of this link for every subscriber, queryable and token it declares, on every
+    /// key, under `interest_id`, or, with `ends`, end that ask. What it asks it asks once: no
+    /// reconnect replays it, as a new link's peer tells all it declares by itself. CURRENT and
+    /// FUTURE together, as zenoh drops one that asks for the current entities alone
+    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @
+    /// `"Current interests may only refer to tokens (illegal)"`). An ask the link's egress gate
+    /// refuses is not sent.
+    #[cold]
+    #[inline(never)]
+    pub fn ask_declarations(&self, interest_id: u64, ends: bool) -> Result<(), SendWireError> {
+        #[cfg(all(feature = "declare-interest", feature = "alloc"))]
+        {
+            #[cfg(wz_egress_gate)]
+            if !ends && self.interest_refused(true, true, true, 0, None) {
+                return Err(SendWireError::EgressRefused);
+            }
+            let kinds =
+                InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS;
+            #[cfg(feature = "tx-lend-only")]
+            {
+                use crate::lent_control::{interest_exact, interest_final};
+                let interest = match ends {
+                    true => interest_final(interest_id),
+                    false => interest_exact(interest_id, kinds, true, true, None)?,
+                };
+                self.dispatch_interest_lent(&interest, crate::sample::QosLevel::DEFAULT, None)
+            }
+            #[cfg(not(feature = "tx-lend-only"))]
+            {
+                use crate::interest_build::{build_interest_exact, build_interest_final};
+                let interest = match ends {
+                    true => build_interest_final(interest_id),
+                    false => build_interest_exact(interest_id, kinds, true, true, None)?,
+                };
+                self.dispatch_interest(interest, /*reliable=*/ true)
+            }
+        }
+        #[cfg(not(all(feature = "declare-interest", feature = "alloc")))]
+        {
+            let _ = (interest_id, ends);
+            Err(SendWireError::FeatureDisabled)
         }
     }
 

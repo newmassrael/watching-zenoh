@@ -3296,17 +3296,17 @@ help = "A set of links of a config document's zext/link-sets that names group ro
 id = "entity-link-rules"
 kconfig = "WZ_CAP_ENTITY_LINK_RULES"
 # Off by default: zenoh-pico has no set of links, so no reading of one. The pico ABI's link_rule
-# member of the options of its subscriber's, queryable's, querier's and publisher's declaring doors
-# (ZEXT_LINK_RULE_*): the link of the set and the peers a table names as two conditions, the
-# registered peers alone, or a subscriber that hears every link while it is declared to its set
-# alone; a door over the sets switch-doors states, which it implies. On the cooperative engine it
+# member of the options of its subscriber's, queryable's, querier's, publisher's and token's
+# declaring doors (ZEXT_LINK_RULE_*): the link of the set and the peers a table names as two
+# conditions, the registered peers alone, a subscriber that hears every link while it is declared to
+# its set alone, or an entity on every link whatever set the key set names for it; a door over the sets switch-doors states, which it implies. On the cooperative engine it
 # selects its entity-link-rules. Without it a rule stated is refused by name.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, or a subscriber that hears every link (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier and zext_declare_publisher, wz-own)."
+help = "How an entity's set of links is read: the link and the peer as two conditions, the registered peers alone, a subscriber that hears every link, or an entity on every link whatever set the key set names for it (the link_rule member of the options of zext_declare_subscriber, zext_declare_queryable, zext_declare_querier, zext_declare_publisher and zext_liveliness_declare_token, wz-own)."
 
 [[capability]]
 id = "peer-slots"
@@ -8047,12 +8047,16 @@ read = "snapshot"
 wire = "timing"
 help = '''
 How long, in microseconds, a message that may not be dropped (a blocking put, a
-get, a declaration, an answer) waits for a peer that takes nothing before it is
-given up on that link, where the session's document states no
+get, a declaration, an answer made in its query's callback) waits for a peer that
+takes nothing before it is given up on that link, where the session's document states no
 transport/link/tx/queue/congestion_control/block/wait_before_close, which
 stands over this whichever layer states it; a link that states its own wait is
 waited for as long as that, and none longer than the session's lease leaves. 0
-waits for nothing: such a message is given up at once on a link with no room. The window of tx-no-progress-deadline is within it: a
+waits for nothing: such a message is given up at once on a link with no room. An
+answer made outside its query's callback waits 5 seconds, or as long as its link
+states. A peer whose receive buffer filled tells of room again only once about all
+of it was read: for one that reads slowly state more than that buffer divided by
+the rate it reads at. The window of tx-no-progress-deadline is within it: a
 window no shorter than this wait ends with it. As built it is zenoh's 5
 seconds.
 '''
@@ -10187,9 +10191,20 @@ none. A router and a client send none ever, so the declarations of either are
 over from the start of its link, whichever side dialled. On a link that may
 lose what it carries, a datagram or a serial one, every jump is accepted: a
 new link would lose as this one does. What was lost may be a declaration, so
-from then on, while that link stands, the peer is read as one that may have
+from then on the peer is read as one that may have
 declared any key: it is sent every put, delete and query, and a matching
-listener is told that something may match. `always` treats every forward jump
+listener is told that something may match. A node that meets it as a peer asks
+it to say again what it declares, one KeepAlive interval after the loss, and
+once it answered whole, what it did not say again is taken as undeclared and it
+is read by what it declares, as before. An ask it does not answer is made again
+after twice the wait, up to the lease, and not after four at that pace; a router
+or a client is not asked. There the peer is read as above while the link
+stands. An answer that names a key by a number the peer never said the key of
+over the link does not count as whole, as zenoh says a key it numbered once: the link is
+closed for a new one, over which the peer says its keys again, and the node that
+dialled it dials it again for a lease, whatever `reconnect` says. Closed so again
+and again it waits first, from one KeepAlive interval up to the lease, and after
+the sixth in a row the link stands, the peer read as above. `always` treats every forward jump
 on the reliable channel as a lost link. The frame that showed the jump is
 dropped, and the supervisor of a reconnecting session opens the session again
 and redoes the declaration sync. One number left out
@@ -11553,13 +11568,14 @@ since = 2
 help = '''
 Whether a session declares on a multicast group as zenoh-pico's multicast
 declarations switch does. Off, as zenoh-pico's default build, a group's members
-are asked nothing and told no keyexpr declaration, and a publisher's or
-querier's write filter holds no write back for want of a member's declaration.
-On, the session asks a group's members for their declarations with an
-Interest, declares its keyexprs on the group, and a matching status counts
-what the members declared. A write filter holds no write back from a group
-either way, where zenoh-pico's switch does: a member's declaration may be lost
-with nobody told, so none is no proof that no member wants the write. A build without the
+are told no keyexpr declaration, and a publisher's or querier's write filter
+asks them nothing. On, the session declares its keyexprs on the group, asks its
+members for theirs, and a matching status counts what the members declared. A
+write filter holds no write back from a group either way, where zenoh-pico's
+switch does: a member's declaration may be lost with nobody told, so none is no
+proof that no member wants the write. Under either, a session that joins a group
+asks its members once for the subscribers, queryables and tokens they declared
+before it, and asks again where it lost something a member said. A build without the
 multicast-declarations capability has only off.
 '''
 
