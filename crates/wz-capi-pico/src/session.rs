@@ -11944,19 +11944,14 @@ mod read_task_start_codes {
     #[cfg(feature = "call-cause")]
     #[test]
     fn a_start_that_got_no_thread_says_so() {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let code = crate::ffi::guarded(|| {
-                    read_task_start_code(Err(ReadTaskStartRefused::NoThread))
-                });
-                let told = crate::call_cause::last();
-                assert_eq!((code, told.result), (-80, -80));
-                assert_eq!(
-                    told.why.kind,
-                    wz_session_core::link::LinkCauseKind::NoThread
-                );
-            });
-        });
+        let code =
+            crate::ffi::guarded(|| read_task_start_code(Err(ReadTaskStartRefused::NoThread)));
+        let told = crate::call_cause::last();
+        assert_eq!((code, told.result), (-80, -80));
+        assert_eq!(
+            told.why.kind,
+            wz_session_core::link::LinkCauseKind::NoThread
+        );
     }
 
     /// Each answer of a stop of the read task: from a callback `_Z_ERR_INVALID`, as zenoh-pico's,

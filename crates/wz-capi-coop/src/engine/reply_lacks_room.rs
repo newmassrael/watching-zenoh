@@ -63,7 +63,6 @@ where
             // Where no other thread makes one go on, no other answer goes on while this one waits, and a
             // chain kept of one would hold it up: it gives way.
             let alone = !cfg!(feature = "threads") || self.reads_here();
-            #[cfg(wz_answers_go_on)]
             if alone {
                 use wz_session_core::tx_deadline::{answer_sender, names_an_answer};
                 let mine = answer_sender(answer.rid);
@@ -72,6 +71,7 @@ where
                 let others = |kept| names_an_answer(kept) && kept != mine && Some(kept) != held;
                 self.give_chain_on(answer.generation, &others, 0);
             }
+            #[cfg(wz_replies_in_line)]
             reply.waits.set(true);
             let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
                 // The room the link makes is that of what goes ahead of this one in its line: another's
@@ -116,16 +116,11 @@ where
         }
         self.answers_owed.count_unheld();
         // Whether its maker comes back with it is said by its ask for the room alone
-        // (`Self::answer_comes_back`).
-        #[cfg(wz_answers_go_on)]
-        {
-            use wz_session_core::tx_deadline::{answer_sender, refused_answer};
-            let name = answer_sender(answer.rid);
-            let mine = |kept| kept == name;
-            self.give_chain_on(answer.generation, &mine, refused_answer(answer.rid));
-        }
-        #[cfg(not(any(wz_answers_go_on, wz_replies_wait)))]
-        let _ = answer;
+        // (`Self::answer_comes_back`), which a build without `replay-cache` has none of.
+        use wz_session_core::tx_deadline::{answer_sender, refused_answer};
+        let name = answer_sender(answer.rid);
+        let mine = |kept| kept == name;
+        self.give_chain_on(answer.generation, &mine, refused_answer(answer.rid));
         stale
     }
 

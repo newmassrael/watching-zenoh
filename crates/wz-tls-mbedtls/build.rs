@@ -105,7 +105,7 @@ fn main() {
     // `dtls/` link pays for.
     let dtls = env::var_os("CARGO_FEATURE_DTLS").is_some();
     // A stream's key on TLS 1.2 and its one suite (feature `psk-legacy-suite`, which takes `psk`):
-    // TLS 1.2's exchange of a key in place of TLS 1.3's, which only an image whose peers speak no
+    // TLS 1.2's exchange of a key beside TLS 1.3's, which only an image whose peers may speak no
     // other pays for. TLS 1.2's exchange of a key is built for it and for datagrams alike.
     let legacy = env::var_os("CARGO_FEATURE_PSK_LEGACY_SUITE").is_some();
     let tls12_psk = dtls || legacy;

@@ -291,7 +291,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the session holds an answer for a link that had no room for it
     /// (`owed::OwedAnswers::owing_any`).
-    #[cfg(all(test, feature = "std", wz_owes_answers))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "push",
+        wz_owes_answers,
+        not(wz_one_link)
+    ))]
     pub(crate) fn owes_answers(&self) -> bool {
         self.answers_owed.owing_any()
     }

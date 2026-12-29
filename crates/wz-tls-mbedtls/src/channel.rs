@@ -592,6 +592,31 @@ pub const PSK_KEY_MAX: usize = 32;
 #[cfg(feature = "psk")]
 pub const PSK_IDENTITY_MAX: usize = 128;
 
+/// The versions of TLS a stream session of a pre-shared key offers and takes
+/// ([`Session::open_psk`]).
+#[cfg(feature = "psk")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PskVersions {
+    /// TLS 1.3 alone.
+    Tls13,
+    /// TLS 1.3, and TLS 1.2 with a peer that speaks no TLS 1.3: a session on TLS 1.2 has no
+    /// forward secrecy. Two ends that speak TLS 1.3 run it whichever of these each states.
+    #[cfg(feature = "psk-legacy-suite")]
+    FromTls12,
+}
+
+#[cfg(feature = "psk")]
+impl PskVersions {
+    /// `key` as the C side reads it for a session of these versions.
+    fn stated_of(self, key: ffi::PskRef) -> ffi::PskRef {
+        match self {
+            Self::Tls13 => key,
+            #[cfg(feature = "psk-legacy-suite")]
+            Self::FromTls12 => ffi::PskRef { tls12: 1, ..key },
+        }
+    }
+}
+
 /// A pre-shared key (RFC 4279) and the identity it is named by, each held in a buffer of its own
 /// (nothing here allocates). The key's bytes are wiped when the value is dropped.
 #[cfg(feature = "psk")]
@@ -655,6 +680,8 @@ impl Psk {
             key_len: self.key_len,
             identity: self.identity.as_ptr(),
             identity_len: self.identity_len,
+            #[cfg(feature = "psk-legacy-suite")]
+            tls12: 0,
         }
     }
 
@@ -898,9 +925,9 @@ pub(crate) enum Answer<'id, 'n> {
         name: Option<ServerName<'n>>,
         check_name: bool,
     },
-    /// A pre-shared key both ends prove ([`Session::open_psk`]).
+    /// A pre-shared key both ends prove, on one of the versions ([`Session::open_psk`]).
     #[cfg(feature = "psk")]
-    Psk(&'n Psk),
+    Psk(&'n Psk, PskVersions),
 }
 
 /// The bytes of `at` in network order, as a certificate's IP address holds them, and how many
@@ -972,16 +999,16 @@ impl<'id, T: Handed> Session<'id, T> {
 
     /// A session of `role` whose ends prove the pre-shared key `psk` and present no certificate:
     /// TLS 1.3's external key with the ephemeral exchange beside it (`psk_dhe_ke`) and the suite
-    /// TLS_AES_128_GCM_SHA256 alone; a hello of the key alone (`psk_ke`) is refused. A build of
-    /// `psk-legacy-suite` opens it on TLS 1.2 and TLS_PSK_WITH_AES_128_GCM_SHA256 alone instead,
-    /// and neither end meets an end of the other build. The open copies the key and
+    /// TLS_AES_128_GCM_SHA256 alone; a hello of the key alone (`psk_ke`) is refused. Under
+    /// `PskVersions::FromTls12` a peer that speaks no TLS 1.3 is met on TLS 1.2 and
+    /// TLS_PSK_WITH_AES_128_GCM_SHA256. The open copies the key and
     /// its identity, so the session borrows neither. A client names the key by its identity and
     /// a server requires that identity; a peer of another key or identity fails the handshake.
     /// The peer has no zid of a key ([`Session::peer_zid`] is
     /// [`TlsError::NoPeerCertificate`]): the key it proved is the verdict.
     #[cfg(feature = "psk")]
-    pub fn open_psk(role: Role, psk: &Psk) -> Result<Self, TlsError> {
-        Self::open_by(role, Answer::Psk(psk))
+    pub fn open_psk(role: Role, psk: &Psk, versions: PskVersions) -> Result<Self, TlsError> {
+        Self::open_by(role, Answer::Psk(psk, versions))
     }
 
     /// A stream session of `role` that answers who the peer is by `answer`: the one opening every
@@ -1022,8 +1049,8 @@ impl<'id, T: Handed> Session<'id, T> {
                 how.name = raw_name.as_ref().map_or(ptr::null(), ptr::from_ref);
             }
             #[cfg(feature = "psk")]
-            Answer::Psk(psk) => {
-                key = psk.raw();
+            Answer::Psk(psk, versions) => {
+                key = versions.stated_of(psk.raw());
                 how.answer = ffi::BY_PSK;
                 how.psk = &key;
             }
