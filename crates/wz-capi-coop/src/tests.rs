@@ -8769,6 +8769,25 @@ mod atomic_tx;
 ))]
 #[cfg(feature = "push")]
 mod put_targets;
+// A droppable put beside a send of another thread on the same link, on forms whose sends wait for
+// room with no place held, their orders searched by the model checker.
+#[cfg(all(
+    debug_assertions,
+    wz_place_turns,
+    not(wz_put_marks),
+    wz_face_places,
+    wz_drops_whole,
+    wz_behind_waiters,
+    feature = "listen",
+    feature = "local-queryable",
+    feature = "model",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "std",
+    feature = "threads"
+))]
+mod place_turn;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.
 #[cfg(all(

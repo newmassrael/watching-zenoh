@@ -243,6 +243,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_group_rings)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_put_marks)");
+    println!("cargo:rustc-check-cfg=cfg(wz_place_turns)");
     println!("cargo:rustc-check-cfg=cfg(wz_drops_whole)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_legs)");
     println!("cargo:rustc-check-cfg=cfg(wz_request_after_take)");
@@ -293,6 +294,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaves_answers)");
+    println!("cargo:rustc-check-cfg=cfg(wz_leaves_declares)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_path_tasks)");
     println!("cargo:rustc-check-cfg=cfg(wz_path_reads)");
@@ -429,6 +431,12 @@ fn main() {
     // no room to wait for that call is left where its link holds it (`src/engine/direct/left.rs`).
     if threads && set("CARGO_FEATURE_QUERY") {
         println!("cargo:rustc-cfg=wz_leaves_answers");
+        // So may one be in a declaration watch's call while a link's declarations are read.
+        if set("CARGO_FEATURE_REMOTE_DECLARATION_WATCH")
+            || set("CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT")
+        {
+            println!("cargo:rustc-cfg=wz_leaves_declares");
+        }
     }
     // A face's send place is a lock another thread may hold with nothing of the session held, so
     // a holder of the session's lock only tries it and a placing takes it before that lock. In
@@ -649,11 +657,18 @@ fn main() {
         println!("cargo:rustc-cfg=wz_behind_waiters");
     }
     // Where a face's send place is held apart from the session's lock (not one place for every
-    // face, not the one-lock form's flag, not one thread's one link), a publish marks the face's
-    // row while its send holds the place, and a droppable publish that finds the place held tells
-    // that send, which its queue profile answers, from a hold of the session's own, which it waits
-    // to be let go of. A build without `push` has no publish to mark a row or to read the mark.
-    if pushes && !one_lock && !one_send_place && (threads || takes_faces) {
+    // face, not the one-lock form's flag, not one thread's one link), a droppable publish that
+    // finds the place held waits for its turn on it (`Session::place_in_turn`): a send that waits
+    // for its link's room holds no place, so every holder lets go once its write is done.
+    let place_turns = pushes && !one_lock && !one_send_place && (threads || takes_faces);
+    if place_turns {
+        println!("cargo:rustc-cfg=wz_place_turns");
+    }
+    // Where sends wait in place, a holder may be waiting for its link's room: a publish marks the
+    // face's row while its send holds the place, and a droppable publish that finds the place held
+    // tells that send, which its queue profile answers, from a hold of the session's own, which it
+    // waits to be let go of.
+    if place_turns && in_place {
         println!("cargo:rustc-cfg=wz_put_marks");
     }
     // Where a droppable send dropped behind another sender on one of a session's faces may be

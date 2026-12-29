@@ -1182,9 +1182,9 @@ pub enum FanoutError {
     /// The publish stated something the engine does not honour ([`StatementNotHonoured`] names
     /// which): nothing was sent, to a link or to a subscriber of the session.
     NotHonoured(StatementNotHonoured),
-    /// The publish may be dropped, and was: another sender held the conduit (or the session) it
-    /// would have been sent on, or the link had no room for it within its wait, and the session's
-    /// queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
+    /// The publish may be dropped, and was: another sender waited for room on the conduit (or the
+    /// session) it would have been sent on, or held it for the whole of the publish's own wait, or
+    /// the link had no room for it within that wait, and the session's queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
     /// zenoh-pico's put fails. That face's peer is handed nothing of it. Under zenoh's profile a
     /// congestion drop is the publish's success, and this is never answered of one. Answered too
     /// of a publish, whether or not it may be dropped, whose datagram the stack of a link that
