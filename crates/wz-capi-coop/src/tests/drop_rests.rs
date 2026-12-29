@@ -188,6 +188,28 @@ fn a_slow_peer_that_goes_on_taking_loses_nothing() {
     });
 }
 
+/// The session closes behind puts that found a slow peer's link full: every one of them reaches it.
+/// Turned red by a put that does not wait for a peer that goes on taking.
+#[test]
+fn puts_a_slow_peer_is_behind_with_outlive_the_close() {
+    each_seed(|seed| {
+        let world = World::new(seed, REST_US);
+        world.sim.fill_stack_of(world.slow_at, Some(5));
+        let from_us = world.now_us();
+        let mut puts = 0;
+        while world.now_us() == from_us {
+            world.put();
+            puts += 1;
+            assert!(puts < MOST, "CONTROL: seed {seed:#x}: a put waits for it");
+        }
+        world.engine.close();
+        world.sim.turns_with_time(20, "the puts to be heard", || {
+            world.slow.seen(|seen| seen.samples.len()) >= puts
+        });
+        assert_eq!(world.slow.seen(|seen| seen.samples.len()), puts);
+    });
+}
+
 /// A peer that takes nothing for 300 ms and then goes on loses none of the puts where it may rest
 /// for 500 ms. CONTROL: under a rest of 100 ms it loses some. Turned red by a rest that is not the
 /// one the config states.
