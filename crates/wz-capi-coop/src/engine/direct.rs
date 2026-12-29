@@ -8863,9 +8863,13 @@ impl PeerProgress {
 
     /// For how long the peer rested at `now_us`, when it has taken `acked`; `None` where no send
     /// found how long: none waited for its room, or it took more since the last that did.
-    #[cfg(all(wz_runtime_link_owes, any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        wz_peer_progress,
+        wz_runtime_link_owes,
+        any(feature = "listen", feature = "group")
+    ))]
     fn rests_for_us(&self, acked: u32, now_us: u64) -> Option<u64> {
-        (self.acked.load(Ordering::Relaxed) == acked.max(1)).then(|| self.rested_us(now_us))
+        (self.acked.load(Ordering::Acquire) == acked.max(1)).then(|| self.rested_us(now_us))
     }
 }
 
