@@ -277,8 +277,8 @@ mod tests {
     use super::ScoutingGroup;
     use crate::config::ConfigState;
     use crate::result::{
-        ZResult, Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-        Z_ERR_SCOUT_NO_RESULTS, Z_ERR_TRANSPORT_OPEN_FAILED, Z_OK,
+        ZResult, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_SCOUT_NO_RESULTS,
+        Z_ERR_TRANSPORT_OPEN_FAILED, Z_OK,
     };
     use crate::scout::{
         z_closure_hello, z_closure_hello_move, z_hello_zid, z_loaned_hello_t,
@@ -605,20 +605,13 @@ mod tests {
         })
     }
 
-    /// A scout with no socket to ask from is refused at once, with the locator's code where it names
-    /// the interface and as a link that did not open where the host has none, no Scout sent; the
-    /// CONTROL is the same two scouts of a group a socket opens for. Turned red by a scout that
-    /// answers success for a window that never began.
+    /// A scout with no socket to ask from is refused at once as a link that did not open, for the
+    /// socket the host did not give, whether or not its locator names the interface, no Scout sent;
+    /// the CONTROL is the same two scouts of a group a socket opens for. Turned red by a scout that
+    /// answers success for a window that never began, or that blames a locator that reads.
     #[test]
     fn a_scout_with_no_socket_to_ask_from_is_refused() {
-        const CASES: [(&core::ffi::CStr, ZResult); 2] = [
-            (
-                c"udp/224.0.0.224:7446#iface=named",
-                Z_ERR_CONFIG_LOCATOR_INVALID,
-            ),
-            (c"udp/224.0.0.224:7446", Z_ERR_TRANSPORT_OPEN_FAILED),
-        ];
-        for (locator, refused) in CASES {
+        for locator in [c"udp/224.0.0.224:7446#iface=named", c"udp/224.0.0.224:7446"] {
             let time = standing();
             let group = group_of(&time);
             let ask = || {
@@ -645,7 +638,13 @@ mod tests {
             assert_eq!(ask(), Z_OK, "CONTROL: {locator:?}");
             let ended = time.now_ms();
             group.opens_no_socket();
-            assert_eq!(ask(), refused, "{locator:?}");
+            assert_eq!(ask(), Z_ERR_TRANSPORT_OPEN_FAILED, "{locator:?}");
+            #[cfg(feature = "call-cause")]
+            assert_eq!(
+                crate::call_cause::last().why.kind,
+                wz_session_core::link::LinkCauseKind::NoSocket,
+                "{locator:?}"
+            );
             assert_eq!(time.now_ms(), ended, "{locator:?}: it waited for nobody");
             assert_eq!(group.scouts(), 1, "{locator:?}: the CONTROL's");
         }

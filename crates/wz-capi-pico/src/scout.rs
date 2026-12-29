@@ -1683,7 +1683,7 @@ mod tests {
         assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
-    /// `z_scout` with a group no UDP window can scout on answers `Z_ERR_CONFIG_LOCATOR_INVALID`:
+    /// `z_scout` with a group no UDP window can scout on answers as an endpoint of no link:
     /// the closure is never called and its drop runs once. Turned red by an answer of `Z_OK` for a
     /// scout that asked nobody, a refusal that skips the closure's drop, or one that scouts the
     /// default group instead.
@@ -1729,7 +1729,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_ERR_CONFIG_LOCATOR_INVALID);
+        assert_eq!(rc, crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
         assert_eq!(
             seen.calls.load(Ordering::SeqCst),
             0,
@@ -1738,6 +1738,54 @@ mod tests {
         assert_eq!(seen.drops.load(Ordering::SeqCst), 1, "the drop ran once");
         assert!(config._this.handle.is_null(), "the config was consumed");
         assert!(closure._this.drop.is_none(), "the closure was consumed");
+    }
+
+    /// A scout whose locator's text names nothing to ask is refused as `z_open` refuses the endpoint
+    /// of that text, before anything of the host is asked: no locator, another link's scheme, an
+    /// address with no host or no port, a host no resolver finds, and a name, which a scout looks
+    /// up nowhere. Turned red by one code for every one of them.
+    #[test]
+    fn a_scout_is_refused_by_what_its_locators_text_lacks() {
+        use crate::result::{
+            Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_GENERIC,
+            Z_ERR_TRANSPORT_OPEN_FAILED,
+        };
+        for (locator, code) in [
+            ("not a locator", Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("udp/", Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("udp/224.0.0.224:7446?bare", Z_ERR_CONFIG_LOCATOR_INVALID),
+            ("tcp/224.0.0.224:7446", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("udp/224.0.0.224", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("udp/:7446", Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            ("udp/224.0.0.256:7446", Z_ERR_GENERIC),
+            ("udp/[::zz]:7446", Z_ERR_GENERIC),
+            ("udp/node.example:7446", Z_ERR_TRANSPORT_OPEN_FAILED),
+        ] {
+            let mut cfg = ConfigState::default();
+            cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, locator);
+            let mut config = crate::abi::z_moved_config_t {
+                _this: crate::abi::z_owned_config_t {
+                    handle: Box::into_raw(Box::new(cfg)) as *mut c_void,
+                    _pad: [core::ptr::null_mut(); 3],
+                },
+            };
+            let mut closure = z_moved_closure_hello_t {
+                _this: z_owned_closure_hello_t::null_value(),
+            };
+            // SAFETY: both values are live locals, and `z_scout` consumes them.
+            let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
+            assert_eq!(rc, code, "{locator}");
+            #[cfg(feature = "call-cause")]
+            {
+                use wz_session_core::link::LinkCauseKind;
+                let kind = if code == Z_ERR_TRANSPORT_OPEN_FAILED {
+                    LinkCauseKind::NameNotFound
+                } else {
+                    LinkCauseKind::Unstated
+                };
+                assert_eq!(crate::call_cause::last().why.kind, kind, "{locator}");
+            }
+        }
     }
 
     /// A hello lends its locator array by POINTER, so the array handle must
