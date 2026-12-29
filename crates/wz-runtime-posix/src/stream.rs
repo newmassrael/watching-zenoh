@@ -71,8 +71,9 @@ fn stream_socket(at: &SocketAddr) -> Result<c_int, PosixNetError> {
 /// Size `fd`'s two buffers as `buffers` states, the send buffer first, before the socket binds or
 /// connects, as upstream's tcp link sizes its socket
 /// (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`). A size past a C
-/// `int` is asked as the widest one, which the kernel caps at its own maximum as it caps any.
-fn size_buffers(fd: c_int, buffers: StreamBuffers) -> Result<(), PosixNetError> {
+/// `int` is asked as the widest one, which the kernel caps at its own maximum as it caps any. A
+/// datagram socket is sized by it too (`crate::net::PosixUdpSocket`).
+pub(crate) fn size_buffers(fd: c_int, buffers: StreamBuffers) -> Result<(), PosixNetError> {
     for (name, size) in [
         (libc::SO_SNDBUF, buffers.send),
         (libc::SO_RCVBUF, buffers.receive),
@@ -80,9 +81,41 @@ fn size_buffers(fd: c_int, buffers: StreamBuffers) -> Result<(), PosixNetError> 
         if let Some(size) = size {
             let bytes = c_int::try_from(size).unwrap_or(c_int::MAX);
             set_option(fd, libc::SOL_SOCKET, name, &bytes).map_err(PosixNetError::Buffer)?;
+            #[cfg(feature = "stream-socket-buffers")]
+            tell_capped(fd, name, bytes);
         }
     }
     Ok(())
+}
+
+/// Tell the process's diagnostics where the kernel holds fewer than the `asked` bytes in the buffer
+/// `name` of `fd`: it caps a size at its own maximum (`net.core.rmem_max`, `net.core.wmem_max`) and
+/// answers success, and what is lost past the smaller buffer is lost with nothing said.
+#[cfg(feature = "stream-socket-buffers")]
+fn tell_capped(fd: c_int, name: c_int, asked: c_int) {
+    let held = crate::net::buffer_held(fd, name).and_then(|reported| capped(asked, reported));
+    if let Some(held) = held {
+        let key = if name == libc::SO_RCVBUF {
+            wz_session_core::locator_grammar::SO_RCVBUF_KEY
+        } else {
+            wz_session_core::locator_grammar::SO_SNDBUF_KEY
+        };
+        wz_session_core::diag_warn!(
+            "`{key}` asks for {asked} bytes and the system gave the socket {held}, its own maximum"
+        );
+    }
+}
+
+/// The bytes a buffer holds where they are fewer than the `asked` ones, of what the kernel
+/// `reported` of it: a Linux one reports twice the size it took, for the records it charges.
+#[cfg(any(test, feature = "stream-socket-buffers"))]
+fn capped(asked: c_int, reported: c_int) -> Option<c_int> {
+    let held = if cfg!(any(target_os = "linux", target_os = "android")) {
+        reported / 2
+    } else {
+        reported
+    };
+    (held < asked).then_some(held)
 }
 
 /// Give `fd`, a socket of `at`'s family, the options its endpoint and its kind state before it binds
@@ -886,6 +919,24 @@ mod tests {
     #[test]
     fn a_posix_stream_names_no_completion() {
         const { assert!(!<PosixTcpSocket as StreamSocket>::COMPLETES_INTO_BUFFER) };
+    }
+
+    /// A buffer the kernel capped is told by the bytes it holds, and one it gave whole, or raised to
+    /// its least, is not. Turned red by a reading that takes a Linux kernel's doubled size for the
+    /// size itself, which calls a halved buffer a whole one.
+    #[test]
+    fn a_capped_buffer_is_told_by_what_it_holds() {
+        let reported = |held: c_int| {
+            if cfg!(any(target_os = "linux", target_os = "android")) {
+                2 * held
+            } else {
+                held
+            }
+        };
+        assert_eq!(capped(1 << 20, reported(212_992)), Some(212_992));
+        assert_eq!(capped(300_000, reported(212_992)), Some(212_992));
+        assert_eq!(capped(212_992, reported(212_992)), None);
+        assert_eq!(capped(1, reported(1_152)), None);
     }
 
     // A port listened on alone has a code to tell, which a build without the heap profile's seams

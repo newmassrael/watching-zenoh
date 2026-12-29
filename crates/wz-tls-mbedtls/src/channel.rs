@@ -39,6 +39,9 @@ pub enum TlsError {
     /// A chain session lacked the identity or roots its role needs, or a PEM held no
     /// certificate or key, or a certificate chain and its key were not a pair.
     NoTrust,
+    /// An identity's certificate chain is longer than one message of the handshake this build
+    /// sends, so no session could present it.
+    ChainTooLong,
     /// Mbed TLS's or PSA's own code, negative.
     Code(i32),
 }
@@ -50,6 +53,7 @@ impl TlsError {
             ffi::E_NO_PEER_CERT => TlsError::NoPeerCertificate,
             ffi::E_STATE => TlsError::State,
             ffi::E_NO_TRUST => TlsError::NoTrust,
+            ffi::E_CHAIN_TOO_LONG => TlsError::ChainTooLong,
             ffi::PSA_ERROR_INSUFFICIENT_MEMORY => TlsError::OutOfMemory,
             other => TlsError::Code(other),
         }
@@ -65,24 +69,75 @@ fn check(rc: c_int) -> Result<c_int, TlsError> {
     }
 }
 
+/// The first certificate of `pem` the library reads no algorithm of (`crate::refusal::Unread`).
+#[cfg(feature = "vendored")]
+pub(crate) fn unread_in(pem: &CStr) -> ffi::Unread {
+    let pem = pem.to_bytes_with_nul();
+    let mut unread = ffi::Unread::default();
+    // SAFETY: a NUL-terminated buffer read for its length, and a place for the answer.
+    unsafe { ffi::wz_tls_pem_unread(pem.as_ptr(), pem.len(), &mut unread) };
+    unread
+}
+
 /// Start the library: every Mbed TLS allocation from here on comes from `arena`, and PSA Crypto
 /// is initialised. Once per program; a second call is [`TlsError::State`].
 pub fn start(arena: &'static mut [u8]) -> Result<(), TlsError> {
+    start_on(arena, false)
+}
+
+/// [`start`] on memory that is zero in every byte, as an allocation's bytes must be: what an
+/// allocation takes of it the first time is not written, so a page of a buffer the library keeps
+/// but does not fill is not resident on a host with paging.
+///
+/// # Safety
+/// Every byte of `arena` is zero.
+pub unsafe fn start_zeroed(arena: &'static mut [u8]) -> Result<(), TlsError> {
+    start_on(arena, true)
+}
+
+/// [`start`] on a block of `bytes` bytes of addresses at `base`, of which a host with paging has
+/// given no page yet: `door` commits the pages the library's allocations reach, as they first reach
+/// them, so what the library does not use is neither resident nor charged to the system's commit
+/// limit. An allocation `door` refuses the pages of is refused, and the next asks it again.
+/// [`TlsError::State`], with nothing of the block touched, where the library has started.
+///
+/// # Safety
+/// `base` lies on a page and starts a block the memory of `door` reserved, which reads zero once it
+/// is committed, lives for the program and is reached by nothing else.
+#[cfg(all(feature = "vendored", feature = "host-lock"))]
+pub unsafe fn start_reserved(
+    base: NonNull<u8>,
+    bytes: usize,
+    door: wz_heap::late_commit::CommitDoor,
+) -> Result<(), TlsError> {
+    // SAFETY: the caller's.
+    start_laid(|| unsafe { crate::arena::lay_reserved(base, bytes, door) })
+}
+
+/// Start the library on the arena `lay` lays, asked only where the library will take it, so the
+/// memory a started library refuses is handed back as it came.
+#[cfg(feature = "vendored")]
+fn start_laid(lay: impl FnOnce() -> Option<NonNull<crate::arena::Head>>) -> Result<(), TlsError> {
+    // SAFETY: no argument; the library's own state.
+    if unsafe { ffi::wz_tls_started() } != 0 {
+        return Err(TlsError::State);
+    }
+    let head = lay().ok_or(TlsError::OutOfMemory)?;
+    // SAFETY: the head laid at the arena's start, which lives for the program and which the
+    // library keeps the only reference to from here on.
+    check(unsafe { ffi::wz_tls_start(head.as_ptr().cast(), 0) }).map(drop)
+}
+
+/// Start the library on `arena`, whose bytes are all zero where `zeroed` says so.
+fn start_on(arena: &'static mut [u8], zeroed: bool) -> Result<(), TlsError> {
     #[cfg(feature = "vendored")]
     {
-        // Laid only where the library will take it, so the memory a started library refuses is
-        // handed back as it came.
-        // SAFETY: no argument; the library's own state.
-        if unsafe { ffi::wz_tls_started() } != 0 {
-            return Err(TlsError::State);
-        }
-        let head = crate::arena::lay(arena).ok_or(TlsError::OutOfMemory)?;
-        // SAFETY: the head laid at the arena's start, which lives for the program and which the
-        // library keeps the only reference to from here on (the slice is consumed).
-        check(unsafe { ffi::wz_tls_start(head.as_ptr().cast(), 0) }).map(drop)
+        start_laid(|| crate::arena::lay(arena, zeroed))
     }
     #[cfg(not(feature = "vendored"))]
     {
+        // The platform's allocator writes every allocation zero itself.
+        let _ = zeroed;
         // SAFETY: `arena` is writable for its length and lives for the program, and the library
         // keeps the only reference to it from here on (the slice is consumed).
         check(unsafe { ffi::wz_tls_start(arena.as_mut_ptr(), arena.len()) }).map(drop)
@@ -119,8 +174,9 @@ impl<const N: usize> Arena<N> {
             return Err(TlsError::State);
         }
         // SAFETY: the flag above lets exactly one caller here, so this is the only reference to
-        // the bytes that will ever exist, and they live for the program.
-        start(unsafe { &mut *self.bytes.get() })
+        // the bytes that will ever exist, they live for the program, and nothing has written them
+        // since `new` made them zero.
+        unsafe { start_zeroed(&mut *self.bytes.get()) }
     }
 }
 
@@ -201,7 +257,8 @@ impl Identity {
     /// An identity a certificate authority made: `chain` is the end's own certificate and then
     /// its intermediates, `key` the end's own private key (PKCS#8 or SEC1), both PEM. A key that
     /// is not the first certificate's is [`TlsError::Code`] of Mbed TLS's refusal here, not a
-    /// failed handshake later.
+    /// failed handshake later, and so is a chain longer than this build sends, which is
+    /// [`TlsError::ChainTooLong`].
     pub fn from_pem(chain: &CStr, key: &CStr) -> Result<Self, TlsError> {
         let (chain, key) = (chain.to_bytes_with_nul(), key.to_bytes_with_nul());
         let mut raw = ptr::null_mut();
@@ -1049,6 +1106,15 @@ impl<'id, T: Handed> Session<'id, T> {
             Step::Done(_) => Step::Done(()),
             Step::Wait(want) => Step::Wait(want),
         })
+    }
+
+    /// Why the handshake that just failed with `error` ended, where one end refused the other.
+    #[cfg(feature = "vendored")]
+    pub(crate) fn refusal(&self, error: TlsError) -> Option<crate::refusal::Refusal> {
+        let mut seen = ffi::Refused::default();
+        // SAFETY: a live session, and a place for the answer.
+        unsafe { ffi::wz_tls_session_refused(self.raw.as_ptr(), &mut seen) };
+        crate::refusal::Refusal::of(error, &seen)
     }
 
     /// The zid of the key the peer's certificate carries, once the handshake is done.

@@ -121,9 +121,13 @@ pub mod session {
         _opaque: [*mut core::ffi::c_void; 2],
     }
 
-    /// A subscriber's options (pico `z_subscriber_options_t`), only pointed at.
+    /// A subscriber's options (pico `z_subscriber_options_t`), whose origin a transfer endpoint's
+    /// binding states where the arm has one; only pointed at in an arm without it.
     #[repr(C)]
     pub struct z_subscriber_options_t {
+        #[cfg(feature = "locality-options-sub")]
+        pub allowed_origin: core::ffi::c_int,
+        #[cfg(not(feature = "locality-options-sub"))]
         _opaque: [u8; 0],
     }
 }
@@ -778,6 +782,9 @@ pub mod node_publication {
     /// Dropped for congestion.
     pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
 
+    /// The library chose the node a put goes to itself.
+    pub const ZEXT_DESTINATION_BY_LIBRARY: u8 = 1;
+
     /// What a put states beside its upstream options (`zext_put_options_t`), up to the report of
     /// its links, which every build of the core with the binding reads; a member past the struct
     /// the core reads as zero (the sized-struct rule). The members the binding states are named,
@@ -794,8 +801,9 @@ pub mod node_publication {
         pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
         /// `targets` and `target_count`.
         pub set_unstated: [usize; 2],
-        /// `fallback` and what is reserved behind it.
-        pub fallback_unstated: [u8; 8],
+        pub fallback_unstated: u8,
+        pub destination_by: u8,
+        pub reserved_fallback: [u8; 6],
         pub link_report: *mut crate::link_report::zext_link_report_t,
         pub reserved_link_report: [u8; 8 - core::mem::size_of::<usize>()],
     }
@@ -812,7 +820,9 @@ pub mod node_publication {
                 report: core::ptr::null_mut(),
                 reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
                 set_unstated: [0; 2],
-                fallback_unstated: [0; 8],
+                fallback_unstated: 0,
+                destination_by: 0,
+                reserved_fallback: [0; 6],
                 link_report: core::ptr::null_mut(),
                 reserved_link_report: [0; 8 - core::mem::size_of::<usize>()],
             }
@@ -841,11 +851,11 @@ pub mod query {
         _opaque: [u8; 0],
     }
 
-    /// An owned query (pico `z_owned_query_t`): two words of the core's on a 64-bit target, one on any
-    /// other.
+    /// An owned query (pico `z_owned_query_t`): two words of the core's on a target of any width, both
+    /// of which the core writes.
     #[repr(C)]
     pub struct z_owned_query_t {
-        _opaque: [*mut core::ffi::c_void; (core::mem::size_of::<usize>() == 8) as usize + 1],
+        _opaque: [*mut core::ffi::c_void; 2],
     }
 
     /// A moved query (pico `z_moved_query_t`), only pointed at.
@@ -1097,6 +1107,8 @@ pub mod decl_watch {
     pub const ZEXT_DECLARATION_UNDECLARED: u8 = 1;
     /// `kind` of an event: the listener lost events, `id` of them.
     pub const ZEXT_DECLARATION_LOST: u8 = 3;
+    /// `phase` of an event: a declaration the peer held when the listener was declared.
+    pub const ZEXT_DECLARATION_PHASE_INITIAL: u8 = 1;
     /// `entity` of a listener and an event: a queryable (`zext_entity_kind_t`).
     pub const ZEXT_ENTITY_QUERYABLE: u8 = 2;
 

@@ -16,7 +16,7 @@ use wz_host_sync::model::scope;
 use wz_host_sync::{Mutex, Parker};
 use wz_platform::os;
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::LeaseBesideRead;
+use wz_session_core::policy::{KeepAlivePace, LeaseBesideRead};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
@@ -25,18 +25,18 @@ use super::sim::{
     SimEngine, StandIn, STAND_IN_AT,
 };
 use super::{CatchAll, Stated};
-use crate::{CoopConfig, DialSet, EngineHold};
+use crate::{CoopConfig, CoopLinks, DialSet, EngineHold, Session};
 
 /// The lease the session and its peers advertise, short so the ticks pass in a few moves of the
 /// clock.
-const LEASE_MS: u64 = 600;
+pub(super) const LEASE_MS: u64 = 600;
 
 /// The tick of that lease in which the session keeps a silent link alive (`KeepAliveConf::PICO`).
 const TICK_MS: u64 = LEASE_MS / 3;
 
 /// How many ticks a blocking callback of these tests holds the read for: past a lease of the
 /// session's and one of a peer's whose last word came a tick before it.
-const HELD_TICKS: usize = (LEASE_MS / TICK_MS + 2) as usize;
+pub(super) const HELD_TICKS: usize = (LEASE_MS / TICK_MS + 2) as usize;
 
 /// The reads a test makes in each tick, past what two links have to read and to end in one.
 const READS_A_TICK: usize = 4;
@@ -59,15 +59,41 @@ fn leasing(config: Stated) -> Stated {
 
 /// The session `config` opens, its `lease-beside-read` policy stated as `value`.
 fn open(sim: &Sim, config: Stated, value: LeaseBesideRead) -> EngineHold<SimEngine> {
-    let mut policy = crate::engine::resolve_policy(&config);
-    policy
-        .select_lease_beside_read(value)
-        .expect("the build's domain holds it");
+    open_paced(sim, config, value, KeepAlivePace::Tick)
+}
+
+/// [`open`], each link's keep-alives paced by `pace`.
+fn open_paced(
+    sim: &Sim,
+    config: Stated,
+    value: LeaseBesideRead,
+    pace: KeepAlivePace,
+) -> EngineHold<SimEngine> {
+    let policy = policy_of(&config, value, pace);
     sim.open_under(config, policy)
 }
 
+/// The policies of the session `config` opens, two of them stated as `value` and `pace`.
+fn policy_of(
+    config: &Stated,
+    value: LeaseBesideRead,
+    pace: KeepAlivePace,
+) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    policy
+        .select_lease_beside_read(value)
+        .expect("the build's domain holds it");
+    policy
+        .select_keep_alive_pace(pace)
+        .expect("the build's domain holds it");
+    policy
+}
+
 /// Declare a subscriber of [`KEY`] on `engine` whose callback is `call`.
-fn subscribe(engine: &SimEngine, call: impl Fn() + Send + Sync + 'static) {
+fn subscribe<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+    call: impl Fn() + Send + Sync + 'static,
+) {
     engine
         .declare_entity_on_wire(
             KEY,
@@ -91,7 +117,10 @@ fn start_unread(engine: &SimEngine) -> Result<(), ReadTaskStartRefused> {
 
 /// Run the read task of `engine` on the calling thread, the world's, until `over` is told: a
 /// thread beside it then stops the task as a program does.
-fn read_until(engine: &SimEngine, over: &Parker) {
+pub(super) fn read_until<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, over: &Parker)
+where
+    Session<L, SetClock>: Sync,
+{
     let made = Mutex::new(None);
     let ended = Arc::<Parker>::default();
     engine
@@ -117,9 +146,16 @@ fn read_until(engine: &SimEngine, over: &Parker) {
 /// waits on. The task's wait is a tick at most, so a turn of its begins inside two of them whichever
 /// thread runs first at an instant both wake at, and the model's clock moves only once every other
 /// thread of the run sleeps: the turn the tick owes is made when this returns.
-fn a_tick_passes(clock: &SetClock) {
+pub(super) fn a_tick_passes(clock: &SetClock) {
     clock.advance_ms(TICK_MS);
-    wz_host_sync::sleep_ms(2 * TICK_MS);
+    others_run_for(2 * TICK_MS);
+}
+
+/// Let `ms` pass on the clock the threads of the run wait on, which moves only once every other of
+/// them sleeps: what each was woken to do before the call is done when this returns, whatever the
+/// host's load, and the clock of the session's passes stands still.
+pub(super) fn others_run_for(ms: u64) {
+    wz_host_sync::sleep_ms(ms);
 }
 
 /// How many datagrams were sent to each of the two nodes so far.
@@ -153,17 +189,24 @@ fn dialling_both(sim: &Sim) -> Stated {
 /// each link in every tick of it, the peers' own signals wait unread in the sockets meanwhile, and
 /// neither link is ended for them once the callback has returned. A put the callback makes last,
 /// answered as sent, reaches the peer that subscribes to it. CONTROL: with the policy off no tick
-/// of the same callback is heard, on either link. Turned red by a start that makes no lease task
+/// of the same callback is heard, on either link. So with a keep-alive an interval after a link's
+/// last send as with one at a tick's end. Turned red by a start that makes no lease task
 /// (`Session::start_path_tasks`), or a task that reaches one link of the two
 /// (`PathTaskTable::leases_row`).
 #[test]
 fn a_callback_that_blocks_past_the_lease_leaves_every_peer_hearing_the_session() {
-    for value in [LeaseBesideRead::On, LeaseBesideRead::Off] {
+    let ways = [
+        (LeaseBesideRead::On, KeepAlivePace::Tick),
+        #[cfg(feature = "keep-alive-after-send")]
+        (LeaseBesideRead::On, KeepAlivePace::AfterLastSend),
+        (LeaseBesideRead::Off, KeepAlivePace::Tick),
+    ];
+    for (value, pace) in ways {
         drawn_schedules(move |sim| {
             let nodes = two_nodes(sim);
-            let engine = open(sim, dialling_both(sim), value);
+            let engine = open_paced(sim, dialling_both(sim), value, pace);
             assert_eq!(engine.faces_up(), 2);
-            sim.waits_block();
+            sim.waits_sleep();
             let over = Arc::<Parker>::default();
             let ticks = Arc::<AtomicUsize>::default();
             {
@@ -329,8 +372,9 @@ fn a_peer_heard_by_data_alone_behind_a_long_callback_keeps_its_link() {
 /// place of one link through a whole tick, the other peer hears the session in it, and a stop of the
 /// task returns. CONTROL: the held link is silent meanwhile, and both speak once it is let go of.
 /// Turned red by a turn that waits for a link's send place (`Session::keep_alive_at`), as one written
-/// from a plan does: the stop then waits for the send, which the model tells as a deadlock.
-#[cfg(debug_assertions)]
+/// from a plan does: the stop then waits for the send, which the model tells as a deadlock. Where the
+/// faces share the session's send lock its holder has every link's place.
+#[cfg(all(debug_assertions, wz_face_places))]
 #[test]
 fn a_link_that_is_held_delays_no_other_keep_alive_and_no_stop() {
     drawn_schedules(|sim| {
@@ -387,7 +431,7 @@ fn the_lease_task_that_holds_the_session_last_ends() {
         });
         let session = EngineHold::downgrade(&engine);
         drop(engine);
-        wz_host_sync::sleep_ms(2 * TICK_MS);
+        others_run_for(2 * TICK_MS);
         assert!(session.upgrade().is_none(), "the task let go of it");
     });
 }
@@ -590,6 +634,121 @@ fn the_lease_task_keeps_the_programs_time() {
         );
         start_unread(&engine).expect("the read task starts");
         sim.heard_in_program_time(&time, TICK_MS);
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// Under the policies a release library states together (a lease task beside the read, several
+/// reads at once, a keep-alive after a link's last send), a peer whose stream took part of a frame
+/// keeps its link through a callback longer than its lease, far past `wait_before_close`, and has
+/// the frame whole once it reads again. Silent with another frame begun, it loses its link when its
+/// lease ran out and not at that wait. CONTROLS: each frame went in part, and the peer had not heard
+/// the first as the callback began. Turned red by a link that ends for the time its stream took
+/// nothing, or by a rest let go (`StreamFlow::write_owed`).
+#[cfg(all(
+    wz_runtime_link_owes,
+    feature = "keep-alive-after-send",
+    feature = "concurrent-reads"
+))]
+#[test]
+fn a_frame_begun_ends_no_link_in_a_long_callback_and_the_lease_alone_ends_one() {
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::policy::ConcurrentReads;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+
+    /// Far under the peer's lease, as a node that gives a blocking put up early states it.
+    const WAIT_MS: u64 = TICK_MS / 2;
+    /// The lease the session says, past the whole callback, so its peer holds it.
+    const OWN_LEASE_MS: u64 = 3 * LEASE_MS;
+    drawn_schedules(|sim| {
+        let peer =
+            sim.tcp_stand_in_leasing(STAND_IN_AT, super::ROUTER_ZID, LEASE_MS, CatchAll::Held);
+        let config = sim
+            .config()
+            .with(|config| CoopConfig {
+                lease_ms: OWN_LEASE_MS,
+                tx_queue: TxQueueConf {
+                    wait_before_close_us: WAIT_MS * 1_000,
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]);
+        let mut policy = policy_of(&config, LeaseBesideRead::On, KeepAlivePace::AfterLastSend);
+        policy
+            .select_concurrent_reads(ConcurrentReads::On)
+            .expect("the build's domain holds it");
+        let engine = sim.open_ip_under(config, policy);
+        sim.turns_to_rest();
+        assert_eq!(engine.faces_up(), 1);
+        let put = |payload: &[u8]| {
+            engine.publish_on_wire_all(
+                "demo/out",
+                &WireKey::literal(),
+                payload,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            )
+        };
+        let heard = || {
+            peer.seen(|seen| {
+                let puts = seen.samples.iter().filter(|put| put.0 == "demo/out");
+                puts.map(|put| put.1.clone()).collect::<Vec<_>>()
+            })
+        };
+        sim.waits_block();
+        let over = Arc::<Parker>::default();
+        {
+            let (clock, over) = (sim.clock(), over.clone());
+            subscribe(&engine, move || {
+                for tick in 1..=HELD_TICKS {
+                    if tick == HELD_TICKS {
+                        super::sim::room_again(STAND_IN_AT);
+                    }
+                    a_tick_passes(&clock);
+                    super::sim::speak_beside(STAND_IN_AT);
+                    turn_beside();
+                }
+                over.unpark();
+            });
+        }
+        sim.turns_to_rest();
+        sim.cut_the_next_write(STAND_IN_AT, 5);
+        put(b"first").expect("a frame begun is answered as sent");
+        assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
+        assert!(heard().is_empty(), "CONTROL: the peer has a part");
+        peer.push(KEY, b"1");
+        read_until(&engine, &over);
+        sim.turns_to_rest();
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(engine.faces_up(), 1, "the link stands past the callback");
+        sim.turns_to_rest();
+        assert_eq!(heard(), [b"first".to_vec()], "the frame is whole");
+
+        // Heard now, and silent from here on. A read of a link that owes its stream waits for its
+        // room too, so what passed is read off the clock.
+        let clock = sim.clock();
+        let heard_us = clock.now_us();
+        super::sim::speak_beside(STAND_IN_AT);
+        let _ = SessionDrive::read(&*engine, false);
+        sim.cut_the_next_write(STAND_IN_AT, 5);
+        put(b"second").expect("a frame begun is answered as sent");
+        assert_eq!(sim.cut_writes().len(), 2, "CONTROL: a part went first");
+        peer.freeze();
+        let mut passed_us = 0;
+        while engine.faces_up() == 1 && passed_us <= 2 * LEASE_MS * 1_000 {
+            sim.advance_ms(TICK_MS);
+            for _ in 0..READS_A_TICK {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+            passed_us = clock.now_us() - heard_us;
+        }
+        assert!(
+            (LEASE_MS * 1_000..=(LEASE_MS + 2 * TICK_MS) * 1_000).contains(&passed_us),
+            "let go {passed_us} us after its last word"
+        );
         SessionDrive::close(&*engine);
     });
 }

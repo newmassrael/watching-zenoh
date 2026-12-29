@@ -86,7 +86,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -904,6 +904,15 @@ EXT_EXAMPLES = "zenoh-ext-examples"
 #: The seconds an event of a scenario that never comes is waited for. A verdict on what came never
 #: depends on it: it ends the wait for a line the program was never going to print.
 EVENT_BOUND_S = 120.0
+#: What a program that dials is started with besides the row's arguments. Its open ends when the
+#: declarations of the peer it dialled have come, and without them after `scouting/delay`, 500 ms
+#: unless it is told (zenoh 1.10.2 `zenoh/src/net/runtime/orchestrator.rs` @ `async fn start_peer`): on a busy host a
+#: get then asks before its session knows of the queryable, and nobody answers it. The delay given
+#: here outlasts every wait of a scenario, so a program goes on at the declarations or not at all, and
+#: a scenario whose declarations never came says so (`still_opening`).
+DIALLED_OPEN = ("--cfg", f"scouting/delay:{2 * EVENT_BOUND_S * 1000:.0f}")
+#: What upstream's programs print before they open their session, those that print anything there.
+OPENING = "Opening session..."
 #: The seconds a program the scenario stops is given to end before it is killed.
 STOP_GRACE_S = 3.0
 
@@ -1246,6 +1255,21 @@ def host_world() -> World:
     return World(free_port, Running, time.monotonic, lambda: time.sleep(0.02))
 
 
+def dials(role: gate.Role) -> bool:
+    return "-e" in role.args
+
+
+def still_opening(roles: Iterable[gate.Role], started: dict[str, Running], printed: Callable[[str], list[str]]) -> str:
+    """The programs that dialled and are in their open yet, which the declarations of the peer they
+    dialled would have ended; nothing when there is none."""
+    return "; ".join(
+        f"{role.name} is in its open yet: the declarations of the peer it dialled never came"
+        for role in roles
+        if dials(role) and role.name in started and not started[role.name].ended()
+        and printed(role.name)[-1:] in ([], [OPENING])
+    )
+
+
 def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]], logs: pathlib.Path,
                  world: World) -> Ran | Unbuilt:
     """Take the steps of `row` in order on one arm in `world`, with the programs' output under `logs`, and end the
@@ -1283,6 +1307,8 @@ def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]],
             return f"{step.role} never said {text!r}"
         role = roles[step.role]
         argv = [str(built[role.program]), *(substitute(arg, port) for arg in role.args)]
+        if dials(role):
+            argv += DIALLED_OPEN
         started[role.name] = world.start(argv, logs / f"{role.name}.out", logs / f"{role.name}.err")
         if role.mode == "stand" or world.came(started[role.name].ended, lambda: False):
             return ""
@@ -1290,8 +1316,8 @@ def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]],
 
     try:
         missing = next(filter(None, map(take, row.steps)), "")
-        if not missing:
-            world.came(settled, lambda: False)
+        if missing or not world.came(settled, lambda: False):
+            missing = "; ".join(filter(None, (missing, still_opening(row.roles, started, printed))))
     finally:
         for running in started.values():
             running.stop()
@@ -2505,12 +2531,14 @@ def selftest_examples_bridge() -> None:
 class Scripted:
     """The programs of a scenario as the selftest plays them, on a clock of looks: `z_sub` says it
     listens at the first look after it stands and what it received at the first after `z_put` ran,
-    `z_put` ends with 3 where nobody listens yet, `z_quit` ends with 4 having said nothing."""
+    `z_put` ends with 3 where nobody listens yet, `z_quit` ends with 4 having said nothing, `z_open`
+    never comes out of its open."""
 
     def __init__(self) -> None:
         self.looks = 0
         self.listens = self.put = False
         self.programs: list[Scripted.Program] = []
+        self.argv: list[list[str]] = []
 
     class Program:
         def __init__(self, name: str, out: pathlib.Path) -> None:
@@ -2536,12 +2564,15 @@ class Scripted:
         for file in (out, err):
             file.write_text("", encoding="utf-8")
         program = Scripted.Program(argv[0], out)
+        self.argv.append(argv)
         self.programs.append(program)
         if program.name == "z_put":
             self.put = True
             program.code = "exit 0" if self.listens else "exit 3"
         elif program.name == "z_quit":
             program.code = "exit 4"
+        elif program.name == "z_open":
+            program.say(OPENING)
         return program
 
     def look_again(self) -> None:
@@ -2563,11 +2594,11 @@ def selftest_scenario_events() -> None:
     """A scenario goes on at what its programs say and not after a time: a runner that starts the next
     program without the word finds it refused, and one that ends the scenario with the last role's
     end reads no line of what was received."""
-    built: dict[str, pathlib.Path | list[str]] = {name: pathlib.Path(name) for name in ("z_sub", "z_put", "z_quit")}
+    built: dict[str, pathlib.Path | list[str]] = {name: pathlib.Path(name) for name in ("z_sub", "z_put", "z_quit", "z_open")}
 
-    def ran(roles: str, observe: str) -> tuple[Ran, int]:
+    def ran(roles: str, observe: str, script: Scripted | None = None) -> tuple[Ran, int]:
         row = gate.parse_examples_table(f"a\t{roles}\t{observe}\tsame\tyes\tx\n")["a"]
-        script = Scripted()
+        script = script or Scripted()
         with tempfile.TemporaryDirectory(prefix="z8-events-") as tmp:
             done = run_scenario(row, built, pathlib.Path(tmp), script.world())
         assert isinstance(done, Ran), done
@@ -2586,6 +2617,20 @@ def selftest_scenario_events() -> None:
     done, looks = ran("sub:stand=z_sub ; sub:says=Bound", "sub >=1 Press")
     assert (done.endings, done.missing) == ({"sub": "stopped"}, "sub never said 'Bound'"), done
     assert looks == EVENT_BOUND_S, looks
+    # A program that dials is told to wait for what the other declared, one that listens is not.
+    script = Scripted()
+    ran("sub:stand=z_sub -l {ep} ; sub:says=Press ; put:run=z_put -e {ep}", "put exit 0", script)
+    assert script.argv == [["z_sub", "-l", "tcp/127.0.0.1:7001"],
+                           ["z_put", "-e", "tcp/127.0.0.1:7001", *DIALLED_OPEN]], script.argv
+    # The declarations never come: the scenario says that of the program that waits for them, whether
+    # it is waited for to end or only looked at, and not of one that came out of its open.
+    unheard = "get is in its open yet: the declarations of the peer it dialled never came"
+    done, _ = ran("get:run=z_open -e {ep}", "get exit 0")
+    assert done.missing == f"get never ended; {unheard}", done
+    done, _ = ran("get:stand=z_open -e {ep}", "get =1 Received")
+    assert done.missing == unheard, done
+    done, _ = ran("sub:stand=z_sub -e {ep}", "sub =1 Received")
+    assert done.missing == "", done
 
 
 def read_argv(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:

@@ -53,7 +53,7 @@ use wz_session_core::query_sink::AnswerParts;
 
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
-use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyMeta, ReplyOut};
 use wz_session_core::sample::{EncodingRef, QosLevel, SampleKind, SourceRef, TimestampHint};
 
 // What a record on the heap is built with; a build with no cache on the heap names none of it.
@@ -168,6 +168,8 @@ use core::ptr::NonNull;
 pub use memory::{lent_span_bytes, CacheIn, CacheMemory, CacheMemoryAt, Overflow};
 use records::{CacheTable, Record, RecordQueue, Reserved};
 use wz_session_core::byte_run::ReplyRun;
+#[cfg(feature = "owed-answers")]
+use wz_session_core::query_sink::QueryRow;
 use wz_session_core::reply_stage::ReplyEncoding;
 use wz_session_core::sink::SampleRef;
 
@@ -279,6 +281,27 @@ impl HeldSamples for QueuedSamples<'_> {
                 keyexpr: self.keyexpr,
                 ..kept
             });
+        });
+    }
+}
+
+#[cfg(feature = "owed-answers")]
+impl QueuedSamples<'_> {
+    /// Call `each` with the samples kept past the `first` oldest, oldest first, until it answers
+    /// `false`.
+    fn each_from(&self, first: u32, each: &mut dyn FnMut(&Answered<'_>) -> bool) {
+        let mut before = first;
+        self.queue.each_while(self.table, &mut |record| {
+            if before > 0 {
+                before -= 1;
+                return true;
+            }
+            // SAFETY: as `Self::for_each_held`'s.
+            let kept = unsafe { Answered::at(record) };
+            each(&Answered {
+                keyexpr: self.keyexpr,
+                ..kept
+            })
         });
     }
 }
@@ -635,7 +658,8 @@ impl TimeFilter for ChosenTime {
 /// It holds no reach of the table ([`CacheIn`] adds it): each call is handed the table, under the
 /// one take of its lock the caller makes, so the cache is data of its publisher's row, which the
 /// publisher's put and its queryable's answer read alike, as zenoh-pico's cache is read under its
-/// one mutex. Its samples are the cache's alone: a put of another cache never lets one go.
+/// one mutex. A put of another cache lets one of its samples go only where it keeps more than its share
+/// of a full table.
 #[derive(Clone, Copy, Debug)]
 pub struct CacheRows {
     queue: RecordQueue,
@@ -725,6 +749,79 @@ impl CacheRows {
         answer_from_ring(&held, view, out, now_ntp64, self.replies_config, filter);
     }
 
+    /// [`Self::answer`], which stops at a sample the query's link has no room for, and keeps what is left
+    /// then ([`CacheIn::answer_owing`]).
+    #[cfg(feature = "owed-answers")]
+    pub(crate) fn answer_owing<F: TimeFilter>(
+        &self,
+        table: &mut CacheTable,
+        keyexpr: &str,
+        view: &QueryRef<'_>,
+        out: &mut dyn ReplyOut,
+        (now_ntp64, filter): (u64, &F),
+        keep: &dyn Fn() -> Option<QueryRow>,
+    ) -> Answer {
+        let held = self.held(table, keyexpr);
+        let (asked, skip) = read_query(&held, view, now_ntp64, filter);
+        let mut span = Span {
+            next: 0,
+            end: u32::try_from(self.queue.len(table)).unwrap_or(u32::MAX),
+        };
+        let config = self.replies_config;
+        if !send_span(&held, &asked, &mut span, skip, out, config, true) {
+            return Answer::Whole;
+        }
+        let row = keep();
+        match row {
+            Some(row) if self.queue.owe(table, row, AnswerLeft { span, asked }) => {
+                Answer::Owed(row)
+            }
+            _ => Answer::Short(row),
+        }
+    }
+
+    /// Go on with what the cache owes the query `row` names ([`CacheIn::go_on`]).
+    ///
+    /// # Safety
+    /// [`CacheIn::go_on`]'s.
+    #[cfg(feature = "owed-answers")]
+    pub(crate) unsafe fn go_on<F: TimeFilter>(
+        &self,
+        table: &mut CacheTable,
+        keyexpr: &str,
+        row: QueryRow,
+        out: &mut dyn ReplyOut,
+        stops: bool,
+    ) -> Option<Owes> {
+        let id = self.queue.owed_to(table, row)?;
+        // SAFETY: the caller's, that the cache owes with `F` alone; the queue owes by the block.
+        let (asked, mut span) = unsafe { self.queue.left_in::<F>(table, id) };
+        let held = self.held(table, keyexpr);
+        let config = self.replies_config;
+        if send_span(&held, asked, &mut span, 0, out, config, stops) {
+            self.queue.leave_at(table, id, span);
+            return Some(Owes::Still);
+        }
+        self.queue.owes_no_more(table, row);
+        Some(Owes::Nothing)
+    }
+
+    /// The cache's samples in `table`, every one on `keyexpr`.
+    #[cfg(feature = "owed-answers")]
+    fn held<'t>(&self, table: &'t CacheTable, keyexpr: &'t str) -> QueuedSamples<'t> {
+        QueuedSamples {
+            table,
+            queue: self.queue,
+            keyexpr,
+        }
+    }
+
+    /// The queue, by which the cache keeps what it owes.
+    #[cfg(feature = "owed-answers")]
+    pub(crate) fn queue(&self) -> &RecordQueue {
+        &self.queue
+    }
+
     /// How many samples the cache keeps in `table`.
     pub(crate) fn live(&self, table: &CacheTable) -> usize {
         self.queue.len(table)
@@ -747,6 +844,27 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     replies_config: RepliesConfig,
     filter: &F,
 ) {
+    let (asked, mut skip) = read_query(ring, view, now_ntp64, filter);
+    ring.for_each_held(&mut |s| {
+        if !asked.holds(s) {
+            return;
+        }
+        if skip > 0 {
+            skip -= 1;
+            return;
+        }
+        warn_refused(send_sample(s, out, replies_config));
+    });
+}
+
+/// What the query `view` asks of the samples of `ring`, and how many of the oldest that match its `_max`
+/// leaves out.
+fn read_query<R: HeldSamples + ?Sized, F: TimeFilter>(
+    ring: &R,
+    view: &QueryRef<'_>,
+    now_ntp64: u64,
+    filter: &F,
+) -> (Asked<F>, usize) {
     let params = cache_params(view.parameters);
     let sn_range = params.sn.map(parse_sn_range);
     // Read as upstream reads it, a `u32`: a cap past one caps no ring's samples, as no cap does.
@@ -760,85 +878,184 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     // rejects, leaves this `None` = unfiltered, which is what upstream does with
     // a range it cannot read.
     let time_range = params.time.and_then(|value| filter.read(value, now_ntp64));
-    let matches = |s: &Answered<'_>| held_matches::<F>(&s.sample, sn_range, time_range.as_ref());
+    let asked = Asked::<F> {
+        sn: sn_range,
+        time: time_range,
+    };
 
     // `_max`: keep the newest `m` (the ring tail), still replied oldest-first. The ring is walked
     // twice, counting and then replying, so an answer keeps no list of its own.
     let mut matched = 0usize;
     ring.for_each_held(&mut |s| {
-        if matches(s) {
+        if asked.holds(s) {
             matched += 1;
         }
     });
-    let mut skip = max.map_or(0, |m| matched.saturating_sub(m));
+    let skip = max.map_or(0, |m| matched.saturating_sub(m));
+    (asked, skip)
+}
 
-    ring.for_each_held(&mut |s| {
-        if !matches(s) {
-            return;
+/// Send the samples `asked` holds of those at `span` in `ring`, oldest first, but for the first
+/// `skip`. With `stops`, one the query's link had no room for ends the walk, `span` left to begin with
+/// it: whether one did, which the walk's caller goes on from or gives the answer up at
+/// ([`ReplyOut::goes_on`]). Every other refusal is warned about and the walk goes on.
+// Out of line: an answer begun and one gone on with are sent by this one body.
+#[cfg(feature = "owed-answers")]
+#[inline(never)]
+fn send_span<F: TimeFilter>(
+    ring: &QueuedSamples<'_>,
+    asked: &Asked<F>,
+    span: &mut Span,
+    mut skip: usize,
+    out: &mut dyn ReplyOut,
+    replies_config: RepliesConfig,
+    stops: bool,
+) -> bool {
+    let mut stopped = false;
+    out.goes_on(stops);
+    ring.each_from(span.next, &mut |s| {
+        if span.next >= span.end {
+            return false;
         }
-        if skip > 0 {
-            skip -= 1;
-            return;
+        if asked.holds(s) {
+            if skip > 0 {
+                skip -= 1;
+            } else {
+                let sent = send_sample(s, out, replies_config);
+                if stops && sent == Err(ReplyError::NoRoom) {
+                    stopped = true;
+                    return false;
+                }
+                warn_refused(sent);
+            }
         }
-        // Both arms carry the sample's source_info (the inner-body ext id 0x01)
-        // so a recovery subscriber re-keys / reorders it. The emission is gated
-        // `reply-source-info` at the codec (default OFF = the recovery reply is
-        // source_info-free, i.e. advanced-cache without the advanced-recovery
-        // composition); the cache passes it unconditionally.
-        //
-        // R311y561 — the KIND decides the arm. zenoh replies the cached `Sample`
-        // whole, so a cached DELETE comes back as a Del reply; replaying it on
-        // the Put arm would resurrect the deleted key on the recovering
-        // subscriber. The `_sn` / `_max` / `_time` filters above are
-        // kind-agnostic on purpose: a Del occupies its sequence number exactly
-        // like a Put, so excluding it from a range would re-introduce the
-        // apparent gap the shared counter exists to avoid.
-        //
-        // R311y562 — the reply now carries the sample's ENCODING and
-        // ATTACHMENT too, through the one [`ReplyMeta`] seam. Both were
-        // previously dropped: the Put arm passed a literal `None` encoding and
-        // no arm had an attachment slot alongside a timestamp, so a recovered
-        // sample arrived stripped of both. The Del arm carries neither, and
-        // that is the wire's rule rather than a leftover — see
-        // `AnswerParts::keyed_del_meta`.
-        // R2596 — `replies_config` OVERRIDES the query's QoS on every reply,
-        // both arms, which is what upstream's `SampleBuilder` chain and pico's
-        // `z_query_reply_options_t` each do. Set on the shared `meta` so the
-        // Put and Del arms cannot drift.
-        let sample = &s.sample;
-        let timestamp = sample
-            .timestamp
-            .and_then(|(time, zid)| TimestampHint::new(time, zid));
-        let source_info = sample.source_info.map(SourceRef::to_info);
-        let meta = ReplyMeta::new()
-            .with_timestamp(timestamp.as_ref())
-            .with_source_info(source_info.as_ref())
-            .with_qos(Some(replies_config.qos()));
-        // R3063 -- a sample cached as a buffer of shared memory is replied AS the buffer, so a
-        // recovering subscriber that can map the segment is sent the descriptor again, as
-        // upstream's cache replies the sample it holds. The bytes argument is the buffer's own
-        // either way, for a sink that cannot stage one.
-        #[cfg(feature = "transport-shm")]
-        let meta = meta.with_shared(s.shared);
-        let staged = match sample.kind {
-            SampleKind::Put => out.send(AnswerParts::keyed_meta_run(
-                s.keyexpr,
-                ReplyRun::of(sample.payload),
-                meta.with_encoding_run(sample.encoding.map(|(packed_id, schema)| ReplyEncoding {
-                    packed_id,
-                    schema: schema.map(ReplyRun::of),
-                }))
-                .with_attachment(sample.attachment),
-            )),
-            SampleKind::Del => out.send(AnswerParts::keyed_del_meta(s.keyexpr, meta)),
-        };
-        // A refused sample is warned about and the replay goes on to the
-        // next, as upstream's does (`zenoh-ext/src/advanced_cache.rs`
-        // @ `Error replying to query`).
-        if let Err(e) = staged {
-            wz_session_core::diag_warn!("AdvancedCache{{}} Error replying to query: {}", e);
-        }
+        span.next += 1;
+        true
     });
+    out.goes_on(false);
+    stopped
+}
+
+/// What a query asks of a cache's samples: the ranges of its `_sn` and its `_time`, each `None` for no
+/// filter.
+struct Asked<F: TimeFilter> {
+    sn: Option<(Option<u32>, Option<u32>)>,
+    time: Option<F::Range>,
+}
+
+impl<F: TimeFilter> Asked<F> {
+    fn holds(&self, s: &Answered<'_>) -> bool {
+        held_matches::<F>(&s.sample, self.sn, self.time.as_ref())
+    }
+}
+
+/// The samples of a cache an answer has still to go through, by their places from the oldest kept: one
+/// let go of moves both ends (`records::RecordQueue::owes_one_less`).
+#[cfg(feature = "owed-answers")]
+#[derive(Clone, Copy)]
+struct Span {
+    next: u32,
+    end: u32,
+}
+
+/// What is left of an answer that stopped at a sample the query's link had no room for
+/// ([`CacheIn::answer_owing`]): that sample and those kept after it as the query came, so one put later,
+/// which the asker is sent as it is put, is not answered with too.
+#[cfg(feature = "owed-answers")]
+struct AnswerLeft<F: TimeFilter> {
+    span: Span,
+    asked: Asked<F>,
+}
+
+/// How far an answer went while its query's callback ran ([`CacheIn::answer_owing`]).
+#[cfg(feature = "owed-answers")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Every sample was sent or refused for good.
+    Whole,
+    /// The cache owes the rest to the query this names, which its host kept ([`CacheIn::go_on`]).
+    Owed(QueryRow),
+    /// The rest is owed by nobody: the query was not kept, or is by this name and the cache has no room
+    /// for what is left or stands no more.
+    Short(Option<QueryRow>),
+}
+
+/// What a cache owes a query it went on with ([`CacheIn::go_on`]).
+#[cfg(feature = "owed-answers")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owes {
+    /// The rest: its answer stopped again for want of its link's room.
+    Still,
+    /// Nothing more: its answer went whole, and the cache holds nothing of it.
+    Nothing,
+}
+
+/// Warn about a sample `sent` refused: the replay goes on to the next, as upstream's does
+/// (`zenoh-ext/src/advanced_cache.rs` @ `Error replying to query`).
+fn warn_refused(sent: Result<(), ReplyError>) {
+    if let Err(e) = sent {
+        wz_session_core::diag_warn!("AdvancedCache{{}} Error replying to query: {}", e);
+    }
+}
+
+/// Reply the sample `s` with the QoS of `replies_config`.
+fn send_sample(
+    s: &Answered<'_>,
+    out: &mut dyn ReplyOut,
+    replies_config: RepliesConfig,
+) -> Result<(), ReplyError> {
+    // Both arms carry the sample's source_info (the inner-body ext id 0x01)
+    // so a recovery subscriber re-keys / reorders it. The emission is gated
+    // `reply-source-info` at the codec (default OFF = the recovery reply is
+    // source_info-free, i.e. advanced-cache without the advanced-recovery
+    // composition); the cache passes it unconditionally.
+    //
+    // R311y561 — the KIND decides the arm. zenoh replies the cached `Sample`
+    // whole, so a cached DELETE comes back as a Del reply; replaying it on
+    // the Put arm would resurrect the deleted key on the recovering
+    // subscriber. The `_sn` / `_max` / `_time` filters above are
+    // kind-agnostic on purpose: a Del occupies its sequence number exactly
+    // like a Put, so excluding it from a range would re-introduce the
+    // apparent gap the shared counter exists to avoid.
+    //
+    // R311y562 — the reply now carries the sample's ENCODING and
+    // ATTACHMENT too, through the one [`ReplyMeta`] seam. Both were
+    // previously dropped: the Put arm passed a literal `None` encoding and
+    // no arm had an attachment slot alongside a timestamp, so a recovered
+    // sample arrived stripped of both. The Del arm carries neither, and
+    // that is the wire's rule rather than a leftover — see
+    // `AnswerParts::keyed_del_meta`.
+    // R2596 — `replies_config` OVERRIDES the query's QoS on every reply,
+    // both arms, which is what upstream's `SampleBuilder` chain and pico's
+    // `z_query_reply_options_t` each do. Set on the shared `meta` so the
+    // Put and Del arms cannot drift.
+    let sample = &s.sample;
+    let timestamp = sample
+        .timestamp
+        .and_then(|(time, zid)| TimestampHint::new(time, zid));
+    let source_info = sample.source_info.map(SourceRef::to_info);
+    let meta = ReplyMeta::new()
+        .with_timestamp(timestamp.as_ref())
+        .with_source_info(source_info.as_ref())
+        .with_qos(Some(replies_config.qos()));
+    // R3063 -- a sample cached as a buffer of shared memory is replied AS the buffer, so a
+    // recovering subscriber that can map the segment is sent the descriptor again, as
+    // upstream's cache replies the sample it holds. The bytes argument is the buffer's own
+    // either way, for a sink that cannot stage one.
+    #[cfg(feature = "transport-shm")]
+    let meta = meta.with_shared(s.shared);
+    match sample.kind {
+        SampleKind::Put => out.send(AnswerParts::keyed_meta_run(
+            s.keyexpr,
+            ReplyRun::of(sample.payload),
+            meta.with_encoding_run(sample.encoding.map(|(packed_id, schema)| ReplyEncoding {
+                packed_id,
+                schema: schema.map(ReplyRun::of),
+            }))
+            .with_attachment(sample.attachment),
+        )),
+        SampleKind::Del => out.send(AnswerParts::keyed_del_meta(s.keyexpr, meta)),
+    }
 }
 
 /// Whether `held` lies in a query's `_sn` range and its `_time` range, each `None` for no filter.

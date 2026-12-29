@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 5a107e143fb507e6e9e72e7dc992f1367c9620f926742dcd8307576debf9dd10
+// source-hash: 6bfbb93b612f81febb412012c8f5d0904a7d18cb08d221b8c6b0884d25a527d2
 // source: transfer_peer.scxml
 
 
@@ -83,7 +83,7 @@
 // bytes). A machine of `ap` keeps its collections on the heap and stays held
 // to the lint.
 
-// SCE-MAP: transfer_peer.scxml:79 :: _machine
+// SCE-MAP: transfer_peer.scxml:81 :: _machine
 
 use core::time::Duration;
 use sce_rust_runtime::{Engine, StatePolicy};
@@ -312,65 +312,65 @@ pub const TRANSFER_PEER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         histories: &[
         ],
         transitions: &[
-            // Offering, transition at 93:5
+            // Offering, transition at 95:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(3)), false, false),
-            // Offering, transition at 94:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
             // Offering, transition at 96:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(0)), false, false),
-            // Offering, transition at 97:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(9)), false, false),
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(1)), false, false),
             // Offering, transition at 98:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(8)), false, false),
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(0)), false, false),
             // Offering, transition at 99:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(10)), false, false),
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(9)), false, false),
             // Offering, transition at 100:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(11)), false, false),
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(8)), false, false),
             // Offering, transition at 101:5
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(10)), false, false),
+            // Offering, transition at 102:5
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(11)), false, false),
+            // Offering, transition at 103:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(12)), false, true),
-            // Offering, transition at 104:5
+            // Offering, transition at 106:5
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(13)), false, true),
-            // Waiting, transition at 114:5
-            TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, false),
-            // Waiting, transition at 115:5
-            TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
             // Waiting, transition at 116:5
-            TransitionRow::new(Some(StateId(1)), Target::state(StateId(11)), false, false),
+            TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, false),
             // Waiting, transition at 117:5
+            TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
+            // Waiting, transition at 118:5
+            TransitionRow::new(Some(StateId(1)), Target::state(StateId(11)), false, false),
+            // Waiting, transition at 119:5
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(12)), false, false),
-            // Deferred, transition at 121:5
-            TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, false),
-            // Deferred, transition at 122:5
+            // Deferred, transition at 124:5
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(1)), false, false),
+            // Deferred, transition at 125:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, false),
-            // Deferred, transition at 123:5
+            // Deferred, transition at 126:5
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(12)), false, false),
-            // Accepted, transition at 127:5
-            TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
-            // Accepted, transition at 128:5
-            TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, false),
-            // Accepted, transition at 129:5
-            TransitionRow::new(Some(StateId(3)), Target::state(StateId(10)), false, false),
             // Accepted, transition at 130:5
-            TransitionRow::new(Some(StateId(3)), Target::state(StateId(11)), false, false),
+            TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
             // Accepted, transition at 131:5
-            TransitionRow::new(Some(StateId(3)), Target::state(StateId(12)), false, true),
+            TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, false),
+            // Accepted, transition at 132:5
+            TransitionRow::new(Some(StateId(3)), Target::state(StateId(10)), false, false),
+            // Accepted, transition at 133:5
+            TransitionRow::new(Some(StateId(3)), Target::state(StateId(11)), false, false),
             // Accepted, transition at 134:5
+            TransitionRow::new(Some(StateId(3)), Target::state(StateId(12)), false, true),
+            // Accepted, transition at 137:5
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(13)), false, true),
-            // Releasing, transition at 143:5
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(5)), false, false),
-            // Releasing, transition at 145:5
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(4)), false, false),
             // Releasing, transition at 146:5
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(7)), false, false),
-            // Releasing, transition at 147:5
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(8)), false, false),
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(5)), false, false),
             // Releasing, transition at 148:5
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(10)), false, false),
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(4)), false, false),
             // Releasing, transition at 149:5
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(11)), false, false),
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(7)), false, false),
             // Releasing, transition at 150:5
-            TransitionRow::new(Some(StateId(4)), Target::state(StateId(12)), false, true),
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(8)), false, false),
+            // Releasing, transition at 151:5
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(10)), false, false),
+            // Releasing, transition at 152:5
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(11)), false, false),
             // Releasing, transition at 153:5
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(12)), false, true),
+            // Releasing, transition at 156:5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(13)), false, true),
             // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
@@ -381,7 +381,7 @@ pub const TRANSFER_PEER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         null_event: ::sce_rust_runtime::EventId(17),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[/* Offering, transition at 93:5 */ EntryRow::at(0), /* Offering, transition at 94:5 */ EntryRow::at(2), /* Offering, transition at 96:5 */ EntryRow::at(4), /* Offering, transition at 97:5 */ EntryRow::at(6), /* Offering, transition at 98:5 */ EntryRow::at(8), /* Offering, transition at 99:5 */ EntryRow::at(10), /* Offering, transition at 100:5 */ EntryRow::at(12), /* Offering, transition at 101:5 */ EntryRow::at(14), /* Offering, transition at 104:5 */ EntryRow::at(16), /* Waiting, transition at 114:5 */ EntryRow::at(4), /* Waiting, transition at 115:5 */ EntryRow::at(18), /* Waiting, transition at 116:5 */ EntryRow::at(12), /* Waiting, transition at 117:5 */ EntryRow::at(14), /* Deferred, transition at 121:5 */ EntryRow::at(4), /* Deferred, transition at 122:5 */ EntryRow::at(12), /* Deferred, transition at 123:5 */ EntryRow::at(14), /* Accepted, transition at 127:5 */ EntryRow::at(20), /* Accepted, transition at 128:5 */ EntryRow::at(22), /* Accepted, transition at 129:5 */ EntryRow::at(10), /* Accepted, transition at 130:5 */ EntryRow::at(12), /* Accepted, transition at 131:5 */ EntryRow::at(14), /* Accepted, transition at 134:5 */ EntryRow::at(16), /* Releasing, transition at 143:5 */ EntryRow::at(24), /* Releasing, transition at 145:5 */ EntryRow::at(20), /* Releasing, transition at 146:5 */ EntryRow::at(26), /* Releasing, transition at 147:5 */ EntryRow::at(8), /* Releasing, transition at 148:5 */ EntryRow::at(10), /* Releasing, transition at 149:5 */ EntryRow::at(12), /* Releasing, transition at 150:5 */ EntryRow::at(14), /* Releasing, transition at 153:5 */ EntryRow::at(16), /* the document's initial transition */ EntryRow::at(4)],
+        entry_rows: &[/* Offering, transition at 95:5 */ EntryRow::at(0), /* Offering, transition at 96:5 */ EntryRow::at(2), /* Offering, transition at 98:5 */ EntryRow::at(4), /* Offering, transition at 99:5 */ EntryRow::at(6), /* Offering, transition at 100:5 */ EntryRow::at(8), /* Offering, transition at 101:5 */ EntryRow::at(10), /* Offering, transition at 102:5 */ EntryRow::at(12), /* Offering, transition at 103:5 */ EntryRow::at(14), /* Offering, transition at 106:5 */ EntryRow::at(16), /* Waiting, transition at 116:5 */ EntryRow::at(4), /* Waiting, transition at 117:5 */ EntryRow::at(18), /* Waiting, transition at 118:5 */ EntryRow::at(12), /* Waiting, transition at 119:5 */ EntryRow::at(14), /* Deferred, transition at 124:5 */ EntryRow::at(2), /* Deferred, transition at 125:5 */ EntryRow::at(12), /* Deferred, transition at 126:5 */ EntryRow::at(14), /* Accepted, transition at 130:5 */ EntryRow::at(20), /* Accepted, transition at 131:5 */ EntryRow::at(22), /* Accepted, transition at 132:5 */ EntryRow::at(10), /* Accepted, transition at 133:5 */ EntryRow::at(12), /* Accepted, transition at 134:5 */ EntryRow::at(14), /* Accepted, transition at 137:5 */ EntryRow::at(16), /* Releasing, transition at 146:5 */ EntryRow::at(24), /* Releasing, transition at 148:5 */ EntryRow::at(20), /* Releasing, transition at 149:5 */ EntryRow::at(26), /* Releasing, transition at 150:5 */ EntryRow::at(8), /* Releasing, transition at 151:5 */ EntryRow::at(10), /* Releasing, transition at 152:5 */ EntryRow::at(12), /* Releasing, transition at 153:5 */ EntryRow::at(14), /* Releasing, transition at 156:5 */ EntryRow::at(16), /* the document's initial transition */ EntryRow::at(4)],
         entry_paths: &[/* entering Accepted */ EntryStep::count(1), /* Accepted */ EntryStep::new(StateId(3), false), /* entering Waiting */ EntryStep::count(1), /* Waiting */ EntryStep::new(StateId(1), false), /* entering Offering */ EntryStep::count(1), /* Offering */ EntryStep::new(StateId(0), false), /* entering Unanswered */ EntryStep::count(1), /* Unanswered */ EntryStep::new(StateId(9), false), /* entering Refused */ EntryStep::count(1), /* Refused */ EntryStep::new(StateId(8), false), /* entering Aborted */ EntryStep::count(1), /* Aborted */ EntryStep::new(StateId(10), false), /* entering Gone */ EntryStep::count(1), /* Gone */ EntryStep::new(StateId(11), false), /* entering Cancelled */ EntryStep::count(1), /* Cancelled */ EntryStep::new(StateId(12), false), /* entering Stalled */ EntryStep::count(1), /* Stalled */ EntryStep::new(StateId(13), false), /* entering Deferred */ EntryStep::count(1), /* Deferred */ EntryStep::new(StateId(2), false), /* entering Releasing */ EntryStep::count(1), /* Releasing */ EntryStep::new(StateId(4), false), /* entering Sent */ EntryStep::count(1), /* Sent */ EntryStep::new(StateId(6), false), /* entering Released */ EntryStep::count(1), /* Released */ EntryStep::new(StateId(5), false), /* entering Unconfirmed */ EntryStep::count(1), /* Unconfirmed */ EntryStep::new(StateId(7), false)],
         history: None,
         parallel: None,
@@ -389,7 +389,7 @@ pub const TRANSFER_PEER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
         candidates: Some(CandidateRows {
             first_cell: &[/* Offering */ 0, /* Waiting */ 9, /* Deferred */ 13, /* Accepted */ 16, /* Releasing */ 22, /* Released */ 30, /* Sent */ 30, /* Unconfirmed */ 30, /* Refused */ 30, /* Unanswered */ 30, /* Aborted */ 30, /* Gone */ 30, /* Cancelled */ 30, /* Stalled */ 30, /* end */ 30],
             cells: &[/* Offering on answer.accepted */ CandidateCell::new(EventId(0), 0), /* Offering on answer.busy */ CandidateCell::new(EventId(1), 2), /* Offering on answer.late */ CandidateCell::new(EventId(2), 4), /* Offering on answer.never */ CandidateCell::new(EventId(3), 6), /* Offering on message.cancelled */ CandidateCell::new(EventId(7), 8), /* Offering on peer.aborted */ CandidateCell::new(EventId(8), 10), /* Offering on peer.gone */ CandidateCell::new(EventId(9), 12), /* Offering on peer.refused */ CandidateCell::new(EventId(10), 14), /* Offering on peer.stalled */ CandidateCell::new(EventId(11), 16), /* Waiting on message.cancelled */ CandidateCell::new(EventId(7), 18), /* Waiting on peer.gone */ CandidateCell::new(EventId(9), 20), /* Waiting on retry.due */ CandidateCell::new(EventId(14), 22), /* Waiting on transfer.moving */ CandidateCell::new(EventId(15), 24), /* Deferred on message.cancelled */ CandidateCell::new(EventId(7), 26), /* Deferred on peer.gone */ CandidateCell::new(EventId(9), 28), /* Deferred on transfer.next */ CandidateCell::new(EventId(16), 30), /* Accepted on message.cancelled */ CandidateCell::new(EventId(7), 32), /* Accepted on peer.aborted */ CandidateCell::new(EventId(8), 34), /* Accepted on peer.gone */ CandidateCell::new(EventId(9), 36), /* Accepted on peer.stalled */ CandidateCell::new(EventId(11), 38), /* Accepted on release.due */ CandidateCell::new(EventId(12), 40), /* Accepted on release.none */ CandidateCell::new(EventId(13), 42), /* Releasing on end.confirmed */ CandidateCell::new(EventId(4), 44), /* Releasing on end.late */ CandidateCell::new(EventId(5), 46), /* Releasing on end.never */ CandidateCell::new(EventId(6), 48), /* Releasing on message.cancelled */ CandidateCell::new(EventId(7), 50), /* Releasing on peer.aborted */ CandidateCell::new(EventId(8), 52), /* Releasing on peer.gone */ CandidateCell::new(EventId(9), 54), /* Releasing on peer.refused */ CandidateCell::new(EventId(10), 56), /* Releasing on peer.stalled */ CandidateCell::new(EventId(11), 58)],
-            candidates: &[/* Offering, transition at 93:5 */ Candidate::count(1), /* Offering, transition at 93:5 */ Candidate::new(TransitionId(0)), /* Offering, transition at 94:5 */ Candidate::count(1), /* Offering, transition at 94:5 */ Candidate::new(TransitionId(1)), /* Offering, transition at 96:5 */ Candidate::count(1), /* Offering, transition at 96:5 */ Candidate::new(TransitionId(2)), /* Offering, transition at 97:5 */ Candidate::count(1), /* Offering, transition at 97:5 */ Candidate::new(TransitionId(3)), /* Offering, transition at 101:5 */ Candidate::count(1), /* Offering, transition at 101:5 */ Candidate::new(TransitionId(7)), /* Offering, transition at 99:5 */ Candidate::count(1), /* Offering, transition at 99:5 */ Candidate::new(TransitionId(5)), /* Offering, transition at 100:5 */ Candidate::count(1), /* Offering, transition at 100:5 */ Candidate::new(TransitionId(6)), /* Offering, transition at 98:5 */ Candidate::count(1), /* Offering, transition at 98:5 */ Candidate::new(TransitionId(4)), /* Offering, transition at 104:5 */ Candidate::count(1), /* Offering, transition at 104:5 */ Candidate::new(TransitionId(8)), /* Waiting, transition at 117:5 */ Candidate::count(1), /* Waiting, transition at 117:5 */ Candidate::new(TransitionId(12)), /* Waiting, transition at 116:5 */ Candidate::count(1), /* Waiting, transition at 116:5 */ Candidate::new(TransitionId(11)), /* Waiting, transition at 114:5 */ Candidate::count(1), /* Waiting, transition at 114:5 */ Candidate::new(TransitionId(9)), /* Waiting, transition at 115:5 */ Candidate::count(1), /* Waiting, transition at 115:5 */ Candidate::new(TransitionId(10)), /* Deferred, transition at 123:5 */ Candidate::count(1), /* Deferred, transition at 123:5 */ Candidate::new(TransitionId(15)), /* Deferred, transition at 122:5 */ Candidate::count(1), /* Deferred, transition at 122:5 */ Candidate::new(TransitionId(14)), /* Deferred, transition at 121:5 */ Candidate::count(1), /* Deferred, transition at 121:5 */ Candidate::new(TransitionId(13)), /* Accepted, transition at 131:5 */ Candidate::count(1), /* Accepted, transition at 131:5 */ Candidate::new(TransitionId(20)), /* Accepted, transition at 129:5 */ Candidate::count(1), /* Accepted, transition at 129:5 */ Candidate::new(TransitionId(18)), /* Accepted, transition at 130:5 */ Candidate::count(1), /* Accepted, transition at 130:5 */ Candidate::new(TransitionId(19)), /* Accepted, transition at 134:5 */ Candidate::count(1), /* Accepted, transition at 134:5 */ Candidate::new(TransitionId(21)), /* Accepted, transition at 127:5 */ Candidate::count(1), /* Accepted, transition at 127:5 */ Candidate::new(TransitionId(16)), /* Accepted, transition at 128:5 */ Candidate::count(1), /* Accepted, transition at 128:5 */ Candidate::new(TransitionId(17)), /* Releasing, transition at 143:5 */ Candidate::count(1), /* Releasing, transition at 143:5 */ Candidate::new(TransitionId(22)), /* Releasing, transition at 145:5 */ Candidate::count(1), /* Releasing, transition at 145:5 */ Candidate::new(TransitionId(23)), /* Releasing, transition at 146:5 */ Candidate::count(1), /* Releasing, transition at 146:5 */ Candidate::new(TransitionId(24)), /* Releasing, transition at 150:5 */ Candidate::count(1), /* Releasing, transition at 150:5 */ Candidate::new(TransitionId(28)), /* Releasing, transition at 148:5 */ Candidate::count(1), /* Releasing, transition at 148:5 */ Candidate::new(TransitionId(26)), /* Releasing, transition at 149:5 */ Candidate::count(1), /* Releasing, transition at 149:5 */ Candidate::new(TransitionId(27)), /* Releasing, transition at 147:5 */ Candidate::count(1), /* Releasing, transition at 147:5 */ Candidate::new(TransitionId(25)), /* Releasing, transition at 153:5 */ Candidate::count(1), /* Releasing, transition at 153:5 */ Candidate::new(TransitionId(29))],
+            candidates: &[/* Offering, transition at 95:5 */ Candidate::count(1), /* Offering, transition at 95:5 */ Candidate::new(TransitionId(0)), /* Offering, transition at 96:5 */ Candidate::count(1), /* Offering, transition at 96:5 */ Candidate::new(TransitionId(1)), /* Offering, transition at 98:5 */ Candidate::count(1), /* Offering, transition at 98:5 */ Candidate::new(TransitionId(2)), /* Offering, transition at 99:5 */ Candidate::count(1), /* Offering, transition at 99:5 */ Candidate::new(TransitionId(3)), /* Offering, transition at 103:5 */ Candidate::count(1), /* Offering, transition at 103:5 */ Candidate::new(TransitionId(7)), /* Offering, transition at 101:5 */ Candidate::count(1), /* Offering, transition at 101:5 */ Candidate::new(TransitionId(5)), /* Offering, transition at 102:5 */ Candidate::count(1), /* Offering, transition at 102:5 */ Candidate::new(TransitionId(6)), /* Offering, transition at 100:5 */ Candidate::count(1), /* Offering, transition at 100:5 */ Candidate::new(TransitionId(4)), /* Offering, transition at 106:5 */ Candidate::count(1), /* Offering, transition at 106:5 */ Candidate::new(TransitionId(8)), /* Waiting, transition at 119:5 */ Candidate::count(1), /* Waiting, transition at 119:5 */ Candidate::new(TransitionId(12)), /* Waiting, transition at 118:5 */ Candidate::count(1), /* Waiting, transition at 118:5 */ Candidate::new(TransitionId(11)), /* Waiting, transition at 116:5 */ Candidate::count(1), /* Waiting, transition at 116:5 */ Candidate::new(TransitionId(9)), /* Waiting, transition at 117:5 */ Candidate::count(1), /* Waiting, transition at 117:5 */ Candidate::new(TransitionId(10)), /* Deferred, transition at 126:5 */ Candidate::count(1), /* Deferred, transition at 126:5 */ Candidate::new(TransitionId(15)), /* Deferred, transition at 125:5 */ Candidate::count(1), /* Deferred, transition at 125:5 */ Candidate::new(TransitionId(14)), /* Deferred, transition at 124:5 */ Candidate::count(1), /* Deferred, transition at 124:5 */ Candidate::new(TransitionId(13)), /* Accepted, transition at 134:5 */ Candidate::count(1), /* Accepted, transition at 134:5 */ Candidate::new(TransitionId(20)), /* Accepted, transition at 132:5 */ Candidate::count(1), /* Accepted, transition at 132:5 */ Candidate::new(TransitionId(18)), /* Accepted, transition at 133:5 */ Candidate::count(1), /* Accepted, transition at 133:5 */ Candidate::new(TransitionId(19)), /* Accepted, transition at 137:5 */ Candidate::count(1), /* Accepted, transition at 137:5 */ Candidate::new(TransitionId(21)), /* Accepted, transition at 130:5 */ Candidate::count(1), /* Accepted, transition at 130:5 */ Candidate::new(TransitionId(16)), /* Accepted, transition at 131:5 */ Candidate::count(1), /* Accepted, transition at 131:5 */ Candidate::new(TransitionId(17)), /* Releasing, transition at 146:5 */ Candidate::count(1), /* Releasing, transition at 146:5 */ Candidate::new(TransitionId(22)), /* Releasing, transition at 148:5 */ Candidate::count(1), /* Releasing, transition at 148:5 */ Candidate::new(TransitionId(23)), /* Releasing, transition at 149:5 */ Candidate::count(1), /* Releasing, transition at 149:5 */ Candidate::new(TransitionId(24)), /* Releasing, transition at 153:5 */ Candidate::count(1), /* Releasing, transition at 153:5 */ Candidate::new(TransitionId(28)), /* Releasing, transition at 151:5 */ Candidate::count(1), /* Releasing, transition at 151:5 */ Candidate::new(TransitionId(26)), /* Releasing, transition at 152:5 */ Candidate::count(1), /* Releasing, transition at 152:5 */ Candidate::new(TransitionId(27)), /* Releasing, transition at 150:5 */ Candidate::count(1), /* Releasing, transition at 150:5 */ Candidate::new(TransitionId(25)), /* Releasing, transition at 156:5 */ Candidate::count(1), /* Releasing, transition at 156:5 */ Candidate::new(TransitionId(29))],
         }),
     }
 };
@@ -993,8 +993,8 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
 
 
     // W3C SCXML 3.7: Execute <onentry> actions for a state
-    #[doc = "SCE-MAP: transfer_peer.scxml:79 :: _machine"]
-// SCE-MAP: transfer_peer.scxml:79 :: _machine
+    #[doc = "SCE-MAP: transfer_peer.scxml:81 :: _machine"]
+// SCE-MAP: transfer_peer.scxml:81 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: (), engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             TransferPeerState::ID_Offering => self.sce_on_entry_Offering(sce_event_data, engine, is_default_entry),
@@ -1010,8 +1010,8 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
     // entry set's defaultHistoryContent answer; a history that restored what it
     // recorded runs nothing.
     // W3C SCXML 3.8: Execute <onexit> actions for a state
-    #[doc = "SCE-MAP: transfer_peer.scxml:79 :: _machine"]
-// SCE-MAP: transfer_peer.scxml:79 :: _machine
+    #[doc = "SCE-MAP: transfer_peer.scxml:81 :: _machine"]
+// SCE-MAP: transfer_peer.scxml:81 :: _machine
     fn execute_exit_actions(
         &mut self,
         _state: ::sce_rust_runtime::StateId,
@@ -1031,8 +1031,8 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
     // W3C SCXML 3.13: a transition's executable content, run by the engine
     // between the microstep's exits and its entries. `transition` is a
     // written transition's row, one whose row says it has content.
-    #[doc = "SCE-MAP: transfer_peer.scxml:79 :: _machine"]
-// SCE-MAP: transfer_peer.scxml:79 :: _machine
+    #[doc = "SCE-MAP: transfer_peer.scxml:81 :: _machine"]
+// SCE-MAP: transfer_peer.scxml:81 :: _machine
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
@@ -1074,7 +1074,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // W3C SCXML 3.7: what entering `Offering` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Offering(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: transfer_peer.scxml:89 :: Offering :: _state_body
+                // SCE-MAP: transfer_peer.scxml:91 :: Offering :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1088,7 +1088,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // W3C SCXML 3.7: what entering `Releasing` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Releasing(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: transfer_peer.scxml:139 :: Releasing :: _state_body
+                // SCE-MAP: transfer_peer.scxml:142 :: Releasing :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1102,7 +1102,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // W3C SCXML 3.7: what entering `Waiting` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Waiting(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>, _is_default_entry: bool) {
-                // SCE-MAP: transfer_peer.scxml:110 :: Waiting :: _state_body
+                // SCE-MAP: transfer_peer.scxml:112 :: Waiting :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1121,7 +1121,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_20(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_peer.scxml:131 :: Accepted :: _transition_4
+                // SCE-MAP: transfer_peer.scxml:134 :: Accepted :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1136,7 +1136,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_21(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_peer.scxml:134 :: Accepted :: _transition_5
+                // SCE-MAP: transfer_peer.scxml:137 :: Accepted :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1151,7 +1151,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_7(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_peer.scxml:101 :: Offering :: _transition_7
+                // SCE-MAP: transfer_peer.scxml:103 :: Offering :: _transition_7
                 // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1166,7 +1166,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_8(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_peer.scxml:104 :: Offering :: _transition_8
+                // SCE-MAP: transfer_peer.scxml:106 :: Offering :: _transition_8
                 // W3C SCXML 3.13: Transition 8 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1181,7 +1181,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_28(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_peer.scxml:150 :: Releasing :: _transition_6
+                // SCE-MAP: transfer_peer.scxml:153 :: Releasing :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1196,7 +1196,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_29(&mut self, _sce_event_data: (), _engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_peer.scxml:153 :: Releasing :: _transition_7
+                // SCE-MAP: transfer_peer.scxml:156 :: Releasing :: _transition_7
                 // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1334,19 +1334,19 @@ pub struct TransferPeerCompiled<A: TransferPeerActions + 'static> {
     run: ::sce_rust_runtime::CompiledRun<TransferPeerState, TransferPeerEvent>,
 }
 
-/// The contents `sce_effect_bb85fff5d1265559` runs one of, between its exits
+/// The contents `sce_effect_793a348f596e0e17` runs one of, between its exits
 /// and its entries: one for each effect it takes, which its caller selects
 /// (docs/adr/0168, the amendment of 2026-12-19).
-enum TransferPeerContentbb85fff5d1265559 {
+enum TransferPeerContent793a348f596e0e17 {
     T21,
     T29,
     T8,
 }
 
-/// The contents `sce_effect_effd792176b64110` runs one of, between its exits
+/// The contents `sce_effect_c08a31ded788d4c9` runs one of, between its exits
 /// and its entries: one for each effect it takes, which its caller selects
 /// (docs/adr/0168, the amendment of 2026-12-19).
-enum TransferPeerContenteffd792176b64110 {
+enum TransferPeerContentc08a31ded788d4c9 {
     Nothing,
     T20,
     T28,
@@ -1474,7 +1474,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Offering, 7);
-                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::T7);
+                    self.sce_effect_c08a31ded788d4c9(TransferPeerContentc08a31ded788d4c9::T7);
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
@@ -1494,7 +1494,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::PeerStalled => {
                     self.run.observe(TransferPeerState::Offering, 8);
-                    self.sce_effect_bb85fff5d1265559(TransferPeerContentbb85fff5d1265559::T8);
+                    self.sce_effect_793a348f596e0e17(TransferPeerContent793a348f596e0e17::T8);
                     return;
                 }
                 _ => {}
@@ -1502,7 +1502,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Waiting => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Waiting, 3);
-                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::Nothing);
+                    self.sce_effect_c08a31ded788d4c9(TransferPeerContentc08a31ded788d4c9::Nothing);
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
@@ -1525,7 +1525,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Deferred => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Deferred, 2);
-                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::Nothing);
+                    self.sce_effect_c08a31ded788d4c9(TransferPeerContentc08a31ded788d4c9::Nothing);
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
@@ -1535,7 +1535,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::TransferNext => {
                     self.run.observe(TransferPeerState::Deferred, 0);
-                    self.sce_effect_bfa563919aa2b409();
+                    self.sce_effect_15b233b8f9dd8176();
                     return;
                 }
                 _ => {}
@@ -1543,7 +1543,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Accepted => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Accepted, 4);
-                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::T20);
+                    self.sce_effect_c08a31ded788d4c9(TransferPeerContentc08a31ded788d4c9::T20);
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
@@ -1558,7 +1558,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::PeerStalled => {
                     self.run.observe(TransferPeerState::Accepted, 5);
-                    self.sce_effect_bb85fff5d1265559(TransferPeerContentbb85fff5d1265559::T21);
+                    self.sce_effect_793a348f596e0e17(TransferPeerContent793a348f596e0e17::T21);
                     return;
                 }
                 TransferPeerEvent::ReleaseDue => {
@@ -1591,7 +1591,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Releasing, 6);
-                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::T28);
+                    self.sce_effect_c08a31ded788d4c9(TransferPeerContentc08a31ded788d4c9::T28);
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
@@ -1611,7 +1611,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::PeerStalled => {
                     self.run.observe(TransferPeerState::Releasing, 7);
-                    self.sce_effect_bb85fff5d1265559(TransferPeerContentbb85fff5d1265559::T29);
+                    self.sce_effect_793a348f596e0e17(TransferPeerContent793a348f596e0e17::T29);
                     return;
                 }
                 _ => {}
@@ -1665,22 +1665,22 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
         self.run.exit();
     }
 
+    // exits [], runs one of [Accepted, transition at 137:5; Releasing, transition at 156:5; Offering, transition at 106:5], enters [], is in Stalled, ends, exits []
+    fn sce_effect_793a348f596e0e17(&mut self, sce_content: TransferPeerContent793a348f596e0e17) {
+        match sce_content {
+            TransferPeerContent793a348f596e0e17::T21 => self.policy.sce_content_21(),
+            TransferPeerContent793a348f596e0e17::T29 => self.policy.sce_content_29(),
+            TransferPeerContent793a348f596e0e17::T8 => self.policy.sce_content_8(),
+        }
+        self.run.enter(TransferPeerState::Stalled);
+        self.run.end_in(TransferPeerState::Stalled);
+        self.run.exit();
+    }
+
     // exits [], runs [], enters [], is in Gone, ends, exits []
     fn sce_effect_89f0d4ef17f856b5(&mut self) {
         self.run.enter(TransferPeerState::Gone);
         self.run.end_in(TransferPeerState::Gone);
-        self.run.exit();
-    }
-
-    // exits [], runs one of [Accepted, transition at 134:5; Releasing, transition at 153:5; Offering, transition at 104:5], enters [], is in Stalled, ends, exits []
-    fn sce_effect_bb85fff5d1265559(&mut self, sce_content: TransferPeerContentbb85fff5d1265559) {
-        match sce_content {
-            TransferPeerContentbb85fff5d1265559::T21 => self.policy.sce_content_21(),
-            TransferPeerContentbb85fff5d1265559::T29 => self.policy.sce_content_29(),
-            TransferPeerContentbb85fff5d1265559::T8 => self.policy.sce_content_8(),
-        }
-        self.run.enter(TransferPeerState::Stalled);
-        self.run.end_in(TransferPeerState::Stalled);
         self.run.exit();
     }
 
@@ -1697,6 +1697,19 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
         self.run.enter(TransferPeerState::Offering);
     }
 
+    // exits [], runs one of [nothing; Accepted, transition at 134:5; Releasing, transition at 153:5; Offering, transition at 103:5], enters [], is in Cancelled, ends, exits []
+    fn sce_effect_c08a31ded788d4c9(&mut self, sce_content: TransferPeerContentc08a31ded788d4c9) {
+        match sce_content {
+            TransferPeerContentc08a31ded788d4c9::Nothing => {},
+            TransferPeerContentc08a31ded788d4c9::T20 => self.policy.sce_content_20(),
+            TransferPeerContentc08a31ded788d4c9::T28 => self.policy.sce_content_28(),
+            TransferPeerContentc08a31ded788d4c9::T7 => self.policy.sce_content_7(),
+        }
+        self.run.enter(TransferPeerState::Cancelled);
+        self.run.end_in(TransferPeerState::Cancelled);
+        self.run.exit();
+    }
+
     // exits [], runs [], enters [], is in Deferred
     fn sce_effect_c1d1768c5412431f(&mut self) {
         self.run.enter(TransferPeerState::Deferred);
@@ -1706,19 +1719,6 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
     fn sce_effect_e3a29a1a45f46ae9(&mut self) {
         self.policy.sce_enter_4();
         self.run.enter(TransferPeerState::Releasing);
-    }
-
-    // exits [], runs one of [nothing; Accepted, transition at 131:5; Releasing, transition at 150:5; Offering, transition at 101:5], enters [], is in Cancelled, ends, exits []
-    fn sce_effect_effd792176b64110(&mut self, sce_content: TransferPeerContenteffd792176b64110) {
-        match sce_content {
-            TransferPeerContenteffd792176b64110::Nothing => {},
-            TransferPeerContenteffd792176b64110::T20 => self.policy.sce_content_20(),
-            TransferPeerContenteffd792176b64110::T28 => self.policy.sce_content_28(),
-            TransferPeerContenteffd792176b64110::T7 => self.policy.sce_content_7(),
-        }
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
-        self.run.exit();
     }
 
     // exits [], runs [], enters [], is in Unconfirmed, ends, exits []

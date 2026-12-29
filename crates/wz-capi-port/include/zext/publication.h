@@ -290,13 +290,15 @@ typedef uint8_t zext_send_outcome_t;
 /* Addressed to a node, or to a set of nodes one of which, no established link
  * reached when the write was made; or a write that hands a link_report, made
  * with no link up and no subscriber of the session's own to take it; nothing
- * sent, Z_OK. */
+ * sent, Z_OK. A session that holds no transport refuses such a write instead
+ * (send-without-link = refuse; zext/session.h, "before the transport"). */
 #define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
 /* Dropped for congestion, as the code says. */
 #define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
 /* Refused, as the code says; nothing sent. Where the code says the links took
  * none, link_report tells a lack of room (an entry reads ZEXT_SEND_DROPPED)
- * from no link (no entry). */
+ * from a link lost, or a session closed, as the write waited (an entry reads
+ * ZEXT_SEND_NO_ROUTE) and from no link (no entry). */
 #define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
 /* Some of the links the write was made for took it, and some link did not. Of a
  * write that may not be dropped (Z_CONGESTION_CONTROL_BLOCK), where a link that
@@ -307,8 +309,9 @@ typedef uint8_t zext_send_outcome_t;
  * the upstream twin and with no report given too. The peers that took the write
  * have it: one who sends the same write again to all sends it to them twice.
  * link_report names the node at the end of each link that did not take it (an
- * entry that reads ZEXT_SEND_DROPPED; where the link was lost, or the session
- * closed, that or ZEXT_SEND_NO_ROUTE); a put or delete with those nodes as
+ * entry that reads ZEXT_SEND_DROPPED where the link had no room for it to the
+ * end, and ZEXT_SEND_NO_ROUTE where the link was lost, or the session closed,
+ * first); a put or delete with those nodes as
  * targets goes to them alone (the session's targeted-publication policy on; it
  * is off by default). Of a write to the nodes of a list that are reached
  * (ZEXT_TARGETS_REACHED), also where it may be dropped or where the session's
@@ -327,6 +330,16 @@ typedef uint8_t zext_send_outcome_t;
  * were made. Since revision @abi-revision(publication-fallback). */
 #define ZEXT_WRITE_FALLBACK_NONE ((uint8_t)0)
 #define ZEXT_WRITE_FALLBACK_GROUP ((uint8_t)1)
+
+/* Who chose the one node a put's destination names (the destination_by member
+ * of zext_put_options_t, publication-fallback): the program (0), which the
+ * session's targeted-publication policy lets name one, or a library that puts
+ * again, to the one node whose link had no room for it, what it put to the key,
+ * as a transfer endpoint does (zext/transfer_endpoint.h): no program named that
+ * node, and the policy is not asked. Since revision
+ * @abi-revision(put-destination-by). */
+#define ZEXT_DESTINATION_BY_PROGRAM ((uint8_t)0)
+#define ZEXT_DESTINATION_BY_LIBRARY ((uint8_t)1)
 
 /* How a write goes to the nodes targets names (the targets_mode member of a
  * write's options, publication-reached-targets): to every one or to none (0),
@@ -381,11 +394,14 @@ typedef uint8_t zext_send_reason_t;
  * the egress gate's, a cause not kept). A peer's get is taken though its link
  * ended under it, _NO_ROUTE: it answers Z_OK, and its closure is told by one
  * error reply, "Link lost" (zext/routing.h, A CUT ANSWER). A client's
- * answers its entry's result. A session that holds no transport asks no link and
- * reports no entry: its write answers ZEXT_ERR_TRANSPORT_TX_FAILED (Z_OK
- * under send-without-link = accept), its get Z_OK. A closed session reports none either and answers
- * ZEXT_ERR_SESSION_CLOSED: upstream's close leaves its transport standing
- * and still sends, while this library's close ends the session's links.
+ * answers its entry's result. A session with no link up asks none and reports
+ * no entry, and its get answers Z_OK. Its write answers Z_OK where the session
+ * holds its transport all the same, as a peer whose last link ended does, and
+ * ZEXT_ERR_TRANSPORT_TX_FAILED where it holds none, as a client does then (Z_OK
+ * under send-without-link = accept; zext/session.h, "before the transport"). A
+ * closed session reports none either and answers ZEXT_ERR_SESSION_CLOSED:
+ * upstream's close leaves its transport standing and still sends, while this
+ * library's close ends the session's links.
  * Written zero by a library before revision
  * @abi-revision(link-outcome-result), whose byte it was reserved.
  *
@@ -504,7 +520,9 @@ typedef struct zext_put_options_t {
   size_t target_count;   /* zero with a NULL targets */
   /* Past the set, since revision @abi-revision(publication-fallback): */
   uint8_t fallback;                /* ZEXT_WRITE_FALLBACK_*, with a destination */
-  uint8_t reserved_fallback[7];    /* zero */
+  uint8_t destination_by;          /* ZEXT_DESTINATION_BY_*; zero from a
+                                    * program */
+  uint8_t reserved_fallback[6];    /* zero */
   zext_link_report_t *link_report; /* NULL for none */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_link_report; /* zero; link_report takes 8 bytes everywhere */
@@ -643,7 +661,9 @@ typedef struct zext_publisher_options_t {
  * reaches to the one group that holds it, as above; with no group holding it
  * the write is sent nothing, ZEXT_SEND_NO_ROUTE and Z_OK; a fallback with no
  * destination, or another value, is ZEXT_ERR_UNSUPPORTED, and so is one on a
- * publisher's write, which states no destination. link_report
+ * publisher's write, which states no destination. destination_by (a put's): a
+ * value other than ZEXT_DESTINATION_BY_PROGRAM with no destination, or one not
+ * named above, is ZEXT_ERR_UNSUPPORTED. link_report
  * (publication-fallback): what became of each send of the write, link by
  * link, in the get's report (zext_link_report_t): one entry for the link that
  * took a write to one node, or for the group it fell back to, by its slot and
@@ -669,7 +689,10 @@ typedef struct zext_publisher_options_t {
  * link, however long that takes. Where a link it waits for is lost on the way,
  * the others have the write whole and the node at that link's end may have
  * received none of it: ZEXT_SEND_PARTIAL. One lost with a short write still in
- * its stack is not told.
+ * its stack is not told. Where a link of the set, or the session, is lost as the
+ * write waits to begin, or every link that began it is lost, no node has the
+ * write whole: ZEXT_SEND_REFUSED and ZEXT_ERR_TRANSPORT_TX_FAILED, or
+ * ZEXT_SEND_NO_ROUTE and Z_OK in a session whose send-without-link accepts.
  * The payload, the attachment and the options' moved values are
  * consumed on every path that read the struct, as the upstream call consumes
  * them; each refusal sends nothing. In this order:

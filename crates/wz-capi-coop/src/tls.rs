@@ -15,8 +15,6 @@
 //! A dial and a listen present different material in one pico program (`connect_*` and `listen_*`
 //! keys), and a policy holds one identity, so the value holds a dial for each role.
 
-#[cfg(feature = "event-ring")]
-use core::cell::Cell;
 use core::convert::Infallible;
 use core::fmt::{Debug, Display};
 use core::mem::MaybeUninit;
@@ -26,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_platform::secret_bytes::SecretBytes;
-use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionTls, TlsRole};
+use wz_platform::tls_material::{CapiTlsConfig, EndpointTls, SessionDial, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::WaitOn;
 #[cfg(feature = "link-expiry")]
@@ -41,9 +39,12 @@ use wz_session_core::transport_refusal::LinkOpenError;
 pub mod dtls;
 #[cfg(feature = "tls-mbedtls")]
 mod mbedtls;
+#[cfg(all(windows, feature = "tls-mbedtls"))]
+pub(crate) use mbedtls::let_go_at_unload;
 #[cfg(feature = "tls-mbedtls")]
 pub use mbedtls::{
-    place_arena, provide_arena, release_arena, ArenaRefused, ArenaSource, MbedTls, HOST_ARENA,
+    place_arena, provide_arena, release_arena, ArenaRefused, ArenaSource, MbedTls, UnreadMaterial,
+    HOST_ARENA, HOST_ROOM,
 };
 /// The base64 decoder of the Mbed TLS the channel runs, for the edge that reads a config's
 /// base64-wrapped material: a build with this channel carries no other.
@@ -390,16 +391,20 @@ where
         clock: &C,
     ) -> Result<Self, ChannelError<H>> {
         let mut place = MaybeUninit::uninit();
-        Self::from_config_in(inner, config, accept_timeout_ms, clock, &mut place)?;
+        let dial = SessionDial::Stated;
+        Self::from_config_in(inner, config, dial, accept_timeout_ms, clock, &mut place)?;
         // SAFETY: written whole by the `Ok` above.
         Ok(unsafe { place.assume_init() })
     }
 
     /// [`Self::from_config`] written at `place`, where its maker keeps it, and answered there:
-    /// nothing is written where it is refused.
+    /// nothing is written where it is refused. Whether a dial `config` cannot make refuses the
+    /// value is `dial`'s; one left out is told in the library's log, since the refusal of the dial
+    /// itself says no more than that the value has none.
     fn from_config_in<'p>(
         inner: D,
         config: &CapiTlsConfig,
+        dial: SessionDial,
         accept_timeout_ms: u64,
         clock: &C,
         place: &'p mut MaybeUninit<Self>,
@@ -407,7 +412,14 @@ where
         if has_material(config) {
             ensure_started::<H>()?;
         }
-        let (dialer, dial_roots) = Self::dial_of(inner.clone(), config)?;
+        let (dialer, dial_roots) = match dial {
+            SessionDial::Stated => Self::dial_of(inner.clone(), config)?,
+            SessionDial::Found => Self::dial_of(inner.clone(), config).unwrap_or_else(|refused| {
+                wz_session_core::diag_warn!("a tls/ dial is refused as it is made: {refused}");
+                (None, None)
+            }),
+            SessionDial::Unread => (None, None),
+        };
         let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
             .map_or((None, None), |(l, r)| (Some(l), r));
         Ok(place.write(Self {
@@ -434,28 +446,20 @@ where
         clock: &C,
         dials: bool,
     ) -> Result<Self, ChannelError<H>> {
-        if has_material(config) {
-            ensure_started::<H>()?;
-        }
-        let (dialer, dial_roots) = if dials {
-            Self::dial_of(inner.clone(), config).unwrap_or_default()
+        let dial = if dials {
+            SessionDial::Found
         } else {
-            (None, None)
+            SessionDial::Unread
         };
-        let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
-            .map_or((None, None), |(l, r)| (Some(l), r));
-        Ok(Self {
-            dialer,
-            dial_roots,
-            listener,
-            listen_roots,
-            own_dials: Vec::new(),
-            own_listens: Vec::new(),
-        })
+        let mut place = MaybeUninit::uninit();
+        Self::from_config_in(inner, config, dial, accept_timeout_ms, clock, &mut place)?;
+        // SAFETY: written whole by the `Ok` above.
+        Ok(unsafe { place.assume_init() })
     }
 
     /// The dial and the listen of a session's material: [`Self::from_config`] of the session's
-    /// own, and, for each endpoint whose locator stated material of its own, the half of the
+    /// own, but that a dial only a found node takes refuses that dial alone ([`SessionTls::dial`]),
+    /// and, for each endpoint whose locator stated material of its own, the half of the
     /// channel its role uses, made of that material. An endpoint's material that cannot make its
     /// half refuses the value, as the session's does; a dial the edge read no file of leaves the
     /// endpoint without one ([`EndpointTls::dials`]); a listener is given the handshake time its
@@ -483,8 +487,14 @@ where
         clock: &C,
         place: &mut MaybeUninit<Self>,
     ) -> Result<(), ChannelError<H>> {
-        let made =
-            Self::from_config_in(inner.clone(), &tls.session, accept_timeout_ms, clock, place)?;
+        let made = Self::from_config_in(
+            inner.clone(),
+            &tls.session,
+            tls.dial,
+            accept_timeout_ms,
+            clock,
+            place,
+        )?;
         if let Err(refused) =
             made.add_endpoints(inner, &tls.endpoints, accept_timeout_ms, clock, false)
         {
@@ -740,27 +750,20 @@ where
         };
         state_the_time::<H>(roots);
         let inner = listener.listen_counted_for(at, endpoint)?;
-        Ok(Timed {
-            inner,
-            roots,
-            #[cfg(feature = "event-ring")]
-            told: Cell::new(0),
-        })
+        Ok(Timed { inner, roots })
     }
 }
 
 /// A listener that states the time to its roots before each accept, so a client chain that
-/// lapsed while the program ran is refused at its handshake, and that tells the node's event log
-/// of each connection the channel took and ended without a stream (`event-ring`).
+/// lapsed while the program ran is refused at its handshake, and that tells the library's log, and
+/// the node's event log (`event-ring`), of each connection the channel took and ended without a
+/// stream.
 pub struct Timed<D: StreamDial, C, H: HostChannel>
 where
     D::Stream: 'static,
 {
     inner: TlsListener<D::Listener, H::Policy, ClockedAccept<C>>,
     roots: Option<&'static H::Roots>,
-    /// How many of the inner listener's drops the event log has been told of.
-    #[cfg(feature = "event-ring")]
-    told: Cell<u32>,
 }
 
 impl<D: StreamDial, C: ClockSource + Clone, H: HostChannel> StreamListen for Timed<D, C, H>
@@ -775,8 +778,11 @@ where
 
     fn accept(&self, into: &mut Option<Self::Stream>) -> Taken {
         state_the_time::<H>(self.roots);
+        let before = self.inner.dropped();
         let taken = self.inner.accept(into);
-        self.tell_the_log();
+        if self.inner.dropped() != before {
+            self.tell_drop();
+        }
         taken
     }
 
@@ -797,28 +803,42 @@ impl<D: StreamDial, C, H: HostChannel> Timed<D, C, H>
 where
     D::Stream: 'static,
 {
-    /// One event for each drop since the last accept: why the connection ended, and the
-    /// channel's own code ([`HostChannel::drop_reason`]); a drop with no error is a stall.
-    #[cfg(feature = "event-ring")]
-    fn tell_the_log(&self) {
-        use wz_node_time::observation::events::{emit_tls_handshake_dropped, TLS_DROP_STALLED};
+    /// Say why the connection the last accept dropped ended: at most one ends in an accept. A node
+    /// with no memory for it is warned, as its own limit turned the peer away; any other end is the
+    /// peer's, noted as zenoh-pico notes a failed handshake
+    /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `_Z_INFO("TLS handshake failed with error %d", ret);`). One event of the log follows it, with
+    /// the channel's own code ([`HostChannel::drop_reason`]); a drop with no error is a stall.
+    #[cold]
+    fn tell_drop(&self) {
+        use wz_runtime_coop::tls_stream::ChannelError as _;
+        use wz_session_core::diag::LINK_TARGET;
 
-        let dropped = self.inner.dropped();
-        let new = dropped.saturating_sub(self.told.get());
-        if new == 0 {
-            return;
+        let why = self.inner.last_drop();
+        match why {
+            None => wz_session_core::diag_info!(
+                target: LINK_TARGET,
+                "tls: a connection was dropped: its handshake did not end in its time"
+            ),
+            Some(error) if error.link_open() == LinkOpenError::Exhausted => {
+                wz_session_core::diag_warn!(
+                    target: LINK_TARGET,
+                    "tls: a connection was dropped: no memory for its session"
+                )
+            }
+            Some(error) => wz_session_core::diag_info!(
+                target: LINK_TARGET,
+                "tls: a connection was dropped: its handshake failed: {error:?}"
+            ),
         }
-        self.told.set(dropped);
-        // At most one connection ends in an accept, so `last_drop` is the one just ended.
-        let (why, code) = match self.inner.last_drop() {
-            None => (TLS_DROP_STALLED, 0),
-            Some(error) => H::drop_reason(error),
-        };
-        emit_tls_handshake_dropped(why, code);
-    }
+        #[cfg(feature = "event-ring")]
+        {
+            use wz_node_time::observation::events::{emit_tls_handshake_dropped, TLS_DROP_STALLED};
 
-    #[cfg(not(feature = "event-ring"))]
-    fn tell_the_log(&self) {}
+            let (why, code) = why.map_or((TLS_DROP_STALLED, 0), H::drop_reason);
+            emit_tls_handshake_dropped(why, code);
+        }
+    }
 }
 
 #[cfg(test)]

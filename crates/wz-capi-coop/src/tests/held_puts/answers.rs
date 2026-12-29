@@ -242,8 +242,7 @@ fn a_long_reply_not_made_again_leaves_its_link_to_the_others() {
             assert_eq!(sim.clock().now_us(), started, "no wait was made");
             engine.release_query(row);
             sim.rest(engine);
-            let errs = usize::from(!asks);
-            assert_eq!(heard_of(&world.router, 5), (went.len(), errs, 1));
+            assert_eq!(heard_of(&world.router, 5), (went.len(), 1, 1));
         }
     });
 }

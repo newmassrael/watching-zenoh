@@ -120,7 +120,9 @@ pub mod scout_ask;
 // An in-memory network of groups over the program's transport, for the tests of both engines.
 #[cfg(feature = "test-groups")]
 pub mod test_groups;
-pub use abi_places::{AbiPlaces, KindRows, Orphan, PlaceRow, PlacesAt, PlacesPer, MOST_PLACE_ROWS};
+pub use abi_places::{
+    AbiPlaces, KindRows, Orphan, PlaceRow, PlacesAt, PlacesLate, PlacesPer, MOST_PLACE_ROWS,
+};
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
     non_wild_prefix, FilterOrder, HeldDeclaration, ListenerAsk, OrderCallback, OrderCallbacks,
@@ -135,8 +137,8 @@ pub use drive::{
 #[cfg(feature = "entity-change")]
 pub use engine::{ChangeRefusal, EntitySettings, SettingsChange};
 pub use engine::{
-    EngineHolder, FilterLinks, GetOf, GetOrder, RedeclareRefusal, Retraction, SessionApi, Tickers,
-    TokenState,
+    EngineHolder, FilterLinks, GetOf, GetOrder, NextNode, RedeclareRefusal, Retraction, SessionApi,
+    Tickers, TokenState,
 };
 pub use link_facts::{LinkFacts, LinkRole, SessionCounts, SessionLinkCounts};
 pub use peers::{
@@ -144,8 +146,8 @@ pub use peers::{
 };
 pub use query::{
     answer_as, answer_query, CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal,
-    GetOutcome, GetsOwner, MadeReply, PortReply, QblId, QueryRow, QueryableSink, RawQueryCallback,
-    RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
+    GetOutcome, GetsOwner, MadeReply, OwnerEnd, PortReply, QblId, QueryRow, QueryableSink,
+    RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn, ToldState, CALL_ROWS,
 };
 pub use result_kind::ResultKind;
 pub use scout_ask::ScoutAsk;
@@ -1182,9 +1184,9 @@ pub enum FanoutError {
     /// The publish stated something the engine does not honour ([`StatementNotHonoured`] names
     /// which): nothing was sent, to a link or to a subscriber of the session.
     NotHonoured(StatementNotHonoured),
-    /// The publish may be dropped, and was: another sender held the conduit (or the session) it
-    /// would have been sent on, or the link had no room for it within its wait, and the session's
-    /// queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
+    /// The publish may be dropped, and was: another sender waited for room on the conduit (or the
+    /// session) it would have been sent on, or held it for the whole of the publish's own wait, or
+    /// the link had no room for it within that wait, and the session's queue profile tells its caller of a drop (`HeldDrop::tells`, the pico profile), as
     /// zenoh-pico's put fails. That face's peer is handed nothing of it. Under zenoh's profile a
     /// congestion drop is the publish's success, and this is never answered of one. Answered too
     /// of a publish, whether or not it may be dropped, whose datagram the stack of a link that
