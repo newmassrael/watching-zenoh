@@ -3163,11 +3163,11 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
-/// (`Session::put_on_faces`): a droppable put whose wait for its turn on one face's place is
-/// spent while another sender holds it is dropped on that face alone, the listener opened under
-/// `held-publish-drop = held-faces`, and the other face is sent it once; its caller is answered as
-/// sent, so a caller that sends again on a failure hands that face no second copy.
-/// With the place free, a blocking put takes the session once too and reaches each face once. The
+/// (`Session::put_on_faces`), and again only to count a leg it dropped on that face's link: a
+/// droppable put whose wait for its turn on one face's place is spent while another sender holds it
+/// is dropped on that face alone, the listener opened under `held-publish-drop = held-faces`, and
+/// the other face is sent it once; its caller is answered as sent, so a caller that sends again on a
+/// failure hands that face no second copy. With the place free, a blocking put takes the session once too and reaches each face once. The
 /// place is held by the test's own thread, as a send holds it, and the put is made inside that hold
 /// barred from a wait on a face (`NoFaceWait`), so a leg that waited for the held place panics
 /// rather than hangs. Turned red by a put that takes the session for each face's leg, by a
@@ -3225,8 +3225,8 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
             .expect("a client's face holds its link at the first place");
         assert_eq!(
             takes() - before,
-            1,
-            "one take for the put, whatever its faces"
+            1 + usize::from(cfg!(feature = "link-facts")),
+            "one take for the put, whatever its faces, and one to count its loss on the held one"
         );
         assert_eq!(
             dropped,
