@@ -2439,6 +2439,17 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
 
+# The watches beside a read on another thread, in every schedule the model checker searches
+# (`model`): what a peer declares during a call, and what two peers change while a watch is told
+# what they held (`listen`, whose session dials a second link). The lane's: 21 s through bx, 99 s
+# with the build (2026-12-29).
+"wz-capi-coop:tests::decl_watch::watched:::a601627f" = "wz-capi-coop|lane|tests::decl_watch::watched::|"
+"wz-capi-coop:tests::decl_watch::watched:::a601627f listen" = ""
+"wz-capi-coop:tests::decl_watch::watched:::a601627f model" = ""
+"wz-capi-coop:tests::decl_watch::watched:::a601627f query" = ""
+"wz-capi-coop:tests::decl_watch::watched:::a601627f queryable" = ""
+"wz-capi-coop:tests::decl_watch::watched:::a601627f remote-declaration-watch" = ""
+
 # What a build without a plane does with what names it, three tests of one build: a watch of tokens
 # refused without `liveliness`; below, a publication's Request handed to its subscribers without
 # `queryable`, and a session whose transport is its group (no `multicast-beside-unicast`) reading a
@@ -3192,6 +3203,17 @@
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-expiry-run" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-fragment-credit" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-held-wait" = ""
+
+# A droppable put behind one that waits for a full group's room with the group's place held, on two
+# threads, searched (`model`): 8 s.
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a" = "wz-capi-coop|hook|tests::group_congested::turns::|"
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a app-transport" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a group" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a listen" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a model" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a query" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a queryable" = ""
+"wz-capi-coop:tests::group_congested::turns:::8b62d60a transport-stats" = ""
 
 # What a full group had no room for, told it again, in a build of one thread, whose calls tell the
 # group themselves: the crate's other forms write it from a plan's leg.

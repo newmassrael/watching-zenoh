@@ -14,9 +14,17 @@
 //! the session until a test does. The replies a program's transport has no room for run over that
 //! transport, whose link asks the room of each message (`DatagramSocket::ROOM_IS_ASKED`).
 
-#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-send-hold",
+    any(not(wz_place_turns), wz_put_marks)
+))]
 use std::cell::Cell;
-#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-send-hold",
+    any(not(wz_place_turns), wz_put_marks)
+))]
 use std::rc::Rc;
 
 use wz_capi_port::{FanoutError, SessionDrive, WireKey};
@@ -36,6 +44,14 @@ use crate::EngineHold;
 
 #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
 mod owed;
+#[cfg(all(
+    wz_place_turns,
+    not(wz_put_marks),
+    feature = "threads",
+    feature = "model",
+    feature = "multicast-send-hold"
+))]
+mod turns;
 #[cfg(all(
     feature = "liveliness",
     any(feature = "app-transport", feature = "multicast-send-hold")
@@ -658,8 +674,14 @@ fn a_held_session_asks_the_group_socket_for_room() {
 /// session as a link's does. The droppable put is made inside the blocking put's wait, which then
 /// waits its whole `wait_before_close`.
 // The session is held by a put of another thread, which only a session of several threads has,
-// waiting behind a held frame, which only the hold makes.
-#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
+// waiting behind a held frame, which only the hold makes. A build whose droppable put waits for its
+// turn (`wz_place_turns`) would wait here for the thread it runs on: `turns` runs the two on threads
+// of their own.
+#[cfg(all(
+    feature = "threads",
+    feature = "multicast-send-hold",
+    any(not(wz_place_turns), wz_put_marks)
+))]
 #[test]
 fn under_the_pico_profile_a_put_behind_a_held_group_session_is_told() {
     each_seed(|seed| {
