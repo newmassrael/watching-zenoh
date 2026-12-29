@@ -9796,9 +9796,24 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     /// What the face's link said of its peer when it came up, while the link is up and its
     /// session stands: what is read of a face that stands. The read that steps the one link
     /// itself marks a session it saw end as it looks (`Ending::end_closed_facts`), as the session
-    /// lies in a place that read may hold.
+    /// lies in a place that read may hold. A face whose link was told its end stands still: what
+    /// its peer sent before it read so is handed on as any (`Self::sent_to` leaves it out).
     fn facts(face: &FaceLocked<C, L, Abi>) -> Option<&UpFacts> {
-        face.facts.standing().filter(|_| Self::up(face).is_some())
+        face.facts
+            .standing()
+            .filter(|_| Self::came_up(face).is_some())
+    }
+
+    /// [`Self::facts`] of a face the session's sends go to: none of one whose link was told its
+    /// end, which holds its node no more and is told no declaration.
+    fn sent_to(face: &FaceLocked<C, L, Abi>) -> Option<&UpFacts> {
+        Self::facts(face).filter(|_| !wz_runtime_coop::faces::told_end(face))
+    }
+
+    /// The face's link while it is up as a face, told its end or not: what the session's sends go
+    /// through is asked of `PeerParts::up`.
+    fn came_up(face: &FaceLocked<C, L, Abi>) -> Option<&FacePlaced<C, L, Abi>> {
+        wz_runtime_coop::faces::established(face).filter(|_| face.facts.get().is_some())
     }
 
     /// What the face's link said of its peer, for a list of the nodes the session is linked to: that
@@ -9820,7 +9835,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
     #[cfg(all(feature = "liveliness", wz_counts_others))]
     fn peer_at(faces: &FaceTable<Self>, at: usize) -> Option<SessionZid> {
         let face = faces.face(at)?;
-        Self::up(face)?;
+        Self::came_up(face)?;
         face.facts.get()?.peer
     }
 
@@ -10191,9 +10206,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Pee
     /// of another place is established and no face of its own: what is sent to its peer is sent
     /// to that face, and goes out on one of the face's links, as upstream's transport sends each
     /// message on one of its links (`io/zenoh-transport/src/unicast/universal/tx.rs` @
-    /// `pub(crate) fn internal_schedule(`).
+    /// `pub(crate) fn internal_schedule(`). Nor is one told its end in place of another
+    /// (`wz_runtime_coop::faces::told_end`), whose send gate is closed.
     fn up(row: &FaceLocked<C, L, Abi>) -> Option<&FacePlaced<C, L, Abi>> {
-        wz_runtime_coop::faces::established(row).filter(|_| row.facts.get().is_some())
+        wz_runtime_coop::faces::takes_sends(row).filter(|_| row.facts.get().is_some())
     }
 
     /// A departure is held only where the session's watchers of its faces are told them.
@@ -11230,14 +11246,14 @@ fn links_lost<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
 }
 
 /// How many of the faces that stand a declaration made now reaches (`Replay::admits_changes`):
-/// each, but for one whose link refused a change or ended under one.
+/// each, but for one whose link refused a change, ended under one or was told its end.
 fn faces_reached<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
 ) -> usize {
     state
         .faces
         .placed()
-        .filter(|(_, place)| FaceRec::facts(place).is_some() && place.replay.admits_changes())
+        .filter(|(_, place)| FaceRec::sent_to(place).is_some() && place.replay.admits_changes())
         .count()
 }
 
