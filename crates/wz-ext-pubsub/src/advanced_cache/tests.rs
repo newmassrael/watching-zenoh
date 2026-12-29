@@ -1155,8 +1155,8 @@ fn a_cache_keeps_a_sample_as_long_as_its_arena_and_none_longer() {
             rows_put(&rows, &mut span, 0, numbered_body(&bytes[..len])),
             Ok(())
         );
-        // The ask counts one more, so it is told as the first where nothing was lost before it.
-        (rows.live(span.table()), span.table().count_lost())
+        // The ask counts one more, so it is told as the first where every sample before it was kept.
+        (rows.live(span.table()), span.table().count_unkept())
     };
     let longest = (0..=ROOM)
         .rev()
@@ -1164,12 +1164,39 @@ fn a_cache_keeps_a_sample_as_long_as_its_arena_and_none_longer() {
         .expect("a short sample is kept");
     assert!(longest > ROOM - 128, "its head and stamps alone beside it");
     let told = |count| records::CacheTable::TELLS.then_some(count);
-    assert_eq!(kept(longest), (1, told(1)), "nothing was lost");
+    assert_eq!(kept(longest), (1, told(1)), "none was not");
     assert_eq!(kept(longest + 1), (0, told(2)), "one was");
 }
 
-/// A sample let go of for want of room below its cache's depth is counted lost, as one never kept is,
-/// and one let go of past the depth is not. Turned red by a cache that says nothing of what it lost,
+/// A sample longer than its cache's share, the others within theirs, is sent and not kept, and is
+/// counted apart from those let go of, which hide it from the log otherwise; no cache loses any for
+/// it. Turned red by one that goes by untold, or by a cache within its share that gives.
+#[test]
+fn a_sample_longer_than_its_caches_share_is_told() {
+    let mut span = Span::of(2 * QUEUE + 4 * PLAIN);
+    let (first, second) = (declared(&mut span, 10), declared(&mut span, 10));
+    for sn in 0..5 {
+        for rows in [&first, &second] {
+            assert_eq!(rows_put(rows, &mut span, sn, plain_body(sn)), Ok(()));
+        }
+    }
+    assert_eq!(second.queue.share(span.table()), 2 * PLAIN);
+    let long = [0; 2 * PLAIN];
+    assert_eq!(
+        rows_put(&second, &mut span, 5, numbered_body(&long)),
+        Ok(()),
+        "the put goes on"
+    );
+    for rows in [&first, &second] {
+        assert_eq!(sns(&rows_answered(rows, &mut span, None)), vec![3, 4]);
+    }
+    // The ask counts one more: the second, told as such.
+    let told = records::CacheTable::TELLS.then_some(2);
+    assert_eq!(span.table().count_unkept(), told);
+}
+
+/// A sample let go of for want of room below its cache's depth is counted lost, and one let go of past
+/// the depth is not, nor one never kept, which is counted apart. Turned red by a cache that says nothing of what it lost,
 /// or that counts what its depth lets go.
 #[test]
 fn a_sample_lost_below_its_caches_depth_is_counted() {
@@ -1201,8 +1228,8 @@ fn a_sample_lost_below_its_caches_depth_is_counted() {
     );
     // Two went below the depth: the next told is the fourth, two asks on.
     assert_eq!(losses(4, false), (vec![2, 3, 4], counted(2)));
-    // And one was never kept: the fourth is the next.
-    assert_eq!(losses(4, true), (vec![2, 3, 4], counted(1)));
+    // And one was never kept, which is none of these.
+    assert_eq!(losses(4, true), (vec![2, 3, 4], counted(2)));
 }
 
 /// A cache that is data of its publisher's row keeps its newest samples of its depth in the table

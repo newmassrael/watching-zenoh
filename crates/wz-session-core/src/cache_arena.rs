@@ -48,6 +48,8 @@ pub struct CacheTable {
     blocks: Blocks,
     /// The samples its caches lost for want of room.
     lost: Doublings,
+    /// The samples no cache had room to keep at all.
+    unkept: Doublings,
     /// How far the column the arena ends is committed.
     #[cfg(wz_rows_late)]
     late: LateRows,
@@ -98,6 +100,7 @@ impl CacheTable {
         let table = Self {
             blocks,
             lost: Doublings::new(),
+            unkept: Doublings::new(),
             #[cfg(wz_rows_late)]
             late: late.rows,
             #[cfg(wz_rows_late)]
@@ -203,6 +206,12 @@ impl CacheTable {
     /// the log is to be told ([`Doublings::count`]).
     pub fn count_lost(&mut self) -> Option<u32> {
         self.lost.count()
+    }
+
+    /// [`Self::count_lost`] of a sample its cache had no room for, which was never kept: apart, so
+    /// the many a full cache lets go of in turn hide none.
+    pub fn count_unkept(&mut self) -> Option<u32> {
+        self.unkept.count()
     }
 }
 
