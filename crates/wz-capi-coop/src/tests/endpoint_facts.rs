@@ -198,7 +198,8 @@ fn an_open_tells_the_last_answer_over_an_endpoint_that_gave_none() {
     ] {
         let sim = Sim::new(1);
         sim.spend_idle_waits();
-        let config = client_config().dial(dial.iter().map(|&text| text.clone()).collect());
+        let texts = dial.iter().map(|&text| text.clone());
+        let config = client_config().dial(texts.collect::<Vec<_>>());
         let Err(OpenError::Unreachable(refused)) = opened(&sim, config) else {
             panic!("{dial:?} is reached, or refused as no endpoint of the config");
         };
