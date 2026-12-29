@@ -23006,6 +23006,13 @@ PY
     _runci_leg a-pico-c-abi-session-holds-two-groups-on-one-port -- _runci_guarded_test "M a pico C ABI session holds two groups on one port" \
         cargo test -p wz-capi-pico --features session-groups,link-dtls "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
+    # A member of a group whose endpoint names a device, while that device goes and comes back with
+    # another address, loses its address and stays, or leaves its name to another device: IPv4 and
+    # IPv6, on devices the test makes in a network of its own. Serial, for the devices' names.
+    wz_test_args wz-capi-pico group_device_returns
+    _runci_leg a-pico-c-abi-session-follows-its-group-s-device -- _runci_guarded_test "M a pico C ABI session follows its group's device" \
+        cargo test -p wz-capi-pico "${WZ_TEST_ARGS[@]}" \
+        -- --ignored --test-threads=1
     _runci_legs_close
 }
 
