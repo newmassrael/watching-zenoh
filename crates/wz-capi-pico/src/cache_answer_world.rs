@@ -315,6 +315,8 @@ unsafe fn answered(
     let mut nodes: Vec<_> = (0..links).map(|_| world.dialling()).collect();
     let cache = Cache::full(of, &world, &serving);
     world.turns_to_rest();
+    // The puts that filled the cache as the links came up are none of the answer's.
+    let lost_before = lost_of(&serving);
     world.stop_reading(&nodes[0], 0);
     let handed = ask(&nodes[0]);
     let told = || handed.lock().expect("no test failed in it").clone();
@@ -329,7 +331,7 @@ unsafe fn answered(
     let part = told();
     world.read_again();
     let _ended = world.turn_until(|| told().done);
-    let (whole, lost) = (told(), lost_of(&serving));
+    let (whole, lost) = (told(), lost_of(&serving) - lost_before);
     cache.let_go();
     nodes.push(serving);
     world.end(nodes);
@@ -395,6 +397,7 @@ fn a_caches_answer_waits_for_the_room_of_its_own_link() {
                 let mut nodes = vec![world.dialling(), world.dialling()];
                 let cache = Cache::full(of, &world, &serving);
                 world.turns_to_rest();
+                let lost_before = lost_of(&serving);
                 for node in &nodes {
                     world.stop_reading(node, 0);
                 }
@@ -427,7 +430,7 @@ fn a_caches_answer_waits_for_the_room_of_its_own_link() {
                 world.read_again();
                 let _ended = world.turn_until(|| told(&stopped).done);
                 assert!(told(&stopped).samples.iter().copied().eq(0..KEPT), "{case}");
-                assert_eq!(lost_of(&serving), 0, "{case}: each went");
+                assert_eq!(lost_of(&serving), lost_before, "{case}: each went");
                 cache.let_go();
                 nodes.push(serving);
                 world.end(nodes);
