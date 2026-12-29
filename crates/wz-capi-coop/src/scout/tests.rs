@@ -260,7 +260,7 @@ fn datagram_answers(ask: ScoutAsk, bytes: &mut [u8]) -> Vec<(u8, Vec<String>)> {
         longest,
         |hello, _past| seen.push(read(hello)),
     );
-    assert!(opened, "a socket of the loopback opens");
+    assert_eq!(opened, Ok(()), "a socket of the loopback opens");
     seen
 }
 
@@ -534,7 +534,7 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
         ..pico
     };
     let over = |asked: &ScoutAsk, walked: Option<&[Ipv4Addr]>| {
-        members_walked::<host::UdpSocket>(asked, &auto(), |v6, ask_by| {
+        let walk = |v6, ask_by: &mut dyn FnMut(MulticastInterface)| {
             assert_eq!(
                 v6,
                 asked.group.is_ipv6(),
@@ -544,7 +544,8 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
                 ask_by((*local).into());
             }
             walked.is_some()
-        })
+        };
+        members_walked::<host::UdpSocket>(asked, &auto(), walk, &mut LinkOpenError::Refused)
     };
     for asked in [&pico, &zenoh] {
         assert_eq!(
@@ -918,9 +919,27 @@ fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
         ..auto()
     };
     assert!(
-        members_by::<host::UdpSocket>(&zenoh, &none).is_empty(),
+        members_by::<host::UdpSocket>(&zenoh, &none, &mut LinkOpenError::Refused).is_empty(),
         "a name that names none is not the wildcard"
     );
+    // Why, as a program that scouts by it is told: a node it cannot reach now, and an address of
+    // the other family than the group's a fault of the locator's.
+    #[cfg(feature = "call-cause")]
+    for (interface, kind) in [
+        ("wz-no-such-interface", LinkCauseKind::Unreachable),
+        ("::1", LinkCauseKind::Endpoint),
+    ] {
+        let named = AskSockets {
+            interface: Some(interface),
+            ..auto()
+        };
+        let refused = <LookMembers<host::UdpSocket> as crate::scout_port::LookupSockets>::open(
+            &zenoh, &named,
+        )
+        .err()
+        .map(LinkOpenError::link_cause);
+        assert_eq!(refused, Some(LinkCause::new(kind, 0)), "{interface}");
+    }
     #[cfg(target_os = "linux")]
     assert_eq!(
         addresses("lo", false),
@@ -947,16 +966,23 @@ fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
     };
     let scout = ask(responder.at, None, 300);
     assert_eq!(
-        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1")).askers(),
+        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1"), &mut LinkOpenError::Refused)
+            .askers(),
         0,
         "an IPv4 address asks no IPv6 group"
     );
     assert_eq!(
-        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1, ::1")).askers(),
+        members_by::<host::UdpSocket>(
+            &scout,
+            &sockets("127.0.0.1, ::1"),
+            &mut LinkOpenError::Refused
+        )
+        .askers(),
         1,
         "the IPv6 address of the two asks"
     );
-    let members = members_by::<host::UdpSocket>(&scout, &sockets("::1"));
+    let members =
+        members_by::<host::UdpSocket>(&scout, &sockets("::1"), &mut LinkOpenError::Refused);
     assert_eq!(members.askers(), 1);
     let mut lent = Vec::new();
     survey_over(

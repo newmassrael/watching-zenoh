@@ -357,7 +357,9 @@ impl Lookup {
             exit_on_first: true,
             again: ask.asks_again,
         };
-        state.looking = Scouting::begin(at, &ask.scout, &sockets, asker, windows, clock);
+        // A look that asked nobody is told as one that found no node, whatever kept it from asking.
+        let why = &mut wz_session_core::transport_refusal::LinkOpenError::Refused;
+        state.looking = Scouting::begin(at, &ask.scout, &sockets, asker, windows, clock, why);
         let begun = state.looking.is_some();
         if !begun {
             self.end();

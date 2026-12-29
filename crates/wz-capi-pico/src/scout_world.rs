@@ -114,13 +114,13 @@ pub(crate) fn lookup() -> Option<LookupPort> {
 }
 
 /// A scout's window over a socket of the calling thread's group, read into `bytes` and each Hello
-/// handed to `on_hello`: whether one opened.
+/// handed to `on_hello`: why none opened, where none did.
 pub(crate) fn window(
     clock: &impl ClockSource,
     ask: ScoutAsk,
     bytes: &mut [u8],
     on_hello: impl FnMut(HeldHello<'_>, &mut [u8]),
-) -> bool {
+) -> Result<(), wz_session_core::transport_refusal::LinkOpenError> {
     scout_window::<GroupSocket, _>(clock, ask, bytes, caps::SCOUT_RECORD_BYTES, on_hello)
 }
 

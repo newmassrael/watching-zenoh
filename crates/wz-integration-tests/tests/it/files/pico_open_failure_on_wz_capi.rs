@@ -530,7 +530,8 @@ fn a_key_of_the_listen_keys_bucket_is_an_endpoint_to_zenoh_pico_alone() {
 }
 
 /// `z_scout` on a locator no scout can ask on, one of a unicast scheme and one that does not read
-/// as a locator, asks nobody: wz refuses it, `_Z_ERR_CONFIG_LOCATOR_INVALID`, and the real library
+/// as a locator, asks nobody: wz refuses it as an endpoint of that text,
+/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` and `_Z_ERR_CONFIG_LOCATOR_INVALID`, and the real library
 /// answers `Z_OK` whatever its scout did, the cell `z_scout 0 scene-locator-it-cannot-ask-on`.
 /// Turned red by a wz that says such a scout was triggered.
 // wz-proves: api-compat-pico pico->wz partial
@@ -539,7 +540,10 @@ fn a_key_of_the_listen_keys_bucket_is_an_endpoint_to_zenoh_pico_alone() {
 fn a_scout_on_a_locator_it_cannot_ask_on_is_refused_by_wz_alone() {
     let dir = tempfile::tempdir().expect("tempdir for the probe");
     let (real, wz) = probes(dir.path());
-    for locator in ["tcp/127.0.0.1:7447", "not a locator"] {
+    for (locator, refused) in [
+        ("tcp/127.0.0.1:7447", "rc=-92"),
+        ("not a locator", "rc=-91"),
+    ] {
         let code = |exe| {
             let endpoints = [locator.to_owned()];
             (locator, open_code(exe, "z_scout", "locator", &endpoints))
@@ -554,7 +558,7 @@ fn a_scout_on_a_locator_it_cannot_ask_on_is_refused_by_wz_alone() {
             },
             Answer {
                 said: code(&wz),
-                own: (locator, "rc=-91".to_owned()),
+                own: (locator, refused.to_owned()),
             },
         );
     }
@@ -563,8 +567,8 @@ fn a_scout_on_a_locator_it_cannot_ask_on_is_refused_by_wz_alone() {
 /// `z_scout` of every interface on a host that has none up asks nobody: wz answers
 /// `_Z_ERR_TRANSPORT_OPEN_FAILED`, which zenoh-pico's own scout answers inside and its door drops,
 /// so the real library answers `Z_OK`, the cell `z_scout 0 scene-no-interface-to-ask-by`. One whose
-/// locator names an interface the host has not is refused for its locator,
-/// `_Z_ERR_CONFIG_LOCATOR_INVALID`, the cell `z_scout 0 scene-interface-the-host-has-not`. The host
+/// locator names an interface the host has not is refused by the same code, for the locator reads and
+/// the interface may come: the cell `z_scout 0 scene-interface-the-host-has-not`. The host
 /// is a network stack of the probe's own, made inside the test's, whose loopback is down. Turned
 /// red by a wz that says such a scout was triggered.
 // wz-proves: api-compat-pico pico->wz partial
@@ -614,7 +618,7 @@ fn a_scout_of_a_host_with_no_interface_is_refused_by_wz_alone() {
         },
         Answer {
             said: code(&wz, "udp/224.0.0.224:7446#iface=wz-none"),
-            own: "rc=-91\n".to_owned(),
+            own: "rc=-102\n".to_owned(),
         },
     );
 }
