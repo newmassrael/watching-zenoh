@@ -8682,6 +8682,13 @@ impl HandedSession {
             feature = "threads"
         ),
         all(
+            wz_owes_answers,
+            feature = "push",
+            feature = "listen",
+            feature = "query",
+            feature = "link-facts"
+        ),
+        all(
             feature = "gossip",
             feature = "push",
             wz_send_waits,
