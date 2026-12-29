@@ -166,9 +166,22 @@ fn synced() -> SessionPolicy {
     policy_of(ReliableGapReconnect::UntilDeclarationsSynced)
 }
 
+/// A dictionary whose id 1, the first number a peer that holds none gives a key of its own, is
+/// `key`'s.
+#[cfg(feature = "shared-key-ids")]
+fn first_is(key: &str) -> crate::OpenKeyIds {
+    crate::OpenKeyIds::shared(
+        wz_session_core::shared_key_ids::KeyIds::new([(1, key)]).expect("a valid dictionary"),
+    )
+}
+
 /// The dictionaries a session may hold beside a peer that holds none.
 fn dictionaries() -> Vec<crate::OpenKeyIds> {
-    vec![crate::OpenKeyIds::none()]
+    vec![
+        crate::OpenKeyIds::none(),
+        #[cfg(feature = "shared-key-ids")]
+        first_is("vehicle/other"),
+    ]
 }
 
 /// Whether a put through `filter` was sent to `peer`.
@@ -238,7 +251,8 @@ fn what_a_peer_does_not_say_again_is_let_go_of() {
 /// A subscriber and a token whose keys' numbers the link lost with them are named by the numbers
 /// alone in each answer: what the number names is not known, so the answer lets go of nothing, and
 /// the link is closed for a new one, over which the peer says both keys. Turned red by an answer read
-/// as whole for its end alone (`Reask::unknown_number`).
+/// as whole for its end alone (`Reask::unknown_number`), and by a number read in the session's
+/// dictionary, which the peer does not hold (`SubscriberPeer::reads_dictionary`).
 #[test]
 fn a_key_whose_number_the_link_lost_is_learnt_over_a_new_link() {
     each_seed(|seed| {
