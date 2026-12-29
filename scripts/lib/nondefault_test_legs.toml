@@ -2336,6 +2336,12 @@
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
 
+# A close beside the drop of a declaration watch another thread undeclares, which only a build that
+# hears its peers' declarations (`remote-declaration-watch`) compiles.
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580" = "wz-capi-coop|hook|tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch|"
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580 model" = ""
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580 remote-declaration-watch" = ""
+
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68" = "wz-capi-coop|hook|tests::closure_drops::searches::a_start_inside_a_callback|"
