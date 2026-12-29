@@ -5219,11 +5219,11 @@ fn a_drawn_cookie_opens_the_accept_that_echoes_it_alone() {
         return;
     };
     let sent = actions
-        .hold_accept(&mut source)
+        .hold_accept(Some(&mut source))
         .expect("the source gave eight bytes");
     assert_ne!(
         Some(sent),
-        other.hold_accept(&mut source),
+        other.hold_accept(Some(&mut source)),
         "drawn for the link"
     );
     let echoes = |cookie: &[u8]| {
