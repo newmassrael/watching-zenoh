@@ -2148,23 +2148,26 @@ mod tests {
         let mut owned = plain_with(b"abcdefgh");
         // SAFETY: live locals.
         unsafe {
-            let set = |owned: &mut z_owned_encoding_t, at: *const u8, len: usize| {
-                z_encoding_set_schema_from_substr(z_encoding_loan_mut(owned), at.cast(), len)
+            // Every address of the encoding is made of this one, as a program's are of its own
+            // variable's: a borrow of the whole of it would end the address of its words.
+            let place = core::ptr::addr_of_mut!(owned);
+            let set = |at: *const u8, len: usize| {
+                z_encoding_set_schema_from_substr(z_encoding_loan_mut(place), at.cast(), len)
             };
-            let read = |owned: &z_owned_encoding_t| {
-                let view = encoding_view(z_encoding_loan(owned)).expect("set");
+            let read = || {
+                let view = encoding_view(z_encoding_loan(place)).expect("set");
                 assert_eq!(view.packed_id >> 1, 4);
                 view.schema.unwrap_or_default().to_vec()
             };
-            let own = core::ptr::addr_of!(owned._pad).cast::<u8>();
-            assert_eq!(set(&mut owned, own.add(2), 6), Z_OK);
-            assert_eq!(read(&owned), b"cdefgh");
-            assert_eq!(set(&mut owned, PAST_WORDS.as_ptr(), PAST_WORDS.len()), Z_OK);
-            assert!(!is_mark(owned.handle));
-            assert_eq!(read(&owned), PAST_WORDS);
-            assert_eq!(set(&mut owned, b"xy".as_ptr(), 2), Z_OK);
-            assert_eq!(read(&owned), b"xy");
-            z_encoding_drop(z_encoding_move(&mut owned));
+            let own = core::ptr::addr_of!((*place)._pad).cast::<u8>();
+            assert_eq!(set(own.add(2), 6), Z_OK);
+            assert_eq!(read(), b"cdefgh");
+            assert_eq!(set(PAST_WORDS.as_ptr(), PAST_WORDS.len()), Z_OK);
+            assert!(!is_mark((*place).handle));
+            assert_eq!(read(), PAST_WORDS);
+            assert_eq!(set(b"xy".as_ptr(), 2), Z_OK);
+            assert_eq!(read(), b"xy");
+            z_encoding_drop(z_encoding_move(place));
         }
     }
 
