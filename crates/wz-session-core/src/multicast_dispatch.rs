@@ -2874,23 +2874,26 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
                 // numbers, so none is told from one that came late.
                 let opened_anew = peer.rx.gates().numbers_anew(sent)
                     && (judges_rejoin || peer.began_again(baseline.sn_res, sent));
-                if now_ms >= self.asks_from_ms {
-                    if debt.join() {
-                        tell_given_up(src);
-                    }
-                    if debt.asks() {
-                        self.asks = true;
-                        self.asks_from_ms = pause_after(now_ms, &self.config);
-                    }
+                let counts = now_ms >= self.asks_from_ms;
+                if counts && debt.join() {
+                    tell_given_up(src);
+                }
+                let asks = counts && debt.asks();
+                let began_again = opened_anew && !judges_rejoin;
+                if began_again {
+                    debt.began_again();
+                    peer.said_whole.store(false, Ordering::Relaxed);
+                }
+                let paused = pause_after(now_ms, &self.config);
+                if asks {
+                    self.asks = true;
+                    self.asks_from_ms = paused;
+                }
+                if began_again {
+                    self.asks_from_ms = self.asks_from_ms.max(paused);
                 }
                 if opened_anew {
                     self.owes_join.owe(now_ms);
-                    if !judges_rejoin {
-                        debt.began_again();
-                        peer.said_whole.store(false, Ordering::Relaxed);
-                        self.asks_from_ms =
-                            self.asks_from_ms.max(pause_after(now_ms, &self.config));
-                    }
                 }
                 let Some(peer) = self.peers.get_mut(idx) else {
                     return JoinMet {
