@@ -74,12 +74,30 @@ use wz_session_core::filter_verdicts::FilterWays;
 /// The verdict of each of the session's write filters, and each one's plain way, the words of the
 /// filters past the first ones among the engine's late rows (`table_rows`).
 #[cfg(wz_rows_apart)]
-type Verdicts = FilterVerdicts<FarRowWords>;
+type Verdicts = FilterVerdicts<FarVerdictWords>;
 #[cfg(all(wz_rows_apart, wz_one_lock, any(feature = "listen", feature = "group")))]
-type Ways = FilterWays<FarRowWords>;
+type Ways = FilterWays<FarWayWords>;
 /// Those words, where the open's plan laid them out.
-#[cfg(wz_rows_apart)]
-type FarRowWords = PlacedRef<wz_session_core::filter_verdicts::FarWords>;
+#[cfg(all(wz_rows_apart, not(wz_prepared_puts)))]
+type FarVerdictWords = PlacedRef<wz_session_core::filter_verdicts::FarWords>;
+#[cfg(all(
+    wz_rows_apart,
+    not(wz_prepared_puts),
+    wz_one_lock,
+    any(feature = "listen", feature = "group")
+))]
+type FarWayWords = PlacedRef<wz_session_core::filter_verdicts::FarWords>;
+/// Those words, beside the slots of their filters' prepared puts ([`PreparedSlots`]).
+#[cfg(all(wz_rows_apart, wz_prepared_puts))]
+type FarVerdictWords =
+    wz_session_core::filter_verdicts::FarVerdicts<{ crate::arena::FACE_SLOT_WORDS }>;
+#[cfg(all(
+    wz_rows_apart,
+    wz_prepared_puts,
+    wz_one_lock,
+    any(feature = "listen", feature = "group")
+))]
+type FarWayWords = wz_session_core::filter_verdicts::FarWays<{ crate::arena::FACE_SLOT_WORDS }>;
 /// The verdict of each of the session's write filters, and each one's plain way.
 #[cfg(not(wz_rows_apart))]
 type Verdicts = FilterVerdicts;
@@ -97,10 +115,12 @@ type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::F
 #[cfg(all(wz_prepared_puts, wz_rows_apart))]
 type PreparedPuts =
     wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }, PreparedSlots>;
-/// The slots of the prepared puts, where the open's plan laid them out.
+/// The slots of the prepared puts and the words beside them, where the open's plan laid them out.
 #[cfg(all(wz_prepared_puts, wz_rows_apart))]
-type PreparedSlots =
-    PlacedRef<wz_session_core::filter_verdicts::PutSlots<{ crate::arena::FACE_SLOT_WORDS }>>;
+type PreparedSlots = PlacedRef<FilterRows>;
+/// What the write filters keep apart from the engine's own fields.
+#[cfg(all(wz_prepared_puts, wz_rows_apart))]
+type FilterRows = wz_session_core::filter_verdicts::FilterRows<{ crate::arena::FACE_SLOT_WORDS }>;
 /// The bytes at the end of those slots the first put kept is written in, which lie on a page with the
 /// first link's queue ([`ArenaPlan::place_first_queue`]): the last slot, and what fills the span past
 /// it. None where the slots lie in the puts, or no put is kept.
@@ -108,11 +128,10 @@ type PreparedSlots =
 const FIRST_PREPARED: usize = {
     #[cfg(all(wz_prepared_puts, wz_rows_apart))]
     let bytes = {
-        type Slots = wz_session_core::filter_verdicts::PutSlots<{ crate::arena::FACE_SLOT_WORDS }>;
         const SPANNED: &str = "the engine's rows, which hold these slots, were spanned";
-        let slots = core::mem::size_of::<Slots>();
+        let slots = core::mem::size_of::<FilterRows>();
         let span = wz_session_core::bounded::Arena::span(slots).expect(SPANNED);
-        let last = slots / wz_session_core::session_tables::FILTER_ROWS + (span - slots);
+        let last = FilterRows::FIRST_BYTES + (span - slots);
         wz_session_core::bounded::Arena::span(last).expect(SPANNED)
     };
     #[cfg(not(all(wz_prepared_puts, wz_rows_apart)))]
@@ -13240,10 +13259,11 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         // (`Session::on_dial`, `GetSend::waits`).
         #[cfg(all(wz_one_link, not(wz_in_place)))]
         actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
-        // A session its program drives is one sender, which drops nothing for room: the link's
-        // own sends (an answer its reads make) are made under the program's name, so a chain the
-        // program comes back for is let go of by them rather than holding them back, and a message
-        // that may be dropped is refused as one that may not be, as every put of it is.
+        // A session its program drives is one sender, whose links cut no chain for want of room: the
+        // link's own sends (an answer its reads make) are made under the program's name, so a chain
+        // the program comes back for is let go of by them rather than holding them back, and a
+        // message that may be dropped is refused as one that may not be. The session answers its
+        // caller, and counts it (`Session::passes_until_room`).
         if let Some(program) = self.program_sender {
             actions.set_chain_sender(program);
             actions.set_drops_for_room(false);
@@ -21558,7 +21578,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the session read as one the library drives: over the program's transport too, a publish
-    /// that may be dropped is dropped there rather than waited for (`Self::drops_for_room`).
+    /// that may be dropped is told as its queue profile tells one (`Self::tells_drop`).
     #[cfg(all(
         test,
         feature = "std",
@@ -25678,7 +25698,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn refused_reply_lost(&self, answer: &query::Answer, parts: &ReplyParts<'_>, unsaid: bool) {
-        let unsaid = unsaid && !self.keeps_refused();
+        let unsaid = unsaid && !self.keeps_refused(false);
         let (generation, rid) = (answer.generation, answer.rid);
         let lost = self
             .plane
@@ -29988,7 +30008,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let apart = !attributes.is_host();
         #[cfg(not(feature = "task-attributes"))]
         let apart = false;
-        self.start_reader(apart, |body| {
+        let started = self.start_reader(apart, |body| {
             #[cfg(feature = "task-deadlines")]
             let start_by = body.start_by;
             let caller = wz_platform::caller_span::CallerSpan::current();
@@ -30006,7 +30026,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 os::spawn_as(&READ_TASK, run).map_err(start_refusal)
             }
-        })
+        });
+        if started == Err(ReadTaskStartRefused::NoThread) {
+            #[cfg(feature = "task-attributes")]
+            let stack_bytes = attributes.stack_bytes;
+            #[cfg(not(feature = "task-attributes"))]
+            let stack_bytes = 0;
+            wz_session_core::diag_warn!(
+                "the system gave no thread for the session's read task, whose stack is of \
+                 {stack_bytes} bytes (0: the system's own size)"
+            );
+        }
+        started
     }
 
     /// State the attributes of every thread the read task is started on from its next start: its

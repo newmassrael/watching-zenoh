@@ -343,6 +343,14 @@ config WZ_CAP_LINK_EVENT_CAUSE
 	  A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_CALL_CAUSE
+	bool "call-cause"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	help
+	  Why a call failed, told apart where zenoh-pico's result code is one for several reasons (ZEXT_CAUSE_*, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_LOG_SINK
 	bool "log-sink"
 	default n
