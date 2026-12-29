@@ -6142,6 +6142,64 @@ mod alive {
         });
     }
 
+    /// An answer that names a key by a number its member was not heard to say the key of is no whole
+    /// one: the member is asked again at its next JOIN, and its token is told once it is named by its
+    /// key. The CONTROL is an answer that names the key, after which nothing is asked. Turned red by
+    /// a Final read as the end of a whole answer though a key of it is unknown
+    /// (`GroupNotes::note_unread`). Run under each seed of `SEEDS`.
+    #[test]
+    fn an_answer_that_names_a_key_by_an_unknown_number_is_asked_for_again() {
+        use LivelinessSampleKind::Put;
+        const MEMBER: u8 = 9;
+        each_seed(|seed| {
+            for by_number in [false, true] {
+                let turns = Turns::new(seed);
+                let network = Arc::new(Network::default());
+                let session = turns
+                    .open(&network, 1, member_config(1, GROUP))
+                    .expect("the member joins");
+                let asks = || asks_of(&network, 1, true);
+                turns.until("the ask as the session joins", || asks().len() == 1);
+                let ask = asks()[0];
+                let (_subscriber, heard) = subscribe(&session, "demo/alive/**", true);
+                turns.for_ms(50);
+                // Those after the subscriber's own.
+                let before = asks().len();
+                let asked = || asks().split_off(before);
+                hand_in(&network, 1, MEMBER, &beacon(MEMBER));
+                if by_number {
+                    let token = fx::declare_envelope_decl_token_with_interest(
+                        fx::decl_token(4, 7, None),
+                        ask,
+                    );
+                    let datagram = encode_frame_with_declare(0, fx::stamped(token), true);
+                    hand_in(&network, 1, MEMBER, &datagram);
+                    answer(&network, MEMBER, ask, 1, &[]);
+                    turns.for_ms(BEAT_MS);
+                    assert_eq!(taken(&heard), [], "nothing is told of a key unknown");
+                    hand_in(&network, 1, MEMBER, &beacon_at(MEMBER, 2));
+                    turns.until("the ask past the number", || asked().len() == 1);
+                    answer(&network, MEMBER, asked()[0], 2, &[(4, SHARED)]);
+                } else {
+                    answer(&network, MEMBER, ask, 0, &[(4, SHARED)]);
+                }
+                turns.until("the token", || !heard.lock().unwrap().is_empty());
+                for _ in 0..8 {
+                    turns.for_ms(BEAT_MS);
+                    hand_in(
+                        &network,
+                        1,
+                        MEMBER,
+                        &beacon_at(MEMBER, if by_number { 4 } else { 2 }),
+                    );
+                }
+                assert_eq!(taken(&heard), [(Put, SHARED.to_owned())], "{by_number}");
+                assert_eq!(asked().len(), usize::from(by_number), "asked no more");
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
     /// A member that answers no ask, as one of zenoh's rules answers none, is asked six times, at
     /// JOINs of its own further apart each time up to a lease of them, and then no more while it
     /// stands: the ask is ended, and one line of the log says so. The CONTROL is the log with no

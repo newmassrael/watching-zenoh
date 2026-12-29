@@ -3174,6 +3174,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "liveliness")]
             token,
         );
+        #[cfg(feature = "group")]
+        if came.names_unknown_number() {
+            cold_path();
+            if let Some(group) = &self.group {
+                group.notes.note_unread(declare.sender());
+            }
+        }
         self.tell_refused(core, declare, came.refused());
         came.moved()
     }

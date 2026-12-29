@@ -2904,6 +2904,16 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
             .is_some_and(|peer| peer.back.answered())
     }
 
+    /// The member at row `row` declared something by the number of a key this node did not hear it
+    /// say: a declaration it does not hold whole, asked for from the member's next JOIN on as one
+    /// lost with its datagram is, and no whole answer where it is of one.
+    #[cold]
+    pub fn note_unread(&self, row: usize) {
+        if let Some(peer) = self.standing_at(row) {
+            peer.back.lost();
+        }
+    }
+
     /// The row `row`, where a member stands in it.
     fn standing_at(&self, row: usize) -> Option<&PeerSlot<W>> {
         self.peers.get(row).filter(|peer| peer.stands())
@@ -6330,6 +6340,33 @@ mod tests {
         d.note_asked();
         assert!(!join(&mut d, 7), "asked with another");
         assert!(d.note_answered(0));
+    }
+
+    /// A declaration by the number of a key nobody said is one lost: a member nothing is owed of is
+    /// asked at its next JOIN, and an answer that holds one is not the whole of what is owed. The
+    /// CONTROL is the same answer with none. Turned red by a declaration read past
+    /// (`MulticastDispatcher::note_unread`).
+    #[test]
+    fn a_member_that_names_an_unknown_number_is_asked_again() {
+        let mut d = running_dispatcher::<2>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        let join = |d: &mut MulticastDispatcher<2>, at| {
+            assert_eq!(
+                d.ingest_join(ZID_A, SRC_A, sn0(), at),
+                JoinOutcome::Refreshed
+            );
+            d.asks_returned()
+        };
+        assert!(!join(&mut d, 1_000), "CONTROL: nothing is owed");
+        d.note_unread(0);
+        assert!(join(&mut d, 2_000));
+        d.note_asked();
+        d.note_unread(0);
+        assert!(!d.note_answered(0), "no whole answer");
+        d.note_asked();
+        assert!(d.note_answered(0), "CONTROL: a whole one");
+        d.note_unread(1);
+        assert!(!join(&mut d, 10_000), "no member stands in that row");
     }
 
     /// A member met within the group's lease of the first, by a session that asked its group as it
