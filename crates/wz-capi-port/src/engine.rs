@@ -1139,8 +1139,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         NextNode::Over
     }
 
-    /// A number that moves as a link of the session comes up or goes, by which
-    /// [`Self::may_declare`] is asked.
+    /// A number that moves as a link of the session comes up or goes, or a node it did not reach
+    /// comes, by which [`Self::may_declare`] is asked.
     fn links_moved(&self) -> u64 {
         0
     }
@@ -1148,8 +1148,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Whether word of what the node `node` declared may still be on its way, so a sample of it may
     /// come first: a peer of the session did not end its initial declarations, or `node` is a
     /// client of the session, which ends none, and a link came up or went since
-    /// [`Self::links_moved`] answered `since`. The provided answer is no, for an engine that knows
-    /// neither.
+    /// [`Self::links_moved`] answered `since`, or `node` is a member of a group, which ends none
+    /// either, and a node came since. The provided answer is no, for an engine that knows none of
+    /// it.
     fn may_declare(&self, node: &[u8], since: u64) -> bool {
         let _ = (node, since);
         false

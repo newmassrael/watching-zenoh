@@ -30319,19 +30319,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The session's [`SessionApi::links_moved`].
+    /// The session's [`SessionApi::links_moved`]: the links' own count above, and below it the
+    /// nodes the session came to reach, which a group's member moves alone.
     #[cfg(all(
         feature = "advanced",
         feature = "query",
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) fn links_moved(&self) -> u64 {
-        self.live()
-            .map_or(0, |held| held.0.engine.transport.links.generation())
+        self.live().map_or(0, |held| {
+            let engine = &held.0.engine;
+            engine.transport.links.generation() << 32 | u64::from(engine.get_room.nodes_came())
+        })
     }
 
     /// The session's [`SessionApi::may_declare`]: a link that is up joins it to another peer whose
-    /// initial declarations did not end ([`told_whole`]), or to `node`, a client south of it.
+    /// initial declarations did not end ([`told_whole`]), or to `node`, a client south of it; or
+    /// `node` is a member of a group and a node came since. A member tells the group each
+    /// declaration once and never says it told all, so one that was not heard is not told again.
     #[cfg(all(
         feature = "advanced",
         feature = "query",
@@ -30341,7 +30346,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(crate) fn may_declare(&self, node: &[u8], since: u64) -> bool {
         self.live().is_some_and(|held| {
-            let moved = held.0.engine.transport.links.generation() != since;
+            let engine = &held.0.engine;
+            let moved = engine.transport.links.generation() << 32 != since & !u64::from(u32::MAX);
+            #[cfg(feature = "group")]
+            if u64::from(engine.get_room.nodes_came()) != since & u64::from(u32::MAX)
+                && wz_session_core::session_zid::SessionZid::new(node).is_ok_and(|node| {
+                    groups_of(&held.0.faces)
+                        .placed()
+                        .any(|(_, group)| group.holds_member(&node))
+                })
+            {
+                return true;
+            }
             held.0.faces.placed().any(|(_, face)| {
                 let Some(facts) = FaceRec::facts(face) else {
                     return false;
