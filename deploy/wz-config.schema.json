@@ -586,7 +586,7 @@
                 "held-faces",
                 "every-face"
               ],
-              "default": "every-face",
+              "default": "held-faces",
               "x-zext-scope": "session",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",

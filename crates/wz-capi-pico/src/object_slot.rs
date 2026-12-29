@@ -261,6 +261,20 @@ impl Lender {
             }
             return None;
         };
+        // Told with the session's lock let go of: the caches' memory is held while an answer out of it
+        // is sent, which takes that lock.
+        #[cfg(feature = "advanced")]
+        if entity == wz_session_core::session_tables::EntityKind::AdvancedSubscriber {
+            let memory = crate::session::EngineHold::as_ref(engine)
+                .claim_place((), crate::session_places::PicoPlaces::borrowing_memory);
+            if memory.is_some_and(|memory| !memory.get().hold_place(base)) {
+                crate::session::EngineHold::as_ref(engine).with_places(
+                    (entity, base),
+                    crate::session_places::PicoPlaces::give_back_object,
+                );
+                return None;
+            }
+        }
         let lender = Self {
             // SAFETY: the lender lies in a place of the engine's session's own, which its owner's
             // release gives back, or the engine's last holder retires before the engine goes.
@@ -362,6 +376,17 @@ unsafe fn give_back_lent(
     if let Some(open) = open {
         // SAFETY: the caller's: the count is live and nothing reads it after.
         unsafe { core::ptr::drop_in_place(open.as_ptr()) };
+    }
+    // Inside a call its links make into the program the session answers none, and the bytes stay its
+    // subscribers' until the place is lent again.
+    #[cfg(feature = "advanced")]
+    if lender.kind == wz_session_core::session_tables::EntityKind::AdvancedSubscriber {
+        let memory = lender
+            .engine
+            .claim_place((), crate::session_places::PicoPlaces::borrowing_memory);
+        if let Some(memory) = memory {
+            memory.get().give_place(place);
+        }
     }
     #[cfg(feature = "app-transport")]
     lender
