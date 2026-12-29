@@ -931,7 +931,6 @@ fn note_refused<R: SessionRuntime, T: TimeSource>(
     outcome: &DriverLoopOutcome,
     actions: &SessionLinkActions<R, T>,
 ) {
-    use crate::link::{LinkCause, LinkCauseKind};
     use crate::transport_refusal::HandshakeLoss;
     let how = match outcome {
         #[cfg(feature = "codec-init-body")]
@@ -943,7 +942,20 @@ fn note_refused<R: SessionRuntime, T: TimeSource>(
         DriverLoopOutcome::HandshakeStrayRejected => HandshakeLoss::MessageRefused,
         _ => return,
     };
-    actions.note_end(LinkCause::new(LinkCauseKind::Other, 0), how);
+    actions.note_end(answer_refused(), how);
+}
+
+/// Why a link goes whose handshake this end ended over what the peer sent: an answer it refused,
+/// and another failure in a build that tells no such kind (`call-cause`).
+#[cfg(any(feature = "call-cause", feature = "codec-frame"))]
+const fn answer_refused() -> crate::link::LinkCause {
+    use crate::link::{LinkCause, LinkCauseKind};
+    let kind = if cfg!(feature = "call-cause") {
+        LinkCauseKind::AnswerRefused
+    } else {
+        LinkCauseKind::Other
+    };
+    LinkCause::new(kind, 0)
 }
 
 /// The verdict of the link's step on a unit that reaches a session that is not open, judged off
@@ -983,7 +995,7 @@ fn step_verdict<R: SessionRuntime, T: TimeSource>(
                 && matches!(got, Message::Data | Message::KeepAlive)
             {
                 actions.note_end(
-                    crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0),
+                    answer_refused(),
                     crate::transport_refusal::HandshakeLoss::OpenAckLost,
                 );
             }
@@ -2476,7 +2488,12 @@ fn end_by<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     let (event, outcome) = match end {
         UnitEnd::Unread(parse_err) => (E::FramingError, DriverLoopOutcome::ParseError(parse_err)),
-        UnitEnd::Lost(cause) => (E::LinkLost, DriverLoopOutcome::LinkLost(cause)),
+        UnitEnd::Lost(cause) => {
+            // The event names no cause (`end_cause_of`).
+            #[cfg(feature = "call-cause")]
+            engine.policy().actions().note_end_cause(cause.link_cause());
+            (E::LinkLost, DriverLoopOutcome::LinkLost(cause))
+        }
     };
     step_session(
         engine,
@@ -3072,6 +3089,8 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         .is_some_and(|deadline_ms| now_ms >= deadline_ms)
         && actions.expire_declaration_watch() == crate::declaration_sync::WatchExpiry::LosesLink
     {
+        #[cfg(feature = "call-cause")]
+        actions.note_given_up();
         step_session(engine, E::LinkLost, sink);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
@@ -3086,6 +3105,8 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         let event = if actions.link_accepted() {
             E::SessionClose
         } else {
+            #[cfg(feature = "call-cause")]
+            actions.note_given_up();
             E::LinkLost
         };
         step_session(engine, event, sink);
@@ -3184,6 +3205,8 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     if actions.take_congestion_close() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
         actions.note_closed_whole();
+        #[cfg(feature = "call-cause")]
+        actions.note_given_up();
         step_session(engine, E::TxCongestionExhaust, sink);
         return true;
     }
@@ -4227,6 +4250,17 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
         true,
         crate::thin_call::Step::new(&mut || {
             if let Some((cause, how)) = end_cause_of(event) {
+                // One event refuses an answer of the handshake and ends an open session over what
+                // it cannot read.
+                #[cfg(feature = "call-cause")]
+                let cause = if cause.kind == crate::link::LinkCauseKind::Other
+                    && engine.get_current_state()
+                        != crate::session_fsm_unicast::SessionFsmUnicastState::Established
+                {
+                    answer_refused()
+                } else {
+                    cause
+                };
                 engine.policy().actions().note_end(cause, how);
             }
             let before = engine.get_current_state();
