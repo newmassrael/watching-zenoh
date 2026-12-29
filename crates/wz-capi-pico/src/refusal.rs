@@ -83,10 +83,10 @@ fn kind_at(refusal: Refusal, door: Door) -> wz_session_core::link::LinkCauseKind
         Refusal::TableFull | Refusal::NoEntityId => LinkCauseKind::EntityLimit,
         Refusal::NoRoom => LinkCauseKind::NoMemory,
         Refusal::Closed | Refusal::NotStarted => LinkCauseKind::WrongState,
-        Refusal::KeyTooLong
-        | Refusal::ExceedsCapacity
-        | Refusal::Unavailable
-        | Refusal::GroupsPastBound => LinkCauseKind::Other,
+        Refusal::KeyTooLong => LinkCauseKind::TooLong,
+        Refusal::ExceedsCapacity | Refusal::Unavailable | Refusal::GroupsPastBound => {
+            LinkCauseKind::Other
+        }
         Refusal::NotBuilt
         | Refusal::NotHonoured(_)
         | Refusal::KeyHoldsFull
@@ -269,7 +269,7 @@ mod tests {
             assert_eq!(told(Refusal::TableFull, door), LinkCauseKind::EntityLimit);
             assert_eq!(told(Refusal::NoRoom, door), LinkCauseKind::NoMemory);
             assert_eq!(told(Refusal::Closed, door), LinkCauseKind::WrongState);
-            assert_eq!(told(Refusal::KeyTooLong, door), LinkCauseKind::Other);
+            assert_eq!(told(Refusal::KeyTooLong, door), LinkCauseKind::TooLong);
             assert_eq!(told(Refusal::KeyHoldsFull, door), LinkCauseKind::Unstated);
         }
         let code = guarded(|| {

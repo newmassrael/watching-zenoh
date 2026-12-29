@@ -792,6 +792,14 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
             }
             _ => None,
         };
+        // A querier's get goes out only where a queryable answers its key.
+        let serves = (call == Sends::QuerierGet).then(|| {
+            // SAFETY: a session of the world's.
+            let zs = unsafe { z_session_loan(listening.place()) };
+            let (code, made) = unsafe { declare(Kind::Queryable, zs, "demo/**") };
+            assert_eq!(code, Z_OK);
+            (zs, made)
+        });
         let first = held("demo/first");
         world.turns_to_rest();
         assert_eq!(make(first, "demo/first"), Z_OK, "CONTROL: {call:?}");
@@ -825,6 +833,10 @@ fn a_call_that_meets_its_links_reset_tells_the_reset() {
                     untold.push((call, Some((kind, read)), code, last().why));
                 }
             }
+        }
+        if let Some((zs, made)) = serves {
+            // SAFETY: declared above on `zs`, which stands.
+            unsafe { made.let_go(zs) };
         }
         world.end([client, listening]);
     }
