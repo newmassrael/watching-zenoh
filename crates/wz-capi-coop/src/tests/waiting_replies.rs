@@ -277,20 +277,23 @@ fn a_callback_waits_past_the_lease_for_a_peer_that_reads() {
 fn a_reply_whose_wait_is_spent_is_refused_alone() {
     use super::queryable::reply_kept;
     use wz_capi_port::QueryRow;
-    /// The replies the callback makes: past the batch of the link, within what the session holds.
-    const HELD: usize = 3;
+    /// More replies than any form's link takes before the session holds one.
+    const MOST: usize = 64;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
         let (engine, _) = answering(&sim, &[STAND_IN_AT]);
-        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let kept: Arc<Mutex<Option<(QueryRow, usize)>>> = Arc::default();
         let into = kept.clone();
         declare(&engine, "demo/held/**", move |engine, query, row| {
-            for _ in 0..HELD {
-                reply_own(engine, query, row, &[0x5a; 512]).expect("held for the link");
+            // How much the link takes itself is its form's.
+            let mut made = 0;
+            while !engine.owes_answers() && made < MOST {
+                reply_own(engine, query, row, &[0x5a; 512]).expect("taken, or held for the link");
+                made += 1;
             }
             let row = engine.keep_query(row).expect("room to keep the query");
-            into.lock().unwrap().extend(row);
+            *into.lock().unwrap() = row.map(|row| (row, made));
         });
         sim.steps_until(&engine, 0, "the router to see each queryable", || {
             router.seen(|s| s.declares) >= 2
@@ -299,9 +302,10 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
         sim.withhold_room(STAND_IN_AT);
         router.send(Command::Query(RID, "demo/held/a"));
         sim.steps_until(&engine, 0, "the query to be kept", || {
-            !kept.lock().unwrap().is_empty()
+            kept.lock().unwrap().is_some()
         });
-        let row = kept.lock().unwrap()[0];
+        let (row, held) = kept.lock().unwrap().take().expect("the kept query");
+        assert!(engine.owes_answers(), "CONTROL: held none of {held}");
         assert_eq!(heard_of(&router, RID), (0, 0, 0), "CONTROL: none left");
         for made in 1..=2 {
             let began = sim.clock().now_us();
@@ -315,7 +319,7 @@ fn a_reply_whose_wait_is_spent_is_refused_alone() {
         sim.rest(&engine);
         engine.release_query(row);
         sim.rest(&engine);
-        assert_eq!(heard_of(&router, RID), (HELD, 1, 1), "seed {seed:#x}");
+        assert_eq!(heard_of(&router, RID), (held, 1, 1), "seed {seed:#x}");
     });
 }
 

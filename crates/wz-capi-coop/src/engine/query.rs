@@ -289,6 +289,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.answers_owed.unheld()
     }
 
+    /// Whether the session holds an answer for a link that had no room for it
+    /// (`owed::OwedAnswers::owing_any`).
+    #[cfg(all(test, feature = "std", wz_owes_answers))]
+    pub(crate) fn owes_answers(&self) -> bool {
+        self.answers_owed.owing_any()
+    }
+
     /// How many answers the reader owed a link were sent past its wait for room, left to the
     /// session's expiry policy (`owed::OwedAnswers::expired`).
     #[cfg(all(test, feature = "std", wz_owes_answers))]
