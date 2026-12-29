@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::{
-    z_bytes_copy_from_buf, z_bytes_move, z_bytes_to_slice, z_closure_reply, z_closure_reply_move,
-    z_get, z_get_options_default, z_get_options_t, z_loaned_reply_t, z_owned_config_t,
-    z_owned_slice_t, z_put, z_query_consolidation_none, z_reply_is_ok, z_reply_ok,
-    z_sample_payload, z_session_loan, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
-    z_slice_move, z_view_keyexpr_loan, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_bytes_to_slice, z_closure_reply, z_closure_reply_move, z_get, z_get_options_default,
+    z_get_options_t, z_loaned_reply_t, z_owned_config_t, z_owned_slice_t,
+    z_query_consolidation_none, z_reply_is_ok, z_reply_ok, z_sample_payload, z_session_loan,
+    z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_view_keyexpr_loan,
+    Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_session_core::policy::{ReplayReplyShape, SessionPolicy};
 
@@ -612,9 +612,10 @@ mod held {
     use super::*;
     use crate::files::replay_cache_doors::{config_under, KEY};
     use wz_capi_pico::{
-        z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
-        z_owned_subscriber_t, z_publisher_loan, z_publisher_move, z_publisher_put,
-        z_subscriber_move, z_undeclare_publisher, z_undeclare_subscriber,
+        z_bytes_copy_from_buf, z_bytes_move, z_closure_sample, z_closure_sample_move,
+        z_declare_subscriber, z_loaned_sample_t, z_owned_subscriber_t, z_publisher_loan,
+        z_publisher_move, z_publisher_put, z_put, z_subscriber_move, z_undeclare_publisher,
+        z_undeclare_subscriber,
     };
     use wz_session_core::policy::ReplayServeHoldsSends;
     use wz_session_core::policy_binding::PolicyValue;
