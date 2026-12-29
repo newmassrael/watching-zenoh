@@ -1,0 +1,14 @@
+asks = [
+    { of = "B-INIT-5", words = ["The node ... message on it."] },
+    { of = "B-INIT-1", words = ["Init: header flags A (bit 5, set on InitAck)", "Then the version byte ... the role in bits 1 and 0", "the zenoh id."] },
+    { of = "B-INIT-3", words = ["The version byte of an Init", "is 0x09."] },
+    { of = "B-ENC-4", words = ["from one to sixteen bytes. ... minus one."] },
+    { of = "B-ENC-5", words = ["The role field of an Init", "is two bits", "0b10 client."] },
+    { of = "B-ENC-6", words = ["A transport message starts ... the message's flags."] },
+    { of = "B-ENC-7", words = ["The transport message ids are", "Init 0x01"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle and the LT listens on the locator the implementation is given."
+when = "The UT opens a client session that dials the LT."
+then = "The first message the LT reads on the new link is an Init with A clear, version 0x09, the role client and a zenoh id of one to sixteen bytes whose length field is the length minus one."

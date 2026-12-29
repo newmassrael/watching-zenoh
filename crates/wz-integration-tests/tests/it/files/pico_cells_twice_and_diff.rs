@@ -841,6 +841,63 @@ const SYSTEM: [&str; 26] = [
     "zp_clock_elapsed_us_since",
 ];
 
+/// The functions of a program's own threads: a mutex, a condvar and a task.
+const THREADS: [&str; 29] = [
+    "z_condvar_drop",
+    "z_condvar_init",
+    "z_condvar_loan",
+    "z_condvar_loan_mut",
+    "z_condvar_move",
+    "z_condvar_signal",
+    "z_condvar_take",
+    "z_condvar_wait",
+    "z_condvar_wait_until",
+    "z_internal_condvar_null",
+    "z_internal_mutex_null",
+    "z_internal_task_null",
+    "z_mutex_drop",
+    "z_mutex_init",
+    "z_mutex_loan",
+    "z_mutex_loan_mut",
+    "z_mutex_lock",
+    "z_mutex_move",
+    "z_mutex_take",
+    "z_mutex_try_lock",
+    "z_mutex_unlock",
+    "z_task_detach",
+    "z_task_drop",
+    "z_task_init",
+    "z_task_join",
+    "z_task_loan",
+    "z_task_loan_mut",
+    "z_task_move",
+    "z_task_take",
+];
+
+/// zenoh-pico's own functions a program calls through the inline code of its headers: a count of
+/// references, the queue of a channel, and what lets go of a get's cancellation.
+const INTERNALS: [&str; 19] = [
+    "_z_cancellation_token_clear",
+    "_z_cancellation_token_remove_on_cancel_handler",
+    "_z_fifo_mt_clear",
+    "_z_fifo_mt_close",
+    "_z_fifo_mt_init",
+    "_z_fifo_mt_pull",
+    "_z_fifo_mt_push",
+    "_z_fifo_mt_try_pull",
+    "_z_rc_decrease_strong",
+    "_z_rc_increase_strong",
+    "_z_rc_init",
+    "_z_rc_strong_count",
+    "_z_ring_mt_clear",
+    "_z_ring_mt_close",
+    "_z_ring_mt_init",
+    "_z_ring_mt_pull",
+    "_z_ring_mt_push",
+    "_z_ring_mt_try_pull",
+    "_z_sync_group_notifier_drop",
+];
+
 /// A function whose cells run in every program: a canon key is canon on the reference, so a run that
 /// does not say so is of no cell.
 const CONTROL: &str = "z_keyexpr_is_canon";
@@ -848,9 +905,8 @@ const CONTROL: &str = "z_keyexpr_is_canon";
 /// `capi_pico_differential.py` with `args`, run to its end.
 fn differential(args: &[&OsStr]) -> Output {
     // What the program and the judgement read of the tree, besides the module itself.
-    wz_codegen_build::data("deploy/capi-pico-differential/families.toml");
-    wz_codegen_build::data("deploy/capi-pico-differential/cells.toml");
-    wz_codegen_build::data_dir("deploy/capi-pico-differential/not-compared");
+    // The whole directory, since not-compared/ stands only while a function waits for its rows.
+    wz_codegen_build::data_dir("deploy/capi-pico-differential");
     wz_codegen_build::data_dir("docs/abi/capi-pico");
     Command::new("python3")
         .arg("-I")
@@ -1013,6 +1069,22 @@ fn cells_of_the_names_functions_hold_their_rows_against_real_libzenohpico() {
 #[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
 fn cells_of_the_values_functions_hold_their_rows_against_real_libzenohpico() {
     functions_hold_their_rows(&VALUES);
+}
+
+/// The gate of the cells of `THREADS`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_threads_functions_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&THREADS);
+}
+
+/// The gate of the cells of `INTERNALS`, judged as [`functions_hold_their_rows`] says.
+// wz-proves: api-compat-pico wz->pico partial
+#[test]
+#[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
+fn cells_of_the_internals_functions_hold_their_rows_against_real_libzenohpico() {
+    functions_hold_their_rows(&INTERNALS);
 }
 
 /// The gate of the cells of `PAYLOADS`, judged as [`functions_hold_their_rows`] says.

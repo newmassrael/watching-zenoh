@@ -507,12 +507,24 @@ where
         }
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn may_hold_unread(&self, starved: bool) -> bool {
+        match self {
+            Self::Own(socket) => socket.may_hold_unread(starved),
+            Self::Lane { .. } => starved,
+        }
+    }
+
     fn refuses_address(error: &S::Error) -> bool {
         S::refuses_address(error)
     }
 
     fn address_in_use(error: &S::Error) -> bool {
         S::address_in_use(error)
+    }
+
+    fn error_code(error: &S::Error) -> Option<i32> {
+        S::error_code(error)
     }
 
     fn resolve(name: &crate::locator_text::NamedHost<'_>, found: &mut [SocketAddr]) -> usize {

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-10 (purposes/network.toml): the Request of a get has the timeout its
+  TP-REQ-10 (purposes/network): the Request of a get has the timeout its
   user gave.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

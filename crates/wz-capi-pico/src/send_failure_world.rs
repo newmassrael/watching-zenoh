@@ -486,9 +486,9 @@ fn a_get_whose_link_fails_its_send_asks_no_queryable_of_its_own_session() {
 
 /// Under `send-without-link = accept`, as zenoh answers a write it handed on, each write of the
 /// table answers `Z_OK` whatever its link made of it. The CONTROL is the same client's write on
-/// a link that takes it. Turned red by a session that answers a failed write by its role alone
-/// (`SendWithoutLink::fails_unsent` not reading the policy), or by a get that refuses a link a
-/// session under accept passes over (`Ending::passes_ended_links`).
+/// a link that takes it. Turned red by a session that answers a failed write whatever its policy
+/// says (`SessionLinkActions::fails_unsent`), or by a get that refuses a link a session under accept
+/// passes over (`Ending::passes_ended_links`).
 #[cfg(feature = "config-policy")]
 #[test]
 fn under_accept_a_write_whose_link_fails_its_send_answers_sent() {
@@ -558,9 +558,10 @@ const STANDING_WRITES: [Write; 8] = [
 /// (`vendor/zenoh-pico/src/api/api.c` @ `} else if (closure.drop != NULL) {`), and a batch door the
 /// transport that is not there (`vendor/zenoh-pico/src/transport/transport.c` @
 /// `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_NOT_AVAILABLE);`). A publisher's put is the failed send
-/// where its router opened its write filter before the loss, which leaves the filter as it
-/// stood, and held back as `Z_OK` where nothing opened it
-/// (`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`).
+/// whether or not its router opened its write filter before the loss: pico keeps the filter as it
+/// stood and answers `Z_OK` to a put it drops where nothing opened it
+/// (`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`),
+/// and wz answers no write as sent for what a peer that is gone had said.
 /// Under accept a put, a delete and a publisher's put are answered sent, as zenoh answers one it handed on. Closed, every call the
 /// closed session's code: upstream's put, delete and batch doors read no session check and still
 /// send on the transport its close leaves standing, answering `Z_OK`; wz's `z_close` ends the
@@ -676,15 +677,14 @@ fn a_write_on_a_session_with_no_link_or_closed_answers_as_pico_rules() {
     );
 }
 
-/// A publisher's put on a client whose link was lost, its dial again refused, is held back and
-/// answered `Z_OK` where nothing opened its write filter before the loss, as zenoh-pico's
-/// publisher answers a put its filter holds back whatever its transport. The CONTROL is the same
-/// put where the listening session's subscriber opened the filter, the failed send, and a put of
-/// the session, which no filter holds back, the failed send too. Turned red by a client's
-/// filters judged anew once its link is lost (`Declarations::publish_verdicts` not writing each
-/// word back as it stood), or by a session with no transport that holds nothing back.
+/// A publisher's put on a client whose link was lost, its dial again refused, answers the failed
+/// send where nothing opened its write filter before the loss too: no peer is left to judge the
+/// write by, and it reached nobody. The CONTROL is the same put where the listening session's
+/// subscriber opened the filter, and a put of the session, which no filter holds back. Turned red
+/// by a session with no transport that judges a write by what its last link left
+/// (`Declarations::write_verdicts_at`), which answers it `Z_OK` with nobody told.
 #[test]
-fn a_publisher_put_nothing_opened_is_held_back_once_the_link_is_lost() {
+fn a_publisher_put_nothing_opened_is_refused_once_the_link_is_lost() {
     let (opened, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, true, false);
     assert_eq!(
         opened, Z_ERR_TRANSPORT_TX_FAILED,
@@ -695,8 +695,11 @@ fn a_publisher_put_nothing_opened_is_held_back_once_the_link_is_lost() {
         put, Z_ERR_TRANSPORT_TX_FAILED,
         "CONTROL: a put of the session with no transport"
     );
-    let (held, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
-    assert_eq!(held, Z_OK, "a put its filter holds back");
+    let (unopened, _) = answered_standing(Standing::Unlinked, Write::PublisherPut, false, false);
+    assert_eq!(
+        unopened, Z_ERR_TRANSPORT_TX_FAILED,
+        "a put of a publisher nothing opened the filter for"
+    );
 }
 
 /// Under `send-without-link = accept` a put, a delete and a publisher's put on a session that
@@ -1057,7 +1060,7 @@ fn declared(linked: Linked, declaration: Declaration, accept: bool) -> ZResult {
 /// `ruled_declaration`; the CONTROL is each declaration with the link up, `Z_OK`, and each on a
 /// session the application drives before its link first comes up, `Z_OK` as wz keeps it. Turned
 /// red by a declaration the session keeps whatever its link (`Session::declaration_unlinked` not
-/// read by `declaration_prologue`, or `KeyStated::needs_link` not stated by an entity's door), one refused before any link came up (`link_came_up` not
+/// read by `declaration_prologue`, or `KeyStated::needs_link` not stated by an entity's door), one refused before any link came up (`links_so_far` not
 /// read), or a refusal answered by one code for every kind (`Told::unsent`).
 #[test]
 fn a_declaration_after_the_link_is_lost_answers_as_pico_rules() {

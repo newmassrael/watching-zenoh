@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The InitAck, with the sizes of the module parameters, brings the OpenSyn.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0">
+  <state id="acking">
+    <onentry>
+      <assign location="resolution" expr="T_FSN_RES / 16 - T_FSN_RES / 64 + (T_RID_RES / 16 - T_RID_RES / 64) * 4"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendInitAck"
+            sce:template-args="resolution T_BATCH_UNICAST"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="link" sce:test-template="OpenSynAny" target="accepting">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="link" target="closing">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the message after the InitAck is no OpenSyn'"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the open ended with no OpenSyn'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="closing">
+      <sce:setverdict value="inconclusive" reason="'no OpenSyn followed the InitAck'"/>
+    </transition>
+  </state>
+</scxml>

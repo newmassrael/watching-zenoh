@@ -54,10 +54,13 @@ image-stand-in = ["critical-section/std"]
 # The host's threads of a role named by it (`wz-host-sync`'s `thread-names`); an image's thread
 # is named by nothing whatever is named, as the image's call that starts one takes no name.
 thread-names = ["wz-host-sync/thread-names"]
+# A thread of the host on a stack of the bytes the library states (`wz-host-sync`'s
+# `thread-stacks`); an image's kernel gives a thread the stack the image's call states.
+thread-stacks = ["wz-host-sync/thread-stacks"]
 # A thread of the host started with the attributes a program states of it (`wz-host-sync`'s
 # `thread-attributes`): its stack, its CPUs and its priority. An image's kernel starts a thread by
 # the image's call, which takes none, so an image's build refuses any stated.
-thread-attributes = ["wz-host-sync/thread-attributes"]
+thread-attributes = ["thread-stacks", "wz-host-sync/thread-attributes"]
 # A deadline of a host thread's start and join (`wz-host-sync`'s `thread-deadlines`,
 # `os::Deadline`). An image's kernel keeps no clock its threads' waits read, so an image's build
 # has no deadline to state (`Deadline::KEPT`).
@@ -109,4 +112,5 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+thread-stacks = "use: A program with many sessions gives each session's lease thread the few stack bytes it touches in place of the host's default for a thread."
 one-thread = "upstream: zenoh-pico's single-threaded build guards nothing it shares, each of its mutex calls being nothing there (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `static inline z_result_t _z_transport_tx_mutex_lock(`)"

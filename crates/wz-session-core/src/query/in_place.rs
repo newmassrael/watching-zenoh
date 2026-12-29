@@ -1026,7 +1026,7 @@ mod tests {
             )
             .build()
             .expect("build"),
-            // An id the peer never declared: never routed, owed nothing.
+            // An id the peer never declared: never routed, owed its Final alone.
             RequestQueryBuilder::new(
                 17,
                 crate::wire_key::WireKey::from_parts(77, None).expect("a key"),
@@ -1059,7 +1059,7 @@ mod tests {
             }
             finals += owned.2.len();
         }
-        assert_eq!(finals, cases.len() - 1, "every case but the unroutable one");
+        assert_eq!(finals, cases.len(), "every case, the unroutable one too");
     }
 
     /// What a dispatch tells a keeper of Finals of each Request, in order.
@@ -1372,7 +1372,7 @@ mod tests {
             )
             .build()
             .expect("build"),
-            // An id the peer never declared: never routed, owed nothing.
+            // An id the peer never declared: never routed, owed its Final alone.
             RequestQueryBuilder::new(
                 33,
                 crate::wire_key::WireKey::from_parts(77, None).expect("a key"),
@@ -1758,7 +1758,7 @@ mod tests {
 
     /// A Request read where its frame lies names its key by the id, the suffix and the space the
     /// owned decode of the same record names it by, in either space: what the in-place receive
-    /// keeps a query's key form by (`SessionLinkActions::note_requests`).
+    /// keeps a query's key form by (`SessionLinkActions::note_request`).
     #[test]
     fn a_lent_request_names_its_key_as_the_owned_decode_does() {
         use crate::wire::parts::{WireexprLocalOwned, WireexprNonlocalOwned, WireexprOwnedVariant};

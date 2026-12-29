@@ -139,27 +139,18 @@ impl QueryForm {
 }
 
 impl SendWithoutLink {
-    /// Whether a write a session of role `whatami` made, which its link failed, is answered as the
-    /// failed send it is: a client's under `refuse`, whose one link carries every write of its
-    /// session, as zenoh-pico's client answers a write its link failed with the transport's error
-    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). A peer's is not:
-    /// it writes to each of its peers and answers by none of their writes
-    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), and under `accept` no
-    /// session's is, as zenoh's put answers nothing of its push.
-    pub fn fails_unsent(self, whatami: crate::WhatAmI) -> bool {
-        matches!(in_build(self), Self::Refuse) && whatami == crate::WhatAmI::Client
-    }
-
-    /// Whether a write a session makes while it holds no transport at all is answered as the
-    /// failed send it is, whatever the session's role: under `refuse`, as zenoh-pico answers a
-    /// write once its transport was cleared, its send finding none
+    /// Whether a write that no link took is answered as the failed send it is, whatever the
+    /// session's role: under `refuse`, a write its link failed, as zenoh-pico's client answers one
+    /// with the transport's error (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`), and one made while
+    /// the session holds no transport at all, whose send finds none
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`)
-    /// and its put answering that failure
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). A
-    /// peer that lost its last peer still holds its transport and is not asked. Under `accept`
-    /// such a write is answered as sent, as zenoh's put is.
+    /// and its put answers that failure
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). A write
+    /// that went to several links failed only where none of them took it. A peer that lost its last
+    /// peer still holds its transport, and a write it makes from then on, the one that finds the
+    /// link ended too, went to no link that could fail it; one that waited on the link did. Under
+    /// `accept` such a write is answered as sent, as zenoh's put is.
     pub fn refuses_unlinked(self) -> bool {
         matches!(in_build(self), Self::Refuse)
     }
@@ -799,6 +790,7 @@ mod tests {
         carried!(ListenInBackground, "carries-listen-in-background");
         carried!(AcceptPendingClose, "carries-accept-pending-close");
         carried!(ConcurrentReads, "carries-concurrent-reads");
+        carried!(LeaseBesideRead, "carries-lease-beside-read");
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
@@ -1152,6 +1144,17 @@ mod tests {
             assert_eq!(
                 SessionPolicy::of_original(original).fragment_first_after_gap(),
                 FragmentFirstAfterGap::DEFAULT,
+                "{}",
+                original.id()
+            );
+        }
+        // A query whose key cannot be read is ended, zenoh's rule, in every original's sessions: what
+        // zenoh-pico does is judged by the cell `z_open 0 scene-query-on-an-undeclared-id`.
+        for original in [Original::ZenohPico, Original::Zenoh, Original::ZenohC] {
+            assert_eq!(original_default("query-unanswerable-final", original), None);
+            assert_eq!(
+                SessionPolicy::of_original(original).query_unanswerable_final(),
+                QueryUnanswerableFinal::EmptyFinal,
                 "{}",
                 original.id()
             );
@@ -1678,23 +1681,9 @@ mod tests {
 #[cfg(test)]
 mod send_without_link_tests {
     use super::SendWithoutLink;
-    use crate::WhatAmI;
 
-    /// A client under `refuse` answers a write its link failed, as zenoh-pico's client does; a
-    /// peer and a router do not under either value, and no session does under `accept`. Turned
-    /// red by a rule that reads the role alone or the policy alone.
-    #[test]
-    fn a_client_under_refuse_alone_answers_a_failed_write() {
-        assert!(SendWithoutLink::Refuse.fails_unsent(WhatAmI::Client));
-        assert!(!SendWithoutLink::Accept.fails_unsent(WhatAmI::Client));
-        for role in [WhatAmI::Peer, WhatAmI::Router] {
-            assert!(!SendWithoutLink::Refuse.fails_unsent(role), "{role:?}");
-            assert!(!SendWithoutLink::Accept.fails_unsent(role), "{role:?}");
-        }
-    }
-
-    /// A write made while the session holds no transport is refused under `refuse` alone.
-    /// Turned red by a rule that answers it by the session's role, or refuses it under `accept`.
+    /// A write no link took is refused under `refuse` alone. Turned red by a rule that refuses it
+    /// under `accept`.
     #[test]
     fn a_write_with_no_transport_is_refused_under_refuse_alone() {
         assert!(SendWithoutLink::Refuse.refuses_unlinked());

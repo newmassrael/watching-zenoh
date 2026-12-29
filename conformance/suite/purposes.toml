@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# Test purposes of the zenoh conformance test suite (ISO/IEC 9646-1; the structure of ETSI
+# ES 202 553, TPLan): what each test checks, never how or where it runs. A purpose is a file of its
+# own, purposes/<part>/<id>.toml, and the name of the file is its id: a purpose is added with its
+# file, and no list names it. crates/wz-conformance-suite defines every field and holds the files
+# to the requirements, the PICS, the configurations and the primitives.
+#
+# In a purpose's file, `asks` is what of the requirements the verdict rests on, each part by the
+# words the requirement has for it: the words as they stand, or a longer part by its first and last
+# words with ` ... ` between. `with` is the initial condition, `when` the stimulus and `then` the
+# observation that decides the verdict. The lower tester ("LT") observes and stimulates the wire; the
+# upper tester ("UT") is reached only through the primitives listed in `primitives`. A purpose's
+# selection is its configuration's, and with its own `selection` when it states one.
+#
+# `parts` names the parts, in the suite's order. In a part the purposes go by the name before their
+# number, and then by the number.
+
+format = "wz-conformance-purposes"
+format_version = 3
+parts = ["transport", "network"]

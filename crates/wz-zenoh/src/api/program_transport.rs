@@ -54,7 +54,7 @@ impl ProgramTransport {
         Self(wz_capi_coop::program_port::transport_over(
             port,
             DatagramFacts::default(),
-            None,
+            Some(wz_capi_coop::calling_thread),
         ))
     }
 

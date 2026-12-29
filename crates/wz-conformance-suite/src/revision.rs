@@ -14,7 +14,7 @@ use crate::ac::AC;
 use crate::answer::sha256;
 use crate::ats::ATS;
 use crate::documents::DOCUMENTS;
-use crate::structure::{ASP, CONFIGURATIONS, PURPOSE_FILES, TMP};
+use crate::structure::{ASP, CONFIGURATIONS, PURPOSES, PURPOSE_FILES, TMP};
 use crate::{PICS, PIXIT, REQUIREMENT_FILES};
 
 /// The revision of the suite this crate carries: `sha256:` and the lowercase hex SHA-256 of its
@@ -36,6 +36,7 @@ fn files() -> Vec<(&'static str, &'static str)> {
         ("configurations.toml", CONFIGURATIONS),
         ("pics.toml", PICS),
         ("pixit.toml", PIXIT),
+        ("purposes.toml", PURPOSES),
         ("tmp.toml", TMP),
     ];
     let parts = [REQUIREMENT_FILES, PURPOSE_FILES, DOCUMENTS];
@@ -65,11 +66,12 @@ mod tests {
 
     /// The files under `conformance/suite/` that say something of an implementation or of one run, or
     /// why no test case asks something.
-    const NOT_OF_THE_SUITE: [&str; 5] = [
+    const NOT_OF_THE_SUITE: [&str; 6] = [
         "answers/",
         "ats/expected/",
         "ats/records/",
         "unasked.toml",
+        "unasked/",
         "upper-testers.toml",
     ];
 

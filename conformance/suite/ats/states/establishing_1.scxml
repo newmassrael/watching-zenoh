@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The OpenSyn on the first link brings the OpenAck, before the second link.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0">
+  <state id="establishing_1">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="lt1" sce:test-template="SendOpenSyn"
+            sce:template-args="cookie"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="lt1" sce:test-template="OpenAckAny" target="initiating_2">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="lt1" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the answer to an OpenSyn is no OpenAck'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="inconclusive" reason="'no answer to an OpenSyn'"/>
+    </transition>
+  </state>
+</scxml>

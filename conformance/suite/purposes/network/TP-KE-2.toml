@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-KE-3", words = ["A key expression ... it matches", 'and "$*" within a chunk matches any text within that chunk'] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b$*c/d."
+when = "The LT sends Pushes on a/bc/d, a/bxc/d, a/bcxc/d and a/b/c/d."
+then = "The UT indicates the samples on a/bc/d, a/bxc/d and a/bcxc/d, and none on a/b/c/d."

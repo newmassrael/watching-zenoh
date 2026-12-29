@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::{GetOf, Refusal, ReplyCallback, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
-use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyRef};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 #[cfg(any(feature = "listen", not(feature = "get-to-peer")))]
 use wz_session_core::session_zid::SessionZid;
 
@@ -26,7 +26,7 @@ use wz_runtime_coop::ClockSource;
 /// has been dropped.
 #[derive(Default)]
 pub(super) struct Leg {
-    replies: Vec<(ReplyKind, String, Vec<u8>)>,
+    pub(super) replies: Vec<(ReplyKind, String, Vec<u8>)>,
     pub(super) ended: bool,
 }
 
@@ -40,25 +40,14 @@ impl Drop for Ends {
 }
 
 /// Ask which tokens are alive on `keyexpr`, under `token` when there is one, its legs recorded in
-/// what is returned. Its deadline is told by reply.
+/// what is returned.
 pub(super) fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &Session<L, C>,
     keyexpr: &str,
     timeout_ms: u32,
     token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
-    ask_told(engine, keyexpr, timeout_ms, DeadlineTold::Reply, token)
-}
-
-/// [`ask`], its deadline told as `told` says.
-fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &Session<L, C>,
-    keyexpr: &str,
-    timeout_ms: u32,
-    told: DeadlineTold,
-    token: Option<TokenRef>,
-) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
-    ask_of(engine, keyexpr, GetOf::tokens(timeout_ms, told), token)
+    ask_of(engine, keyexpr, GetOf::tokens(timeout_ms), token)
 }
 
 /// [`ask`] of the node `node` alone.
@@ -70,7 +59,6 @@ pub(super) fn ask_node<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let of = GetOf::Tokens {
         timeout_ms: 0,
-        told: DeadlineTold::Reply,
         target_peer: Some(node),
     };
     ask_of(engine, keyexpr, of, None)
@@ -83,10 +71,22 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     of: GetOf<'_>,
     token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+    ask_running(engine, keyexpr, of, token, || ())
+}
+
+/// [`ask_of`], each call of its callback running `inside` first.
+fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+    of: GetOf<'_>,
+    token: Option<TokenRef>,
+    inside: impl Fn() + Send + Sync + 'static,
+) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let seen = leg.clone();
     let ends = Ends(seen);
     let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+        inside();
         ends.0.lock().unwrap().replies.push((
             view.kind,
             view.keyexpr.to_owned(),
@@ -433,6 +433,133 @@ fn a_session_with_no_token_of_its_own_answers_itself_in_no_hold_more() {
     });
 }
 
+/// A snapshot on a link with no room to the end of the send's wait is refused as a query on it is,
+/// by the same code after the same wait and handed no error, so its program never reads "nobody
+/// asked" as "no token": in a client and in a peer, whether or not the session answers its own
+/// snapshots, and whether or not it holds a token of its own. Each is asked of a session of its own,
+/// since a link that refused a request may be ended for it (`declaration-refusal-excludes`). The
+/// link is a stream: a datagram link has room whatever its peer reads. The CONTROL is the snapshot
+/// asked while the link has room, taken. Turned red by a snapshot that counts the session itself as
+/// one it asked where no link took it, or one that waits for its link's room by another rule than a
+/// query's.
+#[cfg(feature = "push")]
+#[test]
+fn a_snapshot_on_a_full_link_is_refused_as_a_query_on_it_is() {
+    use super::sim::STAND_IN_AT;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+    use wz_session_core::WhatAmI;
+
+    const WAIT_US: u64 = 50_000;
+    const FILLS: usize = 4_096;
+    /// Each way a session answers its own snapshots, and whether it holds a token.
+    const OWN: &[(Option<crate::LivelinessToSelf>, bool)] = &[
+        (None, true),
+        #[cfg(feature = "liveliness-to-self")]
+        (Some(crate::LivelinessToSelf::EachToken), false),
+        #[cfg(feature = "liveliness-to-self")]
+        (Some(crate::LivelinessToSelf::EachToken), true),
+        #[cfg(all(feature = "liveliness-to-self", feature = "liveliness-by-key"))]
+        (Some(crate::LivelinessToSelf::EachKey), true),
+    ];
+    // What a request on the full link answered, and how long after it was asked, in microseconds.
+    let refused = |seed: u64,
+                   whatami: WhatAmI,
+                   (to_self, holds): (Option<crate::LivelinessToSelf>, bool),
+                   snapshot: bool| {
+        let case = format!("seed {seed:#x}, {whatami:?}, {to_self:?}, holds {holds}");
+        let sim = Sim::new(seed);
+        let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+        let config = sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]);
+        let engine = sim.open_ip(config.with(|config| CoopConfig {
+            whatami,
+            liveliness_to_self: to_self,
+            tx_queue: TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                wait_before_drop_us: WAIT_US,
+                no_progress_us: None,
+                expiry_keeps_session: true,
+                ..config.tx_queue
+            },
+            ..config
+        }));
+        let _own = holds.then(|| {
+            engine
+                .declare_entity_on_wire(
+                    "demo/snap/own",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::token(()),
+                )
+                .map(|declared| declared.id)
+                .expect("the engine has liveliness")
+        });
+        sim.rest(&engine);
+        let (issued, _) = ask(&engine, "demo/snap/**", 0, None);
+        assert_eq!(
+            issued,
+            Ok(1 + usize::from(to_self.is_some())),
+            "CONTROL: {case}: the link has room"
+        );
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        let full = (0..FILLS).any(|_| {
+            engine
+                .publish_on_wire_all(
+                    "demo/fill",
+                    &WireKey::literal(),
+                    &[b'f'; 512],
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block),
+                )
+                .is_err()
+        });
+        assert!(full, "CONTROL: {case}: a put is refused by the full link");
+
+        let asked_us = sim.clock().now_us();
+        let (issued, ended, replies) = if snapshot {
+            let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+            let leg = leg.lock().unwrap();
+            (issued, leg.ended, leg.replies.clone())
+        } else {
+            let options = super::get::remote_get();
+            let (issued, leg) = super::get::ask(&engine, "demo/snap/**", &options, None);
+            let leg = leg.lock().unwrap();
+            (issued, leg.ended, leg.replies.clone())
+        };
+        assert!(
+            ended,
+            "{case}: over as the call returns, snapshot {snapshot}"
+        );
+        assert_eq!(
+            super::get::errors_after(&replies).1,
+            Vec::<&[u8]>::new(),
+            "{case}: told by the call alone, snapshot {snapshot}"
+        );
+        (issued, sim.clock().now_us() - asked_us)
+    };
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            for &own in OWN {
+                let query = refused(seed, whatami, own, false);
+                assert_eq!(
+                    query,
+                    (Err(Refusal::Unavailable), WAIT_US),
+                    "seed {seed:#x}, {whatami:?}, {own:?}: a query"
+                );
+                assert_eq!(
+                    refused(seed, whatami, own, true),
+                    query,
+                    "seed {seed:#x}, {whatami:?}, {own:?}: a snapshot answers as a query"
+                );
+            }
+        }
+    });
+}
+
 /// Ask a snapshot of `engine`, whose one link is up, and read it issued to `issued` answerers in
 /// one hold of the session, then ended.
 fn holds_once<L: CoopLinks + 'static>(sim: &Sim, engine: &Session<L, SetClock>, answerers: usize) {
@@ -465,7 +592,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
         let engine = sim.open(sim.config().under(limits));
         settle(&sim, &router, &engine, Command::MuteInterests);
         let before = router.seen(|s| s.interests);
-        let (issued, _first) = ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Reply, None);
+        let (issued, _first) = ask(&engine, "demo/snap/a", 300, None);
         assert_eq!(
             issued,
             Ok(1),
@@ -475,7 +602,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
             router.seen(|s| s.interests) == before + 1
         });
 
-        let (refused, second) = ask_told(&engine, "demo/snap/b", 300, DeadlineTold::Reply, None);
+        let (refused, second) = ask(&engine, "demo/snap/b", 300, None);
         assert_eq!(
             refused,
             Err(Refusal::TableFull),
@@ -586,23 +713,23 @@ fn a_snapshot_nobody_answers_ends_at_its_deadline() {
     });
 }
 
-/// A snapshot told of its deadline silently, as a zenoh-pico liveliness get is, ends at its
-/// deadline with the drop of its callback alone: no reply, the timeout's included. The CONTROL is
-/// the leg halfway, still open, and the Interest, which went out; the snapshot told by reply is
-/// `a_snapshot_nobody_answers_ends_at_its_deadline`. Run in the simulated world, whose clock the
-/// test moves, so the verdict reads no wall clock. Turned red by the snapshot's row begun without
-/// the `told` it was asked with, or by the deliveries beginning a call for a timeout they do not
-/// hand, which holds the retired row and its callback for good.
+/// A snapshot of a session whose `get-tells-cut-short` is off ends at its deadline with the drop of
+/// its callback alone: no reply, the timeout's included. The CONTROL is the leg halfway, still
+/// open, and the Interest, which went out; the same snapshot under the default is
+/// `a_snapshot_nobody_answers_ends_at_its_deadline`. Turned red by the hand-out telling a snapshot
+/// its timeout without reading the session's policy.
 #[test]
 fn a_snapshot_told_silently_ends_at_its_deadline_with_no_reply() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let config = sim.config();
+        let policy = super::get::telling_no_cut(&config);
+        let engine = sim.open_under(config, policy);
         settle(&sim, &router, &engine, Command::MuteInterests);
         let before = router.seen(|s| s.interests);
         let asked = sim.clock().now_us();
-        let (issued, leg) = ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Silent, None);
+        let (issued, leg) = ask(&engine, "demo/snap/a", 300, None);
         assert_eq!(issued, Ok(1));
         sim.steps_with_time(&engine, 10, "half the deadline", || {
             sim.clock().now_us() - asked >= 150_000
@@ -680,7 +807,6 @@ fn a_cancelled_snapshot_ends_without_a_step() {
 /// A snapshot whose link goes ends with it, long before its deadline: the peer that owed its
 /// DeclFinal is gone. A client answers its peer's Close and stands closing until its closing
 /// wait ends, so the reads spend their waits on the clock and the leg ends within that wait.
-#[cfg(feature = "get-legs-by-face")]
 #[test]
 fn a_snapshot_ends_with_its_link() {
     each_seed(|seed| {
@@ -705,7 +831,10 @@ fn a_snapshot_ends_with_its_link() {
             took_us < 1_000_000,
             "the leg ended {took_us} us after the Close, not with the link"
         );
-        assert!(leg.lock().unwrap().replies.is_empty());
+        assert_eq!(
+            super::get::errors_after(&leg.lock().unwrap().replies),
+            (0, vec![&b"Link lost"[..]])
+        );
     });
 }
 
@@ -715,9 +844,8 @@ fn a_snapshot_ends_with_its_link() {
 /// that id in its token and its DeclFinal. Each snapshot takes the members' answers to its own
 /// Interest, asked in the session's own names on the group, and stands on the link's peer's. The
 /// CONTROLs are the token, which the member that asked was told, and the ids, one of which its
-/// Interest was asked under. Turned red, in a build whose gets count their Finals (without
-/// `get-legs-by-face`), by a token or a DeclFinal of a group's member read by its id as it came
-/// (`registry::own_interest`).
+/// Interest was asked under. Turned red by a token or a DeclFinal of a group's member read by its id
+/// as it came (`registry::own_interest`).
 #[cfg(all(
     feature = "liveliness",
     feature = "group",
@@ -824,7 +952,6 @@ mod under_a_document {
 
     use super::*;
     use crate::open_plan::{CoopBuild, CoopChoices, PlannedOpen};
-    use crate::tests::warnings;
     use crate::InterestTimeout;
 
     /// How far the clock moves between two looks at the snapshot, in milliseconds.
@@ -907,67 +1034,271 @@ mod under_a_document {
         (took, errors)
     }
 
-    /// A snapshot nobody answers ends with no reply once the document's wait has passed, upstream's
-    /// ten seconds where the document states none, and by its own timeout, which it is told of,
-    /// where that comes first or with it. The CONTROLs are a peer that answers, whose Final ends
-    /// it at once, and a session opened with no document, whose snapshot waits its whole timeout.
-    /// Turned red by `issue_order` leaving the session's bound unread, ending a snapshot by it with a
-    /// timeout told, or taking it where the snapshot's own timeout is no later. The log is warned
-    /// of the silent ends alone, each once with the wait that passed; turned red by
-    /// `retire_gets_by` warning of none, or of an end its caller is told of.
+    /// A snapshot nobody answers ends once the document's wait has passed, upstream's ten seconds
+    /// where the document states none, or by its own timeout where that comes first or with it, and
+    /// is told of the end by one timeout whichever ended it. The CONTROLs are a peer that answers,
+    /// whose Final ends it at once, told nothing, and a session opened with no document, whose
+    /// snapshot waits its whole timeout. Turned red by `issue_order` leaving the session's bound
+    /// unread, ending a snapshot by it untold, or taking it where the snapshot's own timeout is no
+    /// later.
     #[test]
-    fn a_snapshot_nobody_answers_ends_silently_at_the_documents_wait() {
-        const TOLD: &[&[u8]] = &[b"Timeout"];
-        const SILENT: &[&[u8]] = &[];
+    fn a_snapshot_nobody_answers_is_told_its_timeout_at_the_documents_wait() {
         let two_seconds = ", routing: { interests: { timeout: 2000 } }";
-        warnings::keep();
         each_seed(|seed| {
-            warnings::take();
             let (took, errors) = ended(seed, stated_by(two_seconds), 60_000, false);
             assert_eq!((took, errors.len()), (0, 0), "CONTROL: a peer that answers");
-            assert_eq!(warnings::take(), [""; 0], "CONTROL: a peer that answers");
-            for (case, bound, timeout_ms, at_ms, told) in [
-                ("CONTROL: no document", None, 60_000, 60_000, TOLD),
-                (
-                    "a wait stated",
-                    stated_by(two_seconds),
-                    60_000,
-                    2_000,
-                    SILENT,
-                ),
-                ("a wait unstated", stated_by(""), 60_000, 10_000, SILENT),
-                (
-                    "a timeout before it",
-                    stated_by(two_seconds),
-                    1_000,
-                    1_000,
-                    TOLD,
-                ),
-                (
-                    "a timeout with it",
-                    stated_by(two_seconds),
-                    2_000,
-                    2_000,
-                    TOLD,
-                ),
+            for (case, bound, timeout_ms, at_ms) in [
+                ("CONTROL: no document", None, 60_000, 60_000),
+                ("a wait stated", stated_by(two_seconds), 60_000, 2_000),
+                ("a wait unstated", stated_by(""), 60_000, 10_000),
+                ("a timeout before it", stated_by(two_seconds), 1_000, 1_000),
+                ("a timeout with it", stated_by(two_seconds), 2_000, 2_000),
             ] {
                 let (took, errors) = ended(seed, bound, timeout_ms, true);
                 assert!(
                     (at_ms..=at_ms + LOOKS_MS).contains(&took),
                     "{case}: ended after {took} ms"
                 );
-                assert_eq!(errors, told, "{case}");
-                let warned = warnings::take();
-                if told == SILENT {
-                    assert_eq!(warned.len(), 1, "{case}: {warned:?}");
-                    assert!(
-                        warned[0].ends_with(&format!(" within {at_ms} ms")),
-                        "{case}: {warned:?}"
-                    );
-                } else {
-                    assert_eq!(warned, [""; 0], "{case}");
-                }
+                assert_eq!(errors, [b"Timeout"], "{case}");
             }
         });
     }
+}
+
+/// The snapshot of two peers that hold tokens, its calls longer than a step of the read may be, ends as
+/// the DeclFinal of the last is read: nothing else comes of either peer. Turned red as the get's
+/// (`super::get`).
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
+#[test]
+fn a_snapshot_of_two_peers_whose_calls_are_long_ends_as_its_last_final_is_read() {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    const KEYS: [&str; 3] = ["demo/snap/a", "demo/snap/b", "demo/snap/c"];
+
+    let of = |seed, tokens| {
+        let case = format!("seed {seed:#x}, {tokens} tokens each");
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = super::listen::world_listening(&sim, |config| {
+            config.max_faces = 2;
+            config.lease_ms = 60_000;
+        });
+        let at: SocketAddr = endpoint
+            .strip_prefix("tcp/")
+            .and_then(|at| at.parse().ok())
+            .expect("the endpoint names its port");
+        let peers = [(3, 0xc1), (5, 0xc2)].map(|(n, zid)| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+            let peer = sim.tcp_stand_in_dialling(host, at, zid, wz_session_core::WhatAmI::Peer);
+            for (id, key) in (10..).zip(&KEYS[..tokens]) {
+                peer.send(Command::HoldToken(id, key));
+            }
+            peer
+        });
+        sim.turns_until("the faces", || listener.faces_up() == 2);
+        sim.turns_until("the tokens held", || {
+            peers.iter().all(|peer| peer.seen(|s| s.held == tokens))
+        });
+        sim.turns_to_rest();
+        let clock = sim.clock();
+        let (issued, leg) = ask_running(
+            &listener,
+            "demo/snap/**",
+            GetOf::tokens(60_000),
+            None,
+            move || clock.advance_ms(20),
+        );
+        assert_eq!(issued, Ok(2), "{case}: every peer is asked");
+        sim.turns_to_rest();
+        assert_eq!(keys(&leg).len(), 2 * tokens, "{case}");
+        assert!(leg.lock().unwrap().ended, "{case}: every Final arrived");
+        drop(peers);
+    };
+    each_seed(|seed| {
+        for tokens in 1..=KEYS.len() {
+            of(seed, tokens);
+        }
+    });
+}
+
+/// Two snapshots on one key that no peer answered yet, each with its leg and the Interest it asked of
+/// each peer, in the peers' order.
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
+type Snapshots = [(Arc<Mutex<Leg>>, Vec<u64>); 2];
+
+/// Ask `listener` two snapshots of `peers` stand-ins, no deadline near and no Interest answered, and
+/// have `answer` bring what their peers answer.
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
+fn two_snapshots(
+    sim: &Sim,
+    listener: &super::sim::IpEngine,
+    endpoint: &str,
+    peers: u8,
+    answer: impl Fn(&Sim, &[super::sim::StandIn], &Snapshots),
+) {
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let at: SocketAddr = endpoint
+        .strip_prefix("tcp/")
+        .and_then(|at| at.parse().ok())
+        .expect("the endpoint names its port");
+    let peers: Vec<_> = (3..3 + peers)
+        .map(|n| {
+            let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
+            let peer = sim.tcp_stand_in_dialling(host, at, n, wz_session_core::WhatAmI::Peer);
+            peer.send(Command::MuteInterests);
+            peer
+        })
+        .collect();
+    sim.turns_until("the faces", || listener.faces_up() == peers.len());
+    sim.turns_to_rest();
+    let snapshots = [(); 2].map(|()| {
+        let (issued, leg) = ask(listener, "demo/snap/**", 60_000, None);
+        assert_eq!(issued, Ok(peers.len()), "every peer is asked");
+        sim.turns_to_rest();
+        let asked = peers
+            .iter()
+            .map(|peer| peer.seen(|s| *s.interest_ids.last().expect("the peer was asked")))
+            .collect();
+        (leg, asked)
+    });
+    answer(sim, &peers, &snapshots);
+}
+
+/// The world's listener that [`two_snapshots`] asks, under the policies `policy` makes.
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
+fn asked_listener(
+    sim: &Sim,
+    policy: impl FnOnce(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) -> (crate::EngineHold<super::sim::IpEngine>, String) {
+    super::listen::world_listener_under(
+        sim,
+        super::sim::SESSION_HOST,
+        |config| {
+            config.max_faces = 2;
+            config.lease_ms = 60_000;
+        },
+        policy,
+    )
+}
+
+/// Each peer ends its answer to the first snapshot in the frame it answers the second in: both end.
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
+fn ends_beside_another(
+    sim: &Sim,
+    peers: &[super::sim::StandIn],
+    [(first, firsts), (second, seconds)]: &Snapshots,
+) {
+    for (peer, (one, two)) in peers.iter().zip(firsts.iter().zip(seconds)) {
+        assert!(
+            !first.lock().unwrap().ended,
+            "CONTROL: a peer owes its Final"
+        );
+        peer.send(Command::EndAndAnswer(*one, *two, "demo/snap/b"));
+        sim.turns_to_rest();
+    }
+    assert!(first.lock().unwrap().ended, "the first is answered whole");
+    assert!(second.lock().unwrap().ended, "the second is answered whole");
+    assert_eq!(keys(first), [""; 0]);
+    assert_eq!(keys(second), vec!["demo/snap/b"; peers.len()]);
+}
+
+/// A snapshot whose last DeclFinal shares its frame with the answer to another ends as that DeclFinal is
+/// read, and the other as its own is, of one peer and of two. Turned red by a call taken for the first's
+/// DeclFinal, which hands nothing, that the answer behind it takes the place of: the first then waits for
+/// the end of a call no one makes, past its deadline.
+#[cfg(all(feature = "listen", feature = "queryable", feature = "threads"))]
+#[test]
+fn a_snapshot_ends_with_its_final_where_another_ones_answer_shares_the_frame() {
+    each_seed(|seed| {
+        for peers in 1..=2 {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = asked_listener(&sim, crate::engine::resolve_policy);
+            let listener = sim.hand(listener);
+            two_snapshots(&sim, &listener, &endpoint, peers, ends_beside_another);
+        }
+    });
+}
+
+/// As above, of a session whose links the pool's owners read. Turned red as it is.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "push",
+    feature = "std",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[test]
+fn a_snapshot_read_by_owners_ends_with_its_final_where_another_ones_answer_shares_the_frame() {
+    each_seed(|seed| {
+        for peers in 1..=2 {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = asked_listener(&sim, |_| {
+                let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+                policy
+                    .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+                    .expect("a build carrying concurrent-reads admits it on");
+                policy
+            });
+            let listener = sim.hand_team(listener, 2);
+            two_snapshots(&sim, &listener, &endpoint, peers, ends_beside_another);
+        }
+    });
+}
+
+/// The first of two snapshots on one key ends as the peer that answered it first ends its answer, where
+/// the other peer's frame between the two held its answer to the first whole, a token for the second and a
+/// put. Turned red as the test above.
+#[cfg(all(
+    feature = "listen",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+#[test]
+fn a_snapshot_ends_with_the_final_that_comes_last_from_the_peer_that_answered_first() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = asked_listener(&sim, crate::engine::resolve_policy);
+        let listener = sim.hand(listener);
+        two_snapshots(
+            &sim,
+            &listener,
+            &endpoint,
+            2,
+            |sim, peers, [(first, firsts), (second, seconds)]| {
+                let [left, right] = peers else {
+                    unreachable!("two peers were asked");
+                };
+                left.send(Command::AnswerToken(firsts[0], "demo/snap/left"));
+                sim.turns_to_rest();
+                assert_eq!(keys(first), ["demo/snap/left"]);
+                right.send(Command::AnswerBothAndPut(
+                    firsts[1],
+                    seconds[1],
+                    "demo/snap/right",
+                    "demo/put",
+                ));
+                sim.turns_to_rest();
+                assert_eq!(keys(first), ["demo/snap/left", "demo/snap/right"]);
+                assert_eq!(keys(second), ["demo/snap/right"]);
+                assert!(
+                    !first.lock().unwrap().ended,
+                    "CONTROL: a peer owes its Final"
+                );
+                left.send(Command::EndAndAnswer(
+                    firsts[0],
+                    seconds[0],
+                    "demo/snap/left",
+                ));
+                sim.turns_to_rest();
+                assert!(first.lock().unwrap().ended, "the first is answered whole");
+                assert!(
+                    !second.lock().unwrap().ended,
+                    "CONTROL: a peer owes its Final"
+                );
+            },
+        );
+    });
 }

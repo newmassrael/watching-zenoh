@@ -46,7 +46,9 @@ same way and fails when one is not what is committed.
   (`--queue-slots 1`; `QueueCapacity = 1`, a settled row has at most one event waiting) and the
   delayed sends at two, the capacity the chart declares (`sce:scheduler-capacity="2"`, which
   `--delayed-slots 2` holds; a waiting state and its composite arm two, and every exit cancels its
-  own); the runs one below each show them as cutoffs. There are two variants, one per setting of
+  own); the runs one below each show them as cutoffs. `CallsComplete = TRUE`, as `Refines` takes it: the
+  chart makes no call that waits for its completion (`WaitingCalls == 0` in the flat module), so a host
+  that completes none has the same behaviours and is no run of its own. There are two variants, one per setting of
   `lease-expiry-close`, a preset axis: zenoh-pico's lease task tells the peer with a Close
   carrying EXPIRED, zenoh's reader ends the link with none. Each is modelled and judged on its own.
 - **The transport seam.** Byte strings over two byte values up to two bytes (data independence:

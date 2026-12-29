@@ -981,8 +981,7 @@ mod compile_time_assertions {
     use crate::time::{ClockSource, CoopTime};
     use wz_runtime_core::TimeSource;
 
-    // Mirror of wz_runtime_tokio::runtime_impl::compile_time_assertions
-    // (R258 / R311ar). Pins the bounds the trait surface requires so
+    // Pins the bounds the trait surface requires so
     // a future regression on Send / Sync / Mutex GAT bound surfaces
     // as a compile error rather than at the first concrete-impl swap.
 

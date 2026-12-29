@@ -29,8 +29,7 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
-use wz_session_core::driver_loop::InPlaceRecord;
-use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
+use wz_session_core::query::pinned::PinnedQuery;
 use wz_session_core::session_tables::PinnedSubscribers;
 
 use super::direct::{ReadRecords, RecordActions, RecordsLent};
@@ -86,6 +85,17 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
                 self.face.at(),
                 qos,
             )));
+    }
+
+    /// The Request the step refused is one a queryable would have been asked: its requester is told
+    /// so by an Err before its Final (`ReplyParts::refusal`), which alone would read as an answer
+    /// of nothing.
+    // Cold: a Request that finds its row comes to neither caller.
+    #[cold]
+    pub(super) fn refuse_with_err(&self) {
+        let of = self.refused.get();
+        self.refused
+            .set(of.map(wz_session_core::query_plane::UnsentFinal::refusal));
     }
 }
 
@@ -175,6 +185,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine
             .plane
             .with_holds(|holds| holds.close(generation, rid));
+        // One refused owes no Final either.
+        self.records.refused.set(None);
     }
 
     fn forget(&mut self, rid: wz_session_core::wire_id::RequestId) {
@@ -189,9 +201,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
     }
 
-    /// The Request is answered with its Final alone: no callback runs for it, and its requester is
-    /// told the query is over rather than left to its own timeout. zenoh-pico sends nothing for a
-    /// query it cannot build (`vendor/zenoh-pico/src/session/queryable.c` @
+    /// The Request is gone on with, to learn what it would have reached: no callback runs for it, and
+    /// its requester is told the query is over rather than left to its own timeout, by its Final
+    /// alone where no queryable of the session's would have been asked, and by an Err before it
+    /// where one would (`Session::hand_query`). zenoh-pico sends nothing for a query it cannot
+    /// build (`vendor/zenoh-pico/src/session/queryable.c` @
     /// `z_result_t ret = _Z_RC_IS_NULL(&query) ? _Z_ERR_SYSTEM_OUT_OF_MEMORY : _Z_RES_OK;`), a
     /// difference this engine decides (`docs/upstream-parity.md` section 7). Where the build keeps
     /// Finals in their rows the Final is left to the read's step, which, once the session's lock is
@@ -201,63 +215,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &mut self,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
-    ) {
+    ) -> bool {
         self.records
             .leave_refused(rid, self.engine.wire_dialect.final_qos(qos));
+        true
     }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// The hand-off of a lent Request (`DirectSink::request`) for one the lent form does not
-    /// represent: its owned projection, read under `held`, handed as a lent one is. Out of line, so the lent walk's frame does not hold the projection's.
-    #[inline(never)]
-    pub(super) fn hand_projected_query(
-        &self,
-        held: LiveCore<'_, L, C, Abi>,
-        records: &ReadRecords<'_, L, C, Abi>,
-        record: &InPlaceRecord<'_, '_>,
-    ) {
-        #[cfg(test)]
-        self.takes
-            .projected_queries
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        if let Some(request) = wz_session_core::query::pinned::project_request(record) {
-            self.hand_owned_query(held, records, &request);
-        }
-    }
-
-    /// Hand the query of `request`, the owned projection of a Request of the face `records` reads
-    /// that the lent form does not represent, read under `held`, to each queryable
-    /// it reaches, one call at a time with the session let go of, then owe its Final. A Request
-    /// no queryable is handed sends what its dispatch owes. Out of line, so the room the query's
-    /// parts lie in is in a frame of its own.
-    #[inline(never)]
-    pub(super) fn hand_owned_query(
-        &self,
-        mut held: LiveCore<'_, L, C, Abi>,
-        records: &ReadRecords<'_, L, C, Abi>,
-        request: &wz_session_core::wire::RequestOwned,
-    ) {
-        let (mut room, mut asked) = (QueryRoom::default(), None);
-        let mut hand = held.0.hand();
-        let mut arriving = Arriving::of(self, records);
-        #[cfg(feature = "session-close-ingress")]
-        hand.ask_as(records.face, records.answer.proven_peer());
-        let mut pinned =
-            hand.pin_owned_query(records.face, request, &mut room, &mut asked, &mut arriving);
-        let Some(query) = &mut pinned else {
-            return;
-        };
-        // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
-        // call: `request` is the caller's, `room`, `asked` and `pinned` stay in this frame, untouched,
-        // and the face's peer and its buffer are neither written nor let go of while it runs (see the
-        // module's docs).
-        let query = unsafe { super::past_the_lock(query, request) };
-        self.hand_query(held, records, query);
-    }
-
     /// Hand `query`, which `from` says where it came from, to the queryable `entity`, a call begun
     /// on it ([`Self::ask_queryable`]). The call holds nothing of the query: its dispatch holds the
     /// query's Final until every call of it returned (`RecordsLent::owe_query_final`), so a call's end
@@ -276,6 +243,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         query: &PinnedQuery<'_>,
         from: &QueryFrom,
     ) {
+        if from.refused {
+            return;
+        }
         let rid = query.rid();
         // Only a build whose replies may wait for their Final raises the hold a call marks.
         const MARKS: bool = cfg!(feature = "query-replies-with-final");
@@ -343,8 +313,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// came from, whose replies wait where this held them: one walk for the engine, which a
     /// link's face and a group's share. Each queryable is shown the node at the far end of that
     /// face's link, read with the query.
-    // Left to the compiler: one body where a lent query and an owned one's projection both reach
-    // the queryables through it, and no frame of its own in a build that keeps no projection.
+    ///
+    /// A query refused for want of a row takes the same walk, handed to none of the queryables it
+    /// reaches: that it reached one is what its requester is told by an Err
+    /// (`RecordsLent::refuse_with_err`). It holds no reply back, and what it owes was left as it
+    /// was refused.
+    // In the frame of its one caller, which holds the query: a lent one and an owned projection's
+    // reach the queryables through that one body (`DirectSink::request_in`).
+    #[inline(always)]
     pub(super) fn hand_query(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
@@ -353,26 +329,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let from = QueryFrom {
             generation: records.generation,
+            refused: records.refused.get().is_some(),
             #[cfg(feature = "link-peer")]
             link_peer: link_peer_of(&held.0.faces, records.face),
         };
         // What each reply to the query is built from is in its row since it arrived
         // (`Arriving::arrive_asked`).
-        let (rid, qos) = (query.rid(), query.qos());
-        let generation = from.generation;
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let whole = self.pin_query(&mut held, query, &mut calls);
+        if from.refused && !(whole && calls.is_empty()) {
+            records.refuse_with_err();
+        }
         // The callbacks' replies wait in the face's open frame and leave in one send once the last
         // of them returned (`query-replies-with-final`). No window is open meanwhile: what else is
         // sent, on this thread or another, goes at once. In the one-lock form the face's link is
         // kept by the session's lock alone, so the hold is raised under it; elsewhere under the
         // read slot the read holds.
         #[cfg(wz_one_lock)]
-        let replies = records.hold_answers();
+        let replies = !from.refused && records.hold_answers();
         drop(held);
         #[cfg(not(wz_one_lock))]
-        let replies = records.hold_answers();
+        let replies = !from.refused && records.hold_answers();
         self.call_queryables(&mut calls, whole, query, &from);
+        let (generation, rid) = (from.generation, query.rid());
         // The held replies are written on the link, so they leave as every send of an answer does,
         // under the face's send place, which the read holds none of: another thread's reply may
         // write the same frame. They leave before the Final is owed: until then the query's row
@@ -382,8 +361,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A session closed by a callback sends nothing more. The query's row lies under the plane's
         // own lock and the Final's send asks the session again.
-        if !self.is_closed() {
-            records.owe_query_final(&self.plane, rid, qos);
+        if !from.refused && !self.is_closed() {
+            records.owe_query_final(&self.plane, rid, query.qos());
         }
     }
 
@@ -432,6 +411,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let from = QueryFrom {
             generation: query::LOCAL_QUERY,
+            refused: false,
             #[cfg(feature = "link-peer")]
             link_peer: None,
         };

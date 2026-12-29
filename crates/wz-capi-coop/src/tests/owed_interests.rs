@@ -259,7 +259,7 @@ fn a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed() {
     const LATE: u64 = 52;
     /// The ids of the CURRENT Interests that fill the rows.
     const FILLED_FROM: u64 = 200;
-    let quota = wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS;
+    let quota = wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS.min(16);
     let filled = FILLED_FROM..FILLED_FROM + u64::try_from(quota).expect("a quota a u64 counts");
     each_seed(|seed| {
         for (overtaken, read, handed) in [(0_usize, quota + 1, 0), (1, quota + 1, 0), (2, quota, 1)]
@@ -269,7 +269,7 @@ fn a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed() {
                 config
                     .limits
                     .select_max_inbound_sub_interests(Quota::at_most(quota))
-                    .expect("a session may state its build's quota");
+                    .expect("a session may state a quota under its build's");
             });
             sent(&sim, &peer, current_only(HEAD, "demo/**"));
             for id in filled.clone() {

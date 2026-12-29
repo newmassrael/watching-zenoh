@@ -8,7 +8,6 @@ mod accept_intake_e2e;
 mod deferred_fire_infra;
 mod link_endpoints_pairing;
 mod node_peer_open_e2e;
-mod packed_writer_e2e;
 mod passive_dissect_e2e;
 mod passive_hold_over_mtls_e2e;
 mod pcap_dissect_e2e;

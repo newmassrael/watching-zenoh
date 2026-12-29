@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-CLOSE-5", words = ["A session whose last link has ended is closed."] },
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+    { of = "B-INT-3", words = ["After an Interest of mode future, or current and future ... without an interest id"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable and a liveliness token on b/x, and lt1 has sent an Interest of mode current and future for the queryables and the tokens that match b/** and has read the declaration of both."
+when = "The link of lt2 ends from its side, with no Close on it."
+then = "lt1 reads the undeclaration of that queryable and of that token, each by the id it was declared under."

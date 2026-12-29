@@ -81,6 +81,11 @@ pub const FIXTURE_PEER_ZID: [u8; 4] = [0xB0, 0xB1, 0xB2, 0xB3];
 /// [`FIXTURE_PEER_ZID`] so an Initiator-side test can tell the two apart).
 pub const FIXTURE_LISTENER_ZID: [u8; 4] = [0xA0, 0xA1, 0xA2, 0xA3];
 
+/// The batch size a crafted Init states where its caller names none: the most the field holds, so it
+/// bounds nothing. A smaller one is no neutral value, and 0 is a peer that takes no batch at all,
+/// which a session refuses.
+pub const FIXTURE_BATCH_SIZE: u16 = u16::MAX;
+
 /// Minimal `InitSyn` (parent flag `FLAG_T_INIT_S`, no `_A` so no cookie):
 /// version, cbyte (whatami=Peer wire 0x01 | (zid_len-1)<<4), 4-byte
 /// [`FIXTURE_PEER_ZID`], sn_res, batch_size LE u16.
@@ -92,10 +97,8 @@ pub fn craft_initsyn_wire() -> Vec<u8> {
         0x31, // cbyte: whatami=Peer wire(0x01), zid_len=4 (high nibble = 3)
     ];
     wire.extend_from_slice(&FIXTURE_PEER_ZID);
-    wire.extend_from_slice(&[
-        0x00, // sn_res (seq=0, req=0)
-        0x00, 0x00, // batch_size LE u16 = 0
-    ]);
+    wire.push(0x00); // sn_res (seq=0, req=0)
+    wire.extend_from_slice(&FIXTURE_BATCH_SIZE.to_le_bytes());
     wire
 }
 
@@ -114,12 +117,9 @@ pub fn craft_initack_wire(cookie: &[u8]) -> Vec<u8> {
         0x31, // cbyte: whatami=Peer, zid_len=4
     ];
     wire.extend_from_slice(&FIXTURE_LISTENER_ZID);
-    wire.extend_from_slice(&[
-        0x00, // sn_res
-        0x00,
-        0x00,               // batch_size LE u16
-        cookie.len() as u8, // VLE cookie_len (< 0x80 single byte)
-    ]);
+    wire.push(0x00); // sn_res
+    wire.extend_from_slice(&FIXTURE_BATCH_SIZE.to_le_bytes());
+    wire.push(cookie.len() as u8); // VLE cookie_len (< 0x80 single byte)
     wire.extend_from_slice(cookie);
     wire
 }
@@ -130,8 +130,9 @@ pub fn craft_initack_wire(cookie: &[u8]) -> Vec<u8> {
 /// tests can craft an acceptor that ENLARGES a parameter beyond the
 /// initiator's InitSyn (the pico
 /// `_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION` rejection condition,
-/// unicast/transport.c:123-140). `craft_initack_wire` keeps the all-zero
-/// caps the conforming-handshake tests rely on.
+/// unicast/transport.c:123-140). `craft_initack_wire` keeps the smallest
+/// resolutions and [`FIXTURE_BATCH_SIZE`], which the conforming-handshake
+/// tests rely on.
 #[cfg(feature = "alloc")]
 pub fn craft_initack_wire_with_caps(cookie: &[u8], sn_res_byte: u8, batch_size: u16) -> Vec<u8> {
     assert!(
@@ -202,7 +203,7 @@ fn region_ext_chain(value: &[u8]) -> Vec<u8> {
 /// R2539 — [`craft_initsyn_wire`] carrying a `0x8` REGION-NAME extension
 /// whose ZBuf body is `value`, verbatim.
 ///
-/// Caps are the all-zero conforming advertisement, which is what makes a
+/// Caps are those [`craft_initsyn_wire`] states, which is what makes a
 /// rejection this fixture produces DISCRIMINATING: it cannot be the
 /// size-parameter rule firing, because none of the three sizes moved.
 #[cfg(feature = "alloc")]
@@ -213,10 +214,8 @@ pub fn craft_initsyn_wire_with_region(value: &[u8]) -> Vec<u8> {
         0x31, // cbyte: whatami=Peer wire(0x01), zid_len=4 (high nibble = 3)
     ];
     wire.extend_from_slice(&FIXTURE_PEER_ZID);
-    wire.extend_from_slice(&[
-        0x00, // sn_res (seq=0, req=0)
-        0x00, 0x00, // batch_size LE u16 = 0
-    ]);
+    wire.push(0x00); // sn_res (seq=0, req=0)
+    wire.extend_from_slice(&FIXTURE_BATCH_SIZE.to_le_bytes());
     wire.extend_from_slice(&region_ext_chain(value));
     wire
 }
@@ -228,7 +227,7 @@ pub fn craft_initsyn_wire_with_region(value: &[u8]) -> Vec<u8> {
 /// `unicast/establishment/ext/patch.rs:78-84`; zenoh-pico's
 /// `_Z_ERR_GENERIC` at `unicast/transport.c:142-148`).
 ///
-/// Caps are the all-zero conforming advertisement, which is what makes
+/// Caps are those [`craft_initsyn_wire`] states, which is what makes
 /// this fixture DISCRIMINATING: a rejection it produces cannot be the
 /// size-parameter rule firing, because none of the three sizes moved.
 #[cfg(feature = "alloc")]
@@ -243,12 +242,9 @@ pub fn craft_initack_wire_with_patch(cookie: &[u8], patch_level: u8) -> Vec<u8> 
         0x31, // cbyte: whatami=Peer, zid_len=4
     ];
     wire.extend_from_slice(&FIXTURE_LISTENER_ZID);
-    wire.extend_from_slice(&[
-        0x00, // sn_res (seq=0, req=0) — the conforming advertisement
-        0x00,
-        0x00,               // batch_size LE u16 = 0
-        cookie.len() as u8, // VLE cookie_len (< 0x80 single byte)
-    ]);
+    wire.push(0x00); // sn_res (seq=0, req=0) — the conforming advertisement
+    wire.extend_from_slice(&FIXTURE_BATCH_SIZE.to_le_bytes());
+    wire.push(cookie.len() as u8); // VLE cookie_len (< 0x80 single byte)
     wire.extend_from_slice(cookie);
     wire.extend_from_slice(&patch_ext_chain(patch_level));
     wire
@@ -269,10 +265,8 @@ pub fn craft_initsyn_wire_with_patch(patch_level: u8) -> Vec<u8> {
         0x31, // cbyte: whatami=Peer wire(0x01), zid_len=4 (high nibble = 3)
     ];
     wire.extend_from_slice(&FIXTURE_PEER_ZID);
-    wire.extend_from_slice(&[
-        0x00, // sn_res (seq=0, req=0)
-        0x00, 0x00, // batch_size LE u16 = 0
-    ]);
+    wire.push(0x00); // sn_res (seq=0, req=0)
+    wire.extend_from_slice(&FIXTURE_BATCH_SIZE.to_le_bytes());
     wire.extend_from_slice(&patch_ext_chain(patch_level));
     wire
 }
@@ -287,7 +281,7 @@ pub const EXT_HDR_INIT_QOS_LINK_Z64: u8 = 0x21;
 /// `State::try_from_u64` refuses (a reserved tag, `0b1000`) as well as one it
 /// reads.
 ///
-/// Caps are the all-zero conforming advertisement, so a rejection this
+/// Caps are those [`craft_initsyn_wire`] states, so a rejection this
 /// fixture produces cannot be the size-parameter rule firing.
 #[cfg(feature = "alloc")]
 pub fn craft_initsyn_wire_with_qos_link(value: u8) -> Vec<u8> {
@@ -298,10 +292,8 @@ pub fn craft_initsyn_wire_with_qos_link(value: u8) -> Vec<u8> {
         0x31, // cbyte: whatami=Peer wire(0x01), zid_len=4 (high nibble = 3)
     ];
     wire.extend_from_slice(&FIXTURE_PEER_ZID);
-    wire.extend_from_slice(&[
-        0x00, // sn_res (seq=0, req=0)
-        0x00, 0x00, // batch_size LE u16 = 0
-    ]);
+    wire.push(0x00); // sn_res (seq=0, req=0)
+    wire.extend_from_slice(&FIXTURE_BATCH_SIZE.to_le_bytes());
     wire.extend_from_slice(&[EXT_HDR_INIT_QOS_LINK_Z64, value]);
     wire
 }
@@ -341,7 +333,7 @@ fn zbuf_ext_chain(header: u8, body: &[u8]) -> Vec<u8> {
 /// is `body`, verbatim, so an acceptor-side test can present an initiator key
 /// the responder cannot read as well as one it can.
 ///
-/// Caps are the all-zero conforming advertisement, so a rejection this
+/// Caps are those [`craft_initsyn_wire`] states, so a rejection this
 /// fixture produces cannot be the size-parameter rule firing.
 #[cfg(feature = "alloc")]
 pub fn craft_initsyn_wire_with_multilink(body: &[u8]) -> Vec<u8> {

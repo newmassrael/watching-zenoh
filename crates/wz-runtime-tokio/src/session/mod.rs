@@ -1332,14 +1332,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
-
-    /// How many handles share this session. Test-facing: it is how a leak is
-    /// PROVEN rather than argued -- a handle that should not keep a session
-    /// alive must not move this number.
-    #[cfg(all(test, feature = "ext-pubsub-advanced-subscriber"))]
-    pub(crate) fn strong_count(&self) -> usize {
-        Arc::strong_count(&self.0)
-    }
 }
 
 impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> WeakSession<R, T, Tp> {
@@ -2498,6 +2490,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// Whether this session holds an egress policy, so a Put it sends must be judged on the
     /// owned message. One atomic read, and a constant `false` in a build that cannot enforce
     /// one, so the fast sends cost the sessions that have none nothing.
+    #[cfg(any(feature = "codec-push", feature = "access-acl"))]
     #[inline]
     fn egress_policy_active(&self) -> bool {
         #[cfg(feature = "access-acl")]
@@ -2552,14 +2545,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         )?;
         wire.commit();
         Ok(())
-    }
-
-    /// Whether a Put on this session may be sent from borrowed bytes: nothing judges it (an
-    /// egress policy reads the owned message) and nothing rewrites its key on the way out (a
-    /// routing namespace prefixes the owned message's). The question a caller of
-    /// `publish_plain_declared` asks before it takes that road.
-    pub fn plain_put_lane_open(&self) -> bool {
-        !self.egress_policy_active() && !Tp::rewrites_originated_keys(&self.transport)
     }
 
     /// R2702 — whether the §5.16 egress chain admits `msg`, sent on a frame of the given
@@ -6079,83 +6064,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             .actions()
             .send_network_message_reserved(msg, reliable, express, priority, permit)?)
     }
-
-    /// Send a plain Put on a key this session declared, to the peer, and nothing else: the
-    /// message of a publisher whose options are fixed for the stream
-    /// ([`PublishOptions::plain_put_params`]), without the per-message work the general
-    /// [`Self::publish_aliased`] does for options that may differ each time (a clone of them,
-    /// the timestamp resolution, a metadata bundle, the loopback leg).
-    ///
-    /// The caller owns what that work decided: that this session does not stamp what it
-    /// publishes ([`Self::stamps_publishes`]) and that no subscriber of this session wants the
-    /// Put ([`Self::has_local_delivery_for`]); a put for which either holds takes the general
-    /// publish.
-    ///
-    /// A build that does not send plain Puts from borrowed bytes never has the parameters to
-    /// call this with ([`PublishOptions::plain_put_params`] answers `None` there), and a session
-    /// whose lane is closed ([`Self::plain_put_lane_open`]) is not asked; both answer with a
-    /// refusal and not a send.
-    pub fn publish_plain_declared(
-        &self,
-        keyexpr: &str,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        payload: &[u8],
-        params: &PlainPutParams,
-    ) -> Result<(), PublishError> {
-        // A session whose lane is closed is refused here, as a build that has no such path is:
-        // this send never builds the message an egress policy reads or a namespace rewrites, so
-        // letting it through would be sending around either. The caller (the C API's plain lane)
-        // asks `Self::plain_put_lane_open` first and takes the general publish; this is the lock
-        // on the door.
-        if self.egress_policy_active() {
-            return Err(PublishError::ExceedsCapacity);
-        }
-        #[cfg(feature = "codec-push")]
-        {
-            // `keyexpr` is the whole key the declaration names; the bundle names it by that
-            // declaration from its own record.
-            let actions = self.actions();
-            match actions
-                .named_by(keyexpr, mapping_id)
-                .and_then(|key| actions.send_plain_put_qos(key, payload, params.qos, params.send))
-            {
-                Some(sent) => Ok(sent?),
-                None => Err(PublishError::ExceedsCapacity),
-            }
-        }
-        #[cfg(not(feature = "codec-push"))]
-        {
-            let _ = (keyexpr, mapping_id, payload, params);
-            Err(PublishError::ExceedsCapacity)
-        }
-    }
-
-    /// Whether this session stamps what it publishes with its node clock, which makes every
-    /// Put it sends carry a timestamp and so not a plain one.
-    pub fn stamps_publishes(&self) -> bool {
-        #[cfg(feature = "pubsub-timestamp")]
-        {
-            self.node_hlc.is_stamping()
-        }
-        #[cfg(not(feature = "pubsub-timestamp"))]
-        {
-            false
-        }
-    }
-
-    /// Whether a subscriber of this session wants a Put on `keyexpr`: the answer the
-    /// loopback leg of a publish acts on.
-    pub fn has_local_delivery_for(&self, keyexpr: &str) -> bool {
-        #[cfg(feature = "pubsub-allow-loop")]
-        {
-            self.has_local_subscriber(keyexpr)
-        }
-        #[cfg(not(feature = "pubsub-allow-loop"))]
-        {
-            let _ = keyexpr;
-            false
-        }
-    }
 }
 
 // The query surface both transports share: one body that a unicast session and a multicast one
@@ -6196,7 +6104,6 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         &self,
         on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
-        told: wz_session_core::reply_sink::DeadlineTold,
     ) -> crate::reply_sink::BoxedReplySink {
         use crate::reply_sink::BoxedReplySink;
         let cell: wz_session_core::deferred_fire::DeferredListenerCell<R, BoxedReplySink> =
@@ -6223,9 +6130,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 sink.on_final(rid)
             });
         };
-        // The staging sink is the one the registry keeps and sweeps, so it is the one that tells
-        // the get's deadline as its caller chose.
-        BoxedReplySink::new(staged_reply, staged_final).with_deadline_told(told)
+        BoxedReplySink::new(staged_reply, staged_final)
     }
 
     /// R239 — issue a query on `keyexpr` and route replies to
@@ -6480,7 +6385,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             };
             let sink = wz_session_core::reply_sink::ConsolidatingSink::new(
                 opts.resolved_consolidation(),
-                self.deferred_reply_sink(on_reply, on_final, opts.deadline_told()),
+                self.deferred_reply_sink(on_reply, on_final),
                 self.policy.consolidation_tie(),
             );
             // `pubsub-ts-stack`: a reply of an instrumented query is completed as it reaches the
@@ -10024,7 +9929,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     on_reply(reply);
                 }
             };
-            let sink = self.deferred_reply_sink(on_reply, on_final, options.deadline_told);
+            let sink = self.deferred_reply_sink(on_reply, on_final);
             // A get the registry refuses is registered nowhere and its Interest is not emitted.
             R::with_mutex_mut(&self.observer, |observer| {
                 observer

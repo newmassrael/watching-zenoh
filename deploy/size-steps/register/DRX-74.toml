@@ -1,0 +1,12 @@
+title = "a key's block at the bump area is one run of code"
+design = "docs/size/steps/decl-receive.md"
+section = "61"
+status = "branch"
+branch = "drx-cold-walk-1228"
+change = "Iac3ce4c13312d3797afbbb47c40ea826ba6b10af"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-73"]
+estimate = [-60, 90]
+deletes = ["the free length written before a held block's header"]

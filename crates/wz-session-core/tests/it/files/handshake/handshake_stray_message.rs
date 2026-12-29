@@ -21,8 +21,9 @@ use super::world::{
     SetClock, TestEngine,
 };
 use wz_session_core::driver_loop::DriverLoopOutcome;
-use wz_session_core::link::{BoxedLinkDriver, LinkEvent, RxFrame};
+use wz_session_core::link::{BoxedLinkDriver, CloseWait, LinkEvent, LinkSendOutcome, RxFrame};
 use wz_session_core::policy::HandshakeStrayMessage;
+use wz_session_core::reliability::Reliability;
 use wz_session_core::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
 };
@@ -41,15 +42,38 @@ const ALL_VALUES: [HandshakeStrayMessage; 3] = [
 
 /// A session whose snapshot holds `value`, or `None` when the build's domain leaves it out.
 fn session_under(value: HandshakeStrayMessage) -> Option<(Arc<SessionLinkActions>, TestEngine)> {
+    session_over(value, Arc::new(LifecycleRecordingDriver::default()))
+}
+
+/// [`session_under`], over `outbound`.
+fn session_over(
+    value: HandshakeStrayMessage,
+    outbound: Arc<dyn BoxedLinkDriver + Send + Sync>,
+) -> Option<(Arc<SessionLinkActions>, TestEngine)> {
     let mut params = fixture_session_init_params();
     params.policy.select_handshake_stray_message(value).ok()?;
-    let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
-        Arc::new(LifecycleRecordingDriver::default());
     let actions =
         new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     Some((actions, engine))
+}
+
+/// A link over a stream, which writes each batch behind its length and brings each message once.
+struct Stream;
+
+impl BoxedLinkDriver for Stream {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        LinkSendOutcome::Sent
+    }
+
+    fn open_blocking(&self) {}
+
+    fn close(&self, _: CloseWait) {}
+
+    fn batch_length_prefixed(&self) -> bool {
+        true
+    }
 }
 
 fn deliver(
@@ -59,6 +83,105 @@ fn deliver(
 ) -> DriverLoopOutcome {
     let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(wire))]);
     poll_and_dispatch_one(&mut driver, actions, engine)
+}
+
+/// The message a step awaits, refused for what it carries, ends the attempt over a stream under
+/// every value, as its peer sends no other for the step: the InitAck past the offer an initiator is
+/// answered with, the OpenSyn with a cookie the acceptor did not mint, and the Init of either side
+/// whose stated batch holds no Open. Over a link that says nothing of the kind, which may bring
+/// another, the ignoring values wait on. The CONTROL over the stream is a message out of its step,
+/// behind which the awaited one still comes: dropped, and the step waits on. Turned red by a step
+/// that waits on over a stream for what cannot come, or one a stream's stray message ends under `ignore`.
+#[test]
+fn a_refused_answer_ends_the_attempt_over_a_stream_under_every_value() {
+    use wz_session_wire_fixtures::{craft_initsyn_wire, craft_opensyn_wire};
+    for value in ALL_VALUES {
+        for over_a_stream in [false, true] {
+            let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = if over_a_stream {
+                Arc::new(Stream)
+            } else {
+                Arc::new(LifecycleRecordingDriver::default())
+            };
+            let Some((actions, mut dials)) = session_over(value, Arc::clone(&outbound)) else {
+                continue;
+            };
+            let case = format!("{value:?}, over a stream {over_a_stream}");
+            let ends = over_a_stream || value == HandshakeStrayMessage::Fail;
+            dials.process_event(E::OutboundStart);
+            dials.process_event(E::LinkOpened);
+            if value != HandshakeStrayMessage::Fail {
+                let outcome = deliver(&actions, &mut dials, craft_openack_wire(0));
+                assert!(
+                    matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
+                    "CONTROL {case}: {outcome:?}"
+                );
+                assert_eq!(
+                    dials.get_current_state(),
+                    S::SentInitSyn,
+                    "CONTROL {case}: the InitAck is still to come"
+                );
+            }
+            let wider = craft_initack_wire_with_caps(&[0x11; 8], 0x0b, 512);
+            let _ = deliver(&actions, &mut dials, wider);
+            let (state, loss) = if ends {
+                (S::Closing, Some(HandshakeLoss::SizesRefused))
+            } else {
+                (S::SentInitSyn, None)
+            };
+            assert_eq!(dials.get_current_state(), state, "{case}");
+            assert_eq!(actions.handshake_loss(), loss, "{case}");
+
+            let (actions, mut accepts) =
+                session_over(value, Arc::clone(&outbound)).expect("the value was selected above");
+            accepts.process_event(E::InboundStart);
+            let _ = deliver(&actions, &mut accepts, craft_initsyn_wire());
+            assert_eq!(accepts.get_current_state(), S::SentInitAck, "{case}");
+            let _ = deliver(&actions, &mut accepts, craft_opensyn_wire(&[0x77; 3]));
+            let state = if ends { S::Closing } else { S::SentInitAck };
+            assert_eq!(accepts.get_current_state(), state, "{case}: the OpenSyn");
+
+            // A batch of two bytes takes the Close that says why; one of a single byte takes
+            // nothing, and the attempt ends with its link.
+            let init = |batch: u16| {
+                let mut init = craft_initsyn_wire();
+                let batch_size = init.len() - 2;
+                init[batch_size..].copy_from_slice(&batch.to_le_bytes());
+                init
+            };
+            let ack = |batch| craft_initack_wire_with_caps(&[0x11; 8], 0x0a, batch);
+            let accepting = [E::InboundStart].as_slice();
+            let dialling = [E::OutboundStart, E::LinkOpened].as_slice();
+            for (starts, init, waits, ended) in [
+                (accepting, init(2), S::AwaitingInitSyn, S::Closing),
+                (accepting, init(1), S::AwaitingInitSyn, S::Closed),
+                (dialling, ack(2), S::SentInitSyn, S::Closing),
+                (dialling, ack(1), S::SentInitSyn, S::Closed),
+            ] {
+                let (actions, mut engine) = session_over(value, Arc::clone(&outbound))
+                    .expect("the value was selected above");
+                for event in starts {
+                    engine.process_event(*event);
+                }
+                assert_eq!(engine.get_current_state(), waits, "CONTROL {case}");
+                let _ = deliver(&actions, &mut engine, init);
+                let (state, loss) = if ends {
+                    (ended, Some(HandshakeLoss::SizesRefused))
+                } else {
+                    (waits, None)
+                };
+                assert_eq!(
+                    engine.get_current_state(),
+                    state,
+                    "{case}: the batch, {waits:?}"
+                );
+                assert_eq!(
+                    actions.handshake_loss(),
+                    loss,
+                    "{case}: the batch, {waits:?}"
+                );
+            }
+        }
+    }
 }
 
 /// An initiator that sent its OpenSyn and is given the InitAck again (a peer whose first answer
@@ -90,7 +213,7 @@ fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
                 );
                 assert_eq!(
                     actions.handshake_loss(),
-                    HandshakeLoss::MessageRefused,
+                    Some(HandshakeLoss::MessageRefused),
                     "fail: told as the message refused"
                 );
             }
@@ -101,7 +224,7 @@ fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
                 );
                 assert_eq!(
                     actions.handshake_loss(),
-                    HandshakeLoss::Unanswered,
+                    None,
                     "ignore: a dropped message ends nothing"
                 );
                 assert_eq!(

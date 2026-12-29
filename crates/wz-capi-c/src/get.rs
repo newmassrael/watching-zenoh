@@ -1075,7 +1075,7 @@ pub(crate) fn issue_get(
     );
     // Named by the trait: the cooperative engine has an issue of its own beside the port's.
     let issued = SessionApi::issue_get(engine, &order, token.map(TokenRef::shared), callback);
-    get_answer(issued)
+    crate::session::shut_or(engine, get_answer(issued))
 }
 
 /// The get's one callback, made of its C closure: each reply the get's row admitted is handed to
@@ -1133,7 +1133,7 @@ fn issue_shm_get(
         token.map(TokenRef::shared),
         callback,
     );
-    get_answer(issued)
+    crate::session::shut_or(engine, get_answer(issued))
 }
 
 /// The options and the value buffer of a get once its session has decided whether to copy the

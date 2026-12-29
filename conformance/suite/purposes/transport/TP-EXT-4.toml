@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know ... the rest of the message."] },
+    { of = "B-REQ-1", words = ["and Z.", "the extensions when Z is set"] },
+    { of = "B-QUERY-1", words = ["and Z.", "and the extensions when Z is set:"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY"]
+with = "A session is established, and the UT has declared a queryable on a/b."
+when = "The LT sends a Request on a/b in which the Request and the Query each carry an extension of an id the base does not define, M clear, a byte sequence and a 64-bit integer."
+then = "The UT indicates the query."

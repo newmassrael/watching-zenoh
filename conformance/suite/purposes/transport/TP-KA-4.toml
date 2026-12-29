@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-KA-3", words = ["A node that has more than one link ... on another."] },
+]
+configuration = "CF-UC-FOUR-DIAL"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a peer session that listens, and lt1 has established a session with it, in which it stated a lease longer than the test case."
+when = "lt2, lt3 and lt4 each establish a session, two seconds after the one before; lt1 sends nothing more."
+then = "lt1 reads a KeepAlive, or any other message at least once in each lease the implementation states, for two leases."

@@ -1,0 +1,4 @@
+[[unasked]]
+text = "A batch is at most 65535 bytes."
+because = "unobservable"
+why = "Its two bytes of length state no more."

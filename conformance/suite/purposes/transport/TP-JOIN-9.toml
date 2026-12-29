@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-FRAG-3", words = ["On a session ... in their", "or Join,", "A receiver begins a message there alone"] },
+    { of = "B-JOIN-3", words = ["The Join extensions", "patch id 0x7 64-bit integer with M = 0."] },
+]
+configuration = "CF-MC-GROUP"
+selection = "T-PATCH"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The implementation is a member of the group, its Join states a patch of 1 or more, and the UT has declared a subscriber on a/b."
+when = "The LT sends a Join that states the patch 1, then a Push on a/b in two Fragments with no marker, then another Push on a/b in two Fragments, the first with the first marker, all again each second until the UT indicates a sample."
+then = "The first sample the UT indicates is of the second Push, whole: the implementation began no message at a Fragment without the first marker."

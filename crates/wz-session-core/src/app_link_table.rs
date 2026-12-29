@@ -57,6 +57,7 @@ use alloc::vec::Vec;
 use core::hint::cold_path;
 use core::num::NonZeroU8;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Waker;
 
 use sce_rust_runtime::helpers::session_id::SessionId;
@@ -1055,6 +1056,181 @@ const fn at_least_one(most: usize) -> usize {
     }
 }
 
+/// A session's word of how it stands: the stage its close came to in its low bits
+/// ([`Self::raise`]), whether something a door left is to be done ([`Self::leave`]), and above them
+/// how many calls its links have out into the program. One word,
+/// which every door of the session reads already to find the session closed, so one made from
+/// inside such a call finds that by the same read, and one that finds the word clear knows neither
+/// is so.
+///
+/// Every write is a read and a write apart under the lock of the table the session's links lie in
+/// ([`crate::app_transport::AppTransport::with`]), the stage's as the calls': the lock is what a
+/// call's crossings hold already, so counting one takes no exclusive access of its own.
+#[derive(Debug)]
+pub struct LinkCallsWord(AtomicU32);
+
+/// The word a call is counted in for no session: a link no session opened, and what a program's own
+/// thread performs. Nothing reads it, so the counts several tables lose to each other there are
+/// nobody's.
+static NOBODY: LinkCallsWord = LinkCallsWord::new();
+
+impl LinkCallsWord {
+    /// How many stages the low bits tell apart.
+    const STAGES: u32 = 8;
+    /// Every bit above those that hold the stage.
+    const PAST_STAGE: u32 = !(Self::STAGES - 1);
+    /// Something a door made from inside such a call left for the session to do once it is out of
+    /// it ([`Self::leave`]).
+    const LEFT: u32 = Self::STAGES;
+    /// One call, above the bits of the stage and of what is left.
+    pub(crate) const CALL: u32 = 2 * Self::LEFT;
+
+    /// A session that stands, no call of its links' out.
+    pub const fn new() -> Self {
+        Self(AtomicU32::new(0))
+    }
+
+    /// The word itself: 0 for a session that stands with no call of its links' out and nothing left
+    /// to do.
+    #[inline(always)]
+    pub fn load(&self, order: Ordering) -> u32 {
+        self.0.load(order)
+    }
+
+    /// The stage `word` holds.
+    pub const fn stage(word: u32) -> u8 {
+        (word % Self::STAGES) as u8
+    }
+
+    /// Whether `word` says something is left to do ([`Self::leave`]).
+    pub const fn left(word: u32) -> bool {
+        word & Self::LEFT != 0
+    }
+
+    /// Whether `word` holds a call out.
+    pub const fn calls(word: u32) -> bool {
+        word >= Self::CALL
+    }
+
+    /// Raise the stage to `stage`, below 8, where it stands lower: what is written before is there
+    /// for whoever reads the word so with an acquire. Made in a hold of the table the session's links
+    /// lie in, or before any does.
+    pub fn raise(&self, stage: u8) {
+        let word = self.0.load(Ordering::Relaxed);
+        let raised = u32::from(Self::stage(word).max(stage)) % Self::STAGES;
+        self.0
+            .store((word & Self::PAST_STAGE) | raised, Ordering::Release);
+    }
+
+    /// Say that something is left to do, written before this for whoever takes it
+    /// ([`Self::take_left`]). Made in a hold of the table, as [`Self::raise`] is.
+    pub fn leave(&self) {
+        let word = self.0.load(Ordering::Relaxed);
+        self.0.store(word | Self::LEFT, Ordering::Release);
+    }
+
+    /// Take the word that something is left to do back, before what is left is read: what is left
+    /// from here on says so again. Made in a hold of the table, as [`Self::raise`] is.
+    pub fn take_left(&self) {
+        let word = self.0.load(Ordering::Relaxed);
+        self.0.store(word & !Self::LEFT, Ordering::Release);
+    }
+}
+
+impl Default for LinkCallsWord {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What the doors a program made from inside its transport's call left for the session to do
+/// ([`LinkCallsWord::leave`]), in the order they did, each a `T` naming a row of the session's tables.
+/// It takes memory as the first is left and gives it back as they are taken, so a session whose
+/// program lets go of nothing there holds none.
+#[derive(Debug)]
+pub struct LeftInCall<T>(Vec<T>);
+
+impl<T> LeftInCall<T> {
+    /// Nothing left.
+    pub const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Leave `one` after what was left before it: `false`, with nothing left, where there is no
+    /// memory for it.
+    pub fn leave(&mut self, one: T) -> bool {
+        let room = self.0.try_reserve(1).is_ok();
+        if room {
+            self.0.push(one);
+        }
+        room
+    }
+
+    /// Take everything left, in order.
+    pub fn take(&mut self) -> alloc::vec::IntoIter<T> {
+        core::mem::take(&mut self.0).into_iter()
+    }
+}
+
+impl<T> Default for LeftInCall<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// How a count of calls is stored: a reader finds the session's stage in the word a call left there,
+/// so the store releases what the stage was raised with, where another thread reads it.
+const COUNTED: Ordering = if NAMES_CALLER {
+    Ordering::Release
+} else {
+    Ordering::Relaxed
+};
+
+/// Where the calls a link makes into the program are counted: the word of the session that opened
+/// the link ([`LinkCallsWord`]), or nobody's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallsAt(NonNull<LinkCallsWord>);
+
+// SAFETY: the word is an atomic, shared with every thread that makes a call of the session's.
+unsafe impl Send for CallsAt {}
+// SAFETY: as above.
+unsafe impl Sync for CallsAt {}
+
+impl CallsAt {
+    /// No session's.
+    pub const NOBODY: Self = Self(NonNull::from_ref(&NOBODY));
+
+    /// The word `at`.
+    ///
+    /// # Safety
+    /// `at` is a session's word, which stays where it is, valid for reads and writes as an atomic,
+    /// until every link opened with it, or accepted on one, was released
+    /// ([`HeldTable::release`]).
+    pub const unsafe fn of(at: NonNull<LinkCallsWord>) -> Self {
+        Self(at)
+    }
+
+    fn word(&self) -> &LinkCallsWord {
+        // SAFETY: the maker's word (`Self::of`), or a static.
+        unsafe { self.0.as_ref() }
+    }
+
+    /// A call is out from here until [`Self::end`]. Both are made in a hold of the table.
+    #[inline(always)]
+    pub(crate) fn begin(self) {
+        let word = &self.word().0;
+        let out = word.load(Ordering::Relaxed);
+        word.store(out.wrapping_add(LinkCallsWord::CALL), COUNTED);
+    }
+
+    #[inline(always)]
+    pub(crate) fn end(self) {
+        let word = &self.word().0;
+        let out = word.load(Ordering::Relaxed);
+        word.store(out.wrapping_sub(LinkCallsWord::CALL), COUNTED);
+    }
+}
+
 /// A link's machine, entered: the W3C SCXML 3.3 entry of the initial `Opening` leaf records no
 /// duty.
 #[inline(never)]
@@ -1068,6 +1244,38 @@ fn new_machine() -> AppLinkMachine<LinkDuties> {
     machine.initialize().unwrap_or_else(|never| match never {});
     let _ = machine.policy().actions().duties.take();
     machine
+}
+
+/// [`Link::calls_out`] of a call counted in the word of the link's own session.
+const CALL_OF_ITS_SESSION: u8 = 1;
+/// Of a close or a drained performed for another session than the link's: that session's word
+/// counts it, and which one it is the row does not say.
+const CALL_OF_ANOTHER: u8 = 2;
+/// Of a call that was out as the link's session let the link go: counted nowhere since.
+const CALL_LET_GO: u8 = 3;
+
+/// Whether a call out keeps the word of the thread it is made on: where one thread makes every call
+/// of the library's, a call out is that thread's.
+pub(crate) const NAMES_CALLER: bool = !wz_own::ONE_THREAD_LETS_GO;
+
+/// The word of the thread a call out is made on, 0 while it was given none; no byte where one
+/// thread makes them all ([`NAMES_CALLER`]).
+#[derive(Debug, Clone, Copy)]
+struct Caller([usize; NAMES_CALLER as usize]);
+
+impl Caller {
+    const NONE: Self = Self([0; NAMES_CALLER as usize]);
+
+    #[inline(always)]
+    fn is(&mut self, thread: usize) {
+        if let Some(word) = self.0.first_mut() {
+            *word = thread;
+        }
+    }
+
+    fn word(self) -> usize {
+        self.0.first().copied().unwrap_or(0)
+    }
 }
 
 struct Link {
@@ -1101,7 +1309,13 @@ struct Link {
     /// from [`AppLinkTable::next_due`] to [`HeldTable::close_done`] or
     /// [`HeldTable::drained_done`]. The table lets one through at a time, and frees no row
     /// with one out (docs/formal/app-transport, `OneCallPerLink` and `FreeWhenNoCallOut`).
+    /// 0 for none out, else whose word counts it ([`CALL_OF_ITS_SESSION`]).
     calls_out: u8,
+    /// The word of the session that opened the link, or took it from its listener, where the calls
+    /// made for it are counted; nobody's once the session let the link go.
+    calls_at: CallsAt,
+    /// The thread the call out is made on.
+    caller: Caller,
     /// The session has let the link go; the row is free again once the link is closed.
     released: bool,
     /// The program's bytes were refused for the bound since the queue last drained: it is told
@@ -1191,6 +1405,8 @@ impl Link {
                 opener: None,
                 writable_since_send: false,
                 calls_out: 0,
+                calls_at: CallsAt::NOBODY,
+                caller: Caller::NONE,
                 released: false,
                 refused_full: false,
                 queue: Quota::at_most(0),
@@ -1235,6 +1451,8 @@ impl Link {
         self.woken = Woken::NONE;
         self.writable_since_send = false;
         self.calls_out = 0;
+        self.calls_at = CallsAt::NOBODY;
+        self.caller = Caller::NONE;
         self.released = false;
         self.refused_full = false;
         self.queue = queue;
@@ -1509,7 +1727,7 @@ impl Link {
     /// A call the table let through on the link ended: a close or a drained left due for it is
     /// the host's to take now.
     fn call_ended(&mut self) -> Effects {
-        self.calls_out = self.calls_out.saturating_sub(1);
+        self.calls_out = 0;
         Effects {
             due: self.close_due || self.drained_due,
         }
@@ -2379,7 +2597,7 @@ impl AppLinkTable {
                 .find(|row| row.link.close_due && row.link.calls_out == 0)
             {
                 row.link.close_due = false;
-                row.link.calls_out = 1;
+                row.link.calls_out = CALL_OF_ITS_SESSION;
                 self.owed.closes = self.owed.closes.saturating_sub(1);
                 return Some(Due::Close(row.handle));
             }
@@ -2391,7 +2609,7 @@ impl AppLinkTable {
                 .find(|row| row.link.drained_due && row.link.calls_out == 0)
             {
                 row.link.drained_due = false;
-                row.link.calls_out = 1;
+                row.link.calls_out = CALL_OF_ITS_SESSION;
                 self.owed.drains = self.owed.drains.saturating_sub(1);
                 return Some(Due::Drained(row.handle));
             }
@@ -2554,8 +2772,14 @@ impl HeldTable<'_> {
         queue: Quota,
         lender: Option<Lender>,
         locator: &str,
+        calls_at: CallsAt,
+        caller: usize,
     ) -> Option<LinkHandle> {
         let handle = self.take_row(kind, queue, lender)?;
+        if let Some(link) = self.link_mut(handle) {
+            link.calls_at = calls_at;
+            link.caller.is(caller);
+        }
         self.mark_open_asked(handle);
         self.aim_group(handle, locator);
         Some(handle)
@@ -2601,7 +2825,8 @@ impl HeldTable<'_> {
     /// The program is about to be asked to open `handle`: a call of its out on the link.
     fn mark_open_asked(&mut self, handle: LinkHandle) {
         if let Some(link) = self.link_mut(handle) {
-            link.calls_out = 1;
+            link.calls_out = CALL_OF_ITS_SESSION;
+            link.calls_at.begin();
         }
     }
 
@@ -2626,6 +2851,7 @@ impl HeldTable<'_> {
             return Effects::default();
         };
         let mut effects = link.call_ended();
+        link.calls_at.end();
         // A report the program made from its own thread before its open returned stands.
         if link.state() == AppLinkState::Opening {
             effects.absorb(match answer {
@@ -3221,6 +3447,8 @@ impl HeldTable<'_> {
             return AcceptRead::Empty;
         };
         row.link.accepted_by = 0;
+        // The link is the listener's session's from here, and its calls count as the listener's do.
+        row.link.calls_at = own.link.calls_at;
         self.table.accepted_waiting = self.table.accepted_waiting.saturating_sub(1);
         // A link accepted behind it, or the listener's end, is still to read.
         if !own.link.is_readable(behind) {
@@ -3249,13 +3477,26 @@ impl HeldTable<'_> {
     /// Whether a send on `handle` may go to the program now. `waker` is kept when it may not and
     /// will later.
     pub fn begin_send(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> SendGate {
+        self.begin_send_by(handle, 0, waker)
+    }
+
+    /// [`Self::begin_send`] of the thread whose word is `caller`, which the call is made on
+    /// ([`Self::calls_for`]).
+    pub(crate) fn begin_send_by(
+        &mut self,
+        handle: LinkHandle,
+        caller: usize,
+        waker: Option<&Waker>,
+    ) -> SendGate {
         let Some(link) = self.link_mut(handle) else {
             return SendGate::Closed;
         };
         if link.kind.is_listener() || link.state() != AppLinkState::Open || link.calls_out > 0 {
             return link.send_held(waker);
         }
-        link.calls_out = 1;
+        link.calls_out = CALL_OF_ITS_SESSION;
+        link.caller.is(caller);
+        link.calls_at.begin();
         link.writable_since_send = false;
         // Kept now, so a writable that comes while the program's answer is on its way wakes this
         // writer.
@@ -3274,6 +3515,7 @@ impl HeldTable<'_> {
         if let ProgramSend::Wrote(written @ 1..) = answer {
             if let Some(link) = self.link_mut(ticket.handle) {
                 if written <= offered && !link.is_gone() {
+                    link.calls_at.end();
                     return (SendStep::Wrote(written), link.call_ended());
                 }
             }
@@ -3291,6 +3533,7 @@ impl HeldTable<'_> {
             return (SendStep::Closed, Effects::default());
         };
         let mut effects = link.call_ended();
+        link.calls_at.end();
         let step = if link.is_gone() {
             // The program closed the link from its own thread while the send was out.
             SendStep::Closed
@@ -3336,6 +3579,13 @@ impl HeldTable<'_> {
             return Effects::default();
         };
         link.released = true;
+        // The session's word goes with the session: what is still made for the link is counted by
+        // whoever performs it, and a call another thread has out on it is the session's no more.
+        let calls_at = core::mem::replace(&mut link.calls_at, CallsAt::NOBODY);
+        if link.calls_out == CALL_OF_ITS_SESSION {
+            calls_at.end();
+            link.calls_out = CALL_LET_GO;
+        }
         // A link the session lets go is no longer the listener's to hand out, and owes the
         // program no drained: the program's next call on it is refused, and a drained told after
         // its close would name a link the program has let go.
@@ -3357,6 +3607,73 @@ impl HeldTable<'_> {
         effects.absorb(self.close_accepted_of(handle));
         effects.absorb(self.free_if_done(handle));
         effects
+    }
+
+    /// Where the calls made for `handle` are counted: nobody's for a link the table does not hold.
+    pub(crate) fn calls_at(&self, handle: LinkHandle) -> CallsAt {
+        self.link(handle)
+            .map_or(CallsAt::NOBODY, |link| link.calls_at)
+    }
+
+    /// The close or the drained of `handle` that [`AppLinkTable::next_due`] handed out is made on
+    /// the thread whose word is `caller`, for the session of `calls_at`, which holds what it called
+    /// the library with; its end is [`Self::due_ended`], in the hold that reports the call done.
+    pub(crate) fn due_begun(&mut self, handle: LinkHandle, caller: usize, calls_at: CallsAt) {
+        calls_at.begin();
+        if let Some(link) = self.link_mut(handle) {
+            link.caller.is(caller);
+            if link.calls_at != calls_at {
+                link.calls_out = CALL_OF_ANOTHER;
+            }
+        }
+    }
+
+    /// The close or the drained of `handle` begun for the session of `calls_at`
+    /// ([`Self::due_begun`]) returned: counted out no more, where the word that counts it was not
+    /// told so as its link was let go. The row stands, as one with a call out does.
+    pub(crate) fn due_ended(&mut self, handle: LinkHandle, calls_at: CallsAt) {
+        match self.link(handle).map(|link| link.calls_out) {
+            Some(CALL_LET_GO) => {}
+            _ => calls_at.end(),
+        }
+    }
+
+    /// The program's open or send of `handle` ended with no answer, an unwind: none is out on it,
+    /// and what its end would have made due stays as it stands.
+    pub(crate) fn call_lost(&mut self, handle: LinkHandle) {
+        if let Some(link) = self.link_mut(handle) {
+            link.calls_at.end();
+            let _ = link.call_ended();
+        }
+    }
+
+    /// [`Self::call_lost`] of a close or a drained begun for the session of `calls_at`.
+    pub(crate) fn due_lost(&mut self, handle: LinkHandle, calls_at: CallsAt) {
+        self.due_ended(handle, calls_at);
+        if let Some(link) = self.link_mut(handle) {
+            let _ = link.call_ended();
+        }
+    }
+
+    /// Whether the thread whose word is `caller` is inside a call into the program made for the
+    /// session whose calls `calls_at` counts, for a caller that read one counted there. A call made
+    /// for another session than its link's names no session, so one of the thread's own answers for
+    /// each.
+    pub(crate) fn calls_for(&self, calls_at: CallsAt, caller: usize) -> bool {
+        if !NAMES_CALLER {
+            return true;
+        }
+        // No word on either side, on a transport given no reader, is the same word: a door refused
+        // beside another thread's call is safe, and one that waits on its own is not.
+        self.rows.iter().any(|row| {
+            let link = &row.link;
+            link.caller.word() == caller
+                && match link.calls_out {
+                    CALL_OF_ITS_SESSION => link.calls_at == calls_at,
+                    CALL_OF_ANOTHER => true,
+                    _ => false,
+                }
+        })
     }
 
     /// The program's close of `handle` returned.
@@ -5729,6 +6046,8 @@ mod tests {
         assert!(link.reader.is_none() && link.writer.is_none() && link.opener.is_none());
         assert!(!link.writable_since_send && !link.released && !link.refused_full);
         assert_eq!(link.calls_out, 0);
+        assert_eq!(link.calls_at, CallsAt::NOBODY);
+        assert_eq!(link.caller.word(), 0);
         assert_eq!(link.queue, Quota::at_most(0));
         assert!(!link.close_due && !link.drained_due);
         assert!(link.wake_due.held.iter().all(Option::is_none) && link.wake_due.spill.is_empty());

@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-ROUTE-2", words = ["A router sends ... all of them (all)", "It answers the requester ... has ended it."] },
+    { of = "B-REQ-2", words = ["The target of a Request is", "1 all"] },
+]
+configuration = "CF-ROUTER-THREE"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 and lt3 have each declared a queryable on q/*, complete."
+when = "lt1 sends a Request on q/1 with target all; lt2 answers the Request it reads with one Response and its ResponseFinal, and lt3 does so once lt1 has read the Response of lt2."
+then = "lt1 reads the ResponseFinal of its request id after both Responses."

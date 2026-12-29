@@ -1,22 +1,48 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the program runs once an answer is over (`wz_capi_port::SessionApi::after_answer`): the
-//! session's table of what waits (`AnswerWaits`), under its lock.
+//! What the program runs once an answer is over, or once there is room to go on with one
+//! (`wz_capi_port::SessionApi::after_answer`): the session's table of what waits (`AnswerWaits`),
+//! under its lock.
 //!
 //! A query's row of the plane stands until its Final left (`FinalHolds::has_row`), so a node waits
 //! while its query holds a row and is run by whoever looks next: the end of the answer, or the walk
 //! of what the links are owed, which sent a Final its link had no room for. The session's close runs
 //! what waits still. Each is run out of the lock with nothing of the session held, since it sends.
+//!
+//! A node whose run puts what its program held back for the answer (`AfterAnswer::putting`) runs on
+//! whatever thread ended the answer, the session's reader among them, which waits for no room. A put
+//! of its run therefore waits nowhere and is dropped nowhere: the links that had room take it, and
+//! the ones that had none are what the put stands on (`PutStands`), each marked
+//! (`owed::OwesMark`) to be looked at with what it is owed. The node keeps its turn, and the walk
+//! that looked at them runs it again, whose first put goes to those links alone, from the fragment
+//! a link stopped at. A link that went meanwhile is looked at too, and the put then goes to the links
+//! that stand. A put of the run that nothing takes, a link of the session's or a subscriber of its own,
+//! is answered as one its link lost (`FanoutError::LinkLost`), though one a peer makes by itself with
+//! no link is answered as sent: it was held back, and its program was told it would go.
+//!
+//! A node may stand for the link its query came by instead (`AfterLink`): while it does, the puts of its
+//! publisher that its program keeps for it (`LeftPut`) pass that link over, and a put of its run
+//! goes there alone, comes back where the link has no room and goes to no group and no subscriber of the
+//! session's. Such runs and those of the nodes
+//! above come one at a time, and none holds another up between its runs. What a put asks to find it has
+//! nothing to do with either is one word ([`Answered::asks`]).
 
 use core::marker::PhantomData;
 use core::ptr::{addr_of_mut, NonNull};
 
-use crate::atomic::{AtomicBool, Ordering};
-use wz_capi_port::{AfterAnswer, AfterRefused, EngineCallbacks, QueryRow};
+#[cfg(wz_owes_answers)]
+use crate::atomic::AtomicPtr;
+use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
+use wz_capi_port::{AfterAnswer, AfterRefused, AfterRun, EngineCallbacks, FanoutError, QueryRow};
 use wz_platform::os::{self, Mutex};
-use wz_session_core::after_answer::AnswerWaits;
+#[cfg(wz_owes_answers)]
+use wz_session_core::after_answer::{AfterLink, LinkAsk, LinkOf, LinkRun, MOST_PUTS};
+use wz_session_core::after_answer::{AnswerWaits, LeftPut};
 
+#[cfg(wz_owes_answers)]
+use super::room_wait::{link_sender, COMES_BACK};
+use super::seat::this_thread;
 use super::table_rows::{RowsHeld, UnmadeRows};
 
 /// The rows of the queries waited for, which the engine's open hands the table's maker.
@@ -25,11 +51,76 @@ pub(super) type WaitedRows = UnmadeRows<
     { wz_session_core::after_answer::MOST_QUERIES },
 >;
 
+/// What the put of the run that puts stands on. Where every send ends in its call each such put waits
+/// there, and stands on nothing.
+#[cfg(wz_owes_answers)]
+type PutStands = wz_session_core::after_answer::PutStands<{ crate::arena::FACE_SLOT_WORDS }>;
+
+/// The faces a put waits for to come again, the set a write names of them.
+#[cfg(wz_owes_answers)]
+pub(super) type PutFaces = wz_session_core::handed::FaceSlots<{ crate::arena::FACE_SLOT_WORDS }>;
+
+/// How a put of the calling thread begins ([`Answered::begin_put`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PutBegins {
+    /// It is no put of a run that puts, or one made inside such a put.
+    Ordinary,
+    /// It is a put of the run, until [`Answered::end_put`].
+    OfRun,
+    /// It is a put of a run that stands for a link, and goes there alone, until
+    /// [`Answered::end_put_to_link`].
+    #[cfg(wz_owes_answers)]
+    ToLink,
+    /// The run's last put waits for its links, so this one, behind it, is sent nowhere; nor is one past
+    /// the count of a run that stands for a link ([`LinkRun::begins`]).
+    #[cfg(wz_owes_answers)]
+    Behind,
+}
+
+/// Which of the faces it reaches a put goes to ([`Answered::narrow`]).
+#[cfg(wz_owes_answers)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Goes {
+    /// To each of them.
+    ToAll,
+    /// To each of them, a put of a run that puts, which the puts after it are planned by no more than
+    /// one made again.
+    Held,
+    /// To all but those a node stands for.
+    PastSome,
+    /// To those alone it is made again for, or to the one link it is made for, and to nothing beside
+    /// the links.
+    Alone,
+}
+
+/// The set of the one face at `place`.
+#[cfg(wz_owes_answers)]
+fn one_face(place: u32) -> PutFaces {
+    let mut one = PutFaces::none(0);
+    one.insert(place as usize);
+    one
+}
+
 /// The nodes that wait for the Final of their queries.
 pub(super) struct Answered<Abi: EngineCallbacks> {
     /// Whether a node may wait, so an answer of a session with none costs one atomic read.
     waits: AtomicBool,
+    /// Whether a run that puts is under way or a node stands for a link: the one word a put asks to find
+    /// it goes to every face it reaches. Written under the lock of the nodes.
+    asks: AtomicBool,
+    /// The run that puts is inside a put of its own.
+    in_put: AtomicBool,
     nodes: Mutex<AnswerWaits<RowsHeld>>,
+    /// The thread that run is on ([`this_thread`]), 0 for none and while it is inside a call of the
+    /// program's that is none of its own.
+    run_on: AtomicUsize,
+    /// That run where it stands for a link, null for one that puts to every link: read by its thread
+    /// alone.
+    #[cfg(wz_owes_answers)]
+    link: AtomicPtr<LinkRun>,
+    /// Taken with nothing else taken under it.
+    #[cfg(wz_owes_answers)]
+    stands: Mutex<PutStands>,
     /// How the ABI runs its program's callbacks.
     _abi: PhantomData<fn() -> Abi>,
 }
@@ -48,10 +139,20 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).nodes)), |nodes| {
                 nodes.write(AnswerWaits::over(rows.table()))
             });
+            addr_of_mut!((*at).asks).write(AtomicBool::new(false));
+            addr_of_mut!((*at).run_on).write(AtomicUsize::new(0));
+            addr_of_mut!((*at).in_put).write(AtomicBool::new(false));
+            #[cfg(wz_owes_answers)]
+            addr_of_mut!((*at).link).write(AtomicPtr::new(core::ptr::null_mut()));
+            #[cfg(wz_owes_answers)]
+            os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).stands)),
+                |stands| stands.write(PutStands::NONE),
+            );
         }
     }
 
-    /// Keep `node` until the answer to `row` is over, `answers` saying whether a query's is not.
+    /// Keep `node` until what it waits for of `row` has come, `waits` saying whether it has not.
     ///
     /// # Safety
     /// `AnswerWaits::keep`'s.
@@ -59,34 +160,566 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
         &self,
         node: NonNull<AfterAnswer>,
         row: QueryRow,
-        answers: impl FnOnce(QueryRow) -> bool,
+        waits: impl FnOnce(QueryRow) -> bool,
     ) -> Result<(), AfterRefused> {
         let mut nodes = self.nodes.lock();
         // Told before the row is read: an answer that ends after the read finds it told, and looks.
         self.waits.store(true, Ordering::SeqCst);
-        let kept = if answers(row) {
+        let kept = if waits(row) {
             // SAFETY: the caller's.
             unsafe { nodes.keep(node, (row.generation, row.rid)) }
         } else {
             Err(AfterRefused::Over)
         };
-        self.waits.store(!nodes.is_empty(), Ordering::SeqCst);
+        self.tell(&nodes);
         kept
     }
 
-    /// Run each node of a query `over` says is over, once for the query. Called with nothing of the
-    /// session held.
-    pub(super) fn run(&self, over: &dyn Fn(QueryRow) -> bool) {
+    /// Whether a node waits for the room to go on with the answer to `row` (`AnswerWaits::awaits_room`).
+    #[cfg(wz_answers_go_on)]
+    pub(super) fn awaits_room(&self, row: QueryRow) -> bool {
+        self.waits.load(Ordering::SeqCst)
+            && self.nodes.lock().awaits_room((row.generation, row.rid))
+    }
+
+    /// Have `node` stand for the link `of` names, `answers` saying whether its query is answered still
+    /// (`AnswerWaits::keep_link`).
+    ///
+    /// # Safety
+    /// `AnswerWaits::keep_link`'s.
+    #[cfg(wz_owes_answers)]
+    pub(super) unsafe fn keep_link(
+        &self,
+        node: NonNull<AfterLink>,
+        of: LinkOf,
+        answers: impl FnOnce() -> bool,
+    ) -> Result<(), AfterRefused> {
+        let mut nodes = self.nodes.lock();
+        // Told before the row is read, as `Self::keep` tells it.
+        self.waits.store(true, Ordering::SeqCst);
+        let kept = if answers() {
+            // SAFETY: the caller's.
+            unsafe { nodes.keep_link(node, of) }
+        } else {
+            Err(AfterRefused::Over)
+        };
+        self.tell(&nodes);
+        kept
+    }
+
+    /// Ask for one more run of `node` (`AnswerWaits::run_again`), which the caller looks for next.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn run_again(&self, node: NonNull<AfterLink>) -> Result<(), AfterRefused> {
+        self.nodes.lock().run_again(node)
+    }
+
+    /// Let go of `node` from outside its run (`AnswerWaits::let_go`): the face whose link may keep a
+    /// chain of its put, with the name that put is sent by.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn let_go(
+        &self,
+        node: NonNull<AfterLink>,
+    ) -> Result<Option<(PutFaces, u64)>, AfterRefused> {
+        let mut nodes = self.nodes.lock();
+        let chain = nodes.let_go(node)?;
+        self.tell(&nodes);
+        Ok(chain.map(|(place, _, number)| (one_face(place), link_sender(number))))
+    }
+
+    /// Say what stands of `nodes`, under whose lock this is called.
+    fn tell(&self, nodes: &AnswerWaits<RowsHeld>) {
+        self.waits.store(!nodes.is_empty(), Ordering::SeqCst);
+        let asks = nodes.puts_now();
+        #[cfg(wz_owes_answers)]
+        let asks = asks || nodes.stands_for_links();
+        self.asks.store(asks, Ordering::Relaxed);
+    }
+
+    /// The Final of the query `names` answers for left behind the whole of its answer, told before its
+    /// row goes (`AnswerWaits::went_whole`): one atomic read where no node waits.
+    pub(super) fn went_whole(&self, names: &dyn Fn(QueryRow) -> bool) {
+        if self.waits.load(Ordering::SeqCst) {
+            self.nodes
+                .lock()
+                .went_whole(&|generation, rid| names(QueryRow { generation, rid }));
+        }
+    }
+
+    /// Run each node of a query `over` answers for, once for the query, asked with whether the node
+    /// waits for its room and not for its end. A run that puts and found links with no room has `ask`
+    /// mark their faces, and runs again once `looked` answers that each was looked at; so does one that
+    /// made its count of puts, which `ask` is told, as its link's room brings no such look. One that came
+    /// again and did not make that put has `leave` let go of what the links keep of it. `call` calls the
+    /// program with each. A node that stands for a link runs as `link` says, asked for and left by the
+    /// same calls. The runs of those make as many puts as one may ([`MOST_PUTS`]) and then no more, but for
+    /// the last of a node whose link went: whoever calls this is stepping a link or in a put of the
+    /// program's, and other threads make nodes due meanwhile. Those that are due still then have `ask`
+    /// bring a look at the link of each, which goes on from there. Called with nothing of the session held.
+    pub(super) fn run(
+        &self,
+        over: &dyn Fn(bool, QueryRow) -> bool,
+        call: &dyn Fn(AfterRun),
+        #[cfg(wz_owes_answers)] looked: &dyn Fn(&PutFaces) -> bool,
+        #[cfg(wz_owes_answers)] ask: &dyn Fn(&PutFaces, bool),
+        #[cfg(wz_owes_answers)] leave: &dyn Fn(&PutFaces, u64),
+        #[cfg(wz_owes_answers)] link: &LinkAsk<'_>,
+    ) {
+        #[cfg(wz_owes_answers)]
+        let mut left = MOST_PUTS;
         while self.waits.load(Ordering::SeqCst) {
             let mut nodes = self.nodes.lock();
-            let taken = nodes.take_over(&|generation, rid| over(QueryRow { generation, rid }));
-            self.waits.store(!nodes.is_empty(), Ordering::SeqCst);
+            #[cfg(wz_owes_answers)]
+            nodes.links_looked(&|place| looked(&one_face(place)));
+            let taken = nodes.take_over(
+                &|room, generation, rid| over(room, QueryRow { generation, rid }),
+                &|| {
+                    #[cfg(wz_owes_answers)]
+                    {
+                        let faces = *self.stands.lock().faces();
+                        looked(&faces)
+                    }
+                    // No run of it asked to come again.
+                    #[cfg(not(wz_owes_answers))]
+                    true
+                },
+            );
+            self.tell(&nodes);
+            #[cfg(wz_owes_answers)]
+            let links = taken.is_none() && nodes.stands_for_links();
             drop(nodes);
+            #[cfg(wz_owes_answers)]
+            if links && self.run_a_link(link, call, ask, leave, &mut left) {
+                continue;
+            }
             let Some(after) = taken else {
                 return;
             };
-            Abi::run_after(after);
+            let Some(turn) = after.puts() else {
+                self.outside_run(|| call(after));
+                continue;
+            };
+            self.run_on.store(this_thread(), Ordering::Relaxed);
+            call(after);
+            self.run_on.store(0, Ordering::Relaxed);
+            #[cfg(wz_owes_answers)]
+            let again = match self.run_ended() {
+                // Asked before the node waits: a look that comes first is read at the next turn here.
+                Some((faces, true)) => {
+                    ask(&faces, false);
+                    true
+                }
+                Some((faces, false)) => {
+                    leave(&faces, COMES_BACK);
+                    false
+                }
+                None => false,
+            };
+            #[cfg(not(wz_owes_answers))]
+            let again = false;
+            let mut nodes = self.nodes.lock();
+            nodes.end_run(turn, again);
+            self.tell(&nodes);
         }
+    }
+
+    /// Run the node that stands for a link and is due, if one is, whether one was: the run has a node of
+    /// its own on this call's stack, so none of the program's is read once it let go of it. `left` is how
+    /// many puts the caller's runs have still ([`Self::run`]).
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    #[inline(never)]
+    fn run_a_link(
+        &self,
+        link: &LinkAsk<'_>,
+        call: &dyn Fn(AfterRun),
+        ask: &dyn Fn(&PutFaces, bool),
+        leave: &dyn Fn(&PutFaces, u64),
+        left: &mut u32,
+    ) -> bool {
+        let mut nodes = self.nodes.lock();
+        let Some(run) = nodes.take_link(link, *left == 0) else {
+            let mut due = PutFaces::none(0);
+            if *left == 0 {
+                nodes.left_due(link, &mut |place| due.insert(place as usize));
+            }
+            // Asked with no run under way: whoever looks at the link meanwhile runs the node itself.
+            drop(nodes);
+            if !due.is_empty() {
+                ask(&due, true);
+            }
+            return false;
+        };
+        // SAFETY: the run stays in its place until this call ends it below.
+        unsafe { nodes.begin_link(&run, this_thread()) };
+        self.tell(&nodes);
+        drop(nodes);
+        self.link
+            .store(core::ptr::from_ref(&run).cast_mut(), Ordering::Relaxed);
+        self.run_on.store(this_thread(), Ordering::Relaxed);
+        call(run.call());
+        self.run_on.store(0, Ordering::Relaxed);
+        self.link.store(core::ptr::null_mut(), Ordering::Relaxed);
+        *left = left.saturating_sub(run.spent());
+        let on = one_face(run.at().0);
+        if run.waits() {
+            // Asked before the node waits, as a run that puts asks for the links of its put.
+            ask(&on, run.paused());
+        } else if run.leaves_a_chain() {
+            leave(&on, link_sender(run.number()));
+        }
+        let lost = run.lost();
+        if lost != 0 {
+            let (place, generation) = run.at();
+            (link.lost)(place, generation, lost);
+        }
+        let mut nodes = self.nodes.lock();
+        nodes.end_link(&run);
+        self.tell(&nodes);
+        true
+    }
+
+    /// What the put of the run that ended stands on (`PutStands::end_run`).
+    #[cfg(wz_owes_answers)]
+    fn run_ended(&self) -> Option<(PutFaces, bool)> {
+        self.stands.lock().end_run()
+    }
+
+    /// Whether a put has anything to ask of the nodes: a run that puts is under way, on this thread or
+    /// another, or a node stands for a link.
+    #[inline(always)]
+    pub(super) fn asks(&self) -> bool {
+        self.asks.load(Ordering::Relaxed)
+    }
+
+    /// Whether a node stands for the link of the generation `generation` at place `at`: what that is
+    /// owed holds up no other's sends, so no clock ends its wait.
+    #[cfg(wz_owes_answers)]
+    #[inline(always)]
+    pub(super) fn stands_at(&self, at: usize, generation: u64) -> bool {
+        self.asks()
+            && u32::try_from(at).is_ok_and(|at| self.nodes.lock().stands_for(at, generation))
+    }
+
+    /// Whether the calling thread is in a run that puts.
+    fn runs_here(&self) -> bool {
+        self.run_on.load(Ordering::Relaxed) == this_thread()
+    }
+
+    /// The run the calling thread is in, where that stands for a link.
+    #[cfg(wz_owes_answers)]
+    fn link_here(&self) -> Option<&LinkRun> {
+        if !self.runs_here() {
+            return None;
+        }
+        // SAFETY: the thread is inside the call `Self::run_a_link` makes for this run, which stands
+        // until it returned.
+        unsafe { self.link.load(Ordering::Relaxed).as_ref() }
+    }
+
+    /// Whether a put is decided by a take, which reads the faces it goes to: one made in a run that
+    /// puts, and one left to the nodes as `left_by` where one keeps it for a link.
+    #[cfg(wz_prepared_puts)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn takes_apart(&self, left_by: Option<LeftPut>) -> bool {
+        if self.runs_here() {
+            return true;
+        }
+        #[cfg(wz_owes_answers)]
+        {
+            let Some(put) = left_by else {
+                return false;
+            };
+            let mut passes = false;
+            self.nodes.lock().each_link(put, &mut |_, _| passes = true);
+            passes
+        }
+        #[cfg(not(wz_owes_answers))]
+        {
+            let _ = left_by;
+            false
+        }
+    }
+
+    /// Whether the calling thread is in a put of such a run, which waits for no room and comes back.
+    #[inline(always)]
+    pub(super) fn comes_back(&self) -> bool {
+        self.asks() && self.comes_back_here()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn comes_back_here(&self) -> bool {
+        self.runs_here() && self.in_put.load(Ordering::Relaxed)
+    }
+
+    /// Begin a put of the calling thread, through the write filter `filter` reads.
+    #[inline(always)]
+    pub(super) fn begin_put(&self, filter: impl FnOnce() -> Option<u32>) -> PutBegins {
+        if !self.asks() {
+            return PutBegins::Ordinary;
+        }
+        self.begin_put_asked(filter())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn begin_put_asked(&self, filter: Option<u32>) -> PutBegins {
+        if !self.runs_here() || self.in_put.load(Ordering::Relaxed) {
+            return PutBegins::Ordinary;
+        }
+        #[cfg(wz_owes_answers)]
+        if let Some(run) = self.link_here() {
+            if !filter.is_some_and(|filter| run.puts(filter)) {
+                return PutBegins::Ordinary;
+            }
+            if !run.begins() {
+                return PutBegins::Behind;
+            }
+            self.in_put.store(true, Ordering::Relaxed);
+            return PutBegins::ToLink;
+        }
+        #[cfg(not(wz_owes_answers))]
+        let _ = filter;
+        #[cfg(wz_owes_answers)]
+        if self.stands.lock().lacked() {
+            return PutBegins::Behind;
+        }
+        self.in_put.store(true, Ordering::Relaxed);
+        PutBegins::OfRun
+    }
+
+    /// The name a put that comes back is sent by at its links.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn sender(&self) -> u64 {
+        self.link_here()
+            .map_or(COMES_BACK, |run| link_sender(run.number()))
+    }
+
+    /// Bring `reached`, the faces a put reaches, down to those it goes to, which it answers: a put left
+    /// to the nodes as `left_by` passes over each link one keeps it for, and any other goes
+    /// there as to any; `link_of` reads the generation of the link a face holds, as another than the one a node
+    /// stands for is none it passes over.
+    #[cfg(wz_owes_answers)]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn narrow(
+        &self,
+        left_by: Option<LeftPut>,
+        reached: &mut PutFaces,
+        link_of: &dyn Fn(usize) -> u64,
+    ) -> Goes {
+        let comes_back = self.comes_back_here();
+        if comes_back {
+            if let Some(run) = self.link_here() {
+                let (place, generation) = run.at();
+                let at = place as usize;
+                let goes = link_of(at) == generation && reached.contains(at);
+                let mut alone = PutFaces::none(reached.as_of());
+                if goes {
+                    alone.insert(at);
+                }
+                *reached = alone;
+                return Goes::Alone;
+            }
+            let left = self.stands.lock().left(|at| reached.contains(at));
+            if let Some(left) = left {
+                *reached = left.stamped(reached.as_of());
+                return Goes::Alone;
+            }
+        }
+        let mut passes = false;
+        if let Some(put) = left_by {
+            self.nodes.lock().each_link(put, &mut |place, generation| {
+                let at = place as usize;
+                if link_of(at) == generation {
+                    reached.set(at, false);
+                    passes = true;
+                }
+            });
+        }
+        match (passes, comes_back) {
+            (true, true) => {
+                self.stands.lock().passes_over();
+                Goes::PastSome
+            }
+            (true, false) => Goes::PastSome,
+            (false, true) => Goes::Held,
+            (false, false) => Goes::ToAll,
+        }
+    }
+
+    /// The put [`Self::begin_put`] began for the run's link alone came to `sent`, `stands` saying
+    /// whether that link is the one its node stands for still: what its caller is told.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn end_put_to_link(
+        &self,
+        sent: Result<usize, FanoutError>,
+        stands: impl FnOnce(u32, u64) -> bool,
+    ) -> Result<usize, FanoutError> {
+        self.leave_put();
+        let Some(run) = self.link_here() else {
+            return sent;
+        };
+        if run.lacked() {
+            return Err(FanoutError::ComesBack);
+        }
+        if !self.link_stands(stands) {
+            return Err(FanoutError::LinkLost);
+        }
+        if sent.is_ok() {
+            run.made();
+        }
+        sent
+    }
+
+    /// Whether the run the calling thread is in stands for a link, so its put is no group's and no
+    /// subscriber's of the session.
+    #[cfg(all(
+        wz_owes_answers,
+        feature = "local-subscriber",
+        feature = "transport-shm"
+    ))]
+    pub(super) fn goes_to_link(&self) -> bool {
+        self.link_here().is_some()
+    }
+
+    /// The face whose link may keep a chain of a put for one link that was not made now, with the name
+    /// it was sent by, once.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn chain_left(&self) -> Option<(PutFaces, u64)> {
+        let run = self.link_here().filter(|run| run.take_chain())?;
+        Some((one_face(run.at().0), link_sender(run.number())))
+    }
+
+    /// Whether the link of the run the calling thread is in stands still, by `stands`.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn link_stands(&self, stands: impl FnOnce(u32, u64) -> bool) -> bool {
+        self.link_here().is_some_and(|run| {
+            let (place, generation) = run.at();
+            !run.is_last() && stands(place, generation)
+        })
+    }
+
+    /// End the put [`Self::begin_put`] began, which came to `sent`: what its caller is told.
+    pub(super) fn end_put(&self, sent: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
+        self.in_put.store(false, Ordering::Relaxed);
+        #[cfg(wz_owes_answers)]
+        let sent = self.stands.lock().end_put(sent, FanoutError::ComesBack);
+        sent
+    }
+
+    /// End a put that its door makes again another way.
+    pub(super) fn leave_put(&self) {
+        self.in_put.store(false, Ordering::Relaxed);
+    }
+
+    /// End a put its filter held back: the faces whose links may keep a chain of it.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn drop_put(&self) -> Option<PutFaces> {
+        self.leave_put();
+        self.stands.lock().drop_put()
+    }
+
+    /// Nothing took the put, though no link refused it.
+    #[cfg(wz_owes_answers)]
+    pub(super) fn untaken(&self) {
+        if let Some(run) = self.link_here() {
+            run.misses();
+            return;
+        }
+        self.stands.lock().untaken();
+    }
+
+    /// Whether the put went nowhere, `up` saying whether a link or a group is up
+    /// (`PutStands::went_nowhere`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn went_nowhere(&self, up: bool) -> bool {
+        self.stands.lock().went_nowhere(up)
+    }
+
+    /// Whether the put its filter held back is lost and not unwanted, `gone` saying whether a link of
+    /// those it stood on went (`PutStands::lost`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn lost(&self, gone: impl FnOnce(&PutFaces) -> bool) -> bool {
+        self.stands.lock().lost(gone)
+    }
+
+    /// What the sends of the put on its links came to, as its caller reads on
+    /// (`PutStands::settle`).
+    #[cfg(wz_owes_answers)]
+    pub(super) fn settle(&self, sent: Result<usize, FanoutError>) -> Result<usize, FanoutError> {
+        if let Some(run) = self.link_here() {
+            return if run.lacked() {
+                Err(FanoutError::ComesBack)
+            } else {
+                sent
+            };
+        }
+        self.stands.lock().settle(sent, FanoutError::ComesBack)
+    }
+
+    /// The put found no room on `faces`, and a link or a group took it where `took`.
+    #[cfg(all(wz_owes_answers, not(wz_dial_alone)))]
+    pub(super) fn lacks(&self, faces: &PutFaces, took: bool) {
+        if let Some(run) = self.link_here() {
+            run.lacks();
+            return;
+        }
+        self.stands.lock().lacks(faces, took);
+    }
+
+    /// The put found no room on the dial role's one face.
+    #[cfg(all(wz_owes_answers, wz_dial_alone))]
+    pub(super) fn lacks_dial(&self) {
+        if let Some(run) = self.link_here() {
+            run.lacks();
+            return;
+        }
+        self.stands.lock().lacks(&one_face(0), false);
+    }
+
+    /// Whether the put is sent no group: it is made again and something took it before, or it is made
+    /// for one link.
+    #[cfg(all(
+        wz_owes_answers,
+        any(
+            all(wz_puts_let_go, not(any(wz_face_places, wz_send_lock))),
+            all(
+                feature = "group",
+                any(wz_face_places, wz_atomic_tx, feature = "multicast-beside-unicast")
+            )
+        )
+    ))]
+    pub(super) fn took_before(&self) -> bool {
+        self.link_here().is_some() || self.stands.lock().took_before()
+    }
+
+    /// Run `f`, which hands the program's own subscribers a put, with no put they make taken for one of
+    /// a run that puts; `None`, with nothing handed, for a put made for one link.
+    #[cfg(feature = "local-subscriber")]
+    #[inline(always)]
+    pub(super) fn outside_put<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        if !self.comes_back() {
+            return Some(f());
+        }
+        #[cfg(wz_owes_answers)]
+        if self.link_here().is_some() {
+            return None;
+        }
+        Some(self.outside_run(f))
+    }
+
+    /// Run `f`, which calls into the program for something else than the run the calling thread is in,
+    /// if it is in one.
+    fn outside_run<R>(&self, f: impl FnOnce() -> R) -> R {
+        if !self.runs_here() {
+            return f();
+        }
+        let on = self.run_on.swap(0, Ordering::Relaxed);
+        let done = f();
+        self.run_on.store(on, Ordering::Relaxed);
+        done
     }
 
     /// Run whatever waits, and keep nothing from here on.
@@ -96,9 +729,31 @@ impl<Abi: EngineCallbacks> Answered<Abi> {
             // The lock is let go of before the node runs.
             let taken = self.nodes.lock().close();
             let Some(after) = taken else {
+                // Each link's node is told of the end of its link, one a run of it is under way of by
+                // who runs that.
+                #[cfg(wz_owes_answers)]
+                if self.run_a_link(
+                    &LinkAsk {
+                        over: &|_, _| true,
+                        stands: &|_, _| false,
+                        asks: &|_| false,
+                        lost: &|_, _, _| {},
+                    },
+                    &Abi::run_after,
+                    &|_, _| {},
+                    &|_, _| {},
+                    &mut 0,
+                ) {
+                    continue;
+                }
                 return;
             };
+            // Its puts are ordinary ones, refused by a closed session: none waits for a link.
+            let turn = after.puts();
             Abi::run_after(after);
+            if let Some(turn) = turn {
+                self.nodes.lock().end_run(turn, false);
+            }
         }
     }
 }
@@ -149,13 +804,128 @@ mod tests {
         assert_eq!(keep(2, true), Ok(()));
         assert_eq!(keep(3, false), Err(AfterRefused::Over));
         assert!(table.waits.load(Ordering::SeqCst), "one waits");
-        table.run(&|_| false);
+        let run = |over: &dyn Fn(bool, QueryRow) -> bool| {
+            table.run(
+                over,
+                &PortCallbacks::run_after,
+                #[cfg(wz_owes_answers)]
+                &|_| true,
+                #[cfg(wz_owes_answers)]
+                &|_, _| unreachable!("no run of the table puts"),
+                #[cfg(wz_owes_answers)]
+                &|_, _| unreachable!("no run of the table puts"),
+                #[cfg(wz_owes_answers)]
+                &LinkAsk {
+                    over: &|_, _| unreachable!("no node stands for a link"),
+                    stands: &|_, _| unreachable!("no node stands for a link"),
+                    asks: &|_| unreachable!("no node stands for a link"),
+                    lost: &|_, _, _| unreachable!("no node stands for a link"),
+                },
+            )
+        };
+        run(&|_, _| false);
         assert_eq!(ran.get(), 0, "CONTROL: answered yet");
-        table.run(&|row| row.rid == 2);
+        run(&|_, row| row.rid == 2);
         assert_eq!(ran.get(), 1);
         assert!(!table.waits.load(Ordering::SeqCst), "nothing looked for");
         assert_eq!(keep(4, true), Ok(()));
         drop(table);
         assert_eq!(ran.get(), 2, "the drop ran what waited");
+    }
+
+    /// A call that runs the nodes of links comes back though each run finds another due, as the puts of
+    /// the program's threads and the looks of another reader make them: what is left goes on by the look
+    /// it asks for at one's link, with no run under way that would keep whoever looks from it, and a node
+    /// whose link is gone has its last run in the call. Turned red by a call that goes on while a node is
+    /// due, whose thread reads its own link no more, or by one that asks before its run is over.
+    #[cfg(wz_owes_answers)]
+    #[test]
+    fn a_call_that_runs_nodes_leaves_those_that_stay_due() {
+        const ENOUGH: u32 = 500;
+        struct Program {
+            table: *const Answered<PortCallbacks>,
+            nodes: Cell<[*const AfterLink; 2]>,
+            ran: Cell<u32>,
+        }
+        unsafe extern "C" fn asks_for_both(context: *mut core::ffi::c_void) {
+            // SAFETY: the program below, which outlives the table, as its nodes do.
+            let program = unsafe { &*context.cast::<Program>() };
+            program.ran.set(program.ran.get() + 1);
+            if program.ran.get() < ENOUGH {
+                for node in program.nodes.get() {
+                    let node = NonNull::new(node.cast_mut()).expect("a node");
+                    // Refused in the last run of one.
+                    // SAFETY: the table stands while a run of its is under way.
+                    let _ = unsafe { &*program.table }.run_again(node);
+                }
+            }
+        }
+        let place = Box::into_raw(Box::new(
+            core::mem::MaybeUninit::<Answered<PortCallbacks>>::uninit(),
+        ));
+        let place = place.cast::<Answered<PortCallbacks>>();
+        // SAFETY: the box's memory is a table's, and stays where it is until the box is dropped.
+        let table = unsafe {
+            Answered::init_at(NonNull::new_unchecked(place), UnmadeRows::for_a_test(0xa5));
+            Box::from_raw(place)
+        };
+        let program = Program {
+            table: core::ptr::from_ref(&*table),
+            nodes: Cell::new([core::ptr::null(); 2]),
+            ran: Cell::new(0),
+        };
+        let nodes = [(); 2].map(|()| {
+            let context = core::ptr::from_ref(&program).cast_mut().cast();
+            let node = AfterLink::new(asks_for_both, context, wz_capi_port::Awaited::Over);
+            node.pass_from(1);
+            node
+        });
+        program
+            .nodes
+            .set([&nodes[0], &nodes[1]].map(core::ptr::from_ref));
+        for (node, place) in nodes.iter().zip(3_u32..) {
+            let of = LinkOf {
+                generation: 1,
+                rid: place,
+                place,
+                filter: 9,
+            };
+            // SAFETY: the nodes outlive the table, and run on this thread alone.
+            let kept = unsafe { table.keep_link(NonNull::from(node), of, || true) };
+            assert_eq!(kept, Ok(()));
+        }
+        let asked = Cell::new(0);
+        let run = |gone: bool| {
+            table.run(
+                &|_, _| false,
+                &PortCallbacks::run_after,
+                &|_| true,
+                &|faces, at_once| {
+                    assert!(at_once, "no put waits for room");
+                    let both = faces.contains(3) && faces.contains(4);
+                    assert!(both && faces.len() == 2, "a look for each that is due");
+                    assert!(!table.nodes.lock().puts_now(), "the run is over");
+                    asked.set(asked.get() + 1);
+                },
+                &|_, _| unreachable!("no link keeps a put"),
+                &LinkAsk {
+                    over: &|_, _| false,
+                    stands: &|_, _| !gone,
+                    asks: &|_| false,
+                    lost: &|_, _, _| {},
+                },
+            );
+        };
+        run(false);
+        assert_eq!((program.ran.get(), asked.get()), (0, 0), "CONTROL");
+        assert_eq!(table.run_again(NonNull::from(&nodes[0])), Ok(()));
+        for calls in 1..=3 {
+            run(false);
+            assert_eq!((program.ran.get(), asked.get()), (calls * MOST_PUTS, calls));
+        }
+        run(true);
+        assert_eq!(program.ran.get(), 3 * MOST_PUTS + 2, "each its last run");
+        assert_eq!(asked.get(), 3);
+        assert!(!table.waits.load(Ordering::SeqCst));
     }
 }

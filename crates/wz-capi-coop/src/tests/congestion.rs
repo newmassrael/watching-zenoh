@@ -348,10 +348,9 @@ fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
 /// on that face: under zenoh's profile it asks that face alone for room and is dropped on it when
 /// it took none, a place no face holds naming no wait; under pico's it is dropped on the face at
 /// once, with no face asked. Turned red by `LinkRooms::for_held_place` reading the held place as
-/// a holder other than a send on its own face, or asking past the leg's face. A build whose faces
-/// share the session's lock as their one send place (`wz_one_send_place`) asks no held face place,
-/// nor does the one-lock form (`wz_one_lock`), whose sends are made under the session's lock.
-#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), wz_held_waits))]
+/// a holder other than a send on its own face, or asking past the leg's face. A build whose sends
+/// wait for no room with a face's place held asks no held face place (`wz_put_marks`).
+#[cfg(all(wz_put_marks, wz_held_waits))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_held_face_place_answers_as_a_send_on_that_face() {
@@ -452,9 +451,9 @@ fn without_the_held_wait_every_profile_answers_as_pico() {
 /// on that face at once under either profile, with no face asked for room, as zenoh-pico's try of
 /// a transport's transmit lock fails while another send holds it. Turned red by
 /// `LinkRooms::for_held_place` asking the face's room in this build, or answering otherwise than
-/// a drop on the held face. A build whose faces share the session's lock as their one send place
-/// (`wz_one_send_place`) asks no held face place, nor does the one-lock form (`wz_one_lock`).
-#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), not(wz_held_waits)))]
+/// a drop on the held face. A build whose sends wait for no room with a face's place held asks no
+/// held face place (`wz_put_marks`).
+#[cfg(all(wz_put_marks, not(wz_held_waits)))]
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_a_held_face_place_drops_at_once() {
@@ -1282,7 +1281,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 }
 
 /// A droppable publish that finds the send place of the session's one face held by another holder
-/// is not held behind it: under the pico profile, which the tests' sessions open with, it is
+/// and has no wait for its turn there is not held behind it: under the pico profile, which the tests' sessions open with, it is
 /// dropped at once and its caller told, as pico's put fails when its try of the transmit lock
 /// finds it held. The place is held by the test's own thread, as a send holds it, and the publish
 /// is made inside that hold, so the one interleaving the test is about is the script's. A wait on
@@ -1291,8 +1290,8 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 /// The test runs where the bar is kept, a debug build on `std`'s thread-locals; a
 /// build whose face's lend never waits cannot hang either. CONTROL: with the place free the same
 /// publish is sent, and inside the hold a wait on a face is refused where a face's lend waits.
-/// Turned red by a droppable leg that waits for the place as a blocking one does
-/// (`Session::on_faces`). Run in the simulated world under each seed of its list.
+/// Turned red by a droppable leg that waits for the place past its own wait
+/// (`Session::place_in_turn`). Run in the simulated world under each seed of its list.
 #[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
@@ -1328,7 +1327,9 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let mut config = sim.config();
+        config.tx_queue.wait_before_drop_us = 0;
+        let engine = sim.open(config);
         assert!(
             publish(&engine).is_ok(),
             "CONTROL: with the place free the publish is sent"
@@ -1357,14 +1358,14 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 
 /// A droppable publish that finds the send place of the session's one face held by a hold of the
 /// session's own (a read's look or step, an operation), not a publish's, waits for the place,
-/// however long the hold, where behind a publish's send it is dropped at once
-/// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once`). The place is
+/// however long the hold, within its own wait before a drop
+/// (`a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once` has none). The
+/// place is
 /// held by the test's own thread, unmarked as a publish's, and the publish is made inside that
 /// hold, barred from a wait on a face (`NoFaceWait`): the wait it makes is refused there, a
 /// panic, which is the witness that it waited rather than dropped. CONTROL: with the place free
 /// the publish is sent. Turned red by a droppable leg answered as behind a send whoever holds the
-/// place (`Session::behind_held_place` not reading the row's mark). Run in the simulated world
-/// under each seed of its list.
+/// place (`Session::leg_place_of`). Run in the simulated world under each seed of its list.
 #[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() {
@@ -2703,6 +2704,132 @@ mod stalled_link {
                 assert_eq!(heard, batches + 1, "each is heard once (seed {seed:#x})");
             });
         }
+    }
+
+    /// The build whose links keep a block-first publish that found no room: elsewhere its caller
+    /// waits, as a blocking one's does.
+    #[cfg(all(wz_link_pipeline, not(feature = "tx-lend-only")))]
+    const _: () = assert!(wz_session_core::session_actions::KEEPS_FIRSTS);
+
+    /// A block-first publish of `payload` at `priority` on the stalled link's key: its answer, and
+    /// the session's clock it took.
+    #[cfg(all(wz_link_pipeline, not(feature = "tx-lend-only")))]
+    fn block_first(
+        sim: &Sim,
+        publisher: &EngineHold<IpEngine>,
+        priority: wz_session_core::qos::Priority,
+        payload: &'static [u8],
+    ) -> (Result<usize, FanoutError>, u64) {
+        let started = sim.clock().now_us();
+        let answer = publisher.publish_on_wire_all(
+            "demo/stall",
+            &WireKey::literal(),
+            payload,
+            &publish(CongestionControl::BlockFirst).with_priority(priority),
+        );
+        (answer, sim.clock().now_us() - started)
+    }
+
+    /// Block-first on a link with no room is zenoh's
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if msg.congestion_control() == CongestionControl::BlockFirst {`):
+    /// one publish of a priority waits for the room, its caller answered at once; the next of that
+    /// priority waits `wait_before_drop` for the first to leave and is dropped, answered as sent,
+    /// the session kept; one of another priority has a place of its own and is answered at once.
+    /// Once the link has room the two that waited are heard, each once, and the dropped one is
+    /// not. The time is the session's clock, the world's. Turned red by a block-first publish sent
+    /// as a blocking one, by a place all priorities share, and by a second one that is kept.
+    #[cfg(all(wz_link_pipeline, not(feature = "tx-lend-only")))]
+    #[test]
+    fn one_block_first_publish_a_priority_waits_and_the_next_is_dropped() {
+        use wz_session_core::qos::Priority;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = stalling_publisher(&sim, 0xbf, zenohs());
+            sim.rest(&sender);
+            sim.withhold_room(STAND_IN_AT);
+            for priority in [Priority::DEFAULT, Priority::Background] {
+                let filled = sender.publish_on_wire_all(
+                    "demo/stall",
+                    &WireKey::literal(),
+                    b"filled",
+                    &publish(CongestionControl::Drop).with_priority(priority),
+                );
+                assert!(filled.is_ok(), "{filled:?} (seed {seed:#x})");
+            }
+
+            let (first, took_us) = block_first(&sim, &sender, Priority::DEFAULT, b"first");
+            assert!(first.is_ok(), "{first:?} (seed {seed:#x})");
+            assert_eq!(took_us, 0, "its caller waits for nothing (seed {seed:#x})");
+            let (next, took_us) = block_first(&sim, &sender, Priority::DEFAULT, b"next");
+            assert!(next.is_ok(), "{next:?} (seed {seed:#x})");
+            assert_eq!(
+                took_us, DROP_WAIT_US,
+                "and is dropped then (seed {seed:#x})"
+            );
+            let (other, took_us) = block_first(&sim, &sender, Priority::Background, b"other");
+            assert!(other.is_ok(), "{other:?} (seed {seed:#x})");
+            assert_eq!(took_us, 0, "a place of its own (seed {seed:#x})");
+
+            assert!(rested_with_room(&sim, &sender), "kept (seed {seed:#x})");
+            let heard = |payload: &[u8]| {
+                peer.seen(|seen| {
+                    seen.samples
+                        .iter()
+                        .filter(|(_, heard)| heard.as_slice() == payload)
+                        .count()
+                })
+            };
+            assert_eq!(
+                [&b"first"[..], b"next", b"other"].map(heard),
+                [1, 0, 1],
+                "what waited left and what was dropped did not (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// The block-first publish that waits is a blocking one but for its caller, who has gone on:
+    /// one that finds no room for `wait_before_close` closes the session, as zenoh's background
+    /// push does, and no sooner. Turned red by one dropped when its wait is spent, and by one that
+    /// waits for ever.
+    #[cfg(all(wz_link_pipeline, not(feature = "tx-lend-only")))]
+    #[test]
+    fn a_block_first_publish_that_waits_out_its_wait_closes_the_session() {
+        use wz_session_core::qos::Priority;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = stalling_publisher(&sim, 0xbe, zenohs());
+            sim.rest(&sender);
+            sim.withhold_room(STAND_IN_AT);
+            let filled = sender.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"filled",
+                &publish(CongestionControl::Drop),
+            );
+            assert!(filled.is_ok(), "{filled:?} (seed {seed:#x})");
+
+            let (first, took_us) = block_first(&sim, &sender, Priority::DEFAULT, b"first");
+            assert!(first.is_ok(), "{first:?} (seed {seed:#x})");
+            assert_eq!(took_us, 0, "its caller waits for nothing (seed {seed:#x})");
+            assert!(
+                !SessionDrive::is_closed(&*sender),
+                "nor closes anything (seed {seed:#x})"
+            );
+            sim.advance_ms(CLOSE_WAIT_US / 1_000 - 1);
+            for _ in 0..4 {
+                let _ = SessionDrive::step_once(&*sender, 0);
+            }
+            assert!(
+                !SessionDrive::is_closed(&*sender),
+                "a millisecond before its wait is out (seed {seed:#x})"
+            );
+            sim.advance_ms(1);
+            sim.steps_until_closed(&sender, "the session to close after the wait");
+        });
     }
 
     /// A subscriber on `keyexpr` declared on the wire, which hears nothing the test reads.
@@ -4665,7 +4792,9 @@ mod stalled_link {
                 open.free
             );
             assert_dropped_at_once(&open);
-            let held_back = bare_put_on(seed, "quiet/dropped", |_, publisher, _, filter| {
+            let held_back = bare_put_on(seed, "quiet/dropped", |sim, publisher, _, filter| {
+                // The peer ended its answer to the filter's Interest.
+                sim.rest(publisher);
                 assert!(
                     publisher.write_filter_active(filter),
                     "CONTROL: no peer declared the key, so the filter holds back"

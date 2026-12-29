@@ -35,6 +35,7 @@
 
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
+use wz_session_core::group_locator::{parse_group_locator, read_udp_endpoint};
 use wz_session_core::id_order::{place_of, IdAt};
 use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer, TextRoom};
@@ -45,12 +46,15 @@ use wz_session_core::json5_rows::{after_member, open_object, read_whole, Refused
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "listen-set")]
 use wz_session_core::listen_shares::{ListenShare, ListenShares};
+use wz_session_core::locator_directory::LocatorText;
+use wz_session_core::locator_grammar::PairRule;
 use wz_session_core::policy_document::EXT_MEMBER;
 use wz_session_core::WhatAmI;
 
 use crate::config::{
     ValueText, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_DEFAULT, Z_CONFIG_MODE_KEY,
 };
+use crate::endpoint::Side;
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
 use crate::config::{MULTICAST_LOCATOR_KEY, MULTICAST_SCOUTING_KEY, SCOUTING_TIMEOUT_KEY};
@@ -181,13 +185,22 @@ pub(crate) trait ReadsRows<'t> {
     fn read_rows(&mut self, form: RowsForm, lex: &mut Lexer<'t>) -> Result<(), Refused>;
 }
 
+/// The list a locator of a document stands in, which tells what an open asks it for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listed {
+    /// The endpoints to connect to.
+    Connect,
+    /// The endpoints to listen on.
+    Listen,
+}
+
 /// The form of a mapped value and how it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Form {
     /// `client` or `peer`; pico has no router role.
     Mode,
     /// An array of locators.
-    Endpoints,
+    Endpoints(Listed),
     /// A whole number an `int32_t` holds, as pico reads the timeouts, written in decimal.
     Int32,
     /// A whole number of milliseconds, written in decimal.
@@ -282,7 +295,7 @@ const CONNECT: &[Member] = &[
     member("timeout_ms", key(CONNECT_TIMEOUT_KEY, Form::Int32, true)),
     member(
         "endpoints",
-        key(Z_CONFIG_CONNECT_KEY, Form::Endpoints, true),
+        key(Z_CONFIG_CONNECT_KEY, Form::Endpoints(Listed::Connect), true),
     ),
     member(
         "exit_on_failure",
@@ -293,7 +306,10 @@ const CONNECT: &[Member] = &[
 
 const LISTEN: &[Member] = &[
     member("timeout_ms", key(LISTEN_TIMEOUT_KEY, Form::Int32, true)),
-    member("endpoints", key(Z_CONFIG_LISTEN_KEY, Form::Endpoints, true)),
+    member(
+        "endpoints",
+        key(Z_CONFIG_LISTEN_KEY, Form::Endpoints(Listed::Listen), true),
+    ),
     member(
         "exit_on_failure",
         key(LISTEN_EXIT_ON_FAILURE_KEY, Form::Bool, true),
@@ -753,6 +769,12 @@ impl<'t> Written<'t> {
         Ok(())
     }
 
+    /// Whether the document writes the listen key, whose whole value its list then is.
+    #[cfg(any(feature = "session-groups", feature = "listen-set"))]
+    pub(crate) fn writes_listen(&self) -> bool {
+        self.rows.iter().any(|(key, _)| *key == Z_CONFIG_LISTEN_KEY)
+    }
+
     /// The group locators of the listen list beside the one the listen key takes, in the list's
     /// order: none when the list names one locator or none.
     #[cfg(feature = "session-groups")]
@@ -779,7 +801,7 @@ impl<'t> Written<'t> {
     /// from the session's. None where the document leaves the key as the config holds it.
     #[cfg(feature = "listen-set")]
     pub(crate) fn listen_shares(&self) -> Option<ListenShares> {
-        if !self.rows.iter().any(|(key, _)| *key == Z_CONFIG_LISTEN_KEY) {
+        if !self.writes_listen() {
             return None;
         }
         let mut shares = [ListenShare::default(); caps::MAX_LISTENS];
@@ -865,7 +887,9 @@ impl<'t> DocumentKeys<'t> {
                     1 => {
                         lex.consume(b'[', "[ opening a list of locators")?;
                         binds = Some(lex.clone());
-                        while next_locator(lex)?.is_some() {}
+                        while let Some(bind) = next_locator(lex)? {
+                            judge_locator(Listed::Listen, bind)?;
+                        }
                     }
                     2 => {
                         accept_pending = u16::try_from(read_whole(lex)?)
@@ -1370,7 +1394,7 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
                 .map(Value::Literal)
                 .ok_or(Refused)
         }
-        Form::Endpoints if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(lex),
+        Form::Endpoints(list) if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(list, lex),
         Form::Int32 if lex.at_number() => {
             let number = signed_of(lex.number()?).ok_or(Refused)?;
             i32::try_from(number).map_err(|_| Refused)?;
@@ -1379,18 +1403,63 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
         Form::Millis => i64::try_from(read_whole(lex)?)
             .map(Value::Number)
             .map_err(|_| Refused),
-        Form::GroupAddress if lex.at_string() => Ok(Value::Group(lex.string()?)),
+        Form::GroupAddress if lex.at_string() => {
+            let group = Value::Group(lex.string()?);
+            judge_group_address(group)?;
+            Ok(group)
+        }
         _ => Err(Refused),
     }
 }
 
-/// An array of locators, each a string: its text and how many it names. A list of none states
-/// nothing.
-fn read_endpoints<'t>(lex: &mut Lexer<'t>) -> Result<Value<'t>, Refused> {
+/// Whether `group`, the address of a scouting group as its key takes it, is one a scout asks, by
+/// the one reading a scout and an open's lookup read the key by (`crate::scout`).
+fn judge_group_address(group: Value<'_>) -> Result<(), Refused> {
+    let mut text = LocatorText::new();
+    group.write_text(&mut text).map_err(|_| Refused)?;
+    read_udp_endpoint(&text, PairRule::OF_THE_BUILD)
+        .map(|_| ())
+        .map_err(|_| Refused)
+}
+
+/// Whether `locator` is an endpoint of `list` some open of this build takes, by the open's own
+/// judgement of it: a group's endpoint by the reading its join is made of, and every other by the
+/// one judgement of an open's endpoints (`crate::endpoint::checked`), which refuses the open for a
+/// text it refuses. What only the session tells (its role, `listen-port-zero`, whether its transport
+/// carries datagrams) stays the open's to refuse.
+fn judge_locator(list: Listed, locator: Json5Str<'_>) -> Result<(), Refused> {
+    let mut decoded = alloc::string::String::new();
+    let text = match locator.plain() {
+        Some(text) => text,
+        None => {
+            locator.decode_into(&mut decoded).map_err(|_| Refused)?;
+            &decoded
+        }
+    };
+    if crate::session::is_group_endpoint(text) {
+        return parse_group_locator(text, PairRule::OF_THE_BUILD)
+            .map(|_| ())
+            .map_err(|_| Refused);
+    }
+    let takes = |side| crate::endpoint::checked(text, side).is_ok();
+    let taken = match list {
+        Listed::Connect => takes(Side::Dial) || takes(Side::Peer),
+        Listed::Listen => takes(Side::Listen {
+            port_zero: true,
+            udp: true,
+        }),
+    };
+    taken.then_some(()).ok_or(Refused)
+}
+
+/// An array of locators, each a string the open reads ([`judge_locator`]): its text and how many
+/// it names. A list of none states nothing.
+fn read_endpoints<'t>(list: Listed, lex: &mut Lexer<'t>) -> Result<Value<'t>, Refused> {
     lex.consume(b'[', "[ opening a list of locators")?;
     let from = lex.clone();
     let mut count = 0usize;
-    while next_locator(lex)?.is_some() {
+    while let Some(locator) = next_locator(lex)? {
+        judge_locator(list, locator)?;
         count = count.saturating_add(1);
     }
     if count == 0 {
@@ -1699,7 +1768,13 @@ mod tests {
             let member = ZEXT.iter().find(|member| member.name == name)?;
             Some(member.node)
         };
-        #[cfg(wz_document_rows)]
+        // The forms of the rows `zext` holds: `scouting/gossip` is a row of its own place.
+        #[cfg(any(
+            feature = "key-wire-forms",
+            feature = "entity-link-table",
+            feature = "session-groups",
+            feature = "config-e2e"
+        ))]
         let form = |name: &str| match node(name)? {
             Node::Leaf(Leaf::Rows(form)) => Some(form),
             _ => panic!("{name} is a member of zext not read into rows"),

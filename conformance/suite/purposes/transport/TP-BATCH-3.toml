@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-BATCH-3", words = ["A batch holds ... message begins."] },
+    { of = "B-ENC-7", words = ["No network message id is one of them."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT writes one batch of a Frame, a second Frame, a KeepAlive and a third Frame, each Frame with a Push on a/b."
+then = "The UT indicates three samples, in the order of the Frames."

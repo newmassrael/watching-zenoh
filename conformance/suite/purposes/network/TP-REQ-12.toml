@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-RESP-3", words = ["Every Response ... its last Response."] },
+    { of = "B-REQ-2", words = ["The target of a Request is", "1 all"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-QUERYABLE"
+primitives = ["SESSION-OPEN", "QUERYABLE-DECLARE", "QUERY", "QUERY-REPLY", "QUERY-END"]
+with = "A session is established, and the UT has declared a queryable on a/b and one on a/**."
+when = "The LT sends the Request 5 on a/b to all, the UT, indicated a query of each queryable, replies to the first and ends it, then replies to the second and ends it, and the LT sends the Request 6 on a key no queryable is on."
+then = "Before the ResponseFinal of the id 6 the LT reads two Responses of the id 5, and then exactly one ResponseFinal of the id 5."

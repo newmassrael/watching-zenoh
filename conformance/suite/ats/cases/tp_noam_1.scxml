@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-NOAM-1 (purposes/network.toml): a network OAM of an unknown id takes
+  TP-NOAM-1 (purposes/network): a network OAM of an unknown id takes
   nothing from the message after it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

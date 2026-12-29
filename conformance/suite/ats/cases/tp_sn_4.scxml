@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-4 (purposes/transport.toml): a Frame is taken when its sequence number is less than half of
+  TP-SN-4 (purposes/transport): a Frame is taken when its sequence number is less than half of
   the numbers on from the last one taken, and discarded when it is half of them on or behind.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

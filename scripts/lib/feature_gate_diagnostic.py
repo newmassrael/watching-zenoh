@@ -583,6 +583,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-tls-material-at-link",
             "carries-tls-empty-roots-refused",
             "carries-concurrent-reads",
+            "carries-lease-beside-read",
             "carries-reassembly-router",
             "carries-access-acl-multicast",
             "carries-group-tx-coalesce",
@@ -852,27 +853,6 @@ DEFERRED: dict[str, dict[str, str]] = {
             )
             for f in (
                 "live-capture",
-                # R2746 — JOINED this list, and the round that made the claim
-                # true is the one that typed it. `pub mod uring` was gated on
-                # this feature ALONE until R2746 repointed the adapter at the
-                # link-RX table, which lives behind `transport-link-tcp`; the
-                # module's cfg became `all(runtime-tokio-uring,
-                # transport-link-tcp)` and the census flagged the feature on the
-                # first run after the change — the ratchet this file's header
-                # promises, doing exactly that.
-                #
-                # ⚠ The implication was deliberately NOT put on the feature
-                # instead, which would have kept a simple cfg and left this list
-                # alone: Layer C1br's `--no-default-features --features
-                # runtime-tokio-uring` build is the tree's only
-                # `reassembly`-without-transport build, and giving the feature a
-                # link would have taken that coverage away. A `@defer` row is
-                # the cheaper of the two, and the coverage is not.
-                #
-                # MEASURED, because the reason above says EVERY public item it
-                # gates is compound: the feature has exactly ONE `#[cfg]` site
-                # in this package, and it is that module's.
-                "runtime-tokio-uring",
                 # R2973 — `session-close-ingress` LEFT this list when the lifecycle
                 # queries gave it public sites under a SIMPLE cfg (the
                 # `lifecycle_query` re-export, the two session directories and the
@@ -1111,6 +1091,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `all(alloc, heap-tables-refused)`, and it appears otherwise only as `cfg!` in
                 # the constant `slot_map::HEAP_TABLES_REFUSED`, which exists in every build.
                 "heap-tables-refused",
+                # `liveliness-by-key` gates one public item, `PinnedFanOut::beside`
+                # (`session_tables.rs`), behind `any(liveliness-by-key, link-sets)`: the
+                # holders it hands a walk (`link_restriction::KeyHolders`) are in every build.
+                "liveliness-by-key",
                 # `paced-window` gates the window a session's own senders write: its public sites
                 # are the methods `pace_link_window`, `end_paced_window` and `flush_paced` of
                 # `SessionLinkActions`, each behind `all(paced-window, target_has_atomic = "ptr")`.

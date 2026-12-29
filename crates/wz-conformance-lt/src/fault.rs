@@ -164,6 +164,16 @@ pub enum Unsent {
     /// The link is a multicast group's, whose reading is not held: the host drops a datagram it has
     /// no room for, and nobody who sent it waits.
     GroupHeld,
+    /// The lower tester ended the link itself, as the run had asked.
+    AfterOwnEnd,
+    /// The link is a multicast group's, which no member ends.
+    GroupEnded,
+    /// Messages were sent to leave as one write, which the last of them did not come for.
+    Joining,
+    /// A join asked for no message after the next one.
+    JoinOfOne,
+    /// The link is a multicast group's, where a message is a datagram.
+    GroupJoined,
 }
 
 /// How a connection ended.
@@ -274,6 +284,11 @@ impl fmt::Display for Unsent {
             Unsent::AfterFailure => f.write_str("a send on a link that failed"),
             Unsent::Refused(refused) => refused.fmt(f),
             Unsent::GroupHeld => f.write_str("a hold of the reading of a multicast group"),
+            Unsent::AfterOwnEnd => f.write_str("a send after the lower tester ended the link"),
+            Unsent::GroupEnded => f.write_str("an end of a multicast group"),
+            Unsent::Joining => f.write_str("messages still wait to leave as one write"),
+            Unsent::JoinOfOne => f.write_str("a join of a message with none after it"),
+            Unsent::GroupJoined => f.write_str("a join of messages to a multicast group"),
         }
     }
 }

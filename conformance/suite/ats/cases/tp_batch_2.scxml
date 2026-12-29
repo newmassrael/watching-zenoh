@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-BATCH-2 (purposes/transport.toml): no batch is larger than the size the peer stated, and a
+  TP-BATCH-2 (purposes/transport): no batch is larger than the size the peer stated, and a
   message that does not fit one is sent in Fragments.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

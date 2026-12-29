@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-3 (purposes/transport.toml): the implementation numbers what it sends on a channel from its
+  TP-SN-3 (purposes/transport): the implementation numbers what it sends on a channel from its
   initial sequence number on, one by one, and from 0 after the largest.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

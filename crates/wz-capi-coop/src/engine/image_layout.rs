@@ -190,10 +190,8 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("claim_room", offset_of!(Engine, claim_room)));
     #[cfg(wz_owners)]
     engine.push(("owners", offset_of!(Engine, owners)));
-    #[cfg(feature = "link-tasks")]
+    #[cfg(wz_path_tasks)]
     engine.push(("paths", offset_of!(Engine, paths)));
-    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-    engine.push(("lead_clock", offset_of!(Engine, lead_clock)));
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     engine.push(("handed_limits", offset_of!(Engine, handed_limits)));
     #[cfg(feature = "transport-stats")]
@@ -267,10 +265,10 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("joins_groups", offset_of!(Engine, joins_groups)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("idle_wait_ms", offset_of!(Engine, idle_wait_ms)));
-    #[cfg(wz_window_waits)]
-    engine.push(("waits_written", offset_of!(Engine, waits_written)));
     #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
-    engine.push(("fails_unwritten", offset_of!(Engine, fails_unwritten)));
+    engine.push(("waits_written", offset_of!(Engine, waits_written)));
+    #[cfg(wz_answers_unsent)]
+    engine.push(("refuses_unlinked", offset_of!(Engine, refuses_unlinked)));
     #[cfg(feature = "group")]
     engine.push(("groups_joined", offset_of!(Engine, groups_joined)));
     #[cfg(feature = "group")]
@@ -317,7 +315,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     ))]
     engine.push(("followers", offset_of!(Engine, followers)));
     engine.push(("zid", offset_of!(Engine, zid)));
-    engine.push(("closed", offset_of!(Engine, closed)));
+    engine.push(("standing", offset_of!(Engine, standing)));
     engine.push(("closing", offset_of!(Engine, closing)));
     engine.push(("dial_opened", offset_of!(Engine, dial_opened)));
     #[cfg(wz_joins_apart)]
@@ -383,7 +381,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     #[cfg(feature = "open-plan")]
     half.push(("aggregation", offset_of!(Half, aggregation)));
     half.push(("released", offset_of!(Half, released)));
-    half.push(("link_came_up", offset_of!(Half, link_came_up)));
+    half.push(("links_so_far", offset_of!(Half, links_so_far)));
     #[cfg(feature = "link-history-gate")]
     half.push(("history_gates", offset_of!(Half, history_gates)));
     #[cfg(all(feature = "push", not(wz_prepared_puts)))]
@@ -397,7 +395,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("verdict_writes", offset_of!(Half, verdict_writes)));
     #[cfg(feature = "listen")]
     half.push(("besides", offset_of!(Half, besides)));
-    #[cfg(feature = "lease-beside-read")]
+    #[cfg(feature = "paced-window")]
     half.push(("paced_wake", offset_of!(Half, paced_wake)));
     #[cfg(all(test, any(feature = "listen", feature = "group")))]
     half.push(("due_readings", offset_of!(Half, due_readings)));
@@ -491,8 +489,9 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
 }
 
 /// The engine's own tables keep their heads alone among the fields an open writes, whatever their
-/// rows come to: their rows are the arena's (`table_rows`). Turned red by a table that holds its
-/// rows again, or by one more pointer than its rows take.
+/// rows come to: their rows are the arena's (`table_rows`). The one set of faces a put held back for
+/// an answer stands on is no table of rows: a bit for each face the build holds, counted apart. Turned
+/// red by a table that holds its rows again, or by one more pointer than its rows take.
 #[cfg(wz_rows_apart)]
 #[test]
 fn the_engines_own_tables_keep_their_heads_alone() {
@@ -502,7 +501,13 @@ fn the_engines_own_tables_keep_their_heads_alone() {
         #[cfg(feature = "ticker")]
         ("tickers", size_of::<Tickers>()),
         #[cfg(feature = "replay-cache")]
-        ("answered", size_of::<answered::Answered<Abi>>()),
+        ("answered", {
+            #[cfg(wz_owes_answers)]
+            let set = size_of::<answered::PutFaces>();
+            #[cfg(not(wz_owes_answers))]
+            let set = 0;
+            size_of::<answered::Answered<Abi>>() - set
+        }),
         #[cfg(wz_pushes_apart)]
         (
             "published",

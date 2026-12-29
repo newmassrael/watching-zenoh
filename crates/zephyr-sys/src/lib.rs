@@ -285,10 +285,18 @@ pub mod socket {
 pub mod errno {
     use core::ffi::c_int;
 
+    /// `EBADF`: the descriptor names nothing open.
+    pub const EBADF: c_int = 9;
     /// `EAGAIN`, which `EWOULDBLOCK` is too: no buffer for the call now.
     pub const EAGAIN: c_int = 11;
+    /// `ENODEV`: the device is no longer there.
+    pub const ENODEV: c_int = 19;
+    /// `EPIPE`: the socket was shut down for its sends.
+    pub const EPIPE: c_int = 32;
     /// `ENOBUFS`: no buffer space available.
     pub const ENOBUFS: c_int = 105;
+    /// `ENOTSOCK`: the descriptor names no socket.
+    pub const ENOTSOCK: c_int = 108;
     /// `EMSGSIZE`: a message longer than the socket sends in one.
     pub const EMSGSIZE: c_int = 122;
     /// `EINPROGRESS`: a connect on a socket that does not wait was begun and goes on.

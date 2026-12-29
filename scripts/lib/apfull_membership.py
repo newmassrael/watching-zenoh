@@ -94,6 +94,9 @@ EXCLUSIONS = {
     "runtime-async-std": ("alt-runtime", "this preset runs on tokio"),
     "runtime-coop": ("alt-runtime", "this preset runs on tokio"),
     "runtime-no-std": ("alt-runtime", "this preset runs on tokio"),
+    # Declared so that a build that asks for it is refused by name (the facade's build script). The
+    # reader that stood behind it went with the tokio engine's link reads, by the owner's decision.
+    "runtime-tokio-uring": ("unbuilt", "no engine reads a link through io_uring"),
     # Ratified OUT-OF-SCOPE by user decision 2026-07-13 (R311y256): third-party
     # system adapters, not protocol surface. The Durable-storage capability they
     # would demonstrate is carried by `storage-backend-filesystem`, which IS a
@@ -159,10 +162,7 @@ EXCLUSIONS = {
 #   * A THIRD inert member means the preset grew a flag for something unbuilt and
 #     the headline silently absorbed it.
 #   * FEWER means one was BUILT, and the entry must go — the same expiry rule the
-#     `unbuilt` exclusion category has always had. The buffer-pool FSM track
-#     (`runtime-zero-copy` first, then `runtime-tokio-uring`) is settled direction
-#     and deferred behind zenoh/pico parity, so this is where that deferral is
-#     recorded as a measured fact rather than a note.
+#     `unbuilt` exclusion category has always had.
 #
 # R311y589 REMOVED `runtime-zero-copy`, and the way it left is the point — the
 # same expiry the `unbuilt` exclusion category has always had. The entry named
@@ -171,14 +171,8 @@ EXCLUSIONS = {
 # is now the first of those callers, so the entry would be FALSE rather than
 # stale. It was not re-worded or re-categorised: an inert member expires by
 # being built, and this is what that looks like.
-# R311y589 also removed `runtime-tokio-uring`, so the table is now EMPTY — and
-# empty is a state this gate has to keep working in, not a reason to delete it.
-# The check that matters most is the one that fires when a THIRD member appears;
-# an empty table makes that check strictest, because every inert member is then
-# unexpected. Its own entry named the condition for its removal ("needs an
-# ARMING FLAG with a hosted hard-fail before it can be a lane"); Layer C1br is
-# that flag, probed on both arms, so the entry expired by having its condition
-# met rather than by being re-worded.
+# The table is EMPTY, and empty is a state this gate has to keep working in: every inert member
+# is then unexpected.
 INERT_MEMBERS = {}
 
 
@@ -189,7 +183,6 @@ def _predicate_alt_platform(atom, entry):
 def _predicate_alt_runtime(atom, entry):
     return atom.startswith("runtime-") and atom not in (
         "runtime-tokio",
-        "runtime-tokio-uring",
         "runtime-zero-copy",
     )
 

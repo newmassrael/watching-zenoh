@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-11 (purposes/network.toml): what one link declares under an
+  TP-DECL-11 (purposes/network): what one link declares under an
   expression id is read on that link alone, and stays when the other link ends.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-PUT-2", words = ["The Put extensions:", "attachment id 0x3 byte sequence with M = 0."] },
+    { of = "B-PUT-1", words = ["and Z.", "the extensions when Z is set;"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the UT has declared a subscriber on fence, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b with an attachment, and the LT then sends on fence a Put with an attachment."
+then = "The Put the LT reads has an attachment extension (id 0x3, not mandatory) of the bytes the UT gave and then the payload whole, and the UT indicates the sample on fence with the attachment of the LT."

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-10 (purposes/transport.toml): a Frame of the number 0 comes after one of the largest of 16 bits.
+  TP-SN-10 (purposes/transport): a Frame of the number 0 comes after one of the largest of 16 bits.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

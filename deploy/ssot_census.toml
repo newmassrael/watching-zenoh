@@ -543,9 +543,10 @@ why = "one compound name in 2 crates, 9 member(s) in common"
 [[type_twin]]
 key = "name:AdminSpace"
 count = 2
-bytes = 270
+bytes = 350
 linked = { api = 0, client = 0, peer = 0 }
 images = []
+allow = "two concepts named alike: the types share no member"
 sites = [
   "crates/wz-capi-coop/src/admin_space.rs:76",
   "crates/wz-runtime-tokio/src/session/admin_space.rs:49",
@@ -1358,20 +1359,6 @@ sites = [
 source = "crates/wz-host-net/src/link_interfaces.rs"
 register = []
 why = "one compound name in 2 crates, 4 member(s) in common"
-
-[[type_twin]]
-key = "name:InFlight"
-count = 2
-bytes = 389
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-sites = [
-  "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs:411",
-  "crates/wz-runtime-tokio/src/uring_reactor.rs:840",
-]
-source = "crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs"
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
 key = "name:InterceptorFlow"
@@ -5819,6 +5806,18 @@ register = []
 why = "one compound name in 2 crates, 5 member(s) in common"
 
 [[type_twin]]
+key = "name:zext_after_answer_link_t"
+count = 2
+bytes = 450
+sites = [
+  "crates/wz-capi-pico-ext/src/core_view.rs:302",
+  "crates/wz-capi-pico/src/ext_interface.rs:477",
+]
+source = "crates/wz-capi-pico/src/ext_interface.rs"
+register = []
+why = "one compound name in 2 crates, 4 member(s) in common"
+
+[[type_twin]]
 key = "name:StartWindow"
 count = 2
 bytes = 616
@@ -10057,20 +10056,6 @@ register = []
 why = "one name and one value in 2 files"
 
 [[value_table]]
-key = "const:ZEXT_INTERFACE_MINOR=11"
-count = 2
-bytes = 30
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-pico-ext/src/core_view.rs:198",
-  "crates/wz-capi-pico/src/ext_interface.rs:52",
-]
-source = "crates/wz-capi-pico/src/ext_interface.rs"
-register = []
-why = "one name and one value in 2 files"
-
-[[value_table]]
 key = "const:ZEXT_SEND_DROPPED=3"
 count = 2
 bytes = 43
@@ -10097,6 +10082,21 @@ sites = [
 source = "crates/wz-capi-pico/src/publication.rs"
 register = []
 why = "one name and one value in 2 files"
+
+[[value_table]]
+key = "const:ZEXT_SEND_PARTIAL=5"
+count = 2
+bytes = 43
+linked = { api = 0, client = 0, peer = 0 }
+images = []
+sites = [
+  "crates/wz-capi-pico-ext/src/core_view.rs:681",
+  "crates/wz-capi-pico/src/publication.rs:166",
+]
+source = "crates/wz-capi-pico/src/publication.rs"
+register = []
+why = "one name and one value in 2 files"
+allow = "the additional library states the core's value as a C program reads it from the header, linking no Rust of the core; the core's test of the view holds the two equal"
 
 [[value_table]]
 key = "const:ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC=2"

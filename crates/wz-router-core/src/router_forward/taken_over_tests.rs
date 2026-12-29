@@ -548,3 +548,44 @@ fn a_liveliness_get_the_session_has_out_is_answered_to_it() {
     bring(faces[1], end(), None);
     assert_eq!(answers().last().map(String::as_str), Some("end 9"));
 }
+
+/// A client taken over by a node that answers no Interest is told what it does not hold and no
+/// more of what it does, whatever it asked the session for, and hears each later declaration and
+/// the end of what it held by the id it was told under. The end of what the node holds is told it
+/// once, by the session or by the router. Turned red by a client told everything again
+/// (`OnTables::leave_told_out`), one told nothing until it asks (`OnTables::tell_unasked`), or
+/// one ended again (`OnTables::settle`).
+#[test]
+fn a_client_whose_node_answers_no_interest_is_told_only_what_it_does_not_hold() {
+    let mut policy = RouterForwarder::resolve_policy();
+    policy
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::Off)
+        .expect("every build has a session that answers none");
+    for (ended, settled) in [(false, vec!["sub 12", "end"]), (true, vec!["sub 12"])] {
+        let node = RouterForwarder::for_node(
+            WhatAmI::Peer,
+            zid(0x05),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &policy,
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        );
+        let before = HeldByPeer {
+            declared: vec![held(EntityKind::Subscriber, 11, "demo/held")],
+            ended,
+            ..HeldByPeer::default()
+        };
+        let (client, sink) = face(zid(0xCC), WIRE_CLIENT);
+        node.take_over(PEER, &client, Handover::default());
+        node.go_on_from(PEER, &before);
+        node.host_subscriber(11, "demo/held", Box::new(|_| {}));
+        node.host_subscriber(12, "demo/untold", Box::new(|_| {}));
+        node.settle(PEER, &before);
+        assert_eq!(said(&sink), settled);
+        sink.reset();
+        node.host_subscriber(13, "demo/later", Box::new(|_| {}));
+        assert_eq!(said(&sink), ["sub 13"]);
+        sink.reset();
+        assert!(node.unhost_subscriber(11));
+        assert_eq!(said(&sink), ["unsub 11"]);
+    }
+}

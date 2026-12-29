@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-SN-7 (purposes/transport.toml): the implementation numbers what it sends of each priority apart,
+  TP-SN-7 (purposes/transport): the implementation numbers what it sends of each priority apart,
   from its initial sequence number on.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

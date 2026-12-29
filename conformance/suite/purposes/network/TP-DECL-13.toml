@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-NET-3", words = ["A wire expression ... followed by its suffix."] },
+    { of = "B-CLOSE-5", words = ["A session whose last link has ended is closed."] },
+]
+configuration = "CF-UC-TWO-DIAL"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "The UT has opened a peer session that listens and has declared a subscriber on **; lt1 has established a session with it, declared the key expression a under the expression id 7, and the UT has indicated the sample on a/b of a Push of the scope 7, M set, and the suffix /b."
+when = "lt1 closes its session, and once its link has ended lt2 establishes one with the zenoh id lt1 had, declares c under the same expression id, and sends a Push of the scope 7, M set, and the suffix /b."
+then = "The next sample the UT indicates is on c/b."

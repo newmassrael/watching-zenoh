@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-18 (purposes/transport.toml): of a message its sender gives up between two of its
+  TP-FRAG-18 (purposes/transport): of a message its sender gives up between two of its
   Fragments, on a line that is full, nothing is read as the beginning of the next one.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

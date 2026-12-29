@@ -137,9 +137,15 @@ fn refused_code(refused: FanoutError) -> ZResult {
         // it, which the program may act on apart from a drop with no retry stated.
         #[cfg(feature = "publish-retry")]
         FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
+        // Only a write of a run that puts what waited for an answer is answered so
+        // (`ZEXT_AFTER_ANSWER_PUTS`): the run comes again for it.
+        #[cfg(feature = "replay-cache")]
+        FanoutError::ComesBack => crate::result::ZEXT_ERR_BUSY,
         FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
+        // A write that some link it was made for did not take among them, whatever the other links
+        // took (`FanoutError::TookInPart`).
         _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
@@ -149,7 +155,9 @@ fn refused_code(refused: FanoutError) -> ZResult {
 /// `Z_ERR_SESSION_CLOSED` once the session is closed or its close has begun, at every door alike,
 /// as zenoh-pico's publisher and querier answer one (`vendor/zenoh-pico/src/api/api.c` @
 /// `_z_session_weak_upgrade_if_open(&pub->_zn);`); `ZEXT_ERR_SESSION_NOT_STARTED` while it is
-/// prepared and not started; `Z_OK` for one the session takes. zenoh-pico's own session put,
+/// prepared and not started; `Z_ERR_TRANSPORT_TX_FAILED` on a thread inside a call the session's own
+/// transport makes into the program, which the session sends nothing from; `Z_OK` for one the
+/// session takes. zenoh-pico's own session put,
 /// delete and batch doors read no session check, and its close leaves the transport standing
 /// (`vendor/zenoh-pico/src/session/utils.c` @
 /// `_z_atomic_bool_store(&zn->_is_closed, true, _z_memory_order_release);`), so upstream still
@@ -161,6 +169,10 @@ fn refused_code(refused: FanoutError) -> ZResult {
 #[inline(never)]
 pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
     let life = engine.life();
+    #[cfg(feature = "app-transport")]
+    if life.is_in_program_call() {
+        return Z_ERR_TRANSPORT_TX_FAILED;
+    }
     if life.is_closed() {
         Z_ERR_SESSION_CLOSED
     } else if life.waits_for_start() {
@@ -261,6 +273,53 @@ mod publish_code_tests {
     fn a_publication_on_a_lost_group_answers_picos_failed_send() {
         assert_eq!(
             publish_code(Err(FanoutError::LinkLost)),
+            Z_ERR_TRANSPORT_TX_FAILED
+        );
+    }
+
+    /// A put left to the nodes is told what any put is, whatever its sends came to, one a standing link
+    /// missed among them. Turned red by an answer of its own for one of them.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_put_left_to_the_nodes_is_told_what_any_put_is() {
+        use super::{written, FilteredPut, PublishOptions, WriteStatements};
+        let put = wz_capi_port::LeftPut::of(core::ptr::null(), 7);
+        assert!(put.is_some());
+        let left = WriteStatements::left_to_nodes(put);
+        for told in [
+            Ok(0),
+            Ok(1),
+            Err(FanoutError::TookInPart),
+            Err(FanoutError::LinkLost),
+            Err(FanoutError::HeldConduit),
+            Err(FanoutError::NoRoom),
+            Err(FanoutError::ComesBack),
+            Err(FanoutError::ExceedsCapacity),
+        ] {
+            let put = || FilteredPut::Sent(told);
+            assert_eq!(
+                written(put(), Some(&left)),
+                written(put(), None),
+                "{told:?}"
+            );
+        }
+        assert_eq!(written(FilteredPut::Suppressed, Some(&left)), Z_OK);
+        assert!(left.levels_alone(), "sent from its publisher's plan");
+        let asks = left.asks().expect("it is left to the nodes");
+        assert!(asks.left_alone());
+        let mut options = PublishOptions::put();
+        left.apply(&mut options);
+        assert_eq!(options.left_to_nodes, put, "one sent with options as well");
+        let numberless = WriteStatements::left_to_nodes(None);
+        assert!(numberless.asks().is_none(), "it asks what any put does");
+    }
+
+    /// A blocking publication a standing link did not take among those that did answers pico's
+    /// failed send, never `Z_OK`.
+    #[test]
+    fn a_publication_a_standing_link_missed_answers_picos_failed_send() {
+        assert_eq!(
+            publish_code(Err(FanoutError::TookInPart)),
             Z_ERR_TRANSPORT_TX_FAILED
         );
     }
@@ -1269,6 +1328,9 @@ pub(crate) unsafe fn marshal_samples<'s>(
             // SAFETY: the caller's; the marshal outlives the call.
             unsafe { crate::ffi::InCallback::call_marked(call, lent_cell(&mut cell), ctx) };
             marshal.forget_views();
+            if !next.more() {
+                break;
+            }
         }
     });
 }
@@ -2556,7 +2618,7 @@ impl WriteFilter {
     fn stamp(
         engine: &crate::session::EngineHold,
     ) -> Result<wz_session_core::sample::TimestampHint, ZResult> {
-        let value = crate::session_value::SessionValue::of(engine);
+        let value = crate::session_value::SessionValue::of(engine)?;
         let mut ts = z_timestamp_t {
             valid: false,
             id: crate::zid::z_id_t::empty(),
@@ -5911,7 +5973,15 @@ unsafe fn bare_put(
                 (None, Some(run)) => engine.publish_kept(publisher.id(), run, facts),
                 (stated, _) => {
                     let levels = stated.map_or(OwnLevels::NONE, |own| own.own_levels(word()));
-                    put_run(engine, publisher.id(), held, facts, levels)
+                    let own = KeptOwn::riding(levels);
+                    #[cfg(feature = "replay-cache")]
+                    let asks = stated.and_then(WriteStatements::asks);
+                    #[cfg(feature = "replay-cache")]
+                    let own = KeptOwn {
+                        asks: asks.as_ref(),
+                        ..own
+                    };
+                    put_run(engine, publisher.id(), held, facts, &own)
                 }
             };
             Some(sent.ok_or_else(|| PublisherBits(word()).fills(SampleKind::Put)))
@@ -5932,7 +6002,7 @@ unsafe fn bare_put(
 }
 
 /// [`bare_put`]'s send of a payload of several pieces, each read where it lies, or of one that
-/// rides by `levels` of its own.
+/// brings `own`.
 // Out of line: the walk of the pieces is no part of the frame a put of one piece goes through.
 #[inline(never)]
 fn put_run(
@@ -5940,10 +6010,10 @@ fn put_run(
     filter: wz_capi_port::FilterId,
     held: &ByteBuf,
     facts: &FilterFacts,
-    levels: OwnLevels,
+    own: &KeptOwn<'_>,
 ) -> Option<Result<usize, FanoutError>> {
     ByteBuf::lend_run(Some(held), |run| {
-        engine.publish_kept_own(filter, run, facts, &KeptOwn::riding(levels))
+        engine.publish_kept_own(filter, run, facts, own)
     })
 }
 
@@ -6301,12 +6371,13 @@ pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filte
 /// `options` is null or valid publisher options.
 // Out of line: the doors reach it by its address, and an advanced publisher's part by a call.
 #[inline(never)]
-pub(crate) unsafe fn publisher_asks<'k>(
+pub(crate) unsafe fn publisher_asks<'k, 's>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
     handle: &crate::session::PicoSessionHandle,
     node: Option<wz_session_core::session_zid::SessionZid>,
-) -> Result<crate::session::RowAsk<'k, 'static>, ZResult> {
+    place: crate::door::FilterPlace<'k, 's>,
+) -> Result<crate::session::RowAsk<'k, 's>, ZResult> {
     let options = options.cast::<z_publisher_options_t>();
     // SAFETY: the caller's.
     let levels = unsafe { QosLevels::declared_by(options) }?;
@@ -6325,6 +6396,7 @@ pub(crate) unsafe fn publisher_asks<'k>(
         bits,
         encoding,
         node,
+        place,
     ))
 }
 
@@ -6332,12 +6404,13 @@ pub(crate) unsafe fn publisher_asks<'k>(
 /// `encoding`, addressed to `node` alone (`None` for every node): its write filter, which counts
 /// subscribers. Each may go the plain way, one declared with an encoding as a write that carries it
 /// (`WriteFilter::fill`).
-fn publisher_ask<'k>(
+fn publisher_ask<'k, 's>(
     mode: wz_session_core::WhatAmI,
     bits: PublisherBits,
     encoding: Option<EncodingRef<'k>>,
     node: Option<wz_session_core::session_zid::SessionZid>,
-) -> crate::session::RowAsk<'k, 'static> {
+    place: crate::door::FilterPlace<'k, 's>,
+) -> crate::session::RowAsk<'k, 's> {
     crate::write_filter::filter_ask(
         mode,
         wz_session_core::session_tables::Plane::Subscribers,
@@ -6345,6 +6418,7 @@ fn publisher_ask<'k>(
         node,
         encoding.and_then(|encoding| encoding.schema),
         true,
+        place,
     )
 }
 
@@ -6367,6 +6441,7 @@ pub(crate) unsafe fn declare_publisher_part(
     (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
+    let mut filter = core::mem::MaybeUninit::uninit();
     // SAFETY: the caller's, for a publisher's options.
     let ask = unsafe {
         publisher_asks(
@@ -6374,6 +6449,7 @@ pub(crate) unsafe fn declare_publisher_part(
             encoding.map(OwnedEncoding::view),
             session.handle,
             None,
+            &mut filter,
         )
     }?;
     crate::door::declare_part(&PUBLISHER_FACTS, session.parts(), keyexpr, None, ask, links)
@@ -6391,6 +6467,36 @@ pub unsafe extern "C" fn z_publisher_put(
 ) -> ZResult {
     let write = WriteOf::publisher_put(options);
     publisher_door(publisher, payload, write, DoorRetry::NONE, None)
+}
+
+/// [`z_publisher_put`] with no options of the put of the number `number` left to the nodes that stand
+/// for links of the publisher (`ZEXT_AFTER_ANSWER_LEFT`), which passes over the links they keep it for:
+/// told as that one is of every other link, in `report` too unless that is null. The number zero passes
+/// none over.
+///
+/// # Safety
+/// As [`z_publisher_put`]'s; `report` null or as `zext_publisher_put` takes one.
+#[cfg(feature = "replay-cache")]
+pub(crate) unsafe fn publisher_put_left(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+    number: u32,
+    report: *mut crate::publication::zext_send_report_t,
+) -> ZResult {
+    let mut left =
+        WriteStatements::left_to_nodes(wz_capi_port::LeftPut::of(publisher.cast(), number));
+    if let Err(code) = left.reports_to(report) {
+        crate::bytes::z_bytes_drop(payload);
+        return code;
+    }
+    let write = WriteOf::publisher_put(core::ptr::null());
+    left.finish(publisher_door(
+        publisher,
+        payload,
+        write,
+        DoorRetry::NONE,
+        Some(&left),
+    ))
 }
 
 crate::abi::retire_doors! {
@@ -7667,7 +7773,7 @@ mod tests {
     /// `Z_ERR_SESSION_CLOSED`,
     /// a matching listener with `Z_ERR_GENERIC` as pico refuses it, its closure let go of, and the
     /// undeclaration answers `Z_OK` and leaves the block null. Turned red by a handle that counts
-    /// the engine (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past
+    /// the engine (`EngineHold::weak` in `door::write_handle`): the engine then stands past
     /// the session's drop; by a key lent of a held engine alone (`FilterHandle::loaned_keyexpr`);
     /// and by a key made of the loan that counts the engine that went
     /// (`DeclaredKeyexpr::standing_engine`).

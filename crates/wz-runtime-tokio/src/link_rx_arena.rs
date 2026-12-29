@@ -135,17 +135,6 @@ impl LinkRxArena {
             .and_then(|slots| slots.slot_index_of_ptr(addr))
     }
 
-    /// The table itself, for the datagram receive pool a ring reader builds
-    /// over the slots its ring registered.
-    #[cfg(all(
-        feature = "runtime-tokio-uring",
-        feature = "transport-link-udp",
-        target_os = "linux"
-    ))]
-    pub(crate) fn table(&self) -> Arc<NodeTable> {
-        Arc::clone(&self.table)
-    }
-
     /// Lifecycle state the emit records for `idx`, for tests that adjudicate
     /// against the generated FSM instead of against this module's bookkeeping.
     pub fn slot_state(&self, idx: usize) -> Option<crate::session_rx_pool_ap::SlotState> {
@@ -193,8 +182,7 @@ impl FrameArena for LinkRxArena {
         // R3037 -- THE AP ROW OF ARCHITECTURE SECTION 9.5. The slot walks the
         // lifecycle the bus-master rows walk: armed, its address published, then
         // started. On this row the bus master is the read the caller issues into
-        // the frame's bytes (the kernel's socket copy, or the ring's completion),
-        // and the edge action is the no-op the table names for it, so arming and
+        // the frame's bytes (the kernel's socket copy), and the edge action is the no-op the table names for it, so arming and
         // starting are one step here for the reason `DescriptorRingRx` gives for
         // a buffer-request callback: handing the address to the reader IS the
         // hand-off.
@@ -312,41 +300,13 @@ impl LinkRxFrame {
         matches!(self.storage, Storage::Slot { .. })
     }
 
-    /// R2746 — narrow this frame to the `n` bytes that were actually filled.
-    ///
-    /// SHRINK ONLY, and the asymmetry is the safety argument rather than a
-    /// convenience. `take(want)` reserves `want` bytes of a slot and every
-    /// accessor reads `len` bytes off the slot pointer, so growing `len` would
-    /// hand out a slice over bytes this frame never reserved — sound only by
-    /// accident of a slot being wider. Shrinking can only ever expose less than
-    /// was already exposed, so it needs no new argument.
-    ///
-    /// The caller is a filler that learned the true width late: `READ_FIXED`
-    /// takes a destination and a maximum and reports what the kernel wrote, and
-    /// a short read is a frame narrower than the room it was given. Without
-    /// this the frame would report `want` and the reader downstream would see
-    /// trailing bytes of whatever the slot held before.
-    ///
-    /// `n` above the current width is IGNORED rather than refused: this is the
-    /// "the fill was smaller than the room" seam, and a caller asking to grow
-    /// is not making a smaller claim, so there is nothing to honour.
-    pub fn truncate(&mut self, n: usize) {
-        if n < self.len {
-            self.len = n;
-            if let Storage::Spilled(bytes) = &mut self.storage {
-                bytes.truncate(n);
-            }
-        }
-    }
-
     /// R3037 -- the completion edge: the reader has finished writing, so the
     /// slot moves from the state a bus master owns to the state the CPU shares.
     ///
-    /// The caller is whoever OBSERVED the completion: the framing loop when its
-    /// read returned the last byte of the frame, the ring worker when the
-    /// kernel's completion for the read was reaped. Calling it earlier is the
+    /// The caller is whoever OBSERVED the completion: the framing loop, when its
+    /// read returned the last byte of the frame. Calling it earlier is the
     /// contract the generated edge is `unsafe` for, which is why this is not a
-    /// public method: the two callers are in this crate and each holds the proof.
+    /// public method.
     ///
     /// Idempotent, and a no-op for a spilled frame, which has no lifecycle. A
     /// poisoned lock leaves the frame as it was and `Drop` forfeits the slot as
@@ -426,13 +386,11 @@ impl Drop for LinkRxFrame {
         let slots: &mut SessionRxPoolAp = &mut guard;
         let filled = match hold {
             Hold::Filled(filled) => filled,
-            // A frame abandoned before it was whole: the read was dropped, the
-            // stream ended or errored, or the completion was reaped for a link
-            // that had left. In every one the reader has finished with the bytes
-            // (a dropped socket read leaves nothing in flight, and the ring
-            // keeps a frame until its completion is reaped), so the completion
-            // edge is the honest way home, and a slot the pool does not recognise
-            // in that state is forfeited rather than guessed at.
+            // A frame abandoned before it was whole: the read was dropped, or the
+            // stream ended or errored. In each the reader has finished with the
+            // bytes (a dropped socket read leaves nothing in flight), so the
+            // completion edge is the honest way home, and a slot the pool does not
+            // recognise in that state is forfeited rather than guessed at.
             // SAFETY: as in `complete`.
             Hold::Filling { idx } => match unsafe { slots.rx_complete(idx) } {
                 Some(filled) => filled,
@@ -444,43 +402,15 @@ impl Drop for LinkRxFrame {
     }
 }
 
+/// These walk the module's unsafe code, and stay for as long as it ships: the interpreter's lane
+/// reads that code by them. What the engine promises of a frame's bytes is held in
+/// `wz-runtime-coop` and `wz-session-core`.
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
-    use std::time::Duration;
-
-    use tokio::io::AsyncWriteExt;
-
     use super::{LinkRxArena, LinkRxFrame};
-    use crate::frame_arena::{FrameArena, HeapArena};
+    use crate::frame_arena::FrameArena;
     use crate::session_rx_pool_ap::{SlotState, SLOT_COUNT};
-    use crate::stream_link::StreamReadDriver;
-    use crate::{poll_framed, LinkDriver, LinkEvent, ReadState};
-
-    // Every test here builds a PRIVATE table (`LinkRxArena::new`) rather than
-    // the node's, and that is not fastidiousness: `node()` is one table for the
-    // whole process, libtest runs these threads in parallel, and a test that
-    // asserted on the node table's free count would be measuring whatever else
-    // the suite was receiving at the time.
-    //
-    // The two MID-READ tests drive a `tokio::io::duplex` rather than a `&[u8]`,
-    // and that is load-bearing: a slice reader answers `Ok(0)` once it is
-    // exhausted, which the `Payload` arm reads as a truncated frame -- it
-    // returns `Lost { PeerClosed }` and resets to `Idle`, dropping the very
-    // buffer the assertion is about. A duplex whose peer is still alive PARKS
-    // instead, which is the state a link mid-frame is actually in. MEASURED:
-    // the first draft used a slice and the frame was gone before the assert.
-
-    /// THE SELECTION IS THE PRODUCTION ONE, and rustc is what says so.
-    ///
-    /// `StreamReadDriver::new` and `TcpDriver::from_stream` both build their
-    /// arena from `frame_arena::link_arena`, whose type is
-    /// `frame_arena::LinkArena`. This signature compiles only while that alias
-    /// IS this module's arena in a `runtime-zero-copy` build, which is the one
-    /// step between "the arena fills slots" (the tests below) and "a production
-    /// link fills slots". A comment saying it would be a claim; a signature
-    /// saying it is a binding.
-    const _: fn(crate::frame_arena::LinkArena) -> LinkRxArena = |selected| selected;
+    use crate::{poll_framed, LinkEvent, ReadState};
 
     /// One universal-prefix frame on the wire.
     fn framed(payload: &[u8]) -> Vec<u8> {
@@ -489,83 +419,8 @@ mod tests {
         wire
     }
 
-    /// THE WITNESS: the bytes a framing read lands are IN a table slot.
-    ///
-    /// ⚠ The address is the POOL's answer, not this test's arithmetic —
-    /// `SessionRxPoolAp::slot_index_of_ptr` is what adjudicates, so a frame
-    /// that merely happened to sit where the test predicted cannot pass. And
-    /// it has to be an address: asserting on the bytes, or on the length,
-    /// passes just as well when the arena hands out a copy, which is exactly
-    /// what the two arenas this one joins do.
-    ///
-    /// The frame is observed MID-READ, which until R2971 was the only moment it
-    /// existed: `poll_framed` copied a completed frame out and dropped the
-    /// buffer as it reset. Since R2971 the completed frame IS the slot too —
-    /// `a_completed_frame_is_its_slot_until_its_last_range_drops` below.
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the generated pool's edges borrow the whole pool exclusively, which ends the \
-                  pointer a frame still held keeps under the interpreter's aliasing model"
-    )]
-    async fn a_framing_read_fills_a_slot_of_the_table_it_was_given() {
-        let mut arena = LinkRxArena::new();
-        let mut st: ReadState<LinkRxFrame> = ReadState::Idle;
-
-        // A prefix that promises eight bytes, followed by three of them: the
-        // loop sizes its frame off the prefix and then parks awaiting the rest.
-        let (mut peer, mut src) = tokio::io::duplex(64);
-        peer.write_all(&[8u8, 0, 0xA1, 0xA2, 0xA3])
-            .await
-            .expect("duplex write");
-        let _ = tokio::time::timeout(
-            Duration::from_millis(100),
-            poll_framed(&mut st, &mut src, false, &mut arena),
-        )
-        .await;
-
-        let ReadState::Payload { frame, offset, .. } = &st else {
-            panic!("the read parks mid-frame holding its buffer");
-        };
-        assert_eq!(*offset, 5, "prefix plus the three payload bytes that came");
-        assert!(
-            frame.is_pooled(),
-            "the arena served this frame from the table"
-        );
-
-        let idx = arena
-            .slot_of(frame.as_ref().as_ptr())
-            .expect("the frame's bytes ARE a slot of this table, by the pool's own answer");
-        assert_eq!(
-            arena.slot_state(idx),
-            Some(SlotState::DmaBusyRx),
-            "the emit's lifecycle records the slot as owned by the reader that is filling it"
-        );
-        assert_eq!(
-            arena.free_slots(),
-            SLOT_COUNT - 1,
-            "a slot being filled is gone from the freelist"
-        );
-        assert_eq!(
-            &frame.as_ref()[2..5],
-            &[0xA1, 0xA2, 0xA3],
-            "and the bytes the socket delivered are in it"
-        );
-    }
-
-    /// R2971 — THE COMPLETED FRAME IS ITS SLOT, and the slot goes home when
-    /// the LAST range of it drops, which is still what keeps a link that reads
-    /// forever from draining the table.
-    ///
-    /// This test replaced `a_completed_frame_returns_its_slot`, whose claim was
-    /// the opposite and was true until this round: the frame was a COPY, so
-    /// the slot was back on the freelist the moment the read returned. That is
-    /// the copy R2971 retired, and a test pinning it would have had to be
-    /// deleted or inverted; it is inverted here, so the old arm is what reds it.
-    ///
-    /// The address is the pool's answer (`slot_of`), as in the mid-read test
-    /// above, and the clone is the upstream `ZSlice` property: a second range
-    /// of the same storage keeps the slot out after the frame itself is gone.
+    /// A completed frame is its slot, and the slot goes home when the last range of it drops. The
+    /// address is the pool's answer (`slot_of`), so a copy of the frame cannot pass.
     #[tokio::test]
     #[cfg_attr(
         miri,
@@ -585,7 +440,10 @@ mod tests {
         assert_eq!(&rx.bytes[..], b"pool-routed");
         // The frame's bytes are the payload, which starts past the prefix the
         // read kept in the slot; the pool answers only for a slot's FIRST byte.
-        let frame_start = rx.bytes.as_ptr().wrapping_sub(crate::prefix_width(false));
+        let frame_start = rx
+            .bytes
+            .as_ptr()
+            .wrapping_sub(wz_session_core::stream_window::prefix_width(false));
         let idx = arena
             .slot_of(frame_start)
             .expect("the frame's bytes ARE a slot of this table, by the pool's own answer");
@@ -622,205 +480,6 @@ mod tests {
         );
     }
 
-    /// R3037 -- A FRAME THAT NEVER BECAME WHOLE GOES HOME THROUGH THE SAME EDGE.
-    ///
-    /// The slot a framing read is filling is owned by that read in the emit's
-    /// lifecycle, and the generated pool has no edge that returns such a slot
-    /// directly: the only way out of the state is the completion. A read that
-    /// ends mid-frame (the peer closes, the task is dropped) therefore has to be
-    /// completed before it can be returned, and a drop that forgot would leave
-    /// the slot owned by a reader that no longer exists. Observed through the
-    /// pool's own state and freelist, not through this module's bookkeeping.
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the generated pool's edges borrow the whole pool exclusively, which ends the \
-                  pointer a frame still held keeps under the interpreter's aliasing model"
-    )]
-    async fn a_frame_abandoned_mid_fill_goes_home_through_the_completion_edge() {
-        let mut arena = LinkRxArena::new();
-        let frame = arena.take(32);
-        let idx = arena
-            .slot_of(frame.as_ref().as_ptr())
-            .expect("the frame's bytes ARE a slot of this table, by the pool's own answer");
-        assert_eq!(arena.slot_state(idx), Some(SlotState::DmaBusyRx));
-        assert_eq!(arena.free_slots(), SLOT_COUNT - 1);
-
-        drop(frame);
-        assert_eq!(
-            arena.free_slots(),
-            SLOT_COUNT,
-            "an abandoned frame's slot is back on the freelist"
-        );
-        assert_eq!(arena.slot_state(idx), Some(SlotState::Free));
-    }
-
-    /// R3037 -- THE EDGE IS ONE-WAY AND IDEMPOTENT: completing a completed frame
-    /// changes nothing, and a spilled frame has no lifecycle to advance.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the generated pool's edges borrow the whole pool exclusively, which ends the \
-                  pointer a frame still held keeps under the interpreter's aliasing model"
-    )]
-    fn completing_twice_changes_nothing_and_a_spill_has_no_lifecycle() {
-        let mut arena = LinkRxArena::new();
-        let frame = arena.take(8);
-        let idx = arena
-            .slot_of(frame.as_ref().as_ptr())
-            .expect("a slot of this table");
-        let frame = frame.complete();
-        assert_eq!(arena.slot_state(idx), Some(SlotState::CpuRef));
-        let frame = frame.complete();
-        assert_eq!(
-            arena.slot_state(idx),
-            Some(SlotState::CpuRef),
-            "a second completion finds the frame already shared and changes nothing"
-        );
-        drop(frame);
-        assert_eq!(arena.slot_state(idx), Some(SlotState::Free));
-
-        let held: Vec<LinkRxFrame> = (0..SLOT_COUNT).map(|_| arena.take(8)).collect();
-        let spilled = arena.take(8);
-        assert!(!spilled.is_pooled());
-        let spilled = spilled.complete();
-        assert!(!spilled.is_pooled(), "a spill stays an allocation");
-        drop(spilled);
-        drop(held);
-        assert_eq!(arena.free_slots(), SLOT_COUNT);
-    }
-
-    /// THE DECLARED F, READ AT ITS FAR END: a SAMPLE lives in the pool slot.
-    ///
-    /// The test above ends at the frame; this one carries the frame the rest of
-    /// the way a subscriber's data goes: the transport frame is decoded out of the
-    /// slot (`parse_inbound_consuming_in`), its batch is walked
-    /// (`parse_frame_payload_in`), the registry projects the Push into a sample
-    /// and the subscriber KEEPS it (`Sample::from_record`, which is what the session
-    /// does for every user callback). Two things are read, both off the pool and
-    /// not off this test's arithmetic: the kept sample's payload is an address
-    /// inside the slot's frame, and the slot stays out of the freelist until the
-    /// SAMPLE drops, not merely until the frame does.
-    ///
-    /// Each of the three copies that stood between the link and the callback reds
-    /// it: the frame's payload copied out, the batch walk copying, the sample
-    /// projection or the retention copying. The first two redden the address and
-    /// the third reddens the address AND the count, because a copy frees the slot
-    /// the moment the frame's own handles are gone.
-    #[cfg(all(feature = "codec-push", feature = "pubsub-put"))]
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the generated pool's edges borrow the whole pool exclusively, which ends the \
-                  pointer a frame still held keeps under the interpreter's aliasing model"
-    )]
-    async fn a_sample_the_application_keeps_is_its_slot_until_the_sample_drops() {
-        use std::sync::{Arc, Mutex};
-        use wz_session_core::frame_encode::encode_frame_with_push;
-        use wz_session_core::inbound::{parse_inbound_consuming_in, InboundFrame};
-        use wz_session_core::network_message::parse_frame_payload_in;
-        use wz_session_core::pubsub::SubscriberRegistry;
-        use wz_session_core::push_build::build_push_literal;
-        use wz_session_core::sample::Sample;
-
-        const BODY: &[u8] = b"a payload the subscriber keeps";
-        let transport_frame = encode_frame_with_push(
-            0,
-            build_push_literal("demo/kept", BODY).expect("build a literal put"),
-            true,
-        );
-        let mut arena = LinkRxArena::new();
-        let mut st: ReadState<LinkRxFrame> = ReadState::Idle;
-        let wire = framed(&transport_frame);
-        let mut src = &wire[..];
-        let LinkEvent::Rx(rx) = poll_framed(&mut st, &mut src, false, &mut arena).await else {
-            panic!("a complete frame is an Rx");
-        };
-        let frame_span = rx.bytes.as_slice().as_ptr_range();
-        let slot = arena
-            .slot_of(rx.bytes.as_ptr().wrapping_sub(crate::prefix_width(false)))
-            .expect("the frame's bytes ARE a slot of this table, by the pool's own answer");
-        assert_eq!(arena.slot_state(slot), Some(SlotState::CpuRef));
-        assert_eq!(arena.free_slots(), SLOT_COUNT - 1);
-
-        let kept = Arc::new(Mutex::new(None::<Sample>));
-        {
-            let (frame, _) = parse_inbound_consuming_in(&rx.bytes).expect("the frame parses");
-            let InboundFrame::Frame { payload, .. } = frame else {
-                panic!("the unit is one transport Frame");
-            };
-            let messages = parse_frame_payload_in(&payload).expect("the batch parses");
-            let sink = Arc::clone(&kept);
-            let mut registry = SubscriberRegistry::new();
-            registry
-                .register("demo/kept", move |view| {
-                    *sink.lock().unwrap() = Some(Sample::from_record(view));
-                })
-                .expect("no quota is stated on this table");
-            registry.dispatch(&messages[0], crate::Reliability::Reliable);
-        }
-        let sample = kept.lock().unwrap().take().expect("the subscriber fired");
-        assert_eq!(sample.payload.as_slice(), BODY);
-        assert!(
-            frame_span.contains(&sample.payload.as_ptr()),
-            "the kept sample's payload must be bytes of the slot the link read into"
-        );
-
-        // The link's own frame handle goes, as it does when the session has
-        // dispatched it. Everything it handed up is gone with it; the sample is
-        // all that is left holding the slot.
-        drop(rx);
-        assert_eq!(
-            arena.free_slots(),
-            SLOT_COUNT - 1,
-            "the frame is gone but a sample the application kept still holds the slot"
-        );
-        assert_eq!(
-            arena.slot_state(slot),
-            Some(SlotState::CpuRef),
-            "and the emit records the slot as shared read-only for as long as the sample lives"
-        );
-        assert_eq!(sample.payload.as_slice(), BODY, "and it still reads");
-        drop(sample);
-        assert_eq!(
-            arena.free_slots(),
-            SLOT_COUNT,
-            "the sample was the last holder, so the slot is back on the freelist"
-        );
-        assert_eq!(arena.slot_state(slot), Some(SlotState::Free));
-    }
-
-    /// The two arenas reassemble the same bytes — the property that lets this
-    /// one be selected without reading every consumer.
-    ///
-    /// A control in its own right: it is green when the seam is a pure
-    /// extension and red the moment the pooled arm changes what the loop
-    /// SEES, as opposed to where the bytes live.
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the generated pool's edges borrow the whole pool exclusively, which ends the \
-                  pointer a frame still held keeps under the interpreter's aliasing model"
-    )]
-    async fn the_pooled_arena_delivers_what_the_heap_arena_delivers() {
-        let wire = framed(b"the same bytes either way");
-
-        let mut heap_state: ReadState<Vec<u8>> = ReadState::Idle;
-        let mut heap_src = &wire[..];
-        let heap = poll_framed(&mut heap_state, &mut heap_src, false, &mut HeapArena).await;
-
-        let mut pooled_arena = LinkRxArena::new();
-        let mut pooled_state: ReadState<LinkRxFrame> = ReadState::Idle;
-        let mut pooled_src = &wire[..];
-        let pooled =
-            poll_framed(&mut pooled_state, &mut pooled_src, false, &mut pooled_arena).await;
-
-        let (LinkEvent::Rx(heap), LinkEvent::Rx(pooled)) = (heap, pooled) else {
-            panic!("both arenas complete the frame");
-        };
-        assert_eq!(heap.bytes, pooled.bytes);
-    }
-
     /// An exhausted table SERVES the frame rather than refusing it.
     ///
     /// `RxSlots::reserve` documents `None` as back-pressure, and this is the
@@ -851,45 +510,5 @@ mod tests {
         );
         drop(held);
         assert_eq!(arena.free_slots(), SLOT_COUNT);
-    }
-
-    /// THE WIRING WITNESS: a PRODUCTION read half — the type every `wire_*`
-    /// site builds — draws its frames from the table.
-    ///
-    /// The test above proves the arena puts bytes in a slot; this one proves
-    /// the driver is the thing asking. Between them sits the claim
-    /// `runtime-zero-copy`'s residual makes, and neither half states it alone.
-    #[tokio::test]
-    #[cfg_attr(
-        miri,
-        ignore = "the generated pool's edges borrow the whole pool exclusively, which ends the \
-                  pointer a frame still held keeps under the interpreter's aliasing model"
-    )]
-    async fn a_production_read_half_draws_its_frames_from_the_table() {
-        let arena = LinkRxArena::new();
-        let (mut peer, link) = tokio::io::duplex(64);
-        let mut driver = StreamReadDriver::with_arena(
-            link,
-            std::sync::Arc::new(AtomicBool::new(false)),
-            arena.clone(),
-        );
-
-        // Same shape as the address witness: a prefix promising more than the
-        // peer sends, so the driver parks holding the frame.
-        peer.write_all(&[8u8, 0, 0xB1]).await.expect("duplex write");
-        let _ = tokio::time::timeout(Duration::from_millis(100), driver.poll_event()).await;
-
-        assert_eq!(
-            arena.free_slots(),
-            SLOT_COUNT - 1,
-            "the read half's in-flight frame is a slot of the table it was given"
-        );
-
-        drop(driver);
-        assert_eq!(
-            arena.free_slots(),
-            SLOT_COUNT,
-            "and the slot goes home when the driver does"
-        );
     }
 }

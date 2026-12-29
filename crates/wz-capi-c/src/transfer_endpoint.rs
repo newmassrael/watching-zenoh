@@ -67,6 +67,7 @@ type Bound = Option<binding::Bound>;
 /// The doors of this ABI a binding is made of, under the names the binding calls them by.
 mod port {
     use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicU32, Ordering};
 
     use wz_app_frame::transfer_endpoint::Outcome;
     use wz_capi_port::FanoutError;
@@ -91,6 +92,8 @@ mod port {
     use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
     use wz_capi_port::SessionApi;
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+    use wz_session_core::link_report::{LinkOutcome, LinkReport};
+    use wz_session_core::link_restriction::LinkSlot;
     use wz_session_core::publish_options::PublishOptions;
 
     /// What a binding asks of its session.
@@ -204,16 +207,74 @@ mod port {
         crate::bytes::bytes_slice(crate::sample::z_sample_payload(sample))
     }
 
-    /// What came of a put the session's fan-out answered `sent` of: one dropped for congestion,
-    /// or whose retry was spent with no link having had room, is put later; one the session took is
-    /// sent, whether or not the network then loses it, which the protocol's answers and times
-    /// recover; one the session refused is unreachable.
-    pub(super) fn outcome_of(sent: Result<usize, FanoutError>) -> Outcome {
-        match sent {
-            Ok(_) => Outcome::Sent,
-            Err(FanoutError::HeldConduit | FanoutError::RetrySpent) => Outcome::Later,
-            Err(_) => Outcome::Unreachable,
+    /// The links one put was made for, as the engine reports each: whether any was there.
+    #[derive(Default)]
+    pub(super) struct PutLinks {
+        /// How many sends were noted.
+        noted: AtomicU32,
+        /// The sends not found gone, a bit for each of the first 32.
+        there: AtomicU32,
+    }
+
+    impl PutLinks {
+        /// Whether a link was there for the put: a send past those told apart counts as one's.
+        fn linked(&self) -> bool {
+            self.there.load(Ordering::Relaxed) != 0
+                || self.noted.load(Ordering::Relaxed) > u32::BITS
         }
+    }
+
+    impl LinkReport for PutLinks {
+        fn note(
+            &self,
+            _slot: Option<LinkSlot>,
+            _node: Option<&SessionZid>,
+            outcome: LinkOutcome,
+        ) -> Option<usize> {
+            let at = usize::try_from(self.noted.fetch_add(1, Ordering::Relaxed)).ok()?;
+            self.settle(at, outcome);
+            Some(at)
+        }
+
+        fn settle(&self, entry: usize, outcome: LinkOutcome) {
+            let Some(bit) = u32::try_from(entry)
+                .ok()
+                .and_then(|at| 1u32.checked_shl(at))
+            else {
+                return;
+            };
+            if outcome == LinkOutcome::NoRoute {
+                self.there.fetch_and(!bit, Ordering::Relaxed);
+            } else {
+                self.there.fetch_or(bit, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// What came of a put the session's fan-out answered `sent` of ([`Outcome::of_put`]), made for
+    /// `links`: short of room where a link that is up had none, whether the put was dropped, waited
+    /// its time out, was not let wait, spent its retry or is to come again.
+    pub(super) fn outcome_of(sent: Result<usize, FanoutError>, links: &PutLinks) -> Outcome {
+        let (took, no_room) = match sent {
+            // The receivers of the links that took it have it, and one whose link did not is
+            // recovered by the protocol's answers and times.
+            Ok(_) | Err(FanoutError::TookInPart) => (true, false),
+            Err(
+                FanoutError::HeldConduit
+                | FanoutError::RetrySpent
+                | FanoutError::Expired
+                | FanoutError::NoRoom
+                | FanoutError::ComesBack,
+            ) => (false, true),
+            Err(
+                FanoutError::ExceedsCapacity
+                | FanoutError::NotHonoured(_)
+                | FanoutError::RetriedChain
+                | FanoutError::NoPush
+                | FanoutError::LinkLost,
+            ) => (false, false),
+        };
+        Outcome::of_put(took, links.linked(), no_room)
     }
 
     /// Put `bytes` on `key`, to `node` alone where it names one, and say what came of it: a put
@@ -256,18 +317,25 @@ mod port {
         {
             return Outcome::Unreachable;
         }
+        let links = PutLinks::default();
+        let statement = PublishOptions::default().with_link_report(&links);
         let statement = match target_peer {
-            Some(zid) => PublishOptions::default().with_target_peer(zid),
-            None => PublishOptions::default(),
+            Some(zid) => statement.with_target_peer(zid),
+            None => statement,
         };
+        let mut options: crate::put::z_put_options_t = core::mem::zeroed();
+        crate::put::z_put_options_default(&mut options);
+        // An endpoint's puts are for other nodes: the session's own subscribers, the endpoint's
+        // among them, are not handed them.
+        options.allowed_destination = crate::publisher::ZC_LOCALITY_REMOTE;
         match crate::put::put_published(
             session,
             z_view_keyexpr_loan(key),
             core::ptr::from_mut(&mut payload).cast::<z_moved_bytes_t>(),
-            core::ptr::null_mut(),
+            &mut options,
             Ok(statement),
         ) {
-            Ok(sent) => outcome_of(sent),
+            Ok(sent) => outcome_of(sent, &links),
             Err(_) => Outcome::Unreachable,
         }
     }

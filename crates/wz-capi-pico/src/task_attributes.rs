@@ -8,8 +8,10 @@
 //!
 //! A program that places its threads itself arms a task and runs it on a thread of its own
 //! (`session_task`); one that lets the library start them states here what each is started with.
-//! The attributes of the read task reach every thread of it (a team's too), those of a path's task
-//! the thread of that task, from the task's next start. What the host does not take is a refusal,
+//! The attributes of the read task reach every thread of it, those of a path's task the thread of
+//! that task, from the task's next start. A session that states some of its read task reads with
+//! threads of its own, not with the receiving threads the sessions of the process share, so what
+//! one session states is no other's. What the host does not take is a refusal,
 //! never an attribute left unset: the door refuses what can be judged before a thread is made, and
 //! the start (`zp_start_read_task`, an open that starts the task) refuses what the host refuses as
 //! the thread sets it on itself, the task then not running.
@@ -143,7 +145,7 @@ fn attributes_of(raw: &zext_task_attributes_t) -> Result<ThreadAttributes, ZResu
 }
 
 /// The deadlines `raw` states of the read task's start and stop, or `Z_EINVAL` for one stated of
-/// a path's task, which starts and stops with the read task.
+/// a task past it, which starts and stops with the read task.
 #[cfg(feature = "task-deadlines")]
 fn timing_of(task: &Task, raw: &zext_task_attributes_t) -> Result<ReadTaskTiming, ZResult> {
     let timing = ReadTaskTiming {
@@ -152,9 +154,9 @@ fn timing_of(task: &Task, raw: &zext_task_attributes_t) -> Result<ReadTaskTiming
     };
     match task {
         Task::Read => Ok(timing),
-        #[cfg(feature = "link-tasks")]
+        #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
         Task::Path(_) if timing != ReadTaskTiming::default() => Err(Z_EINVAL),
-        #[cfg(feature = "link-tasks")]
+        #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
         Task::Path(_) => Ok(timing),
     }
 }
@@ -238,7 +240,7 @@ pub unsafe extern "C" fn zext_session_task_set_attributes(
                     .and_then(|()| handle.drive.set_read_task_timing(timing)),
                 Err(refused) => Err(TaskAttributesRefused::Refused(refused)),
             },
-            #[cfg(feature = "link-tasks")]
+            #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
             Task::Path(path) => handle.drive.set_path_task_attributes(path, attributes),
         };
         match kept {
@@ -486,7 +488,7 @@ mod tests {
                 stop_ms: 50,
             })
         );
-        #[cfg(feature = "link-tasks")]
+        #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
         {
             assert_eq!(timing_of(&Task::Path(0), &stated), Err(Z_EINVAL));
             assert_eq!(

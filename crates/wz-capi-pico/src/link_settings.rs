@@ -25,11 +25,10 @@ use wz_session_core::link_settings::{
 use wz_session_core::policy::{CrossingLinks, SnResolution, SubscriberOverload};
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
-use crate::ffi::guarded;
+use crate::config::{stating, ConfigState};
 use crate::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY,
 };
 // Refused for what a build leaves out: the program's transport, the times, a dispatch task, or the
 // tasks.
@@ -399,29 +398,20 @@ pub unsafe extern "C" fn zext_config_set_link_settings(
     locator: *const c_char,
     settings: *const zext_link_settings_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() || locator.is_null() {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        if locator.is_null() {
+            return Err(Z_ERR_NULL);
         }
-        let stated = match stated_at(settings) {
-            Ok(stated) => stated,
-            Err(code) => return code,
-        };
-        let Ok(locator) = CStr::from_ptr(locator).to_str() else {
-            return Z_EINVAL;
-        };
+        let stated = stated_at(settings)?;
+        let locator = CStr::from_ptr(locator).to_str().map_err(|_| Z_EINVAL)?;
         if locator.is_empty() {
-            return Z_EINVAL;
+            return Err(Z_EINVAL);
         }
-        let settings = match stated {
-            Ok(settings) => settings,
-            Err(code) => return code,
-        };
-        let state = &mut *((*config).handle as *mut ConfigState);
-        match state.beside_mut().link_settings.state(locator, settings) {
-            Ok(()) => Z_OK,
-            Err(refused) => refusal_code(refused),
-        }
+        state
+            .beside_mut()
+            .link_settings
+            .state(locator, stated?)
+            .map_err(refusal_code)
     })
 }
 
@@ -447,23 +437,16 @@ pub unsafe extern "C" fn zext_config_set_node_settings(
     zid: *const crate::zid::z_id_t,
     settings: *const zext_link_settings_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() || zid.is_null() {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        if zid.is_null() {
+            return Err(Z_ERR_NULL);
         }
-        let settings = match stated_at(settings).and_then(|stated| stated) {
-            Ok(settings) => settings,
-            Err(code) => return code,
-        };
-        let state = &mut *((*config).handle as *mut ConfigState);
-        match state
+        let settings = stated_at(settings)??;
+        state
             .beside_mut()
             .link_settings
             .state_node(&(*zid).id, settings)
-        {
-            Ok(()) => Z_OK,
-            Err(refused) => refusal_code(refused),
-        }
+            .map_err(refusal_code)
     })
 }
 
@@ -620,60 +603,41 @@ pub unsafe extern "C" fn zext_config_set_path(
     settings: *const zext_link_settings_t,
     tasks: *const zext_path_tasks_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null()
-            || (*config).handle.is_null()
-            || name.is_null()
-            || (endpoints.is_null() && count != 0)
-        {
-            return Z_ERR_NULL;
+    stating(config, |state| {
+        if name.is_null() || (endpoints.is_null() && count != 0) {
+            return Err(Z_ERR_NULL);
         }
         let settings = if settings.is_null() {
             LinkSettings::default()
         } else {
-            match stated_at(settings).and_then(|stated| stated) {
-                Ok(settings) => settings,
-                Err(code) => return code,
-            }
+            stated_at(settings)??
         };
         let tasks = if tasks.is_null() {
             PathTasks::default()
         } else {
-            match crate::sized_in::read_in(tasks).and_then(|raw| tasks_of(&raw)) {
-                Ok(tasks) => tasks,
-                Err(code) => return code,
-            }
+            tasks_of(&crate::sized_in::read_in(tasks)?)?
         };
-        let Ok(name) = CStr::from_ptr(name).to_str() else {
-            return Z_EINVAL;
-        };
+        let name = CStr::from_ptr(name).to_str().map_err(|_| Z_EINVAL)?;
         let named: &[*const c_char] = if count == 0 {
             &[]
         } else {
             core::slice::from_raw_parts(endpoints, count)
         };
         let mut members = alloc::vec::Vec::new();
-        if members.try_reserve_exact(named.len()).is_err() {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        }
+        members
+            .try_reserve_exact(named.len())
+            .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         for endpoint in named {
             if endpoint.is_null() {
-                return Z_ERR_NULL;
+                return Err(Z_ERR_NULL);
             }
-            let Ok(member) = CStr::from_ptr(*endpoint).to_str() else {
-                return Z_EINVAL;
-            };
-            members.push(member);
+            members.push(CStr::from_ptr(*endpoint).to_str().map_err(|_| Z_EINVAL)?);
         }
-        let state = &mut *((*config).handle as *mut ConfigState);
-        match state
+        state
             .beside_mut()
             .link_settings
             .state_path(name, &members, settings, tasks)
-        {
-            Ok(()) => Z_OK,
-            Err(refused) => path_refusal_code(refused),
-        }
+            .map_err(path_refusal_code)
     })
 }
 
@@ -745,23 +709,19 @@ pub(crate) fn session_stacks(
     })
 }
 
-/// The statements a session opened from `cfg` holds, or the code `z_open` answers, judged against
-/// the config before anything is bound or dialled: `_Z_ERR_CONFIG_INVALID_VALUE` for a statement
-/// whose endpoint the config neither dials nor listens on, and for the program's transport stated
-/// for a link of a config handed none; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for
-/// the session's copy. What a statement is judged by against the session's width, batch and a
+/// Whether a session may open with what `cfg` states of its links, or the code `z_open` answers,
+/// judged against the config before anything is bound or dialled: `_Z_ERR_CONFIG_INVALID_VALUE` for
+/// a statement whose endpoint the config neither dials nor listens on, and for the program's
+/// transport stated for a link of a config handed none. What a statement is judged by against the session's width, batch and a
 /// group's cap is the engine's, which knows each link's layer and refuses at its open before
 /// anything is bound or dialled. A config that states nothing opens as it always has.
 #[inline(always)]
-pub(crate) fn admit_at_open(
-    cfg: &ConfigState,
-    open: &OpenConfig<'_>,
-) -> Result<LinkStatements, ZResult> {
+pub(crate) fn admit_at_open(cfg: &ConfigState, open: &OpenConfig<'_>) -> Result<(), ZResult> {
     match cfg.beside() {
         Some(beside) if !beside.link_settings.is_empty() => {
-            admit_stated(cfg, open, &beside.link_settings)
+            admit_stated(cfg, &beside.link_settings, open)
         }
-        _ => Ok(LinkStatements::new()),
+        _ => Ok(()),
     }
 }
 
@@ -771,9 +731,9 @@ pub(crate) fn admit_at_open(
 #[inline(never)]
 fn admit_stated(
     cfg: &ConfigState,
-    open: &OpenConfig<'_>,
     statements: &LinkStatements,
-) -> Result<LinkStatements, ZResult> {
+    open: &OpenConfig<'_>,
+) -> Result<(), ZResult> {
     // A group a row of the config joins is a link of the session as the keys' are.
     #[cfg(feature = "session-groups")]
     let joined = |locator: &str| {
@@ -793,14 +753,15 @@ fn admit_stated(
     if statements.first_unnamed(named).is_some() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
+    // What else is read of the config is read in these builds alone.
+    #[cfg(not(any(feature = "session-groups", feature = "app-transport")))]
+    let _ = cfg;
     // A path's carrier is read by its endpoints as their own.
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_none() && statements.states_carrier(LinkCarrier::Program) {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
-    statements
-        .try_clone()
-        .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -808,9 +769,10 @@ mod tests {
     use super::*;
     use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
     use crate::config_limits::Stated;
-    use crate::result::Z_EINVAL;
+    use crate::result::{Z_EINVAL, Z_OK};
     use crate::session::{open_config, read_open, OpenRefused, ReadEndpoints};
     use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::transport_refusal::EndpointAt;
 
     /// The endpoints the tests' configs dial and listen on. Synthetic.
     const DIAL: &CStr = c"tcp/192.0.2.1:7447";
@@ -853,8 +815,12 @@ mod tests {
             .map_or(&NOTHING, |beside| &beside.link_settings)
     }
 
+    /// What a session that dials `locator` holds of what `cfg` states of its link.
     fn held(cfg: &ConfigState, locator: &CStr) -> LinkSettings {
-        stated_by(cfg).of(locator.to_str().ok())
+        let at = EndpointAt::Dial(0);
+        let rows = [(at, locator.to_str().expect("UTF-8"))];
+        let bound = stated_by(cfg).bind(rows.into_iter());
+        bound.expect("the heap has room").of(Some(at))
     }
 
     /// A config that dials `DIAL`, and listens on `LISTEN` when `listens`.
@@ -874,7 +840,7 @@ mod tests {
     }
 
     /// What the open admits of `cfg`'s statements under the default policies.
-    fn admitted(cfg: &ConfigState) -> Result<LinkStatements, ZResult> {
+    fn admitted(cfg: &ConfigState) -> Result<(), ZResult> {
         let open = open_config(cfg).expect("a mode pico has a role for");
         admit_at_open(cfg, &open)
     }
@@ -1131,7 +1097,8 @@ mod tests {
     #[test]
     fn the_open_refuses_a_statement_it_cannot_honour() {
         let cfg = config(false);
-        assert_eq!(admitted(&cfg).map(|held| held.is_empty()), Ok(true));
+        assert_eq!(admitted(&cfg), Ok(()));
+        assert!(stated_by(&cfg).is_empty());
         assert_eq!(read(&cfg), Ok(()));
 
         let mut cfg = config(false);
@@ -1163,9 +1130,10 @@ mod tests {
         );
         // The engine judges it against the layer it opens the link in, before anything is dialled
         // (`files::link_settings::cooperative::an_open_that_cannot_honour_a_statement_dials_nothing`).
+        assert_eq!(admitted(&cfg), Ok(()));
         assert_eq!(
-            admitted(&cfg).map(|held| held.of(DIAL.to_str().ok())),
-            Ok(LinkSettings::default().with_initial_sn(Some(past)))
+            held(&cfg, DIAL),
+            LinkSettings::default().with_initial_sn(Some(past))
         );
         assert_eq!(read(&cfg), Ok(()));
         assert_eq!(
@@ -1192,11 +1160,7 @@ mod tests {
         for named in [LISTEN, second] {
             let mut cfg = listening();
             assert_eq!(state(&mut cfg, named, &raw), Z_OK);
-            assert_eq!(
-                admitted(&cfg).map(|held| held.is_empty()),
-                Ok(false),
-                "{named:?}"
-            );
+            assert_eq!(admitted(&cfg), Ok(()), "{named:?}");
         }
         let mut cfg = listening();
         assert_eq!(state(&mut cfg, c"tcp/192.0.2.9:7447", &raw), Z_OK);
@@ -1346,10 +1310,7 @@ mod tests {
         );
         assert_eq!(held(&cfg, LISTEN), LinkSettings::default());
         let path = stated_by(&cfg).path("pair").expect("the path");
-        assert_eq!(
-            path.members().collect::<Vec<_>>(),
-            [LISTEN.to_str().unwrap()]
-        );
+        assert_eq!(path.members(), [LISTEN.to_str().unwrap()]);
         assert_eq!(path.tasks(), PathTasks::default());
 
         let before = stated_by(&cfg).clone();
@@ -2008,17 +1969,15 @@ mod tests {
             ZEXT_LINK_CARRIER_CONFIG,
         );
         assert_eq!(state(&mut cfg, LISTEN, &raw), Z_OK);
-        {
-            let held = admitted(&cfg).expect("the cooperative engine opens what is stated");
-            assert_eq!(
-                held.of(LISTEN.to_str().ok()),
-                LinkSettings::default()
-                    .with_sn_resolution(Some(SnResolution::Bits16))
-                    .with_initial_sn(Some(5))
-                    .with_carrier(LinkCarrier::Config)
-            );
-            assert_eq!(held.of(DIAL.to_str().ok()), LinkSettings::default());
-        }
+        assert_eq!(admitted(&cfg), Ok(()));
+        assert_eq!(
+            held(&cfg, LISTEN),
+            LinkSettings::default()
+                .with_sn_resolution(Some(SnResolution::Bits16))
+                .with_initial_sn(Some(5))
+                .with_carrier(LinkCarrier::Config)
+        );
+        assert_eq!(held(&cfg, DIAL), LinkSettings::default());
     }
 
     /// The stack a link rides: the program's transport stated for a config handed none is refused
@@ -2114,7 +2073,7 @@ mod tests {
 
         // A scheme no kind of the program's carries and no build of this library links: refused
         // while the link rides the transport, not as one the transport must carry once the link is
-        // stated onto the sockets, and passed over by the open whatever the build's links.
+        // stated onto the sockets, but as an endpoint its reading refuses.
         let unknown = "vsock/2:7447";
         let mut cfg = ConfigState::default();
         assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, unknown), Z_OK);
@@ -2162,7 +2121,10 @@ mod tests {
         let named = alloc::ffi::CString::new(unknown).unwrap();
         assert_eq!(state(&mut cfg, &named, &system), Z_OK);
         assert!(!rides_program(&cfg, unknown));
-        assert!(!matches!(read(&cfg), Err(OpenRefused::NotCarried(_))));
+        assert_eq!(
+            read(&cfg),
+            Err(OpenRefused::Endpoint(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN))
+        );
         let open = open_config(&cfg).unwrap();
         assert_eq!(
             stacks(&cfg, &open, &crate::session::opening_policy()),
@@ -2203,17 +2165,21 @@ mod tests {
             SessionStacks::System
         );
 
-        // A group past a locator the open passes over is the one transport, so the stack stated for
-        // the locator it passes over is none of the session's.
+        // A group a session joins off its connect locators is its one transport, so the stack of the
+        // locator after it is none of the session's.
         let mut cfg = ConfigState::default();
         let group = c"udp/224.0.0.224:7447#iface=lo";
-        for locator in [group.to_str().unwrap(), unknown] {
+        for locator in [DIAL.to_str().unwrap(), group.to_str().unwrap()] {
             assert_eq!(cfg.insert(Z_CONFIG_CONNECT_KEY, locator), Z_OK);
         }
         handed(&mut cfg);
         assert_eq!(state(&mut cfg, group, &system), Z_OK);
         let open = open_config(&cfg).unwrap();
-        assert_eq!(open.connect.first(), Some(unknown), "CONTROL: tried first");
+        assert_eq!(
+            open.connect.first(),
+            group.to_str().ok(),
+            "CONTROL: tried first"
+        );
         #[cfg(feature = "connect-joins-group")]
         assert_eq!(
             stacks(&cfg, &open, &crate::session::joining_policy()),

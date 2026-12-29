@@ -1154,7 +1154,7 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 /// An open that listened on no port leaves each rule as it was, and the default is the rule that
 /// tells none. Turned red by `owes` reading the place under another rule than zenoh-pico's, or
 /// by `past_a_listener` moving a rule that tells no link or one past no listener.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", wz_initial_final))]
 #[test]
 fn the_initial_final_rule_spares_the_first_place_only_until_a_port_was_listened_on() {
     use crate::InitialFinal;
@@ -1303,7 +1303,7 @@ fn a_pico_peer_tells_its_first_transport_no_initial_final() {
 /// dialled link beside a port it listens on, told the subscriber and one Final. Turned red by a
 /// port listened on that does not settle the rule (`past_a_listener` in `LinkPlan::rest_or_require`),
 /// or by a port given and refused read as one listened on.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", wz_initial_final))]
 #[test]
 fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
     use crate::{InitialFinal, OpenPersistence, OpenRetry};
@@ -1551,9 +1551,9 @@ fn until_stepped(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
 /// face counted, no service of the session's bookkeeping and no look at the link's life. So is a
 /// declaration told once the replay is done. CONTROLS: the peer is told each, each turn is counted
 /// as one of the replay's, and the replay waits on a later turn after the first. Turned red by a
-/// write of a turn that counts it as a move of the links (`Replays::tell_owing`), a ledger due by
+/// write of a turn that counts it as a move of the links (`Replays::tell_owed`), a ledger due by
 /// the replay's next turn (`Timing::settle_ledger`), or a paced turn a look takes
-/// (`Session::replay_turn`).
+/// (`Session::take_replay_turn`).
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
 fn a_paced_turn_is_its_faces_alone() {
@@ -1598,7 +1598,7 @@ fn a_paced_turn_is_its_faces_alone() {
 
 /// The end of a transfer its link refused, owed by a face whose replay is done, is written by the
 /// face's read and counted as no reach of the face. CONTROL: the peer is told it. Turned red by a
-/// write that leaves it owed, or counts it (`Replays::tell_owing`).
+/// write that leaves it owed, or counts it (`Replays::tell_owed`).
 #[cfg(all(feature = "std", not(wz_told_at_once), wz_initial_final))]
 #[test]
 fn an_end_owed_by_a_face_whose_replay_is_done_is_told_and_counts_no_reach() {
@@ -1674,7 +1674,7 @@ fn the_faces_owed_are_the_same_read_in_one_walk_or_place_by_place() {
 /// A listening session's table has places no face holds; once every face is marked owed, the walk
 /// takes the mark of each of them and keeps the router's face's, which the write takes. CONTROL:
 /// the table has a place no face holds. Turned red by a walk that leaves the mark of a place with
-/// no face (`owes_nothing` in `Replays::owing_changes`).
+/// no face (`owes_nothing` in `Replays::owing_faces`).
 #[cfg(all(feature = "std", feature = "listen", not(wz_told_at_once)))]
 #[test]
 fn a_walk_of_the_faces_owed_takes_the_marks_of_places_with_no_face() {

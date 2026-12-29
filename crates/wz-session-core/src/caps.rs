@@ -343,9 +343,10 @@ pub const CALLBACK_THREADS: usize = generated::CALLBACK_THREADS;
 pub const ENGINE_ROWS: usize = generated::ENGINE_ROWS;
 
 /// The slots of each pool of the objects a program holds through the C ABI whose memory is committed
-/// as the pools are reserved, in a build that commits a reservation in two steps (`commit-rows`):
-/// the rest of each is committed a chunk at a time as its slots are first taken. The default is every
-/// slot, as a build without that feature commits whatever this states.
+/// as the pools are reserved, in a build that commits a reservation in two steps (`commit-rows`, and
+/// every build for Windows): the rest of each is committed a chunk at a time as its slots are first
+/// taken. The default leaves the count to the library; any other build commits every slot whatever
+/// this states.
 pub const HELD_COMMITTED_SLOTS: usize = generated::HELD_COMMITTED_SLOTS;
 
 /// The owned samples a program holds through the C ABI at once: the slots of the process's pool of
@@ -384,9 +385,10 @@ pub const HELD_ENCODINGS: usize = generated::HELD_ENCODINGS;
 /// short; one a peer sends is read where it lies.
 pub const MAX_ENCODING_SCHEMA_BYTES: usize = generated::MAX_ENCODING_SCHEMA_BYTES;
 
-/// The bytes of a session's ring of cached samples, which the caches of its advanced publishers
-/// keep their records in together, each as long as its sample. A put whose record is longer than
-/// the ring is refused; one that finds no room lets the oldest records go.
+/// The bytes of the arena a session's advanced publishers keep their caches' samples in together,
+/// each in a block as long as it is. A sample that finds no block free lets the oldest of its own
+/// cache go, and one no block holds is sent and not kept
+/// ([`crate::cache_arena::CacheTable::count_lost`]).
 pub const ADVANCED_CACHE_BYTES: usize = generated::ADVANCED_CACHE_BYTES;
 
 /// The advanced publishers a session holds at once, each in a place of the session's own. A
@@ -403,8 +405,9 @@ pub const MAX_ADVANCED_SUBSCRIBERS: usize = generated::MAX_ADVANCED_SUBSCRIBERS;
 pub const MAX_SAMPLE_MISS_LISTENERS: usize = generated::MAX_SAMPLE_MISS_LISTENERS;
 
 /// The sources one advanced subscriber orders at once, of each of its two kinds (sequenced and
-/// timestamped): the rows of the tables kept with the subscriber. A source met while every row is
-/// taken takes the row of the idle one met longest ago; while none is idle it is not ordered.
+/// timestamped): the rows of the table kept with the subscriber, the ones past the first in the
+/// memory it holds samples back in. A source met while every row is taken is not ordered, and the
+/// others keep their rows.
 pub const MAX_ADVANCED_SOURCES: usize = generated::MAX_ADVANCED_SOURCES;
 
 /// The bytes one advanced subscriber holds samples back in, kept with the subscriber: one ring of
@@ -420,27 +423,16 @@ pub const CONFIG_ENTRIES: usize = generated::CONFIG_ENTRIES;
 /// one text fixed in the config object. A value that finds no room is refused at its insert.
 pub const CONFIG_TEXT_BYTES: usize = generated::CONFIG_TEXT_BYTES;
 
-/// The Hellos one scouting window records in a table (`scouting_host::hello_table::HelloTable`),
-/// within the bytes its host lends it ([`SCOUT_RECORD_BYTES`] for the pico C ABI's). A Hello past
-/// the count or the bytes is counted and not recorded.
-pub const MAX_SCOUT_HELLOS: usize = generated::MAX_SCOUT_HELLOS;
-
-/// The locators of one Hello a delivery lends, each at most [`MAX_LOCATOR_LEN`] bytes, and with
-/// them the size of the one Hello a lookup keeps. A table keeps a Hello whole; a delivery skips one
-/// past them, or a longer one, and counts it.
+/// The locators of the node a lookup finds that the open dials, each at most [`MAX_LOCATOR_LEN`]
+/// bytes, and with them the size of the one Hello the lookup keeps; and the locators of that
+/// length a hello a program keeps has room for. A program's scout hands over every locator of a
+/// Hello, whatever this states.
 pub const SCOUT_HELLO_LOCATORS: usize = generated::SCOUT_HELLO_LOCATORS;
 
-/// The bytes one scouting window of the pico C ABI reads its datagrams into and records the Hellos
-/// it takes in, each where it was read: with the marks of where each ends, the storage `z_scout`
-/// takes on its caller's stack.
+/// The bytes a scout of the pico C ABI reads each datagram into, the one after it over the last:
+/// with room for the views it lends a Hello's locators by, the storage `z_scout` takes on its
+/// caller's stack. A longer Hello is told to nobody, and said in the log.
 pub const SCOUT_RECORD_BYTES: usize = generated::SCOUT_RECORD_BYTES;
-
-// A table keeps its count of Hellos and where each ends in 16 bits, so a build that states more
-// fails here rather than recording in fewer than it stated; Kconfig's range refuses the same.
-const _: () = assert!(
-    MAX_SCOUT_HELLOS <= 0xFFFF && SCOUT_RECORD_BYTES <= 0xFFFF,
-    "a scouting table counts its Hellos and the bytes they take in 16 bits"
-);
 
 /// How deep the JSON5 document a config of the pico C ABI is handed may nest, the outermost object
 /// being 1. A deeper document is refused at its door.
@@ -464,13 +456,21 @@ const _: () = assert!(
 /// session (`net/filtering.c` `_z_write_filter_create` emits exactly one
 /// Interest per declared publisher), retired on that publisher's
 /// `Interest(Final)`. A peer with more concurrently-declared publishers than
-/// this simply does not get the surplus ones registered: they still receive
-/// the CURRENT dump (which is answered from the message, before registration),
-/// so the loss is confined to the FUTURE half — a later local subscriber is
-/// not pushed to them. Sized against [`MAX_SUBSCRIPTIONS`] rather than
-/// generously: the table is a linear scan on every inbound Interest and every
-/// local declare.
+/// this does not get the surplus ones registered: a link's is told every subscriber by the
+/// subscriber's own key from then on, which opens no aggregated filter on another key. The table
+/// is a linear scan on every inbound Interest and every local declare.
 pub const MAX_INBOUND_SUB_INTERESTS: usize = generated::MAX_INBOUND_SUB_INTERESTS;
+
+/// The interests of a table that lays its rows out in itself, on a policy with no pool and no
+/// allocator behind it: [`MAX_INBOUND_SUB_INTERESTS`], but 16 where a host's build bounds a peer by
+/// more than 1,024, as [`INLINE_REMOTE_DECLS`] is held.
+pub const INLINE_SUB_INTERESTS: usize = if MAX_INBOUND_SUB_INTERESTS > 1024
+    && !cfg!(any(target_os = "none", feature = "bounded-heapless"))
+{
+    16
+} else {
+    MAX_INBOUND_SUB_INTERESTS
+};
 
 /// Maximum number of a peer's Interests in key expressions one link keeps under the
 /// `south-on-interest` value of `key-declaration-demand`
@@ -490,9 +490,22 @@ pub const MAX_INBOUND_KEY_INTERESTS: usize = generated::MAX_INBOUND_KEY_INTEREST
 ///
 /// A fixed backing allocates this many rows of [`MAX_KEYEXPR_BYTES`] text per
 /// SESSION, which is why it is a number the deploy file states and not a hidden
-/// constant: `deploy/mcu_client_and_group.yaml` carries the same 16, and
+/// constant: `deploy/mcu_client_and_group.yaml` carries the 16 of a
+/// microcontroller's image, and
 /// `tests/system/files/session_slot_pool_deploy.rs` holds the two equal.
 pub const MAX_PEER_KEYEXPR_ALIASES: usize = generated::MAX_PEER_KEYEXPR_ALIASES;
+
+/// The aliases of a table that lays its rows out in itself, on a policy with no pool and no
+/// allocator behind it: [`MAX_PEER_KEYEXPR_ALIASES`], but the 16 of a microcontroller's image where
+/// a host's build bounds a peer by more than 1,024, whose rows are addresses in a pool and would be
+/// memory of every face here.
+pub const INLINE_KEY_ALIASES: usize = if MAX_PEER_KEYEXPR_ALIASES > 1024
+    && !cfg!(any(target_os = "none", feature = "bounded-heapless"))
+{
+    16
+} else {
+    MAX_PEER_KEYEXPR_ALIASES
+};
 
 /// Maximum number of entries of the key-id dictionary every node of a deployment shares
 /// (`shared-key-ids`, the `shared_key_ids` module): a dictionary of more is refused when it is
@@ -517,10 +530,20 @@ pub const STATS_KEY_SERIES: usize = generated::STATS_KEY_SERIES;
 /// reaching every key, so a write or a query is sent rather than lost.
 pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 
+/// The declarations of one kind of a table that lays its rows out in itself, on a policy with no pool
+/// and no allocator behind it: [`MAX_REMOTE_DECLS`], but 256 where a host's build bounds a peer by
+/// more than 1,024, as [`INLINE_KEY_ALIASES`] is held.
+pub const INLINE_REMOTE_DECLS: usize =
+    if MAX_REMOTE_DECLS > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        256
+    } else {
+        MAX_REMOTE_DECLS
+    };
+
 /// Maximum number of replies ONE session's consolidating gets hold back, the latest
 /// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):
 /// the rows of the session's one table of held replies
-/// (`crate::reply_hold::HeldReplies`). A reply of a key past them is handed to the
+/// (`crate::reply_hold::HeldReplies`) and, past those, of its key arena. A reply of a key past them is handed to the
 /// get's callback at once, unconsolidated, and counted. A queryable writes each reply
 /// as it makes it (`crate::reply_pass::ReplyPass`), so this count bounds none of its
 /// replies.
@@ -668,15 +691,34 @@ pub const MAX_RAWETH_ENDPOINT_LEN: usize = generated::MAX_RAWETH_ENDPOINT_LEN;
 /// A JOIN from one more is not admitted while every row is held.
 pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 
+/// The members of a group whose table is memory from the session's open on (a static block, a heap's):
+/// [`MAX_GROUP_MEMBERS`], but 32 where a host's build bounds a group by more than 256, as
+/// [`INLINE_KEY_ALIASES`] is held.
+pub const INLINE_GROUP_MEMBERS: usize =
+    if MAX_GROUP_MEMBERS > 256 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        32
+    } else {
+        MAX_GROUP_MEMBERS
+    };
+
 /// The multicast groups a session joins at once, the one its listen key names among them; an
 /// open of more is refused. A session joins at most one a group slot of a set of links names.
 pub const MAX_SESSION_GROUPS: usize = generated::MAX_SESSION_GROUPS;
 
 /// The keyexpr ids one member of a multicast group may hold declared to a session whose group
-/// lends its records: no member takes the room of another's. A declaration of one more new id is
-/// refused and counted as one past the alias table's room is, and a key the member names by it is
-/// dropped, as one naming an undeclared id is.
+/// lends its records. A declaration of one more new id is refused and counted as one past the alias
+/// table's room is, and a key the member names by it is dropped, as one naming an undeclared id is.
 pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
+
+/// The rows a group's face is held to for each of its members, together and at least:
+/// [`MAX_MEMBER_KEYEXPRS`], but 16 where a host's build lets a member declare more than 1,024, as
+/// [`INLINE_KEY_ALIASES`] is held.
+pub const KEPT_MEMBER_KEYEXPRS: usize =
+    if MAX_MEMBER_KEYEXPRS > 1024 && !cfg!(any(target_os = "none", feature = "bounded-heapless")) {
+        16
+    } else {
+        MAX_MEMBER_KEYEXPRS
+    };
 
 /// The nodes a session's gossip holds beside its own: the rows of the nodes a face reached or a
 /// list told of. A node told of when every row is held is not kept, not dialled and counted, and

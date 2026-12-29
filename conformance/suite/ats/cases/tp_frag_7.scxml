@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-7 (purposes/transport.toml): the implementation marks the first Fragment of a message, and
+  TP-FRAG-7 (purposes/transport): the implementation marks the first Fragment of a message, and
   no other, on a session of the patch.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

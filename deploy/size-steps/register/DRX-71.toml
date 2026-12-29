@@ -1,0 +1,13 @@
+title = "a table given back writes its head once"
+design = "docs/size/steps/decl-receive.md"
+section = "58"
+status = "branch"
+branch = "drx-one-unhang-1228"
+change = "I092cee0ca43306336b75acb90d95bb16a48a2962"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-64"]
+# A payment of what DRX-55 to DRX-64 left in the images.
+estimate = [-350, 0]
+deletes = ["the head written back and emptied again at each row a table gives back"]

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-12 (purposes/network.toml): a node reads the key expressions
+  TP-DECL-12 (purposes/network): a node reads the key expressions
   its peer declares under 17 expression ids at once.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

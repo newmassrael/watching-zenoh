@@ -171,7 +171,9 @@ pub(super) fn publishes(listener: &IpEngine, key: &str) -> wz_capi_port::FilterI
             key,
             super::filter_key(None),
             wz_session_core::link_restriction::EntityLinks::ANY,
-            super::publisher_ask(super::levels_to(Locality::Remote), true),
+            wz_session_core::session_tables::own_key::RowAsk::WriteFilter(
+                &mut super::publisher_ask(super::levels_to(Locality::Remote), true),
+            ),
         )
         .expect("a session with ids left declares")
         .0
@@ -275,7 +277,8 @@ fn a_subscriber_of_the_session_tells_the_key_to_the_links_left() {
 
 /// Where a peer's subscriber stands already, a publisher's declaration sends its peer what
 /// `at-declare` sends it, in as many frames, and its puts after it; a peer that declared nothing is
-/// asked with the key whole, told no key and sent no put, until it declares a subscriber too.
+/// asked with the key whole, told no key and, its answer ended, sent no put, until it declares a
+/// subscriber too.
 /// CONTROL: under `at-declare` both peers are told the key. Turned red by an Interest that names the
 /// key by an id its link was not told (`SessionTables::names_filter_on`), or one that goes whole or
 /// in a frame of its own where the key was told.
@@ -304,6 +307,8 @@ fn a_publisher_whose_peer_stands_is_declared_as_at_declare_declares_it() {
                 }
                 sim.rest(&listener);
             };
+            // Each peer ends its answer, before which a put goes to one that declared nothing.
+            sim.rest(&listener);
             bare();
             let sent = |peer: &StandIn| {
                 peer.seen(|s| {
@@ -337,11 +342,12 @@ fn a_publisher_whose_peer_stands_is_declared_as_at_declare_declares_it() {
 
 /// A publisher declared where its one peer's subscriber stands, and asked for its filter's verdict,
 /// asks that peer's declarations once, the verdict and its key told off the one answer, as under
-/// `at-declare`, whose verdict asks them once too. It asks them a second time only where the verdict's answer is no: once the
-/// peer answered an Interest, a subscriber around the key opens no filter yet and has the key told
-/// all the same, and where none meets it the key is held back. Turned red by a key that asks for
-/// itself (`Offer::passes_over` with no answer handed it), or a verdict that asks again what the
-/// declaration asked (`SessionTables::peers_meet`).
+/// `at-declare`, whose verdict asks them once too: a subscriber around the key opens the filter,
+/// which the peer has not answered, whatever other filter it answered. It asks them a second time
+/// only where the verdict's answer is no, and the key, which none meets, is held back. Turned red by
+/// a key that asks for itself (`Offer::passes_over` with no answer handed it), a verdict that asks
+/// again what the declaration asked (`SessionTables::peers_meet`), or a filter read by equality for
+/// another one's answer (`Peers::declares_asked`).
 #[cfg(feature = "std")]
 #[test]
 fn a_publishers_declaration_asks_its_peer_once() {
@@ -353,8 +359,7 @@ fn a_publishers_declaration_asks_its_peer_once() {
         let (listener, to) = listening(&sim, policy);
         let peer = dials(&sim, &listener, to, 3, 1);
         if answers {
-            // A declaration that answers this filter's Interest makes the peer one that answers
-            // them, whether or not the build's own peers do.
+            // The peer answers this filter's Interest, whether or not the build's own peers answer.
             publishes(&listener, "lab/first");
             sim.rest(&listener);
             let asked = peer.seen(|s| s.interest_ids.last().copied());
@@ -376,7 +381,7 @@ fn a_publishers_declaration_asks_its_peer_once() {
             for (subscribes, answers, shut, asks) in [
                 ("lab/**", false, false, 1),
                 ("lab/x", true, false, 1),
-                ("lab/**", true, true, 2),
+                ("lab/**", true, false, 1),
                 ("other/**", true, true, 2),
             ] {
                 let there = ran(

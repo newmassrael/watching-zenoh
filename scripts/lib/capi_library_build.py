@@ -61,8 +61,8 @@ whose cdylib is the library, `PRESET` a preset file by its path: a profile of wz
   of another is refused by what moved. The first link a plan is traced on is compiled by it too,
   where that link is the target's own;
 * `--record-profile` makes such a record: it BUILDS the library `--print` would, instrumented and laid
-  out by no plan, runs the scenes of the list beside RECORD against it on this host
-  (`profile_scenes.py`), and writes the merged counts to RECORD, a `.profdata`, and the key of the
+  out by no plan, runs the scenes of the list beside RECORD (or of `--scenes LIST`)
+  against it on this host (`profile_scenes.py`), and writes the merged counts to RECORD, a `.profdata`, and the key of the
   library to the `.json` beside it. The instrumented library is kept under the target directory's
   `wz-capi-build/record/` and is never packaged;
 * the features are spelled through the crate's own dependency key on `wz-capi-pico`, read from
@@ -1069,10 +1069,11 @@ def make_record(built: Resolution, target: str, record: pathlib.Path, extra: lis
                 without: Iterable[str] = (), host: str | None = None, profdata: pathlib.Path | None = None,
                 rustc: str | None = None, recorder: Callable[..., bytes] = profile_scenes.record,
                 headers: Callable[[pathlib.Path], None] | None = None,
-                runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
+                runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+                scenes_file: pathlib.Path | None = None) -> None:
     """Write the record of the library `built` to `record` and its key beside it (module doc): the library
-    compiled as its release is with its runs counted, and every scene of the list beside `record` run
-    against it on this host (`host`, this one's when not given), whose own library it must be, with the
+    compiled as its release is with its runs counted, and every scene of the list beside `record` (or
+    `scenes_file`, where `record` is written apart from it) run against it on this host (`host`, this one's when not given), whose own library it must be, with the
     headers of its arm (`headers`, which stages them) before the program."""
     import pico_windows_package
 
@@ -1086,12 +1087,12 @@ def make_record(built: Resolution, target: str, record: pathlib.Path, extra: lis
     if target != runs_on:
         raise Refusal(f"the scenes of a {target} library run on a {target} host, and this one is {runs_on}")
     form = form_items(target, without) if release_form else ()
-    scenes_file = record.parent / library_profile.SCENES
+    scenes_file = scenes_file or record.parent / library_profile.SCENES
     try:
         listed = scenes_file.read_bytes()
         scenes = profile_scenes.read_scenes(listed.decode("utf-8"))
     except (OSError, UnicodeDecodeError, profile_scenes.Refusal) as err:
-        raise Refusal(f"no list of scenes beside {record.name}: {err}") from err
+        raise Refusal(f"no list of scenes for {record.name}: {err}") from err
     where = out_dir / "record"
     shutil.rmtree(where, ignore_errors=True)
     where.mkdir(parents=True)
@@ -1128,6 +1129,7 @@ def make_record(built: Resolution, target: str, record: pathlib.Path, extra: lis
                           rustc or run(["rustc", "-vV"], lib.manifest.parent), listed, counts)
     except library_profile.Refusal as err:
         raise Refusal(str(err)) from None
+    record.parent.mkdir(parents=True, exist_ok=True)
     record.write_bytes(counts)
     record.with_suffix(".json").write_text(library_profile.key_text(key), encoding="utf-8", newline="\n")
 
@@ -1565,9 +1567,11 @@ def selftest() -> int:
                           [scene.name for scene in scenes], profdata))
             return b"merged"
 
-        def making(record: pathlib.Path = made, *, target: str = linux, host: str = linux, runner=counting) -> bool:
+        def making(record: pathlib.Path = made, *, target: str = linux, host: str = linux, runner=counting,
+                   scenes: pathlib.Path | None = None) -> bool:
             make_record(built, target, record, [], release_form=True, host=host, profdata=where / "llvm-profdata",
-                        rustc=rustc, recorder=counts_of, headers=lambda include: include.mkdir(), runner=runner)
+                        rustc=rustc, recorder=counts_of, headers=lambda include: include.mkdir(), runner=runner,
+                        scenes_file=scenes)
             return True
 
         expect("a record is refused to a Windows library, to another host's, by a name that is none and without a "
@@ -1593,6 +1597,11 @@ def selftest() -> int:
                record_config(pinned, linux, [], features, limits, named, made, where / "form", rustc).is_file()
                and refused(lambda: record_config(pinned, linux, [], features, ["WZ_LIMIT_A=2"], named, made,
                                                  where / "form", rustc), "build: "))
+        apart = where / "product" / made.name
+        expect("a record written apart from the list of its scenes is the one written beside it",
+               making(apart, scenes=made.parent / library_profile.SCENES)
+               and apart.with_suffix(".json").read_text("utf-8") == made.with_suffix(".json").read_text("utf-8")
+               and not (apart.parent / library_profile.SCENES).exists())
         failed: list[list[str]] = []
 
         def failing(cmd, **_kw):
@@ -1838,6 +1847,8 @@ def main(argv: list[str]) -> int:
                     help="the repository's own list the package is laid out by; nothing is built")
     ap.add_argument("--profile-record", type=pathlib.Path, metavar="RECORD",
                     help="the .profdata the library is compiled by, its key beside it (library_profile.py)")
+    ap.add_argument("--scenes", type=pathlib.Path, metavar="LIST",
+                    help="the list --record-profile runs, where RECORD is written apart from it")
     ap.add_argument("presets", nargs="*", type=pathlib.Path)
     args = ap.parse_args(argv)
     if args.selftest:
@@ -1858,6 +1869,8 @@ def main(argv: list[str]) -> int:
         ap.error("--print and --record-profile take --manifest-path, --crate, --target and one preset or more")
     if args.record_profile is not None and (args.run_text or args.profile_record):
         ap.error("--record-profile builds a library laid out by no plan and compiled by no record")
+    if args.scenes is not None and args.record_profile is None:
+        ap.error("--scenes is the list --record-profile runs")
     if (args.without or args.run_text or args.profile_record) and not args.release_form:
         ap.error("--without, --run-text and --profile-record change --release-form, which is not given")
     if args.record_profile is not None:
@@ -1865,7 +1878,8 @@ def main(argv: list[str]) -> int:
             built = resolution(args.manifest_path.resolve(), args.crate, args.target,
                                [p.resolve() for p in args.presets], os.environ)
             make_record(built, args.target, args.record_profile.resolve(), args.with_config,
-                        release_form=args.release_form, without=args.without)
+                        release_form=args.release_form, without=args.without,
+                        scenes_file=args.scenes.resolve() if args.scenes else None)
         except (Refusal, build_normalization.NormalizationError, OSError) as err:
             print(f"  capi-library-build REFUSED: {err}", file=sys.stderr)
             return 2

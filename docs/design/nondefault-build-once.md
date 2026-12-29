@@ -245,7 +245,7 @@ only an unheard leg may run is reported as not known, which is red and is not a 
 Unchanged: the `LEGS` and `SKIPS` rows; the row checks (malformed row, scope word, a bare name
 prefix, an undeclared `--test-target`, `--all-features` refused by name, the `@env` word shape);
 each leg's feature arguments, filter, `--skip` arguments from `SKIPS` and handoffs, and `@env`
-words; `runtime-tokio-uring`'s memlock provisioning and its verdict; `ran < 1` is a FAIL; the
+words; `ran < 1` is a FAIL; the
 leg's label line; `--list`, `--list-legs` and `--all-legs`; `WZ_LEGS_SHARD(S)` and
 `shard_matrix_binding.py`'s hold on the matrix; `WZ_KEEP_TEST_EXECUTABLES=1`.
 

@@ -593,18 +593,18 @@ fn named_after(
 }
 
 /// A key written after an id that the session's other link declared, or declared
-/// again, once every row that said so is gone: it is not known, and is never read
-/// under the word the alias's own link had for that id, nor under the other side's.
-/// One link alone has every word there was, and its alias keeps its key.
+/// again, once the row that wrote it is gone: it is the key that id named there, by
+/// what every link said up to there, and never the word the alias's own link had for
+/// that id, or one that came after.
 #[test]
-fn an_alias_of_a_gone_row_is_never_read_off_one_link_of_two() {
+fn an_alias_of_a_gone_row_is_read_off_every_link_where_it_stood() {
     const OTHER: bool = true;
     let key = |id, name| declare_kexpr(id, name);
     let alias = || declare_alias(9, 5, "/x");
-    let read = |records: &[(bool, bool, Vec<u8>)]| {
+    let read = |records: &[(bool, bool, Vec<u8>)], more: &[bool]| {
         let mut all = records.to_vec();
-        // A row more on each link, past which a list of one holds nothing before it.
-        for link in [false, OTHER] {
+        // A row more on a link, past which a list of one holds nothing before it.
+        for &link in more {
             all.push((
                 link,
                 true,
@@ -623,24 +623,44 @@ fn an_alias_of_a_gone_row_is_never_read_off_one_link_of_two() {
         // A flow's own list has the one of its QUIC datagrams after it.
         assert_eq!(grouping.owners(0), grouping.owners(2), "one session");
         let packets = 4 + all.len();
-        [5, 9].map(|id| named_after(&d, &grouping, packets, id))
+        let kept = [5, 9].map(|id| named_after(&d, &grouping, packets, id));
+        // What no row went from says the same.
+        let of_all = [5, 9].map(|id| named_after(&whole, &grouping, packets, id));
+        assert_eq!(kept, of_all);
+        kept
     };
     let known = |name: &str| Ok(String::from(name));
-    let unknown = || Err(UnresolvedCause::LetGo);
+    const BOTH: &[bool] = &[false, OTHER];
     let again = [
         (false, true, key(5, "demo/old")),
         (OTHER, true, key(5, "demo/new")),
         (false, true, alias()),
     ];
-    assert_eq!(read(&again), [known("demo/new"), unknown()]);
+    assert_eq!(read(&again, BOTH), [known("demo/new"), known("demo/new/x")]);
     let peers = [
         (false, false, key(5, "demo/peer")),
         (OTHER, true, key(5, "demo/own")),
         (false, true, alias()),
     ];
-    assert_eq!(read(&peers), [known("demo/own"), unknown()]);
+    // The two sides name two keys by it, and a declaration does not say whose it means.
+    let undeclared = || Err(UnresolvedCause::NoDeclaration);
+    assert_eq!(read(&peers, BOTH), [known("demo/own"), undeclared()]);
+    // The row that says what it is written after is held still, or gone too.
     let elsewhere = [(OTHER, true, key(5, "demo/own")), (false, true, alias())];
-    assert_eq!(read(&elsewhere), [known("demo/own"), unknown()]);
+    for more in [&[false], BOTH] {
+        assert_eq!(
+            read(&elsewhere, more),
+            [known("demo/own"), known("demo/own/x")]
+        );
+    }
+    let none = [(OTHER, true, undeclare_kexpr(5)), (false, true, alias())];
+    assert_eq!(read(&none, BOTH), [undeclared(), undeclared()]);
+    // Declared again and again since, past where what no row reads is given up.
+    let mut since = elsewhere.to_vec();
+    for step in 0..1_000 {
+        since.push((OTHER, true, key(5, ["demo/b", "demo/c"][step % 2])));
+    }
+    assert_eq!(read(&since, BOTH), [known("demo/c"), known("demo/own/x")]);
 
     let mut tap = Tap::new();
     tap.send(&key(5, "demo/a"));

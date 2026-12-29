@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-CLOSE-6 (purposes/transport.toml): a session whose last link has ended is closed, though the
+  TP-CLOSE-6 (purposes/transport): a session whose last link has ended is closed, though the
   Close that ended the link was of the link alone.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

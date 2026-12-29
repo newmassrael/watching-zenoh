@@ -830,7 +830,10 @@ void wz_capi_c_segment_put_options_default(
  * was refused before any piece (`refusal` says why, no number used); the
  * failing put's code, after `result->sent` pieces, when one failed (the
  * number is used); Z_ENULL for a null sender, publisher, or message with
- * a length. */
+ * a length. A piece one peer took and another missed does not stop the
+ * message, which the peers that took it join from every piece: the code
+ * of the first such piece is answered once every piece was put, with
+ * `result->sent` equal to `result->pieces`. */
 z_result_t wz_capi_c_segment_sender_put(
     const wz_capi_c_loaned_segment_sender_t *this_,
     const z_loaned_publisher_t *publisher, const uint8_t *message,
@@ -1587,9 +1590,9 @@ typedef struct wz_capi_c_entity_ext_t {
  * publish begins once every link it may use, a multicast group among them, has
  * room for it, or for as much of it as the link's queue holds, and is dropped on all of them while one has
  * not. Once begun it goes on to its end on every link, however long that takes.
- * A link lost on the way is a lost link as any other, as one lost with a short
- * publish still in its stack is: the code does not count it, and the node at
- * its end may have received none of the publish. */
+ * Where a link it waits for is lost on the way, the others have the publish
+ * whole and the node at that link's end may have received none of it: the code
+ * is Z_EGENERIC. One lost with a short publish still in its stack is not told. */
 typedef struct wz_capi_c_publish_ext_t {
   uint64_t link_mask;
   uint32_t attempts;
@@ -1931,6 +1934,16 @@ bool wz_capi_c_internal_time_base_check(
  * step, made on another thread are refused with
  * WZ_CAPI_C_E_NOT_DRIVE_THREAD. A write made while no link is up is
  * refused and counted (writes_not_sent).
+ *
+ * INSIDE A CALL. The program's open, send, close and drained may call the
+ * transport's functions, and any function of the session whose link they
+ * are called for: none of those waits there for the call to return. One
+ * that would send, declare, ask or close is refused with Z_EGENERIC, a
+ * step with WZ_CAPI_C_E_STEP_REENTERED (or, of a session the library
+ * drives, one of timeout_ms 0 with nothing to do answers Z_OK, having done
+ * nothing), and one that lets go of something leaves it to the session's
+ * next step. The session itself is not dropped from inside a call of its
+ * own transport.
  *
  * THE STRUCTS. Each carries its size first: struct_size is the
  * program's sizeof. A struct the program hands is read no further than
@@ -2570,6 +2583,8 @@ z_result_t wz_capi_c_transfer_endpoint_find_channel(
 /* Take payload, a sample received at now_ms on the key of channel, which the
  * node from put (NULL: a node the program does not know). An offer the
  * endpoint has room for is taken; one it has none for is answered busy.
+ * While the endpoint keeps as many such answers for its next puts as it has
+ * room for, one more is not answered, as if the network had lost it.
  *
  * Z_OK, a message for another node among them; Z_ENULL for a NULL or
  * dropped endpoint, or a NULL payload with a length; Z_EINVAL for a channel
@@ -2802,9 +2817,9 @@ z_result_t wz_capi_c_transfer_endpoint_bind(
     z_owned_string_t *refusal);
 
 /* Drive a bound endpoint at its clock's now: what waited for it happens,
- * and every sample it owes is put; one the session drops for congestion,
- * or whose retry is spent with no link having had room, is put again at the
- * next drive, and one to a node no link of the session reaches is
+ * and every sample it owes is put; one that finds no room on a link that is
+ * up is put again at the next drive, until the receiver has taken none for
+ * stall_ms, and one to a node no link of the session reaches is
  * unreachable. next_ms (may be NULL) receives how many milliseconds may
  * pass before it is driven again, UINT64_MAX while nothing waits. Drive it
  * after the session's step, after a send or a cancel, and when next_ms has

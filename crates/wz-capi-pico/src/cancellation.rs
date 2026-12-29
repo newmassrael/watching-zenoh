@@ -140,6 +140,13 @@ unsafe fn token_ref<'a>(
 /// (`crate::process_pool`). `None` when the pool has no free slot, counted as its refusal.
 #[cfg(feature = "object-pool")]
 fn new_token() -> Option<Strong<CancellationToken>> {
+    #[cfg(test)]
+    if !pool_hold::is_held_here() {
+        std::eprintln!(
+            "a token made without `pool_of_tokens_held` is refused in this crate's tests"
+        );
+        return None;
+    }
     let place = crate::process_pool::take::<Lodging<CancellationToken>>(
         crate::object_slot::Kind::CancellationToken,
     )?;
@@ -224,6 +231,10 @@ pub unsafe extern "C" fn z_cancellation_token_new(
 /// soon as the handlers had run, so a reply callback already executing on a
 /// drive task could still be running when `cancel` returned.
 ///
+/// Called from inside a callback of the library, of this get, of another or of anything else, on
+/// any session, it answers `Z_OK` without that wait: the gets are ended and hand out nothing more,
+/// and a get whose callback runs lets go of its closure once, after that callback returns.
+///
 /// # Safety
 /// `token` must be null or a live loaned token.
 #[no_mangle]
@@ -232,7 +243,8 @@ pub unsafe extern "C" fn z_cancellation_token_cancel(
 ) -> ZResult {
     crate::ffi::guarded(|| match token_ref(token as *const _) {
         Some(shared) => {
-            shared.cancel();
+            // SAFETY: every session of this library is an `Engine`.
+            shared.cancel_unless_inside(|| unsafe { crate::session::Engine::is_in_any_call() });
             Z_OK
         }
         None => crate::abi::vacant_code(token.cast_const(), crate::result::Z_EINVAL),
@@ -291,7 +303,7 @@ pub unsafe extern "C" fn z_cancellation_token_clone(
 ///
 /// # Safety
 /// `handle` is a live count `Strong::into_raw` gave up, given up by its owner.
-unsafe fn release_token(handle: *mut c_void) {
+pub(crate) unsafe fn release_token(handle: *mut c_void) {
     // SAFETY: the caller's: a live handle is a count, let go of once here.
     drop(unsafe { Strong::<CancellationToken>::from_raw(handle) });
 }
@@ -404,14 +416,52 @@ pub unsafe extern "C" fn z_internal_cancellation_token_check(
     crate::abi::obj_check(token.cast())
 }
 
-/// Held by each test that makes tokens in the pool of tokens: the pool is the process's and
-/// libtest runs the tests on threads of one process, so a test that fills it would refuse
-/// another's token, and one that counts it would count another's.
 #[cfg(all(test, feature = "object-pool"))]
-pub(crate) fn pool_of_tokens_held() -> std::sync::MutexGuard<'static, ()> {
-    static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    HELD.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+pub(crate) use pool_hold::pool_of_tokens_held;
+
+/// The pool of tokens, held by one test at a time: the pool is the process's and libtest runs the
+/// tests on threads of one process, so a test that fills it would refuse another's token, and one
+/// that counts it would count another's. A thread that makes a token outside the hold is refused
+/// it ([`new_token`]), so a test that does not take the hold fails by itself, whatever runs beside
+/// it.
+#[cfg(all(test, feature = "object-pool"))]
+mod pool_hold {
+    use core::cell::Cell;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    std::thread_local! {
+        /// Whether this thread makes its tokens inside a hold.
+        static HELD_HERE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The hold of the test that took it, on the thread that took it.
+    pub(crate) struct PoolHeld(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+    /// Hold the pool until the value is dropped, waiting for the test that holds it.
+    pub(crate) fn pool_of_tokens_held() -> PoolHeld {
+        static HELD: Mutex<()> = Mutex::new(());
+        let held = PoolHeld(HELD.lock().unwrap_or_else(PoisonError::into_inner));
+        held.on_a_thread_of_the_test()();
+        held
+    }
+
+    impl PoolHeld {
+        /// What a thread the test starts calls first to make tokens inside the same hold. The test
+        /// keeps the hold for as long as that thread is to be waited for.
+        pub(crate) fn on_a_thread_of_the_test(&self) -> impl FnOnce() + Send + 'static {
+            || HELD_HERE.set(true)
+        }
+    }
+
+    impl Drop for PoolHeld {
+        fn drop(&mut self) {
+            HELD_HERE.set(false);
+        }
+    }
+
+    pub(super) fn is_held_here() -> bool {
+        HELD_HERE.get()
+    }
 }
 
 #[cfg(test)]
@@ -481,6 +531,32 @@ mod tests {
         assert!(token.handle.is_null() && copy.handle.is_null());
     }
 
+    /// The clear pico's header reaches with what slot 0 of a token holds lets go of that handle's
+    /// count and of no other, and a null is nothing to clear. Turned red by a clear that reads the
+    /// handle as a place holding a count.
+    #[test]
+    fn the_headers_clear_lets_go_of_the_one_count_it_is_handed() {
+        #[cfg(feature = "object-pool")]
+        let _held = pool_of_tokens_held();
+        let mut token = z_owned_cancellation_token_t::null_value();
+        let mut copy = z_owned_cancellation_token_t::null_value();
+        // SAFETY: every handle is this frame's, each live one let go of once.
+        unsafe {
+            assert_eq!(z_cancellation_token_new(&mut token), Z_OK);
+            assert_eq!(
+                z_cancellation_token_clone(&mut copy, z_cancellation_token_loan(&token)),
+                Z_OK
+            );
+            let counted =
+                core::mem::ManuallyDrop::new(Strong::<CancellationToken>::from_raw(token.handle));
+            assert_eq!(Strong::strong_count(&counted), 2, "CONTROL");
+            crate::header_internals::_z_cancellation_token_clear(copy.handle);
+            assert_eq!(Strong::strong_count(&counted), 1);
+            crate::header_internals::_z_cancellation_token_clear(core::ptr::null_mut());
+            z_cancellation_token_drop(z_cancellation_token_move(&mut token));
+        }
+    }
+
     /// A token taken from its loan is the new owner's, a cancel through it seen by the clone made
     /// before, and the loaned block is null, so its own drop lets nothing go; a null source is
     /// refused with `dst` null. Turned red by a take that keeps the source's handle
@@ -521,6 +597,27 @@ mod tests {
             assert!(!z_internal_cancellation_token_check(&taken));
             z_cancellation_token_drop(z_cancellation_token_move(&mut copy));
         }
+    }
+
+    /// A token is refused before the hold of its pool and after it, and made inside it. Turned red by
+    /// a `new_token` that asks nothing of the hold, or a hold that outlives its drop.
+    #[cfg(feature = "object-pool")]
+    #[test]
+    fn a_token_is_made_inside_the_hold_of_its_pool_alone() {
+        fn made() -> ZResult {
+            let mut token = z_owned_cancellation_token_t::null_value();
+            // SAFETY: a local handle, let go of once where it was made.
+            unsafe {
+                let made = z_cancellation_token_new(&mut token);
+                z_cancellation_token_drop(z_cancellation_token_move(&mut token));
+                made
+            }
+        }
+        assert_eq!(made(), Z_ERR_SYSTEM_OUT_OF_MEMORY, "no hold yet");
+        let held = pool_of_tokens_held();
+        assert_eq!(made(), Z_OK, "inside the hold");
+        drop(held);
+        assert_eq!(made(), Z_ERR_SYSTEM_OUT_OF_MEMORY, "the hold is over");
     }
 
     /// A token made with the heap refusing every allocation is made, cloned, cancelled and let go

@@ -37,6 +37,9 @@ pub trait SampleCallback: Send + Sync {
     {
         while next.next(sample) {
             self.hand(sample, shows_timestamp);
+            if !next.more() {
+                break;
+            }
         }
     }
 }
@@ -48,6 +51,14 @@ pub trait SampleStretch<'s> {
     /// Write the next sample over `sample`, the one handed last if any was: whether there was one. Answered no,
     /// it is not asked again. One that is asked of every sample of a run is `#[inline(always)]`.
     fn next(&mut self, sample: &mut SampleRef<'s>) -> bool;
+
+    /// The sample written last was handed: whether another may follow it, asked before
+    /// [`Self::next`] is. Answered no, neither is asked again. Between two samples the stretch's
+    /// host does what its links are owed by the clock. Defaults to asking [`Self::next`] alone.
+    #[inline(always)]
+    fn more(&mut self) -> bool {
+        true
+    }
 
     /// [`Self::next`] by a call: one body for every callback whose loop is not the one a stretch is
     /// made for.
@@ -201,6 +212,37 @@ mod tests {
             self.0 = rest;
             true
         }
+    }
+
+    /// The provided body asks for no sample past the one a stretch says is its last. Turned red by a
+    /// body that asks for one more to learn that none follows.
+    #[test]
+    fn a_stretch_that_says_its_last_was_handed_is_asked_for_no_other() {
+        struct Told<'p>(&'p [&'p [u8]]);
+
+        impl<'s, 'p: 's> SampleStretch<'s> for Told<'p> {
+            fn next(&mut self, sample: &mut SampleRef<'s>) -> bool {
+                let (payload, rest) = self.0.split_first().expect("asked only while more follow");
+                sample.payload = payload;
+                self.0 = rest;
+                true
+            }
+
+            fn more(&mut self) -> bool {
+                !self.0.is_empty()
+            }
+        }
+
+        let heard = Heard(Mutex::new(Vec::new()));
+        let payloads: [&[u8]; 2] = [b"a", b"bb"];
+        let mut sample = SampleRef::new(
+            "demo/run",
+            b"unsaid",
+            SampleKind::Put,
+            crate::reliability::Reliability::Reliable,
+        );
+        heard.hand_each(&mut sample, true, Told(&payloads));
+        assert_eq!(*heard.0.lock().unwrap(), payloads);
     }
 
     /// A callback that hands each sample alone is handed every sample of a stretch by the provided

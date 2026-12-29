@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-ROUTE-3", words = ["A router declares to a face the", ", queryables and tokens", "of its other faces ... by B-INT-2"] },
+    { of = "B-INT-1", words = ["bit 2 Q (queryables), bit 3 T (tokens)"] },
+]
+configuration = "CF-ROUTER-TWO"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt2 has declared a queryable and a liveliness token on b/x."
+when = "lt1 sends an Interest of mode current and future for the queryables and the tokens that match b/**."
+then = "lt1 reads one declaration of a queryable and one of a token on b/x, each with the id of its Interest, before the final declaration of that id."

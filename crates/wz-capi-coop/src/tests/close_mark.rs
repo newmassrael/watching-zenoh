@@ -91,7 +91,7 @@ fn over_tcp() -> super::Stated {
 /// made on the reader's own thread, which waits for no reader, and its wait is made after it on
 /// another, given 30 ms. CONTROL: the close left the link held. Turned red by a close that reads
 /// the link beside the reader or waits past its time (`Session::let_go_link_by`), or by a reader
-/// that waits for a peer whose time is spent (`CloseMark::expire`, `Session::let_go_links`).
+/// that waits for a peer whose time is spent (`Standing::EXPIRED`, `Session::let_go_links`).
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
@@ -106,7 +106,7 @@ fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
         assert_eq!(engine.links_held(), 1, "CONTROL: the close left the link");
         waited = sim.waits_on_one_stream();
         std::thread::scope(|threads| {
-            threads.spawn(|| engine.let_go_link_by(30_000, engine.holders_wait()));
+            threads.spawn(|| engine.let_go_link_by(30_000, &mut crate::engine::HoldersWait::new()));
         });
         assert_eq!(engine.links_held(), 1, "nothing is freed under the reader");
         assert_eq!(

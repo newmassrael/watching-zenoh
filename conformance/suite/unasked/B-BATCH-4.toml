@@ -1,0 +1,6 @@
+[[unasked]]
+because = "waits"
+why = '''
+It waits for a configuration whose session agrees on compression, which no primitive asks an
+implementation for.
+'''

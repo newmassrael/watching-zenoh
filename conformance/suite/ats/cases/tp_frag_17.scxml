@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-17 (purposes/transport.toml): a Frame of a number the receiver had ends no message in
+  TP-FRAG-17 (purposes/transport): a Frame of a number the receiver had ends no message in
   Fragments.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

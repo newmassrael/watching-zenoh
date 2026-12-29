@@ -360,7 +360,7 @@ impl core::fmt::Display for ReplyError {
 impl core::error::Error for ReplyError {}
 
 /// The body of an answer, borrowed: what [`AnswerParts::body`] carries and what a staged reply
-/// holds (`crate::reply_stage::PartsKind`). `#[non_exhaustive]`: whether a buffer of shared
+/// is read by (`crate::reply_stage::PartsKind`). `#[non_exhaustive]`: whether a buffer of shared
 /// memory is a body is a feature of the build, so a match outside this crate names a wildcard.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
@@ -450,6 +450,25 @@ impl<'a> AnswerParts<'a> {
             source_info: None,
             #[cfg(feature = "storage-profile")]
             qos: None,
+        }
+    }
+
+    /// The answer of these parts under the query's own key, sent as named: what a test states of a
+    /// staged reply.
+    #[cfg(all(test, feature = "storage-profile"))]
+    pub(crate) const fn stated(
+        body: PartsBody<'a>,
+        encoding: Option<crate::reply_stage::ReplyEncoding<'a>>,
+        timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
+        attachment: Option<crate::byte_run::ReplyRun<'a>>,
+        source_info: Option<&'a crate::sample::SourceInfo>,
+    ) -> Self {
+        Self {
+            encoding,
+            timestamp,
+            attachment,
+            source_info,
+            ..Self::bare(None, body, false)
         }
     }
 

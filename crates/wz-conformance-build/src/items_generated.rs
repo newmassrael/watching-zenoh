@@ -92,6 +92,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-report", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),
     ("thread-names", &["core", "pico", "c"]),
+    ("lease-beside-read", &["core", "pico"]),
     ("locality-check", &["core", "pico"]),
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
@@ -222,7 +223,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("ext-body-rules", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
-    ("get-legs-by-face", &["core", "pico", "c"]),
     ("unheld-token-retraction", &["core", "pico"]),
     ("declaration-repeats-once", &["core", "pico"]),
     ("sourced-tokens", &["core", "pico"]),
@@ -239,7 +239,7 @@ pub const ARM: &[(&str, &[&str])] = &[
 /// Each limit, the environment name a build states it by, and its default.
 pub const LIMITS: &[(&str, &str, u64)] = &[
     ("MAX_KEYEXPR_BYTES", "WZ_LIMIT_MAX_KEYEXPR_BYTES", 256),
-    ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 4194304),
+    ("KEY_ARENA_BYTES", "WZ_LIMIT_KEY_ARENA_BYTES", 16777216),
     (
         "OPEN_COMMITTED_ROWS",
         "WZ_LIMIT_OPEN_COMMITTED_ROWS",
@@ -274,9 +274,9 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_LIVELINESS_SUBSCRIPTIONS",
         "WZ_LIMIT_MAX_LIVELINESS_SUBSCRIPTIONS",
-        8,
+        100,
     ),
-    ("MAX_LOCAL_TOKENS", "WZ_LIMIT_MAX_LOCAL_TOKENS", 8),
+    ("MAX_LOCAL_TOKENS", "WZ_LIMIT_MAX_LOCAL_TOKENS", 100),
     ("MAX_PUBLISHERS", "WZ_LIMIT_MAX_PUBLISHERS", 100),
     ("MAX_QUERIERS", "WZ_LIMIT_MAX_QUERIERS", 16),
     (
@@ -299,7 +299,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_DECLARED_KEYEXPRS",
         "WZ_LIMIT_MAX_DECLARED_KEYEXPRS",
-        332,
+        516,
     ),
     ("HELD_SESSIONS", "WZ_LIMIT_HELD_SESSIONS", 4),
     ("CALLBACK_THREADS", "WZ_LIMIT_CALLBACK_THREADS", 8),
@@ -309,12 +309,16 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_HELD_COMMITTED_SLOTS",
         4294967295,
     ),
-    ("HELD_SAMPLES", "WZ_LIMIT_HELD_SAMPLES", 18),
-    ("HELD_REPLIES", "WZ_LIMIT_HELD_REPLIES", 18),
-    ("HELD_QUERIES", "WZ_LIMIT_HELD_QUERIES", 18),
+    ("HELD_SAMPLES", "WZ_LIMIT_HELD_SAMPLES", 16384),
+    ("HELD_REPLIES", "WZ_LIMIT_HELD_REPLIES", 16384),
+    ("HELD_QUERIES", "WZ_LIMIT_HELD_QUERIES", 16384),
     ("HELD_CONFIGS", "WZ_LIMIT_HELD_CONFIGS", 8),
     ("HELD_HELLOS", "WZ_LIMIT_HELD_HELLOS", 16),
-    ("HELD_PAYLOAD_BYTES", "WZ_LIMIT_HELD_PAYLOAD_BYTES", 137024),
+    (
+        "HELD_PAYLOAD_BYTES",
+        "WZ_LIMIT_HELD_PAYLOAD_BYTES",
+        67108864,
+    ),
     ("HELD_ENCODINGS", "WZ_LIMIT_HELD_ENCODINGS", 16),
     (
         "MAX_ENCODING_SCHEMA_BYTES",
@@ -322,7 +326,6 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         255,
     ),
     ("CONFIG_ENTRIES", "WZ_LIMIT_CONFIG_ENTRIES", 32),
-    ("MAX_SCOUT_HELLOS", "WZ_LIMIT_MAX_SCOUT_HELLOS", 16),
     ("SCOUT_HELLO_LOCATORS", "WZ_LIMIT_SCOUT_HELLO_LOCATORS", 8),
     ("SCOUT_RECORD_BYTES", "WZ_LIMIT_SCOUT_RECORD_BYTES", 2048),
     (
@@ -334,7 +337,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_INBOUND_SUB_INTERESTS",
         "WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS",
-        16,
+        4096,
     ),
     (
         "MAX_INBOUND_KEY_INTERESTS",
@@ -344,13 +347,13 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "MAX_PEER_KEYEXPR_ALIASES",
         "WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES",
-        16,
+        65535,
     ),
     ("MAX_SHARED_KEY_IDS", "WZ_LIMIT_MAX_SHARED_KEY_IDS", 256),
     ("STATS_KEY_SERIES", "WZ_LIMIT_STATS_KEY_SERIES", 8),
-    ("MAX_REMOTE_DECLS", "WZ_LIMIT_MAX_REMOTE_DECLS", 256),
-    ("MAX_PENDING_REPLIES", "WZ_LIMIT_MAX_PENDING_REPLIES", 8),
-    ("MAX_PENDING_FINALS", "WZ_LIMIT_MAX_PENDING_FINALS", 8),
+    ("MAX_REMOTE_DECLS", "WZ_LIMIT_MAX_REMOTE_DECLS", 65535),
+    ("MAX_PENDING_REPLIES", "WZ_LIMIT_MAX_PENDING_REPLIES", 1024),
+    ("MAX_PENDING_FINALS", "WZ_LIMIT_MAX_PENDING_FINALS", 1024),
     (
         "MAX_REPLY_PAYLOAD_BYTES",
         "WZ_LIMIT_MAX_REPLY_PAYLOAD_BYTES",
@@ -379,7 +382,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     (
         "ADVANCED_CACHE_BYTES",
         "WZ_LIMIT_ADVANCED_CACHE_BYTES",
-        1632,
+        4194304,
     ),
     (
         "MAX_ADVANCED_PUBLISHERS",
@@ -396,11 +399,15 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_MAX_SAMPLE_MISS_LISTENERS",
         4,
     ),
-    ("MAX_ADVANCED_SOURCES", "WZ_LIMIT_MAX_ADVANCED_SOURCES", 16),
+    (
+        "MAX_ADVANCED_SOURCES",
+        "WZ_LIMIT_MAX_ADVANCED_SOURCES",
+        1024,
+    ),
     (
         "ADVANCED_SUBSCRIBER_PENDING_BYTES",
         "WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES",
-        1632,
+        1048576,
     ),
     ("MAX_LOCATOR_LEN", "WZ_LIMIT_MAX_LOCATOR_LEN", 270),
     (
@@ -413,9 +420,9 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_MAX_RAWETH_ENDPOINT_LEN",
         160,
     ),
-    ("MAX_GROUP_MEMBERS", "WZ_LIMIT_MAX_GROUP_MEMBERS", 32),
+    ("MAX_GROUP_MEMBERS", "WZ_LIMIT_MAX_GROUP_MEMBERS", 1000),
     ("MAX_SESSION_GROUPS", "WZ_LIMIT_MAX_SESSION_GROUPS", 4),
-    ("MAX_MEMBER_KEYEXPRS", "WZ_LIMIT_MAX_MEMBER_KEYEXPRS", 16),
+    ("MAX_MEMBER_KEYEXPRS", "WZ_LIMIT_MAX_MEMBER_KEYEXPRS", 65535),
     ("MAX_GOSSIP_NODES", "WZ_LIMIT_MAX_GOSSIP_NODES", 16),
     ("MAX_GOSSIP_LOCATORS", "WZ_LIMIT_MAX_GOSSIP_LOCATORS", 4),
     ("MAX_SCOUT_INTERFACES", "WZ_LIMIT_MAX_SCOUT_INTERFACES", 10),
@@ -447,22 +454,22 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ),
     ("ROUTER_MAX_TOKENS", "WZ_LIMIT_ROUTER_MAX_TOKENS", 64),
     ("ROUTER_MAX_INTERESTS", "WZ_LIMIT_ROUTER_MAX_INTERESTS", 64),
-    ("RX_POOL_BUFFERS", "WZ_LIMIT_RX_POOL_BUFFERS", 4),
+    ("RX_POOL_BUFFERS", "WZ_LIMIT_RX_POOL_BUFFERS", 1000),
     ("REASSEMBLY_CHAINS", "WZ_LIMIT_REASSEMBLY_CHAINS", 3),
     (
         "SESSION_MAX_PEER_KEYEXPR_ALIASES",
         "WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES",
-        16016,
+        65535,
     ),
     (
         "SESSION_MAX_REMOTE_DECLS",
         "WZ_LIMIT_SESSION_MAX_REMOTE_DECLS",
-        17040,
+        65535,
     ),
     (
         "SESSION_MAX_INBOUND_SUB_INTERESTS",
         "WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS",
-        16016,
+        65535,
     ),
     (
         "QUERIER_MAX_PENDING_QUERIES",
@@ -669,7 +676,6 @@ pub const PICO_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_MAX_TASKS", 11),
     ("WZ_LIMIT_MAX_FACES", 10),
     ("WZ_LIMIT_MAX_ACCEPT_PENDING", 1),
-    ("WZ_LIMIT_RX_POOL_BUFFERS", 2),
     ("WZ_LIMIT_APP_LINK_QUEUE_BYTES", 2050),
     ("WZ_LIMIT_UDP_PORT_SLOTS", 10),
 ];
@@ -690,8 +696,28 @@ pub const LIMIT_FLOORS: &[(&str, &[&str], u64, u64)] = &[(
 /// as the session core compiles it on such a target: its environment name and that value.
 pub const NO_OS_LIMITS: &[(&str, u64)] = &[
     ("WZ_LIMIT_KEY_ARENA_BYTES", 11984),
+    ("WZ_LIMIT_MAX_LIVELINESS_SUBSCRIPTIONS", 8),
+    ("WZ_LIMIT_MAX_LOCAL_TOKENS", 8),
+    ("WZ_LIMIT_MAX_DECLARED_KEYEXPRS", 332),
+    ("WZ_LIMIT_HELD_SAMPLES", 18),
+    ("WZ_LIMIT_HELD_REPLIES", 18),
+    ("WZ_LIMIT_HELD_QUERIES", 18),
+    ("WZ_LIMIT_HELD_PAYLOAD_BYTES", 137024),
+    ("WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS", 16),
+    ("WZ_LIMIT_MAX_PEER_KEYEXPR_ALIASES", 16),
     ("WZ_LIMIT_MAX_REMOTE_DECLS", 16),
+    ("WZ_LIMIT_MAX_PENDING_REPLIES", 8),
+    ("WZ_LIMIT_MAX_PENDING_FINALS", 8),
+    ("WZ_LIMIT_ADVANCED_CACHE_BYTES", 1632),
+    ("WZ_LIMIT_MAX_ADVANCED_SOURCES", 16),
+    ("WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES", 1632),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", 64),
+    ("WZ_LIMIT_MAX_GROUP_MEMBERS", 32),
+    ("WZ_LIMIT_MAX_MEMBER_KEYEXPRS", 16),
+    ("WZ_LIMIT_RX_POOL_BUFFERS", 2),
+    ("WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES", 16016),
+    ("WZ_LIMIT_SESSION_MAX_REMOTE_DECLS", 17040),
+    ("WZ_LIMIT_SESSION_MAX_INBOUND_SUB_INTERESTS", 16016),
 ];
 
 /// Each policy, the environment name a build states it by, the values it may take (`off`
@@ -929,7 +955,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "query-unanswerable-final",
         "WZ_POLICY_QUERY_UNANSWERABLE_FINAL",
         &["none", "empty-final"],
-        "none",
+        "empty-final",
     ),
     (
         "zid-derivation",
@@ -1329,6 +1355,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "on",
     ),
     (
+        "get-tells-cut-short",
+        "WZ_POLICY_GET_TELLS_CUT_SHORT",
+        &["off", "on"],
+        "on",
+    ),
+    (
         "initial-final-every-peer-link",
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         &["off", "on"],
@@ -1361,7 +1393,7 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "link-activation",
         "WZ_POLICY_LINK_ACTIVATION",
-        &["at-open", "at-first-run"],
+        &["at-open", "at-first-run", "dials-at-first-run"],
         "at-open",
     ),
     (
@@ -1399,6 +1431,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_KEEP_ALIVE_PACE",
         &["tick", "after-last-send"],
         "tick",
+    ),
+    (
+        "lease-beside-read",
+        "WZ_POLICY_LEASE_BESIDE_READ",
+        &["off", "on"],
+        "off",
     ),
 ];
 
@@ -1476,6 +1514,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ),
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh-session-rules"),
     ("WZ_POLICY_KEEP_ALIVE_PACE", "keep-alive-after-send"),
+    ("WZ_POLICY_LEASE_BESIDE_READ", "lease-beside-read"),
 ];
 
 /// Each ABI and the original it stands in for, whose own value of a policy its sessions

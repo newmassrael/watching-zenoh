@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-INIT-6 (purposes/transport.toml): the node that opened the link refuses an InitAck that
+  TP-INIT-6 (purposes/transport): the node that opened the link refuses an InitAck that
   states a wider request id resolution than its InitSyn.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

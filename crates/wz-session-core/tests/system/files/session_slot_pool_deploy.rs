@@ -268,22 +268,26 @@ fn a_changed_number_is_named_by_the_comparison() {
 /// states: each key the validator reports for the machine equals the constant the
 /// table is compiled with, so an editor that raises `remote_decls` to 32 while the
 /// code holds 16 is a red test and not a table that is silently smaller than the
-/// file says. `remote_decls` is a board's number, which a build of growable tables
-/// has another of, so it is held where the tables are a board's.
+/// file says. All but `reply_payload_bytes` are a board's numbers, which a build of
+/// growable tables has others of, so they are held where the tables are a board's.
 #[test]
 fn the_peer_table_limits_are_the_deploy_files_numbers() {
     use wz_session_core::caps;
-    let Some(report) = report() else { return };
-    let limits = &report["limits"];
-    let mut drift = Vec::new();
-    for (key, constant) in [
+    const HELD: &[(&str, usize)] = &[
+        #[cfg(feature = "bounded-heapless")]
         ("peer_keyexpr_aliases", caps::MAX_PEER_KEYEXPR_ALIASES),
         #[cfg(feature = "bounded-heapless")]
         ("remote_decls", caps::MAX_REMOTE_DECLS),
+        #[cfg(feature = "bounded-heapless")]
         ("pending_replies", caps::MAX_PENDING_REPLIES),
+        #[cfg(feature = "bounded-heapless")]
         ("pending_finals", caps::MAX_PENDING_FINALS),
         ("reply_payload_bytes", caps::MAX_REPLY_PAYLOAD_BYTES),
-    ] {
+    ];
+    let Some(report) = report() else { return };
+    let limits = &report["limits"];
+    let mut drift = Vec::new();
+    for &(key, constant) in HELD {
         if limits[key].as_u64() != Some(constant as u64) {
             drift.push(format!(
                 "limits.{key}: the deploy file states {}, the code is compiled with {constant}",

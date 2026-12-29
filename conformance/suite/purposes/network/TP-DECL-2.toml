@@ -1,0 +1,12 @@
+asks = [
+    { of = "B-DECL-3", words = ["A key expression declaration: ... a key suffix (B-NET-2, without the flag M)"] },
+    { of = "B-NET-3", words = ["A wire expression ... its suffix."] },
+    { of = "B-NET-2", words = ["The flag M says ... set, the sender's;"] },
+    { of = "B-DECL-2", words = ["key expression 0x00"] },
+    { of = "B-PUSH-1", words = ["M (bit 6)"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/b."
+when = "The LT declares the key expression a under expression id 7, then sends a Push whose key scope is 7, M set, and whose suffix is /b."
+then = "The UT indicates one sample on a/b."

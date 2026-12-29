@@ -1,0 +1,11 @@
+asks = [
+    { of = "B-EXT-3", words = ["A receiver that does not know an extension whose M bit is 0", "discards it, and goes on with the rest of the message."] },
+    { of = "B-EXT-1", words = ["An extension starts with one header byte", "bits 6 and 5 are the body's encoding", "0b10 byte sequence", "bit 4 is M ... the extension id."] },
+    { of = "B-EXT-2", words = ["A byte-sequence extension's body is a variable-length integer length", "followed by that many bytes."] },
+    { of = "B-INIT-1", words = ["and Z.", "Then the extensions when Z is set."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers with an InitAck carrying, before its other extensions, an extension of an id the base does not define, M clear, as a byte sequence of 5 bytes."
+then = "The implementation sends an OpenSyn: it read past the unknown extension."

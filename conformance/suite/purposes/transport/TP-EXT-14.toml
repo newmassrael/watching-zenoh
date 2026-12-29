@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-EXT-4", words = ["A receiver ... carries it."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established, and the UT has declared a subscriber on a/** and indicated the sample of a first Push on a/b."
+when = "The LT declares the key expression a under expression id 7 in a Declare with an extension of an id the base does not define with M set, a byte sequence; in the next Frames it sends a Push whose key scope is 7, M set, and whose suffix is /c, and a Push on a/b."
+then = "The UT indicates no sample on a/c: that of the last Push, or none where the implementation ended the session."

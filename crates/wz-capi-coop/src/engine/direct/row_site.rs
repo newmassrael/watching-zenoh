@@ -143,7 +143,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
     }
 
     /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
-    #[cfg(any(feature = "group", all(wz_owes_answers, not(wz_place_waits))))]
+    #[cfg(any(
+        feature = "group",
+        all(wz_owes_answers, any(not(wz_place_waits), feature = "replay-cache"))
+    ))]
     #[inline(always)]
     pub(super) fn hold_send_under<'h>(
         &'h self,
@@ -237,7 +240,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     Session<L, C, Abi>
 {
     /// Take what a face's send place is taken after, to send through it ([`PlaceTurn`]).
-    #[cfg(any(feature = "group", all(wz_owes_answers, not(wz_place_waits))))]
+    #[cfg(any(
+        feature = "group",
+        all(wz_owes_answers, any(not(wz_place_waits), feature = "replay-cache"))
+    ))]
     pub(in crate::engine) fn place_turn(&self) -> PlaceTurn<'_, L, C, Abi> {
         self.turn_of(
             #[cfg(wz_send_lock)]
@@ -329,7 +335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<impl DerefMut<Target = Confined<EngineState<L, C, Abi>>> + '_> {
         #[cfg(wz_one_lock)]
         {
-            (!self.engine.closed.load(Ordering::Acquire)).then_some(&mut *self.core)
+            (self.engine.shut().is_none()).then_some(&mut *self.core)
         }
         #[cfg(not(wz_one_lock))]
         self.engine.live()

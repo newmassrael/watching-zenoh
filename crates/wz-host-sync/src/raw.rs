@@ -88,9 +88,9 @@ pub unsafe trait NotedRawMutex: RawMutex {
     /// holder makes before it lets go; none for a take of a free lock.
     fn lock_noted(&self) -> u8;
 
-    /// [`RawMutex::try_lock_for`], answering the notes left to the hold this take was handed, as
-    /// [`Self::lock_noted`] does: `None` once the time ran out, each note left then the holder's
-    /// still.
+    /// [`RawMutex::try_lock_for`], answering the notes left to the hold this take was handed as
+    /// [`Self::lock_noted`] does: `None` once the time ran out. A lock that keeps no line tries
+    /// once, and a lock it finds free keeps no note.
     fn try_lock_noted_for(&self, wait_ns: u64) -> Option<u8> {
         let _ = wait_ns;
         self.try_lock().then_some(0)

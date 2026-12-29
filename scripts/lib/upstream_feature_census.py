@@ -291,30 +291,17 @@ ANSWERS: tuple[tuple[str, str | None, str], ...] = (
     ),
     (
         "uring",
-        "runtime-tokio-uring",
-        "the io_uring fixed-buffer read adapter (`uring.rs`) and the reactor "
-        "that drives it (`uring_reactor.rs`); on Linux a TCP, unix-domain "
-        "stream, unixpipe or vsock link picks the ring body when the feature "
-        "is on (`StreamReadDriver::choose_ring`), and so does a dialed, "
-        "connected UDP link (`UdpReadDriver`), as upstream's "
-        "dispatch "
-        "(`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn rx_task_uring(`) "
-        "picks it for a link whose descriptor answers "
-        "(`io/zenoh-transport/src/unicast/universal/link.rs` @ `link.link.get_fd()?`) "
-        "(`link_ring_fd.rs` holds the table row by row). The reactor cuts a "
-        "stream link's completions by its length prefixes and hands a "
-        "datagram link's up one datagram per frame, upstream's two ring reads ("
-        "`io/zenoh-transport/src/unicast/universal/link.rs` @ `r.setup_fragmented_read(link.link.get_fd()?, ring_cb)` and "
-        "`io/zenoh-transport/src/unicast/universal/link.rs` @ `r.setup_read(link.link.get_fd()?, ring_cb)`"
-        "); an unconnected UDP socket "
-        "stays off the ring on both sides. ARRIVED in 1.10.0 and was judged "
-        "UNANSWERED at R2230 on the belief that wz had no io_uring path and "
-        "that `uring.rs` shared only a name with it; both were wrong, and the "
-        "module headers that said no link selects it were stale too. It adds "
-        "no link scheme and moves no byte on the wire, so it is a row and not "
-        "an exclusion on this table's own precedent: `stats` and "
-        "`tracing-instrument` are rows though neither touches the wire, while "
-        "every PINNED_NON_CAPABILITY entry is a VISIBILITY toggle",
+        None,
+        "no engine of wz reads a link through io_uring, and the facade's "
+        "`runtime-tokio-uring` is refused by its build script, so a build that "
+        "asks for it is told (open-debt item "
+        "`debt-coop-engine-has-no-io-uring-read`). Upstream picks its ring body "
+        "for a link whose descriptor answers "
+        "(`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn rx_task_uring(`). "
+        "It adds no link scheme and moves no byte on the wire, "
+        "so it is a row and not an exclusion on this table's own precedent: "
+        "`stats` and `tracing-instrument` are rows though neither touches the "
+        "wire, while every PINNED_NON_CAPABILITY entry is a VISIBILITY toggle",
     ),
 )
 

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-4 (purposes/transport.toml): the Fragments of two channels are rejoined apart.
+  TP-FRAG-4 (purposes/transport): the Fragments of two channels are rejoined apart.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

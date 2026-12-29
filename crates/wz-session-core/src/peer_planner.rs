@@ -919,15 +919,19 @@ mod tests {
         let second = dial_of(&actions(|e| {
             plan.open(1, &mut host, &mut next_id, e).unwrap()
         }));
-        plan.dial_ended(
-            second,
-            DialEnd::AlreadyHeld {
-                held: first,
-                remote: Some(A),
-            },
-            &mut host,
-            &mut next_id,
-            &mut |_| {},
+        assert_eq!(
+            plan.dial_ended(
+                second,
+                DialEnd::AlreadyHeld {
+                    held: first,
+                    remote: Some(A),
+                },
+                &mut host,
+                &mut next_id,
+                &mut |_| {},
+            ),
+            Some(false),
+            "the dialled face is the redundant one"
         );
         assert_eq!(
             plan.state(&1),
@@ -986,6 +990,10 @@ mod tests {
         );
         assert_eq!(plan.state(&1), Some(S::Idle));
         assert_eq!(plan.state(&2), Some(S::Idle));
+        assert!(
+            !plan.face_down(Face(0), &mut host, &mut next_id, &mut |_| {}),
+            "the face it closed holds nobody"
+        );
         assert_eq!(
             plan.state(&3),
             Some(S::Established),

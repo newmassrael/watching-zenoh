@@ -173,6 +173,13 @@ struct State {
     /// whose connect the network refuses at once does: `usize::MAX` for every one
     /// (`World::refuse_dials`), a count that runs down for the next few.
     refusing: usize,
+    /// The opens of a listener the program was asked for.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    listens: usize,
+    /// How many of the listeners the program is asked to open from now on it refuses, as a stack
+    /// whose port another program holds does.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    refusing_listens: usize,
     /// The transports whose next send the program answers as one that would block, the link
     /// failing before it is writable again (`Fault::SendFails`).
     send_fails: Vec<usize>,
@@ -196,6 +203,9 @@ struct State {
     /// The transports whose next send the program answers by script, with what it answers and
     /// what it says it took (`World::answer_next_send`).
     scripted: Vec<(usize, zext_link_result_t, Taken)>,
+    /// What the program calls once from inside the next send of a transport, and which one
+    /// (`World::call_inside_next_send`).
+    inside: Option<(usize, Box<dyn FnOnce() + Send>)>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
@@ -217,6 +227,9 @@ struct State {
     send_cap: Option<usize>,
     /// The ends whose send took the cap, which the next pass reports writable.
     blocked: Vec<End>,
+    /// The ends whose far end's program reads nothing more (`World::stop_reading`), and how many
+    /// sends of each are still taken before every one would block.
+    unread: Vec<(End, usize)>,
     /// The bytes the program took in its sends since the last take (`World::take_carried`).
     #[cfg(feature = "config-limits")]
     carried: usize,
@@ -424,11 +437,22 @@ impl Node {
     /// ([`Self::from_place`]).
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "transfer-endpoint",
-        feature = "publication-options",
-        feature = "link-peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        any(
+            all(
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            ),
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            )
+        )
     ))]
     pub(crate) fn into_place(self) -> *mut z_owned_session_t {
         core::mem::ManuallyDrop::new(self)
@@ -443,11 +467,22 @@ impl Node {
     /// `place` is what `into_place` gave up, taken back once for each time it was given up.
     #[cfg(all(
         not(wz_additional_apart),
-        feature = "transfer-endpoint",
-        feature = "publication-options",
-        feature = "link-peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        any(
+            all(
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer"
+            ),
+            all(
+                feature = "segment-sender",
+                feature = "transfer-sender",
+                feature = "replay-cache",
+                feature = "link-facts"
+            )
+        )
     ))]
     pub(crate) unsafe fn from_place(place: *mut z_owned_session_t) -> Self {
         // SAFETY: as the caller promises.
@@ -504,11 +539,30 @@ impl World {
         Self::carrying(DATAGRAMS)
     }
 
+    /// A world of streams whose time moves on by `step_ms` at each read this thread makes of it, so a
+    /// call that waits on this thread for room no turn brings ends its wait.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn moving(step_ms: u64) -> Arc<Self> {
+        Self::carrying_on(STREAMS, StillClock::of_this_thread(LOOKS, step_ms))
+    }
+
     fn carrying(network: Network) -> Arc<Self> {
+        Self::carrying_on(network, StillClock::new(LOOKS))
+    }
+
+    fn carrying_on(network: Network, clock: StillClock) -> Arc<Self> {
         Arc::new(Self {
             network,
             state: StdMutex::new(State::default()),
-            time: WorldTime::of(StillClock::new(LOOKS)),
+            time: WorldTime::of(clock),
             #[cfg(feature = "entropy-source")]
             draws: Arc::new(AtomicU64::new(0)),
         })
@@ -525,7 +579,8 @@ impl World {
     #[cfg(all(
         not(wz_additional_apart),
         feature = "transfer-endpoint",
-        feature = "publication-options",
+        feature = "publication-fallback",
+        feature = "face-send-places",
         feature = "link-peer",
         feature = "config-policy",
         feature = "config-limits"
@@ -692,6 +747,12 @@ impl World {
         self.state().send_cap = Some(most);
     }
 
+    /// Have the program take every send whole again and block after none, from the next pass on
+    /// for an end one blocked ([`Self::cap_sends`]).
+    pub(crate) fn take_sends_whole(&self) {
+        self.state().send_cap = None;
+    }
+
     /// A client session dialling the listening session; its face stands on the listener once the
     /// open returns.
     pub(crate) fn dialling(self: &Arc<Self>) -> Node {
@@ -770,15 +831,73 @@ impl World {
 
     /// Have the program refuse the next `count` dials it is asked to open, each counted
     /// ([`Self::dials`]) and answered closed at once, and take the ones after them.
-    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    #[cfg(feature = "config-policy")]
     pub(crate) fn refuse_next_dials(&self, count: usize) {
         self.state().refusing = count;
+    }
+
+    /// Have the program refuse the next `count` listeners it is asked to open, each counted
+    /// ([`Self::listens`]) and answered closed at once, and take the ones after them.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn refuse_next_listens(&self, count: usize) {
+        self.state().refusing_listens = count;
+    }
+
+    /// How many listeners the program was asked to open, every session's.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn listens(&self) -> usize {
+        self.state().listens
     }
 
     /// The world's time, in whole milliseconds, which only a rest that waits or
     /// [`Self::advance_ms`] moves.
     pub(crate) fn now_ms(&self) -> u64 {
         self.time.now_ms()
+    }
+
+    /// Have the program of `node`, which dialled its one stream, read nothing of it from here on: the
+    /// stream takes `takes` more sends of the far end's and every one after them would block, until
+    /// [`Self::read_again`].
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn stop_reading(&self, node: &Node, takes: usize) {
+        let mut state = self.state();
+        let far = state
+            .streams
+            .iter()
+            .find_map(|[dial, accepted]| (dial.transport == node.transport()).then_some(*accepted))
+            .expect("the session dialled a stream");
+        state.unread.push((far, takes));
+    }
+
+    /// Have every program read its streams again ([`Self::stop_reading`]): the next pass reports the
+    /// ends that send to it writable.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "segment-sender",
+        feature = "transfer-sender",
+        feature = "replay-cache",
+        feature = "link-facts",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn read_again(&self) {
+        let mut state = self.state();
+        let unread = core::mem::take(&mut state.unread);
+        state.blocked.extend(unread.into_iter().map(|(end, _)| end));
+    }
+
+    /// Make `call` once, from inside the next send of `node`'s session, as a program that calls the
+    /// library from inside its own transport's send does.
+    pub(crate) fn call_inside_next_send(&self, node: &Node, call: impl FnOnce() + Send + 'static) {
+        self.state().inside = Some((node.transport(), Box::new(call)));
     }
 
     /// The program answers the next send of `node`'s transport `answer`, saying it took
@@ -884,6 +1003,12 @@ impl World {
     /// and no session then. Nothing of a refused open is stepped.
     pub(crate) fn try_listening(self: &Arc<Self>) -> Result<Node, ZResult> {
         self.try_open(Z_CONFIG_LISTEN_KEY, false)
+    }
+
+    /// [`Self::try_listening`], the session driven by the application where `driven`.
+    #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+    pub(crate) fn try_listening_driven(self: &Arc<Self>, driven: bool) -> Result<Node, ZResult> {
+        self.try_open(Z_CONFIG_LISTEN_KEY, driven)
     }
 
     /// A session opened from a config whose `key` names the world's locator, over a transport of
@@ -1116,10 +1241,31 @@ impl World {
     /// otherwise as much as the cap leaves is carried (`Self::carry`). `None` for an end with no
     /// stream.
     fn send(&self, from: End, bytes: &[u8]) -> Option<(zext_link_result_t, usize)> {
+        let inside = {
+            let mut state = self.state();
+            let made_here = state
+                .inside
+                .as_ref()
+                .is_some_and(|&(transport, _)| transport == from.transport);
+            if made_here {
+                state.inside.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, call)) = inside {
+            call();
+        }
         let most = {
             let mut state = self.state();
-            if state.blocked.contains(&from) || state.failing.contains(&from) {
+            if state.blocked.contains(&from)
+                || state.failing.contains(&from)
+                || state.unread.contains(&(from, 0))
+            {
                 return Some((ZEXT_LINK_WOULD_BLOCK, 0));
+            }
+            if let Some((_, taken)) = state.unread.iter_mut().find(|(end, _)| *end == from) {
+                *taken -= 1;
             }
             if state.orphans.contains(&from) {
                 return Some((ZEXT_LINK_OK, bytes.len()));
@@ -1233,6 +1379,7 @@ impl World {
                 state.late_dial = None;
             }
             state.orphans.retain(|orphan| *orphan != end);
+            state.unread.retain(|(unread, _)| *unread != end);
             let peer = state.peer_of(end);
             state.streams.retain(|stream| !stream.contains(&end));
             peer
@@ -1315,11 +1462,15 @@ impl World {
     /// Whether the world rests: no transport but those of the opens under way owes anything, and
     /// no session the turns step holds input its next step takes at once or owes its link's stack
     /// a write (`Session::owes_write`): the program not taking bytes now is no rest of the
-    /// world, as the next pass tells it writable. What an opening
+    /// world, as the next pass tells it writable, also to a link that keeps nothing to write and
+    /// drops what it finds no room for. What an opening
     /// session's transport holds is its open's to read, which no turn reaches.
     fn rests(&self) -> bool {
         let (count, opening, stepped) = {
             let state = self.state();
+            if !state.blocked.is_empty() {
+                return false;
+            }
             (
                 state.transports.len(),
                 state.opening.clone(),
@@ -1505,6 +1656,14 @@ unsafe extern "C" fn opened(
     };
     if kind == network.listen {
         let mut state = side.world.state();
+        #[cfg(all(feature = "config-policy", feature = "listen-in-background"))]
+        {
+            state.listens += 1;
+            if state.refusing_listens > 0 {
+                state.refusing_listens -= 1;
+                return ZEXT_LINK_CLOSED;
+            }
+        }
         if core::mem::take(&mut state.listen_late) {
             state.late = Some(end);
             ZEXT_LINK_WOULD_BLOCK

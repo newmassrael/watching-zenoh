@@ -1851,29 +1851,30 @@ def selftest() -> int:
     began, ended = "runci legs began: C0 a\n", "runci legs failed: C0 a\n  C0 FAIL: leg a exited 1\n"
     over = "[2026-12-25T00:00:00+0900] ERROR Layer C0 FAIL (rc=1, 3s)\nrun-ci: full log -> x.log\n"
     failed = "nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)\n"
+    long, place = "m::" * 100 + "a_row_is_read", "crates/p/src/m.rs:12:5"
     for text, want in (
             (began + "read 3\nlint: FAIL two of one name\n  in the second file\n" + ended + "error: later\n" + over, "leg a: lint: FAIL two of one name"),
             ("runci legs began: C0 z\nerror: of a pass\nrunci legs passed: C0 z\n" + began + "it is stale\n" + ended, "leg a: it is stale"),
             (began + "  ok   a FAIL is said\n  \x1b[31mFAIL\x1b[0m the second arm\n1 failure(s)\n" + ended, "leg a: FAIL the second arm"),
             (began + "thread 't' panicked at its line:\nleft is not right\nnote: run with\n" + ended,
-             "leg a: thread 't' panicked at its line: left is not right"),
+             "leg a: its line: left is not right (t)"),
             ("nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)\nrunning 2 tests\ntest t::a ... FAILED\ntest t::b ... FAILED\n"
              "---- t::a stdout ----\nthread 't::a' (7) panicked at its line:\nassertion failed: x\n"
              "thread 't::b' (8) panicked at another:\nno\nerror: test failed, to rerun pass `--lib`\n" + over,
-             "thread 't::a' (7) panicked at its line: assertion failed: x"),
+             "its line: assertion failed: x (t::a)"),
             ("nondefault-tests: FAIL -- p:t [p:t:1] (exit 101)\ntest t::a ... FAILED\nerror: test failed, to rerun pass `--lib`\n" + over,
              "test t::a ... FAILED"),
             # Red if a failed test whose panic is another thread's is not named, or if what a test that passed let through is
             # taken for the reason, or what the second failed one printed.
             (failed + "running 3 tests\nthread 'x' (3) panicked at a place:\nof a pass\ntest t::b ... FAILED\n\nfailures:\n\n---- t::a stdout ----\n"
              "one\n\nthread '<unnamed>' (7) panicked at its line:\nno row\n\n---- t::b stdout ----\nthread 't::b' (8) panicked at another:\nno\n" + over,
-             "t::a: thread '<unnamed>' (7) panicked at its line: no row"),
+             "its line: no row (t::a)"),
             (failed + ".F\nfailures:\n\n---- t::a stdout ----\nError: no such row\n\nfailures:\n    t::a\nerror: test failed, to rerun pass `--lib`\n" + over,
-             "t::a: Error: no such row"),
+             "Error: no such row (t::a)"),
             (failed + "---- t::a stdout ----\nquiet\n---- t::b stdout ----\nError: later\n" + over, "test t::a ... FAILED"),
             # ... or if a gate's own word, said by the fixture of a test that passed, is. The compiler's error is no test's.
             (began + "a-gate: FAIL -- the fixture holds it\ntest t::b ... ok\ntest t::a ... FAILED\n---- t::a stdout ----\n"
-             "thread 't::a' (7) panicked at its line:\nno row\n" + ended, "leg a: thread 't::a' (7) panicked at its line: no row"),
+             "thread 't::a' (7) panicked at its line:\nno row\n" + ended, "leg a: its line: no row (t::a)"),
             (began + "error[E1]: this\n---- t::a stdout ----\nthread 't::a' (7) panicked at its line:\nno row\n" + ended, "leg a: error[E1]: this"),
             (failed + "---- t::a stdout ----\nquiet\nerror: test failed, to rerun pass `--lib`\n" + over, "test t::a ... FAILED"),
             # Red if that a build failed stands for why.
@@ -1899,7 +1900,12 @@ def selftest() -> int:
             (began + ended, "leg a exited 1, and printed nothing"),
             ("run-ci: full log -> x.log\nbuild p -> 17s\n" + over, "build p -> 17s"),
             ("run-ci: full log -> x.log\n", ""),
-            ("error: " + "x" * 400 + "\n" + over, "error: " + "x" * (leg_words.REASON_MOST - 13) + " [...]")):
+            ("error: " + "x" * 400 + "\n" + over, "error: " + "x" * (leg_words.REASON_MOST - 13) + " [...]"),
+            # Red if the name of the test that panicked takes the room of its place and its message, or is not cut to its end.
+            (failed + f"---- {long} stdout ----\nthread '{long}' (7) panicked at {place}:\nassertion failed: x\n" + over,
+             f"{place}: assertion failed: x ([...]{long[-(leg_words.REASON_MOST - len(place) - 29):]})"),
+            (failed + f"thread '{long}' panicked at {place}:\n{'x' * 400}\n" + over,
+             f"{place}: {'x' * (leg_words.REASON_MOST - len(place) - 8)} [...]")):
         reader = leg_words.RedReader("C0")
         for line in text.splitlines():
             reader.feed(line)

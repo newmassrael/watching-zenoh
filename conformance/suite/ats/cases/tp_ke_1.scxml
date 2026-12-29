@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-KE-1 (purposes/network.toml): a chunk ** of a key expression matches any number of
+  TP-KE-1 (purposes/network): a chunk ** of a key expression matches any number of
   chunks, none included.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-DECL-10 (purposes/network.toml): a key expression declared under two ids goes on under the one that is
+  TP-DECL-10 (purposes/network): a key expression declared under two ids goes on under the one that is
   left.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

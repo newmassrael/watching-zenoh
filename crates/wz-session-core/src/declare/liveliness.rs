@@ -179,6 +179,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
     /// Whether a listener on declarations or on undeclarations is installed: with none a dispatch
     /// tells nothing, so its caller hands it no record.
     #[cfg(all(
+        feature = "storage-profile",
         feature = "codec-declare",
         feature = "liveliness-token",
         wz_lent_records

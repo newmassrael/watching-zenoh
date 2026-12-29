@@ -41,19 +41,20 @@
 //!   runs the C `drop(context)`, and a C callback may re-enter the session), then blocks until
 //!   every registered link has been dropped. A concurrent second `cancel` waits for the first's
 //!   cancels as well as the links.
+//! * A caller inside a call of the gets' side cancels with
+//!   [`CancellationToken::cancel_unless_inside`], which asks that one question and then waits for
+//!   nothing: each link is dropped as its get's last call ends.
 //! * [`CancellationToken::is_cancelled`] is true once the links have been cancelled, which is
 //!   upstream zenoh's `cancel_result.get().is_some()`.
 //!
-//! ## What a cancelled query's CALLER must not do
+//! ## A cancel made inside a callback
 //!
-//! Call `cancel` from inside the very callback it would wait for: the wait
-//! cannot finish while that callback is running. Upstream has the same
-//! property (its wait is on the same notifier), and it is named here rather
-//! than guarded because a guard would need to know which thread is inside
-//! which callback. A caller that knows it may be inside one, or under a lock
-//! the gets' calls take, cancels with
-//! [`CancellationToken::cancel_without_waiting`], and the fans are dropped as
-//! those calls end.
+//! A wait made inside a callback may be for that callback itself, or for one of another thread
+//! that waits for this one in the same way, so a cancel made there waits for no get's calls, its
+//! own or another's. Which thread is inside which callback is the engine's to know and not the
+//! token's, so the C ABIs' doors hand the question to
+//! [`CancellationToken::cancel_unless_inside`]. A caller that knows it is inside one, or under a
+//! lock the gets' calls take, cancels with [`CancellationToken::cancel_without_waiting`].
 //!
 //! ## Where it builds
 //!
@@ -164,9 +165,19 @@ impl CancellationToken {
     }
 
     /// Cancel: cancel every registered link's get, then wait until every registered link has been
-    /// dropped.
+    /// dropped. For a caller no call of the gets' side lies below on its stack.
     pub fn cancel(&self) {
+        self.cancel_unless_inside(|| false);
+    }
+
+    /// Cancel every registered link's get, then wait until every registered link has been dropped,
+    /// unless `inside` answers that the calling thread is inside a call of the gets' side: it is
+    /// asked once the links are cancelled and only while one of them stands, with no lock held.
+    pub fn cancel_unless_inside(&self, inside: impl FnOnce() -> bool) {
         self.cancel_without_waiting();
+        if self.active() == 0 || inside() {
+            return;
+        }
         let mut inner = self.lock();
         while inner.active > 0 {
             inner = self.idle.wait(inner);
@@ -912,6 +923,31 @@ mod tests {
             assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
             assert!(token.is_cancelled());
             assert_eq!(token.active(), 0, "the link's drop closed the group");
+        });
+    }
+
+    /// A cancel that asks whether it is made inside a call asks it once its links' gets are
+    /// cancelled and only while a link stands: told yes it returns with the link standing, told no
+    /// it returns once another thread dropped it, and with no link left it asks nothing. Turned red
+    /// by a cancel that waits whatever it is told (a deadlock, as this thread holds the link), that
+    /// waits for nothing when told no, or that asks before the gets are cancelled.
+    #[test]
+    fn a_cancel_told_it_is_inside_a_call_waits_for_no_link() {
+        check(|| {
+            let token = CancellationToken::new().expect("a token place is free");
+            let engine = engine();
+            let link = registered(&token, engine);
+            token.cancel_unless_inside(|| {
+                assert!(token.is_cancelled(), "the gets are cancelled first");
+                true
+            });
+            assert_eq!(token.active(), 1, "the link stands");
+            scope(|s| {
+                s.spawn(move || drop(link));
+                token.cancel_unless_inside(|| false);
+                assert_eq!(token.active(), 0, "told no, it waited for the link");
+            });
+            token.cancel_unless_inside(|| panic!("asked with no link left"));
         });
     }
 

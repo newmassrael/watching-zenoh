@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-13 (purposes/network.toml): a Request is ended once though its queryable was undeclared under it.
+  TP-REQ-13 (purposes/network): a Request is ended once though its queryable was undeclared under it.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

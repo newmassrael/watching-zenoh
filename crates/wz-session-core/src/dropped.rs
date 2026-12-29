@@ -7,7 +7,12 @@
 //! a kind the build reads nothing of, or whose id names no kind at all, whose end is unknown, so
 //! what follows it in its frame goes with it; and a reply, or the end of the replies, to a request
 //! no query of the session waits for. A third is read and not kept: a declaration the rows of the
-//! face have no place for. Nothing else tells a program of any, so the library's log
+//! face have no place for. So is an Interest past those a session keeps of a peer, which is told
+//! every subscriber from then on. And a query past those a session keeps unanswered is handed to no
+//! queryable, its requester answered with an error. A node past the members a session holds of a
+//! group is heard no further, and a message sent in fragments that finds no buffer to rejoin in, or
+//! is longer than the longest the session rejoins, is lost: its sender cannot know the bound and is
+//! told nothing. Nothing else tells a program of any, so the library's log
 //! says each, an id that names no kind as an error and the rest as warnings
 //! ([`crate::diag`]), and a peer that repeats itself does not fill it: [`DroppedLog`], kept with
 //! the face the messages came by, says the first message of each kind of drop and each doubling
@@ -15,6 +20,9 @@
 //! the `log` feature it is empty and counts nothing.
 
 use crate::declare::remote::DeclKind;
+#[cfg(feature = "storage-profile")]
+use crate::driver_loop::ReassemblyDropReason;
+use crate::session_zid::SessionZid;
 use crate::wire_id::RequestId;
 
 /// A network message of a kind this build reads nothing of, as the walk of a frame's records left
@@ -47,12 +55,46 @@ pub enum Dropped {
     /// A declaration the face's rows of its kind refused: they are full, or its key is longer than
     /// a row's text.
     Declaration(DeclKind),
+    /// A key the peer declared by an id, which found no room: the peer's rows or those its session's
+    /// peers share are full, the keys' arena is, or the key is longer than one a session keeps.
+    KeyId,
+    /// The first Interest of the peer's link in the session's later subscribers that found no room:
+    /// the peer's rows or those its session's peers share are full, the keys' arena is, or its key
+    /// is longer than one a session keeps.
+    Interest,
+    /// A query that found every row of the queries a session keeps unanswered taken, by its
+    /// request.
+    Query(RequestId),
+    /// A node of a group whose member table was full when it announced itself.
+    Member {
+        /// The node, by the id its JOIN gave.
+        zid: SessionZid,
+        /// How many times that came about in the group, which the table counts.
+        so_far: u32,
+    },
+    /// The first fragment of a message that found no buffer to rejoin in.
+    Fragments,
+    /// A message its fragments took past the longest a session rejoins, its key and its headers
+    /// counted.
+    Overlong,
 }
 
 impl Dropped {
+    /// What a chain of fragments ended for `why` lost for want of a buffer or of length here:
+    /// `None` for one ended otherwise (a fragment lost on the way, a message its sender gave up).
+    #[cfg(feature = "storage-profile")]
+    pub const fn of_chain(why: ReassemblyDropReason) -> Option<Self> {
+        match why {
+            ReassemblyDropReason::PoolExhausted => Some(Self::Fragments),
+            ReassemblyDropReason::CapacityOverflow => Some(Self::Overlong),
+            _ => None,
+        }
+    }
+
     /// Whether the log is told of it as an error rather than a warning: a message whose id names
     /// no kind, which no peer that keeps the protocol sends. A kind this build does not read, an
-    /// answer nobody waits for and a declaration past the rows are a peer's right and a warning.
+    /// answer nobody waits for, a declaration or an Interest past the rows and a query past those
+    /// kept are a peer's right and a warning.
     pub const fn is_error(&self) -> bool {
         matches!(self, Self::Undecoded(undecoded) if !undecoded.names_a_kind())
     }
@@ -104,9 +146,52 @@ impl core::fmt::Display for Dropped {
                 write!(
                     f,
                     "kept no row of a {what} the peer declared, past the declarations a session \
-                     holds of a peer (MAX_REMOTE_DECLS) or the longest key: {so}"
+                     holds of a peer (MAX_REMOTE_DECLS) or of all (SESSION_MAX_REMOTE_DECLS), the \
+                     bytes of its keys (KEY_ARENA_BYTES) or the longest key: {so}"
                 )
             }
+            Self::KeyId => f.write_str(
+                "kept no row of a key the peer declared by an id, past the keys a session holds of \
+                 a peer (MAX_PEER_KEYEXPR_ALIASES) or of all (SESSION_MAX_PEER_KEYEXPR_ALIASES), \
+                 the bytes of its keys (KEY_ARENA_BYTES) or the longest key: a message that names \
+                 the id is dropped",
+            ),
+            Self::Interest => f.write_str(
+                "kept no row of an Interest of the peer in later subscribers, past the Interests a \
+                 session holds of a peer (MAX_INBOUND_SUB_INTERESTS) or of all \
+                 (SESSION_MAX_INBOUND_SUB_INTERESTS), the bytes of its keys (KEY_ARENA_BYTES) or the \
+                 longest key: until its link is lost the peer is told every subscriber by the \
+                 subscriber's own key, which opens no zenoh-pico client's publisher on another key",
+            ),
+            Self::Query(request) => write!(
+                f,
+                "refused the query of request {request}, past the queries a session keeps \
+                 unanswered (MAX_PENDING_FINALS): no queryable is asked it, and its requester is \
+                 answered with an error"
+            ),
+            Self::Member { zid, .. } => {
+                let mut id = [0u8; 16];
+                for (byte, of) in id.iter_mut().zip(zid.as_slice()) {
+                    *byte = *of;
+                }
+                let mut nibbles = [b'0'; 32];
+                write!(
+                    f,
+                    "turned away node {}, past the members a session holds of a group \
+                     (MAX_GROUP_MEMBERS, or the fewer the group's max_sessions states): nothing \
+                     it sends is heard until a member leaves",
+                    crate::text_out::hexadecimal(u128::from_le_bytes(id), &mut nibbles)
+                )
+            }
+            Self::Fragments => f.write_str(
+                "dropped a message sent in fragments: as many as the session rejoins at once are \
+                 under way",
+            ),
+            Self::Overlong => f.write_str(
+                "dropped a message sent in fragments: with its key and its headers it is longer than \
+                 the longest a session rejoins (PICO_FRAG_MAX_BYTES, or the session's \
+                 transport/link/rx/max_message_size)",
+            ),
         }
     }
 }
@@ -119,9 +204,13 @@ pub struct DroppedLog {
     #[cfg(feature = "log")]
     kinds: u32,
     /// The messages of a kind not read, the replies and the ends of replies dropped so far, then
-    /// the subscribers, the queryables and the tokens refused a row.
+    /// the subscribers, the queryables, the tokens, the keys and the queries refused a row.
     #[cfg(feature = "log")]
-    dropped: [u32; 6],
+    dropped: [u32; 8],
+    /// The messages sent in fragments that were refused a buffer, and those past the longest a
+    /// session rejoins: counted to the most 16 bits hold, whose doublings end at 32,768.
+    #[cfg(feature = "log")]
+    chains: [u16; 2],
 }
 
 impl DroppedLog {
@@ -132,6 +221,9 @@ impl DroppedLog {
     /// Count `what`, and how many of its kind of drop were counted, itself included, where the
     /// log is told of it: `None` for a repeat between two doublings, and always in a build
     /// without the `log` feature.
+    ///
+    /// An Interest past the rows is counted by what it leaves with the peer, told every subscriber
+    /// from the first one on: its caller says that one, and no more.
     pub fn count(&mut self, what: &Dropped) -> Option<u32> {
         #[cfg(feature = "log")]
         {
@@ -147,6 +239,23 @@ impl DroppedLog {
                 Dropped::Declaration(DeclKind::Subscriber) => (3, false),
                 Dropped::Declaration(DeclKind::Queryable) => (4, false),
                 Dropped::Declaration(DeclKind::Token) => (5, false),
+                Dropped::KeyId => (6, false),
+                Dropped::Query(_) => (7, false),
+                Dropped::Interest => return Some(1),
+                Dropped::Fragments | Dropped::Overlong => {
+                    let [refused, overlong] = &mut self.chains;
+                    let so_far = if matches!(what, Dropped::Fragments) {
+                        refused
+                    } else {
+                        overlong
+                    };
+                    *so_far = so_far.saturating_add(1);
+                    return so_far.is_power_of_two().then_some(u32::from(*so_far));
+                }
+                // The group's member table counts these.
+                Dropped::Member { so_far, .. } => {
+                    return so_far.is_power_of_two().then_some(*so_far)
+                }
             };
             let so_far = self.dropped.get_mut(at)?;
             *so_far = so_far.saturating_add(1);
@@ -171,6 +280,14 @@ mod tests {
         Dropped::Declaration(DeclKind::Token),
     ];
 
+    /// The node of id 1, 2, 3, turned away as the group's `so_far`-th.
+    fn turned_away(so_far: u32) -> Dropped {
+        Dropped::Member {
+            zid: [1, 2, 3].into(),
+            so_far,
+        }
+    }
+
     fn kind(kind: u8) -> Dropped {
         Dropped::Undecoded(Undecoded { kind, bytes: 2 })
     }
@@ -182,10 +299,20 @@ mod tests {
     fn a_repeat_is_told_at_each_doubling() {
         let mut log = DroppedLog::default();
         let answers = [kind(0x17), Dropped::Reply(999), Dropped::RepliesEnd(999)];
-        for what in answers.into_iter().chain(REFUSED) {
+        let refused = REFUSED.into_iter().chain([
+            Dropped::KeyId,
+            Dropped::Query(999),
+            Dropped::Fragments,
+            Dropped::Overlong,
+        ]);
+        for what in answers.into_iter().chain(refused) {
             let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| log.count(&what)).collect();
             assert_eq!(told, [1, 2, 4, 8], "{what}");
         }
+        let told: alloc::vec::Vec<u32> = (1..10)
+            .filter_map(|so_far| log.count(&turned_away(so_far)))
+            .collect();
+        assert_eq!(told, [1, 2, 4, 8], "as the member table counts them");
     }
 
     /// The first message of each kind the build does not read is told, wherever the count stands.
@@ -223,6 +350,52 @@ mod tests {
         assert!(!Dropped::Reply(999).is_error());
         assert!(!Dropped::RepliesEnd(999).is_error());
         assert!(REFUSED.iter().all(|refused| !refused.is_error()));
+        assert!(!Dropped::KeyId.is_error());
+        assert!(!Dropped::Interest.is_error());
+        assert!(!Dropped::Query(999).is_error());
+        assert!(!turned_away(1).is_error());
+        assert!(!Dropped::Fragments.is_error());
+        assert!(!Dropped::Overlong.is_error());
+    }
+
+    /// The first message past the longest a session rejoins is told whatever was refused a buffer
+    /// before it, and the two counts take the bytes one took. Turned red by one count for both,
+    /// which leaves the third drop untold, or by a face's row that grows with it.
+    #[cfg(feature = "log")]
+    #[test]
+    fn the_first_overlong_message_is_told_behind_two_refused_a_buffer() {
+        let mut log = DroppedLog::default();
+        let told = [Dropped::Fragments, Dropped::Fragments, Dropped::Overlong];
+        assert_eq!(
+            told.map(|what| log.count(&what)),
+            [Some(1), Some(2), Some(1)]
+        );
+        assert_eq!(core::mem::size_of::<DroppedLog>(), 40);
+    }
+
+    /// A chain that ended for want of a buffer, or past the bound, is a message lost here; one its
+    /// link or its sender ended is not. Turned red by an end read as the other, or by a loss of the
+    /// link counted as a drop of the session's.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_chain_ended_here_names_the_drop_and_one_ended_by_its_link_names_none() {
+        use crate::driver_loop::ReassemblyDropReason as Why;
+        assert_eq!(
+            Dropped::of_chain(Why::PoolExhausted),
+            Some(Dropped::Fragments)
+        );
+        assert_eq!(
+            Dropped::of_chain(Why::CapacityOverflow),
+            Some(Dropped::Overlong)
+        );
+        for why in [
+            Why::OutOfOrder,
+            Why::SenderDropped,
+            Why::Superseded,
+            Why::MissingStartMarker,
+        ] {
+            assert_eq!(Dropped::of_chain(why), None, "{why:?}");
+        }
     }
 
     /// Each drop names what was dropped: the id or the kind and the bytes that went with it, or the
@@ -249,7 +422,8 @@ mod tests {
         );
     }
 
-    /// A declaration refused a row names its kind and what the session then does without it; a
+    /// A declaration refused a row names its kind, each limit that bounds the rows and what the
+    /// session then does without it; a
     /// token's says that every publisher's history is asked for it. Turned red by two kinds of one text.
     #[test]
     fn a_refused_declaration_names_its_kind_and_what_goes_without_it() {
@@ -266,6 +440,77 @@ mod tests {
             let text = alloc::format!("{refused}");
             assert!(text.starts_with("kept no row of "), "{text}");
             assert!(text.contains(named) && text.ends_with(so), "{text}");
+            for limit in [
+                "(MAX_REMOTE_DECLS)",
+                "(SESSION_MAX_REMOTE_DECLS)",
+                "(KEY_ARENA_BYTES)",
+            ] {
+                assert!(text.contains(limit), "{text}");
+            }
         }
+    }
+
+    /// A key refused a row names each limit that bounds the keys and what the session then does
+    /// without the id.
+    #[test]
+    fn a_refused_key_names_the_limits_it_was_past() {
+        let text = alloc::format!("{}", Dropped::KeyId);
+        assert!(text.starts_with("kept no row of a key "), "{text}");
+        for limit in [
+            "(MAX_PEER_KEYEXPR_ALIASES)",
+            "(SESSION_MAX_PEER_KEYEXPR_ALIASES)",
+            "(KEY_ARENA_BYTES)",
+        ] {
+            assert!(text.contains(limit), "{text}");
+        }
+        assert!(text.ends_with("names the id is dropped"), "{text}");
+    }
+
+    /// An Interest refused a row names each limit that bounds them and what its peer is told instead.
+    #[test]
+    fn a_refused_interest_names_the_limits_it_was_past() {
+        let text = alloc::format!("{}", Dropped::Interest);
+        assert!(text.starts_with("kept no row of an Interest "), "{text}");
+        for limit in [
+            "(MAX_INBOUND_SUB_INTERESTS)",
+            "(SESSION_MAX_INBOUND_SUB_INTERESTS)",
+            "(KEY_ARENA_BYTES)",
+        ] {
+            assert!(text.contains(limit), "{text}");
+        }
+        assert!(text.contains("told every subscriber"), "{text}");
+    }
+
+    /// A node a group has no row for names the limit it was past and what follows, and a message with
+    /// no buffer what was dropped.
+    #[test]
+    fn a_node_and_a_message_turned_away_say_what_is_lost() {
+        let text = alloc::format!("{}", turned_away(1));
+        assert!(text.starts_with("turned away node 30201, "), "{text}");
+        assert!(text.contains("(MAX_GROUP_MEMBERS, "), "{text}");
+        assert!(text.ends_with("until a member leaves"), "{text}");
+        let text = alloc::format!("{}", Dropped::Fragments);
+        assert!(
+            text.starts_with("dropped a message sent in fragments"),
+            "{text}"
+        );
+        let text = alloc::format!("{}", Dropped::Overlong);
+        assert!(
+            text.starts_with("dropped a message sent in fragments")
+                && text.contains("(PICO_FRAG_MAX_BYTES, "),
+            "{text}"
+        );
+    }
+
+    /// A query refused a row names its request, the limit it was past and what its requester hears.
+    #[test]
+    fn a_refused_query_names_its_request_and_the_limit_it_was_past() {
+        let text = alloc::format!("{}", Dropped::Query(999));
+        assert!(
+            text.starts_with("refused the query of request 999"),
+            "{text}"
+        );
+        assert!(text.contains("(MAX_PENDING_FINALS)"), "{text}");
+        assert!(text.ends_with("answered with an error"), "{text}");
     }
 }

@@ -219,6 +219,7 @@ fn a_prepared_session_is_built_of_what_was_declared_into_it() {
             let made = unsafe {
                 IpEngine::declare_prepared(
                     &engine,
+                    IpEngine::prepared_rules(&engine),
                     key,
                     own_key(OwnPrefix::Whole, None),
                     EntityLinks::ANY,
@@ -307,6 +308,7 @@ fn a_set_declared_into_a_prepared_session_is_ruled_by_its_policy() {
         let declared = unsafe {
             IpEngine::declare_prepared(
                 &engine,
+                IpEngine::prepared_rules(&engine),
                 "demo/set",
                 own_key(OwnPrefix::Whole, None),
                 EntityLinks::of(link_sets::slots([1])),
@@ -633,7 +635,7 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
             crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>(),
             bytes,
             #[cfg(wz_rows_late)]
-            false,
+            None,
             None,
             AnyMemory::of(&OPENED),
         )
@@ -688,7 +690,7 @@ fn a_state_its_memory_refuses_is_refused_by_the_bytes_of_its_whole_block() {
             rows,
             bytes,
             #[cfg(wz_rows_late)]
-            false,
+            None,
             None,
             AnyMemory::of(&NoMemory)
         )
@@ -996,11 +998,12 @@ fn a_walked_sessions_report_is_of_the_rows_its_open_laid_out() {
         reported(&|sim| opened_in(sim, AnyMemory::of(&AllocatorMemory)))
     );
 
-    // The first moves a row where the arena lends the links their buffers, the second one of the
-    // peers' pools in every build.
+    // The first moves a row where the arena lends the links their buffers, the second the aliases'
+    // row in every build. Where the pools' slots lie beside one another the longest pool sizes them
+    // all (`PeerPoolRows::beside_slots`), so lowering a pool beside the aliases' may move no row.
     let limits = super::entity_tables::lowered(|limits| {
         limits.select_rx_pool_buffers(1)?;
-        limits.select_max_remote_decls(wz_session_core::limit_binding::Quota::at_most(2))
+        limits.select_max_peer_keyexpr_aliases(wz_session_core::limit_binding::Quota::at_most(2))
     });
     let own = reported(&|sim| walked(sim, sim.config().under(limits)));
     assert_ne!(own, build, "CONTROL: the limit moves a row");

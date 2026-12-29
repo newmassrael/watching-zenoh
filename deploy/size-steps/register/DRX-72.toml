@@ -1,0 +1,12 @@
+title = "a row of the tree is stood in for by a link"
+design = "docs/size/steps/decl-receive.md"
+section = "60"
+status = "branch"
+branch = "drx-cold-walk-1228"
+change = "I520204d4a8a48966a43df87bd3a8fe4af469dd64"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-71"]
+estimate = [-420, -120]
+deletes = ["the last row under one taken out, moved into its place byte by byte","the size of a row passed to a removal"]

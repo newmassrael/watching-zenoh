@@ -212,7 +212,7 @@ unsafe impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> Zer
 impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// The writes of the open over the application's half: its description folded by the build,
     /// each column's span a constant, in the room its lines have.
-    const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> = &{
+    pub(in crate::engine) const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> = &{
         let folded = LaidLines::of(app_lines::<Abi>().seq_lines(), ROWS_BESIDE);
         assert!(folded.is_ok(), "{}", LayoutRefused::of(&folded));
         match folded {

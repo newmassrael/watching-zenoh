@@ -465,7 +465,7 @@ unsafe fn cache_of(
         return unsafe { cache_over_lent(config, storage, lent_at) };
     }
     let memory = EngineHold::as_ref(engine)
-        .with_places((), crate::session_places::PicoPlaces::cache_memory)
+        .claim_place((), crate::session_places::PicoPlaces::cache_memory)
         .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     // zenoh-pico's cache lets its own oldest sample go for a new one.
     let rows = memory.get().declare(config, Overflow::EvictOldest);
@@ -624,6 +624,17 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
 pub(crate) unsafe fn cache_reads_time_grammar(place: *mut AdvPubState) -> bool {
     // SAFETY: the caller's.
     unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).time_grammar }
+}
+
+/// How many samples the cache of the advanced publisher at `place` keeps.
+///
+/// # Safety
+/// `place` is the object of a live advanced publisher's place.
+#[cfg(all(test, feature = "peer", feature = "link-tcp"))]
+pub(crate) unsafe fn cached_samples(place: *mut AdvPubState) -> usize {
+    // SAFETY: the caller's.
+    let cache = unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place)).cache };
+    cache.map_or(0, |cache| cache.len())
 }
 
 /// The queryable of an advanced publisher's cache let go of its callback: the keep of the place it

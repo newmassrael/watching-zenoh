@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-REQ-14 (purposes/network.toml): two links ask under the same id, and
+  TP-REQ-14 (purposes/network): two links ask under the same id, and
   the end of one of them takes no answer from the other.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

@@ -1,0 +1,13 @@
+title = "a session's limits kept in the width of their ranges"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.24"
+status = "branch"
+branch = "limit-words-1228"
+change = "Ie4e652666a992afb53ba2841ec1ce5d638e514e3"
+families = ["open-close"]
+cases = ["*"]
+owner = "RL-8"
+# A 32-bit target keeps what it kept. On a 64-bit host each session keeps 288 bytes fewer, and the
+# lines an open reads and writes for its limits are expected to be about nine fewer.
+estimate = [0, 0]
+deletes = ["the wide word of each limit, in the image's table, in a session's copy and in each limit's row"]

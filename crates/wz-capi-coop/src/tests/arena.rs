@@ -1190,7 +1190,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 /// added is no byte of the group's row and is read here, in no line below.
 #[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 const JOIN_PARAMETERS: usize =
-    (799 + size_of::<wz_session_core::policy::SessionPolicy>()).next_multiple_of(8);
+    (503 + size_of::<wz_session_core::policy::SessionPolicy>()).next_multiple_of(8);
 
 /// The rows of a session's arena that hold its group, and their bytes, in the one form
 /// `--no-default-features --features std,group-host,connectivity` (`wz_group_bytes`): one thread
@@ -1210,7 +1210,7 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         rows,
         [
-            ("group rows", 1, 10_352 + JOIN_PARAMETERS),
+            ("group rows", 1, 10_864 + JOIN_PARAMETERS),
             ("link group receive buffers", 1, 2_048),
             ("link group transmit slots", 1, 1_450),
         ],
@@ -1219,7 +1219,7 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
     assert_eq!(
         bytes,
-        13_850 + JOIN_PARAMETERS,
+        14_362 + JOIN_PARAMETERS,
         "the bytes of the group's rows"
     );
 }
@@ -1235,7 +1235,7 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         held,
         [
-            ("group row", 10_352 + JOIN_PARAMETERS),
+            ("group row", 10_864 + JOIN_PARAMETERS),
             ("read slot", 64),
             ("send part", 24),
             ("join", 8),
@@ -1244,13 +1244,13 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
             ("join parameters", JOIN_PARAMETERS),
             ("join facts", 64),
             ("row cells", 80),
-            ("member table", 9_600),
+            ("member table", 10_112),
             ("member buffers", 48),
             ("plan", 352),
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
-    assert_eq!(apart, 10_440 + JOIN_PARAMETERS, "the three held apart");
+    assert_eq!(apart, 10_952 + JOIN_PARAMETERS, "the three held apart");
 }
 
 /// The rows of the ports a session listens on lie in its arena, laid out with the open's holds
@@ -1849,10 +1849,21 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     assert_eq!(link_places(&dialling), 1 + 3 + handshakes);
     assert_eq!((only.peers().tables, dialling.peers().tables), (3, 1 + 3));
     assert!(dialling.peers().dial && !only.peers().dial);
-    // The bytes are the arena's, which lays a face's tables out only where it lends them.
+    // The bytes are the arena's, which lays a face's tables out only where it lends them. The
+    // peers' pools are counted by their rows: those of few enough rows may lie with their slots
+    // beside one another (`ROWS_BESIDE`), whose places past the shorter pool's rows are reserved
+    // and never written, so a session of fewer faces may span more there.
+    let of_rows = |plan: &crate::arena::ArenaPlan| {
+        let pools = plan.peers().pools;
+        let laid = pools.laid_bytes(crate::arena::ROWS_BESIDE)?;
+        plan.reserved_bytes()?
+            .checked_sub(laid)?
+            .checked_add(pools.laid_bytes(false)?)
+    };
+    let (only_bytes, dialling_bytes) = (of_rows(&only), of_rows(&dialling));
     assert!(
-        only.reserved_bytes() < dialling.reserved_bytes(),
-        "the listener that dials nothing reserves less"
+        only_bytes.is_some() && only_bytes < dialling_bytes,
+        "the listener that dials nothing holds fewer: {only_bytes:?}, not {dialling_bytes:?}"
     );
     let nothing = client_config().with(|config| CoopConfig {
         max_faces: 0,
@@ -1979,17 +1990,26 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
             (
                 face(own, caps::SESSION_MAX_REMOTE_DECLS, sets),
                 face(
-                    caps::MAX_PEER_KEYEXPR_ALIASES,
+                    caps::MAX_PEER_KEYEXPR_ALIASES.min(OWN_ROWS),
                     caps::SESSION_MAX_PEER_KEYEXPR_ALIASES,
                     sets
                 ),
                 face(
-                    caps::MAX_INBOUND_SUB_INTERESTS,
+                    caps::MAX_INBOUND_SUB_INTERESTS.min(OWN_ROWS),
                     caps::SESSION_MAX_INBOUND_SUB_INTERESTS,
                     sets
                 ),
             ),
             "a session of {sets} faces"
+        );
+        assert_eq!(
+            pools.aliases + pools.shared_aliases,
+            face(
+                caps::MAX_PEER_KEYEXPR_ALIASES,
+                caps::SESSION_MAX_PEER_KEYEXPR_ALIASES.min(MAX_POOL_ROWS),
+                sets
+            ),
+            "the aliases kept and shared of a session of {sets} faces"
         );
     }
     if caps::MAX_REMOTE_DECLS < 2 || caps::SESSION_MAX_REMOTE_DECLS < 2 {
@@ -2010,6 +2030,77 @@ fn the_pools_hold_the_fewer_of_the_sessions_limit_and_what_its_faces_could() {
         (four.peers().pools.aliases, four.peers().rows),
         "the other pools and the faces' tables are untouched"
     );
+}
+
+/// A session whose config states nothing lays rows out for every declaration one peer may hold where
+/// its block is the host's pages, and for 256 of a kind, as it is kept in a table of its own, where
+/// the block is memory from the open on. Turned red by a static or a heap's block sized by the bound
+/// of a host's pages, or by a host's session that shares fewer than the pool has.
+#[test]
+fn a_block_that_is_memory_lays_out_no_row_of_the_hosts_bound() {
+    if !wz_session_core::peer_tables::SHARES_ROWS || caps::MAX_REMOTE_DECLS <= 1_024 {
+        // The faces keep the rows, or the build states a bound both hold.
+        return;
+    }
+    let one = client_config()
+        .with(|config| CoopConfig {
+            max_faces: 0,
+            ..config
+        })
+        .plan(&SessionLimits::defaults())
+        .expect("lays an arena out");
+    let pools = one.peers().pools;
+    let shared = if cfg!(feature = "host-pages") {
+        (caps::MAX_REMOTE_DECLS - OWN_ROWS).min(MAX_POOL_ROWS - 3 * OWN_ROWS)
+    } else {
+        256 - OWN_ROWS
+    };
+    assert_eq!((pools.remote_decls, pools.shared_decls), (OWN_ROWS, shared));
+}
+
+/// A session whose config states nothing lays rows out for every Interest one peer may have it
+/// remember where its block is the host's pages, four such peers' at most past the sixteen kept for
+/// each face, and for sixteen a face alone where the block is memory from the open on. Turned red
+/// by a static or a heap's block sized by the bound of a host's pages, by a face alone that reaches
+/// less than its bound, or by a pool grown with every face.
+#[test]
+fn the_interests_pool_keeps_sixteen_a_face_and_shares_the_hosts_bound() {
+    use crate::arena::kept_and_shared;
+    if !wz_session_core::peer_tables::SHARES_ROWS || caps::MAX_INBOUND_SUB_INTERESTS <= 1_024 {
+        // The faces keep the rows, or the build states a bound both hold.
+        return;
+    }
+    let one = client_config()
+        .with(|config| CoopConfig {
+            max_faces: 0,
+            ..config
+        })
+        .plan(&SessionLimits::defaults())
+        .expect("lays an arena out");
+    let pools = one.peers().pools;
+    let shared = if cfg!(feature = "host-pages") {
+        caps::MAX_INBOUND_SUB_INTERESTS - OWN_ROWS
+    } else {
+        0
+    };
+    assert_eq!(
+        (pools.interests, pools.shared_interests),
+        (OWN_ROWS, shared)
+    );
+    let rows = |faces, bound, session| {
+        kept_and_shared(
+            1,
+            faces,
+            (ArenaLimit::MaxInboundSubInterests, bound),
+            (ArenaLimit::SessionMaxInboundSubInterests, session),
+        )
+    };
+    assert_eq!(rows(1, 4_096, 65_535), Ok((16, 4_080)), "its bound");
+    assert_eq!(rows(4, 4_096, 65_535), Ok((64, 16_320)), "each its bound");
+    assert_eq!(rows(22, 4_096, 65_535), Ok((352, 16_384)), "four bounds");
+    assert_eq!(rows(1_001, 16, 16_016), Ok((16_016, 0)), "none but kept");
+    assert_eq!(rows(4, 4_096, 100), Ok((64, 36)), "a hundred stated");
+    assert_eq!(rows(4, 4_096, 1), Ok((1, 0)), "a session held to one");
 }
 
 /// The declarations' pool keeps sixteen rows of each kind for a face and shares others past them: a
@@ -2053,6 +2144,11 @@ fn the_declarations_pool_shares_what_no_face_was_kept() {
         Ok((16, MAX_POOL_ROWS - 3 * OWN_ROWS)),
         "no more than a pool names"
     );
+    assert_eq!(
+        rows(1_001, MAX_POOL_ROWS, MAX_POOL_ROWS),
+        Ok((16_016, MAX_POOL_ROWS - 3 * 16_016)),
+        "a thousand faces share what the kept rows leave of the pool"
+    );
     assert_eq!(rows(4, 256, 500), Ok((64, 436)), "500 of a kind stated");
     assert_eq!(rows(4, 256, 1), Ok((1, 0)), "a session held to one");
     assert_eq!(
@@ -2068,9 +2164,47 @@ fn the_declarations_pool_shares_what_no_face_was_kept() {
     );
 }
 
+/// The aliases' pool keeps sixteen rows for a face and shares the rest: a face alone reaches every id
+/// the wire names, several share what is left of the most rows a pool names, and a bound no more than
+/// kept shares none, as a microcontroller's session's. A group's face that keeps its members'
+/// keyexprs adds theirs, or a peer's bound where that is more. Turned red by a face alone that reaches
+/// less than its bound, a pool of more rows than a `u16` names, or a row shared where none is asked.
+#[test]
+fn the_aliases_pool_shares_what_no_face_was_kept() {
+    use crate::arena::alias_rows;
+    let rows = |faces, groups, bound, session| {
+        alias_rows(
+            faces,
+            groups,
+            (ArenaLimit::MaxPeerKeyexprAliases, bound),
+            (ArenaLimit::SessionMaxPeerKeyexprAliases, session),
+        )
+    };
+    let most = MAX_POOL_ROWS;
+    assert_eq!(most, usize::from(u16::MAX), "every id but zero");
+    assert_eq!(rows(1, 0, most, most), Ok((16, most - 16)), "a face alone");
+    assert_eq!(rows(4, 0, most, most), Ok((64, most - 64)), "four share");
+    assert_eq!(rows(4, 0, 16, 16_016), Ok((64, 0)), "no more than kept");
+    assert_eq!(rows(2, 0, 5, most), Ok((10, 0)), "below the kept rows");
+    assert_eq!(rows(4, 0, 100, 200), Ok((64, 136)), "200 stated in all");
+    assert_eq!(rows(4, 0, 100, 1), Ok((1, 0)), "a session held to one");
+    assert_eq!(rows(0, 0, most, most), Ok((0, 0)), "no face");
+    #[cfg(feature = "multicast-declarations")]
+    {
+        use crate::arena::GROUP_FACE_ALIASES;
+        assert_eq!(
+            rows(2, 1, 16, most),
+            Ok((32, GROUP_FACE_ALIASES.max(16) - 16)),
+            "one peer's and every member's"
+        );
+        assert_eq!(rows(2, 1, most, most), Ok((32, most - 32)));
+    }
+}
+
 /// Whatever faces a session may take besides the dial's, its peer declares more liveliness tokens
 /// than were kept for a face, up to a peer's bound, and a liveliness subscriber hears each: a
-/// session of twenty-two faces and one of the build's own count. The CONTROL is that no
+/// session of twenty-two faces, or the build's own count where that is less, and one of the
+/// build's own count. The CONTROL is that no
 /// declaration was refused. Turned red by the rows kept for each face taken out of those the faces
 /// share, which leaves a session of many faces none.
 #[cfg(all(feature = "liveliness", feature = "query"))]
@@ -2088,7 +2222,11 @@ fn a_peer_declares_past_its_kept_rows_in_a_session_of_many_faces() {
     let keys: Vec<&'static str> = (0..TOKENS)
         .map(|at| &*Box::leak(format!("demo/t/{at:02}").into_boxed_str()))
         .collect();
-    for max_faces in [21, caps::MAX_FACES] {
+    // A build of fewer faces, or of none besides the dial's, is asked for those it admits.
+    let admitted =
+        crate::arena::admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
+            .expect("the build admits its own faces");
+    for max_faces in [admitted.min(21), admitted] {
         super::warnings::keep();
         let sim = Sim::new(0x5eed_dec1);
         let router = sim.stand_in(CatchAll::None);
@@ -2332,14 +2470,20 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_its_claims_and_the_sna
 }
 
 /// A group's member rows declare the chain buffers they claim at once, one for each channel of each
-/// member row (`MAX_GROUP_MEMBERS`), or the larger of that and a Router's where the session may hold one,
+/// member row (`arena::GROUP_MEMBERS`), or of the 32 first that rejoin where the rows are more, or the
+/// larger of that and a Router's where the session may hold one,
 /// and a session claims them for the groups its plan makes a place for (`arena::group_rows`), not
 /// for each group its config names. Turned red by a declaration other than what the rows hold, or
 /// by claims counted for a group past `GROUP_FACES`, which the open refuses.
 #[cfg(all(feature = "group", not(feature = "grow-with-peers")))]
 #[test]
 fn a_sessions_chain_claims_count_the_groups_its_plan_makes_rows_for() {
-    let rows = caps::MAX_GROUP_MEMBERS * wz_session_core::sn::PEER_CHANNELS;
+    let rejoining = if cfg!(feature = "host-pages") {
+        crate::arena::GROUP_MEMBERS.min(32)
+    } else {
+        crate::arena::GROUP_MEMBERS
+    };
+    let rows = rejoining * wz_session_core::sn::PEER_CHANNELS;
     let each = if cfg!(feature = "reassembly-router") {
         rows.max(wz_runtime_coop::reassembly_rx::SESSION_CHAIN_BUFFERS)
     } else {
@@ -3077,7 +3221,7 @@ fn pico_value(id: &str) -> usize {
 #[test]
 fn the_pico_presets_arena_lends_the_presets_rows() {
     let presets = pico_preset();
-    for id in ["MAX_FACES", "MAX_ACCEPT_PENDING", "RX_POOL_BUFFERS"] {
+    for id in ["MAX_FACES", "MAX_ACCEPT_PENDING"] {
         assert!(
             preset_of(&presets, id).is_some(),
             "the generated Kconfig states the pico preset of {id}"
@@ -3125,12 +3269,6 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
                 .then(|| pico_value(row.basis()))
         });
         if let Some(value) = value {
-            // A pool the links share holds no more than the links: the client's one.
-            let value = if row.basis() == "RX_POOL_BUFFERS" {
-                value.min(1)
-            } else {
-                value
-            };
             assert_eq!(row.count, value, "{} at the pico preset", row.part());
             held += 1;
         }
@@ -3362,8 +3500,8 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     );
     assert_eq!(
         row(&peer, "link receive buffers").count,
-        pooled(preset("RX_POOL_BUFFERS"), faces + handshakes),
-        "the peer's links share the preset's pool"
+        pooled(caps::RX_POOL_BUFFERS, faces + handshakes),
+        "a receive buffer for each of the peer's links"
     );
 
     // The pools hold the fewer of the session's limit, the build's, and what the faces could hold,
@@ -3381,12 +3519,12 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
                     sets
                 ),
                 shared(
-                    caps::MAX_PEER_KEYEXPR_ALIASES,
+                    caps::MAX_PEER_KEYEXPR_ALIASES.min(OWN_ROWS),
                     "SESSION_MAX_PEER_KEYEXPR_ALIASES",
                     sets
                 ),
                 shared(
-                    caps::MAX_INBOUND_SUB_INTERESTS,
+                    caps::MAX_INBOUND_SUB_INTERESTS.min(OWN_ROWS),
                     "SESSION_MAX_INBOUND_SUB_INTERESTS",
                     sets
                 ),
@@ -3458,9 +3596,9 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             theirs.part()
         );
         // The peer listens and dials nothing: no link and no face of the dial role's. Its links
-        // share the preset's pool of receive buffers, of which the client's one link takes one.
+        // have a receive buffer each of the pool they share, of which the client's one link takes one.
         let count = if RX_PARTS.contains(&theirs.part()) {
-            pooled(preset("RX_POOL_BUFFERS"), faces + handshakes)
+            pooled(caps::RX_POOL_BUFFERS, faces + handshakes)
         } else if LINK_PARTS.contains(&theirs.part()) {
             ours.count * (faces + handshakes)
         } else if theirs.part() == "reassembly buffers" {
@@ -4587,10 +4725,13 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, StaticBlocks};
 
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
-    // The dial role's one face and an image's room for keys: a block an image holds is sized by the
-    // sessions it opens, and the build's bound of faces and a host's room for keys are no session's
-    // here.
+    // The dial role's one face, an image's room for keys and for those its peer names by id, and the
+    // declarations of a peer a build of such blocks lays rows out for: a block an image holds is
+    // sized by the sessions it opens, and what a host reserves in addresses is no session's here.
     let limits = super::entity_tables::lowered(|l| {
+        l.select_max_peer_keyexpr_aliases(Quota::at_most(16))?;
+        l.select_max_remote_decls(Quota::at_most(caps::INLINE_REMOTE_DECLS))?;
+        l.select_max_inbound_sub_interests(Quota::at_most(caps::INLINE_SUB_INTERESTS))?;
         l.select_key_arena_bytes(wz_session_core::key_arena::KeySpace::near_bytes(
             caps::KEY_ARENA_BYTES,
         ))
@@ -4955,9 +5096,15 @@ fn a_session_reserves_its_groups_members_aliases_only_where_it_keeps_them() {
     // Where the pool is laid out at the open, its bytes are the difference.
     #[cfg(wz_face_spans)]
     {
+        // Held to the members' own bound: one peer's bound alone fills the pool otherwise.
+        let limits = lowered(|limits| {
+            limits.select_max_peer_keyexpr_aliases(Quota::at_most(
+                caps::KEPT_MEMBER_KEYEXPRS.min(caps::MAX_PEER_KEYEXPR_ALIASES),
+            ))
+        });
         let pool = |shape: crate::arena::PlanShape| {
-            let plan = ArenaPlan::planned(shape, &SessionLimits::defaults())
-                .expect("the build lays its group's member out");
+            let plan =
+                ArenaPlan::planned(shape, &limits).expect("the build lays its group's member out");
             let pool = plan.rows().find(|row| row.part() == "peer alias pool");
             pool.map(|row| row.entry_bytes)
         };
@@ -4982,8 +5129,13 @@ fn a_groups_face_counts_every_members_aliases_in_the_pool() {
         "two faces of one peer and one group's"
     );
     assert_eq!(
+        faces_aliases(3, 1, GROUP_FACE_ALIASES + 1),
+        3 * (GROUP_FACE_ALIASES + 1),
+        "a group's face holds no fewer than one peer's"
+    );
+    assert_eq!(
         GROUP_FACE_ALIASES,
-        caps::MAX_GROUP_MEMBERS * caps::MAX_MEMBER_KEYEXPRS
+        crate::arena::GROUP_MEMBERS * caps::KEPT_MEMBER_KEYEXPRS
     );
 }
 
@@ -5321,6 +5473,34 @@ fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
     assert!(plan
         .rows()
         .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));
+}
+
+/// A plan whose caches' memory is longer than the pages their first writes leaves the rest of it
+/// waiting, named by where the place lies in the arena, and one whose whole memory those pages hold
+/// leaves nothing. Turned red by a cache's memory committed whole at the open, or by one said to lie
+/// elsewhere than its place.
+#[cfg(all(feature = "advanced", wz_rows_late))]
+#[test]
+fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
+    use wz_capi_port::{KindRows, PlaceRow};
+    use wz_heap::late_commit::PAGE;
+    use wz_session_core::cache_arena::first_bytes;
+    let rows = [PlaceRow::session_cache(
+        core::alloc::Layout::new::<[u64; 3]>(),
+    )];
+    let limits = SessionLimits::defaults();
+    let waits = |bytes: usize| {
+        let mut plan = client_config().plan(&limits).expect("a plan");
+        plan.holding_places(&rows, &KindRows::NONE.holding_cache(bytes))
+            .expect("the place fits");
+        let at = plan.head_bytes() + plan.places().kept_places_at().offset();
+        (at, plan.waits(false).and_then(|waits| waits.cache))
+    };
+    let (at, cache) = waits(64 * PAGE);
+    let bytes = 24 + 64 * PAGE;
+    let kept = 24 + first_bytes(bytes);
+    assert_eq!(cache, Some(crate::image::CacheSpan { at, bytes, kept }));
+    assert_eq!(waits(1632).1, None);
 }
 
 /// An open laid out from its config refuses one whose links' handles are past the address space,

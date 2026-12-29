@@ -237,8 +237,12 @@ fn narrow(listener: &TcpListener) -> io::Result<()> {
 pub enum Asked {
     /// A `split-next-write`.
     Split(Split),
+    /// A `join-next-write`: how many messages after the next one leave in its write.
+    Join(u8),
     /// A `hold-reads`: whether the link's reading is held from here on.
     Hold(bool),
+    /// A `close-link`: the lower tester ends the link, with no message on it.
+    Close,
 }
 
 /// The adapter control port of a test link, and the readers and makers of its values, which
@@ -271,6 +275,8 @@ enum Connection {
     Up(Link),
     /// The implementation ended the link.
     Closed,
+    /// The lower tester ended the link, as the run asked.
+    Ended,
     /// The link could not be made, or brought a frame or more in all past its bound.
     Failed,
 }
@@ -294,6 +300,25 @@ impl Link {
     }
 }
 
+/// How the next send on a link leaves.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Next {
+    /// As a write of its own.
+    #[default]
+    Whole,
+    /// As the two writes of a split.
+    Split(Split),
+    /// Behind those `held`, in the one write they leave in once `more` came after it.
+    Joined { held: Vec<Vec<u8>>, more: u8 },
+}
+
+impl Next {
+    /// Whether messages were sent that no write carried yet.
+    fn holds(&self) -> bool {
+        matches!(self, Next::Joined { held, .. } if !held.is_empty())
+    }
+}
+
 /// One system port of a link or of the TMP channel.
 struct Slot {
     name: String,
@@ -305,8 +330,8 @@ struct Slot {
     inbound: String,
     connection: Connection,
     control: Option<AdapterControl>,
-    /// The split the next send on it is written with.
-    split: Option<Split>,
+    /// How the next send on it leaves.
+    next: Next,
 }
 
 /// The lower tester's system adapter on a live run.
@@ -431,7 +456,7 @@ impl LiveAdapter {
             inbound,
             connection,
             control,
-            split: None,
+            next: Next::Whole,
         });
         Ok(())
     }
@@ -491,7 +516,7 @@ impl LiveAdapter {
             inbound: inbound.into(),
             connection: Connection::Up(Link::Stream(link)),
             control: None,
-            split: None,
+            next: Next::Whole,
         });
         Ok(())
     }
@@ -636,6 +661,7 @@ impl LiveAdapter {
         let next = match &mut slot.connection {
             Connection::Up(_) => return Ok(()),
             Connection::Closed => return Err(unsent(Unsent::AfterClose)),
+            Connection::Ended => return Err(unsent(Unsent::AfterOwnEnd)),
             Connection::Failed => return Err(unsent(Unsent::AfterFailure)),
             Connection::Accepting { link, .. } => match link.try_recv() {
                 Ok(up) => Ok(Link::Stream(up)),
@@ -704,11 +730,30 @@ impl LiveAdapter {
         };
         self.settle(key)?;
         let slot = &mut self.slots[key];
-        let split = slot.split.take();
+        let next = std::mem::take(&mut slot.next);
         let Connection::Up(link) = &mut slot.connection else {
             return Err(unsent(Unsent::AfterFailure));
         };
-        link.write(octets, split)
+        let written = match next {
+            Next::Whole => link.write(octets, None),
+            Next::Split(split) => link.write(octets, Some(split)),
+            Next::Joined { mut held, more } => {
+                let Link::Stream(link) = link else {
+                    return Err(unsent(Unsent::GroupJoined));
+                };
+                held.push(octets.clone());
+                match more.checked_sub(1) {
+                    None => link.write_joined(&held),
+                    Some(more) => {
+                        // Nothing else is written on the link before the write it waits for.
+                        let write = link.next_write();
+                        slot.next = Next::Joined { held, more };
+                        Ok(write..=write)
+                    }
+                }
+            }
+        };
+        written
             .map(Some)
             .map_err(|refused| unsent(Unsent::Refused(refused)))
     }
@@ -730,9 +775,21 @@ impl LiveAdapter {
                 .and_then(|control| (control.asked_of)(message))
                 .ok_or_else(|| unsent(Unsent::Unknown(message.type_name().to_string())))?,
         };
+        // Another way out for the next send, or none, would lose those that wait for theirs.
+        if slot.next.holds() && !matches!(asked, Asked::Hold(_)) {
+            return Err(unsent(Unsent::Joining));
+        }
         match asked {
             Asked::Split(split) => {
-                slot.split = Some(split);
+                slot.next = Next::Split(split);
+                Ok(())
+            }
+            Asked::Join(0) => Err(unsent(Unsent::JoinOfOne)),
+            Asked::Join(more) => {
+                slot.next = Next::Joined {
+                    held: Vec::new(),
+                    more,
+                };
                 Ok(())
             }
             Asked::Hold(held) => {
@@ -745,6 +802,17 @@ impl LiveAdapter {
                     Connection::Up(Link::Group(_)) => Err(unsent(Unsent::GroupHeld)),
                     _ => Err(unsent(Unsent::AfterFailure)),
                 }
+            }
+            Asked::Close => {
+                self.settle(key)?;
+                let slot = &mut self.slots[key];
+                if let Connection::Up(Link::Group(_)) = &slot.connection {
+                    return Err(unsent(Unsent::GroupEnded));
+                }
+                // The link goes, and with it its end of the stream and its reader.
+                slot.connection = Connection::Ended;
+                slot.next = Next::Whole;
+                Ok(())
             }
         }
     }
@@ -762,9 +830,14 @@ impl LiveAdapter {
                 self.crossed(&port, Direction::FromImplementation, Some(pieces), None);
                 return Some((port, taken));
             }
+            // What its reader found as the lower tester ended the link is no word of the
+            // implementation's.
+            LinkEvent::Closed { .. } if matches!(slot.connection, Connection::Ended) => {
+                return None
+            }
             LinkEvent::Closed { how } => {
                 slot.connection = Connection::Closed;
-                slot.split = None;
+                slot.next = Next::Whole;
                 if let Some(control) = &slot.control {
                     let port = control.port.clone();
                     let taken = Crossing::Value((control.link_closed)(how));
@@ -872,6 +945,19 @@ impl SystemAdapter for LiveAdapter {
 impl Drop for LiveAdapter {
     fn drop(&mut self) {
         self.hear_all();
+        // A case that sent fewer than it asked to join left what it sent unwritten.
+        if !self.environment.cancel.is_cancelled() {
+            let waiting = self
+                .slots
+                .iter()
+                .filter(|slot| matches!(slot.connection, Connection::Up(_)) && slot.next.holds());
+            for port in waiting.map(|slot| slot.name.clone()).collect::<Vec<_>>() {
+                self.fault(Fault::Unsent {
+                    port,
+                    why: Unsent::Joining,
+                });
+            }
+        }
         // A thread still waiting for the implementation's dial is woken by a dial of its own,
         // whose link it then drops.
         for slot in &mut self.slots {
@@ -1093,7 +1179,7 @@ mod tests {
         assert_eq!(rest, message[5..]);
 
         let mut adapter = writer.join().expect("the writer");
-        assert_eq!(adapter.slots[0].split, None, "a split is used once");
+        assert_eq!(adapter.slots[0].next, Next::Whole, "a split is used once");
         adapter.send("link", &octets(BATCH, &message), 0);
         let mut whole = vec![0u8; message.len()];
         peer.read_exact(&mut whole).expect("the next send, whole");
@@ -1136,7 +1222,8 @@ mod tests {
             Crossing::Octets { type_name, .. } => panic!("octets of {type_name}"),
         }
         assert_eq!(
-            adapter.slots[0].split, None,
+            adapter.slots[0].next,
+            Next::Whole,
             "a split held at the close is dropped"
         );
         adapter.send("link", &octets(BATCH, &batch(&[1])), 0);

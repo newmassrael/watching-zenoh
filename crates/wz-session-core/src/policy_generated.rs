@@ -227,13 +227,16 @@ impl Default for UdpInterfaceBind {
     }
 }
 
-/// `send-without-link`: What a client's write tells its program where its link failed it: a
-/// put, a delete, a publisher's put or a get whose link was gone or failed the write, and
-/// the flush or the stop of a batch window whose link failed what it held, where no other
-/// link or group took it. `refuse`, as zenoh-pico's client does, answers that the transport
-/// did not send it, and hands the session's own subscribers nothing of the put. `accept`,
-/// as zenoh does, answers it sent, and a get so answered reached nobody. A peer writes to
-/// each of its peers and answers by none of their writes under either value.
+/// `send-without-link`: What a write tells its program where its link failed it: a put, a
+/// delete, a publisher's put or a get whose link was gone or failed the write, and the
+/// flush or the stop of a batch window whose link failed what it held, where no other link
+/// or group took it. `refuse`, as zenoh-pico's client does, answers that the transport did
+/// not send it, and hands the session's own subscribers nothing of the put. `accept`, as
+/// zenoh does, answers it sent, and a get so answered reached nobody. A peer answers a put,
+/// a delete and a step of a window as a client does where a link it waited on failed and no
+/// other took the message; one made as its last link had ended, or with none, answers it
+/// sent under either value. A peer's get is answered as sent whatever one link's write came
+/// to, as zenoh-pico's peer answers it.
 /// Upstream: Answers a put or a get its transport did not send as sent: the session hands
 /// the message to its primitives, a call that answers nothing (`zenoh/src/api/session.rs` @
 /// `primitives.send_push_consume(`).
@@ -402,10 +405,11 @@ impl Default for SubscriberOverload {
 /// set, which the build generates into a read-only table: a message on any other key is
 /// dropped before a subscriber is looked up, and counted by reason. A closed build that is
 /// given no table takes no key at all. The selectors a peer asks with, a query or an
-/// interest, are patterns and not data keys, and are answered as in an open build. `closed`
-/// needs the cargo feature `key-set-closed` of wz-session-core, which compiles the mode in;
-/// a build that states it without the feature does not compile, and an open build has
-/// neither the code nor its bytes.
+/// interest, are patterns and not data keys, and are answered as in an open build. A
+/// session that routes for other nodes passes on no sample or reply on a key outside the
+/// set either. `closed` needs the cargo feature `key-set-closed` of wz-session-core, which
+/// compiles the mode in; a build that states it without the feature does not compile, and
+/// an open build has neither the code nor its bytes.
 /// Upstream: Takes a message on any key a peer sends, and finds the subscribers it reaches
 /// by matching that key against each subscription's pattern as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1174,19 +1178,20 @@ impl Default for CrossingLinks {
 }
 
 /// `query-unanswerable-final`: How a node answers a query from a peer that it cannot run at
-/// all because the query's key names an id the peer never declared to this node. `none`
-/// sends nothing, as upstream does, and the asker's query ends only at its own timeout.
-/// `empty-final` answers it at once with a RESPONSE_FINAL and no reply, the answer a query
-/// that matched no queryable gets, so the asker learns now that nothing will come. A query
-/// whose parameters or attachment are longer than the build allows is answered with that
-/// final under either value, and a query that arrives while the node has no room left to
-/// hold another final is refused and counted under either value, since the final it would
-/// owe has nowhere to wait. A node that has refused an id a peer declared, for want of
-/// room, answers that peer's queries whose key it cannot resolve with that final under
-/// either value too, since the key may be one the peer did declare.
-/// Upstream: Drops a query from a peer whose key it cannot resolve (an id the peer never
-/// declared to it) before the query reaches any queryable, and sends nothing back, so the
-/// asker waits out its own timeout.
+/// all because the query's key names an id the peer never declared to this node.
+/// `empty-final`, as zenoh does, answers it at once with a RESPONSE_FINAL and no reply, the
+/// answer a query that matched no queryable gets, so the asker learns now that nothing will
+/// come. `none` sends nothing, as zenoh-pico does, and the asker's query ends only at its
+/// own timeout. A query whose parameters or attachment are longer than the build allows is
+/// answered with that final under either value, and a query that arrives while the node has
+/// no room left to hold another final is refused and counted under either value, since the
+/// final it would owe has nowhere to wait. A node that has refused an id a peer declared,
+/// for want of room, answers that peer's queries whose key it cannot resolve with that
+/// final under either value too, since the key may be one the peer did declare.
+/// Upstream: Answers a query from a peer whose key it cannot resolve (an id the peer never
+/// declared to it) at once with a RESPONSE_FINAL and no reply. zenoh-pico drops the query
+/// before it reaches any queryable and sends nothing back, `none`, so the asker waits out
+/// its own timeout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueryUnanswerableFinal {
     /// `none`.
@@ -1209,7 +1214,7 @@ impl QueryUnanswerableFinal {
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_QUERY_UNANSWERABLE_FINAL");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::None)
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::EmptyFinal)
     }
 }
 
@@ -1273,15 +1278,18 @@ impl Default for ZidDerivation {
 /// message its step awaits carrying what the step does not take. `fail` ends the attempt
 /// and closes the link with INVALID, as upstream does. `ignore` drops the message before
 /// anything is taken from it and the step goes on waiting, under the deadline it already
-/// had: nothing a peer sends extends an establishment. Under `ignore` an Init or Open that
-/// reaches an established session is dropped as well, and is not counted as a sign of the
-/// peer's life for the lease, nor does it change anything the session negotiated.
-/// `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step this node
-/// last answered (an InitSyn after the InitAck went out, an InitAck after the OpenSyn went
-/// out) is sent that answer again, the very bytes first sent, so its cookie is the one
-/// already issued. A build whose domain allows this value holds one answer per
-/// establishment in flight, released when the establishment ends; an answer longer than the
-/// hold is not sent again.
+/// had: nothing a peer sends extends an establishment. The message the step awaits, refused
+/// for what it carries (that OpenSyn, an InitAck past what the InitSyn offered, or an Init
+/// whose stated batch size no Open fits in), ends the attempt under `ignore` too over a
+/// link that brings each message once (a stream), where its peer sends no other. Under
+/// `ignore` an Init or Open that reaches an established session is dropped as well, and is
+/// not counted as a sign of the peer's life for the lease, nor does it change anything the
+/// session negotiated. `ignore-and-replay` is `ignore`, and in addition a peer that repeats
+/// the step this node last answered (an InitSyn after the InitAck went out, an InitAck
+/// after the OpenSyn went out) is sent that answer again, the very bytes first sent, so its
+/// cookie is the one already issued. A build whose domain allows this value holds one
+/// answer per establishment in flight, released when the establishment ends; an answer
+/// longer than the hold is not sent again.
 /// Upstream: Ends a unicast establishment, closing the link with INVALID, on any message
 /// but the one its current step reads next and on an OpenSyn whose cookie its acceptor
 /// refuses, and drops an Init or Open that reaches an established session while counting it
@@ -1600,27 +1608,35 @@ impl Default for HeldPublishDrop {
 /// entity may use. `session` is zenoh-pico's: one answer for the whole session, so once a
 /// peer of any link or group declared a match the write goes to every link and every group,
 /// and a multicast group whose members declare nothing to the session sends every write to
-/// every link. `link` adds an answer per link: a unicast link is sent the write only when
-/// its peer declared a matching subscriber (for a querier, a matching queryable), and a
-/// group whose members are told the session's declarations only when a member of that group
-/// did; a group whose members declare nothing is always sent the write, and it alone. The
-/// filter's answer for the whole session, which a matching status reports, is the same
-/// under every value. `off` asks no peer what it declared and holds no write back: every
-/// write goes to every link its entity may use, for a deployment whose peers declare
-/// nothing. `peer-told` is zenoh's: the filter holds writes back as under `session`, and
-/// every put and delete, a publisher's or not, passes over a unicast link whose peer said
-/// it wants none of it. Two peers tell each other all they hold and then that this was all,
-/// so once that end came a subscriber not declared is not there; a peer that never sends
-/// the end, a router, a client and every group are sent the write. A get is sent as under
-/// `session`. It is a value here and not a policy of its own, because one rule says where a
-/// write goes: what a publisher's filter read of its peers and what a link's peer told are
-/// the same declarations. The tokio engine routes a put so under every value, and reads
-/// `peer-told` as `session`.
+/// every link. A peer that has not said it told all it holds of what the filter asks may
+/// have a match on its way, so until its answer ended the write is sent, and it is held
+/// back for want of a match from then on; a matching status counts what was declared alone.
+/// `link` adds an answer per link: a unicast link is sent the write only when its peer
+/// declared a matching subscriber (for a querier, a matching queryable) or has not ended
+/// its answer, and a group whose members are told the session's declarations only when a
+/// member of that group did; a group whose members declare nothing is always sent the
+/// write, and it alone. The filter's answer for the whole session, which a matching status
+/// reports, is the same under every value. `off` asks no peer what it declared and holds no
+/// write back: every write goes to every link its entity may use, for a deployment whose
+/// peers declare nothing. A session that routes for other nodes sends its own writes so
+/// too, and what another node sends it goes on where a declaration asks for it. `peer-told`
+/// is zenoh's: the filter holds writes back as under `session`, and every put and delete, a
+/// publisher's or not, passes over a unicast link whose peer said it wants none of it. Two
+/// peers tell each other all they hold and then that this was all, so once that end came a
+/// subscriber not declared is not there; a peer that never sends the end, a router, a
+/// client and every group are sent the write. A get is sent as under `session`. It is a
+/// value here and not a policy of its own, because one rule says where a write goes: what a
+/// publisher's filter read of its peers and what a link's peer told are the same
+/// declarations. The tokio engine routes a put so under every value, and reads `peer-told`
+/// as `session`.
 /// Upstream: zenoh-pico decides a publisher's or a querier's write filter once for the
 /// whole session, open when a peer behind any of its transports declared a match, and then
 /// sends the put or the query to every peer the session holds
 /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`):
-/// `session`. zenoh's peer routes each put, a publisher's or not, to the peers that
+/// `session`. Its filter holds the writes back from the entity's declaration on, before any
+/// peer answered, and answers each as sent (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `ctx->state = WRITE_FILTER_ACTIVE;`), which loses them with nobody told: no value here
+/// does that. zenoh's peer routes each put, a publisher's or not, to the peers that
 /// declared a matching subscriber or have not ended their initial declarations
 /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn compute_data_route(`): `peer-told`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1668,12 +1684,12 @@ impl Default for WriteFilterScope {
 /// that asks no aggregated answer counts them, so a peer that declares a wider key and
 /// answers no Interest opens it; an answer a router aggregated for another filter of the
 /// session whose key meets this one's opens it too. `equals`, as zenoh-pico reads a
-/// router's answer: of a peer that answers the session's Interests, only a declaration on
-/// the filter's own key, which is the key a router's aggregated answer names; a peer that
-/// answers no Interest aggregates nothing, so each declaration it pushes opens the filter
-/// where its key meets the filter's, where zenoh-pico's filter stays closed and holds every
-/// write back. A filter that asks no aggregated answer is counted the same under either
-/// value.
+/// router's answer: of a peer that ended its answer to the filter's own Interest, only a
+/// declaration on the filter's own key, which is the key a router's aggregated answer
+/// names; until then, and always of a peer that answers no Interest, each declaration opens
+/// the filter where its key meets the filter's, where zenoh-pico's filter stays closed and
+/// holds every write back. A filter that asks no aggregated answer is counted the same
+/// under either value.
 /// Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a querier's
 /// Interest are never aggregate (`zenoh/src/api/session.rs` @
 /// `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a declaration
@@ -2559,9 +2575,12 @@ impl Default for DeclaredKeyRetire {
 /// (CONFIG_WZ_PACKAGE_SLOT, the item RETRACTION_NAME): no key, the key as `declared` names
 /// it, or the whole key as one text, which a peer reads without the declaration. Every peer
 /// finds the entity by its id under each value, and a key that cannot be composed within
-/// the bound of a key goes by the id alone. The retraction of a key expression and the end
-/// of an Interest carry no key under any value. A session opens at the value its document
-/// or profile states, else at the build's; a build that keeps one value has no other.
+/// the bound of a key goes by the id alone. A session that routes for other nodes numbers
+/// what it tells one of another itself, as zenoh's router does, and retracts it by that id:
+/// with the whole key beside it where the package answers the whole key, and alone
+/// otherwise. The retraction of a key expression and the end of an Interest carry no key
+/// under any value. A session opens at the value its document or profile states, else at
+/// the build's; a build that keeps one value has no other.
 /// Upstream: Names no key when a session's subscriber, queryable or liveliness token goes
 /// (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `ext_wire_expr: WireExprType::null(),`):
 /// a subscriber's retraction is its id alone (`commons/zenoh-codec/src/network/declare.rs`
@@ -2703,7 +2722,9 @@ impl Default for InitialPushInterestId {
 /// meets them, the push the DeclareFinal of the initial interest ends. `any-role`, as
 /// zenoh-pico, pushes to every peer link it adds, whatever role the remote announced: a
 /// router and a client too. `north-bound-peer`, as zenoh's peer, pushes only to a peer it
-/// meets as a north-bound peer. Which of the session's links the push goes to at all is its
+/// meets as a north-bound peer. A client that is pushed to is told every subscriber and the
+/// end, and its Interests are answered beside them where the session answers any
+/// (interest-answer). Which of the session's links the push goes to at all is its
 /// initial-final-every-peer-link policy; a client session pushes to none under either
 /// value. A build without the zenoh-session-rules capability has only any-role.
 /// Upstream: A peer pushes what it declares to a new face and ends the push with the
@@ -2748,12 +2769,14 @@ impl Default for InitialPushRemote {
 /// `close-with-reason` is zenoh's: the session reads what the peer sent, writes a Close of
 /// the link with the reason MAX_LINKS, which the peer's handshake reads in place of its
 /// answer, and closes the connection. `fin`, as zenoh-pico's accept task does, closes the
-/// connection unread, and the peer reads the end of the stream. A link the link admission
-/// refuses, a second link to a node the session holds, is told the same way at either end
-/// of it: zenoh's refusal of a link past the count it holds is the same Close, and
-/// zenoh-pico writes nothing on a link it refuses. A connection that arrives while as many
-/// handshakes are under way as accept_pending admits is not refused here
-/// (accept-pending-close).
+/// connection unread, and the peer reads the end of the stream. A link of datagrams has no
+/// end to read, and a peer told nothing waits out its own handshake's time: it is sent the
+/// Close under `fin` too, as zenoh sends one on every link it refuses. A link the link
+/// admission refuses, a second link to a node the session holds, is told the same way at
+/// either end of it: zenoh's refusal of a link past the count it holds is the same Close,
+/// and zenoh-pico writes nothing on a link it refuses, whose listener takes no link of
+/// datagrams. A connection that arrives while as many handshakes are under way as
+/// accept_pending admits is not refused here (accept-pending-close).
 /// Upstream: Closes a link past the count it holds with a Close that says why
 /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
 /// `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
@@ -2842,10 +2865,18 @@ impl Default for EstablishmentFailure {
 /// open return before them, once it judged the config and took the session's memory: the
 /// first step made of the session begins them and the steps after it complete them, on the
 /// thread that makes each, the library's read task, a task the program runs or a step or a
-/// read of the program's. Links that do not come up then close the session, and the time
-/// the config gives its connection counts from the first step. A session never stepped, as
-/// one whose task is withdrawn before it runs, has no link, and its close has none to end.
-/// What the program declared meanwhile goes out in each link's first replay.
+/// read of the program's. Links that do not come up then close the session, a step, a read
+/// or a run of the program's answering what the open would have, and the time the config
+/// gives its connection counts from the first step: in zenoh-pico's API a client or a peer
+/// whose config states neither connect key dials without end, as no open waits for the node
+/// it dials. A session never stepped, as one whose task is withdrawn before it runs, has no
+/// link, and its close has none to end. What the program declared meanwhile goes out in
+/// each link's first replay. A write made meanwhile is answered as on a session with no
+/// link where the session dials, and as on one whose listener waits for a peer where it
+/// only listens. `dials-at-first-run` has the open bind the listeners and join the groups,
+/// and fail where one it requires does not come up, and leaves the dials to the first step,
+/// as `at-first-run` leaves all three: a peer reaches the session and a write is taken from
+/// the open on, and no endpoint is waited for.
 /// Upstream: Opens the session's links in its open: the runtime's start binds its listeners
 /// and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @
 /// `runtime.start().await?;`).
@@ -2855,6 +2886,8 @@ pub enum LinkActivation {
     AtOpen,
     /// `at-first-run`.
     AtFirstRun,
+    /// `dials-at-first-run`.
+    DialsAtFirstRun,
 }
 
 impl LinkActivation {
@@ -2863,11 +2896,12 @@ impl LinkActivation {
         match self {
             Self::AtOpen => "at-open",
             Self::AtFirstRun => "at-first-run",
+            Self::DialsAtFirstRun => "dials-at-first-run",
         }
     }
 
-    const CHOICES: [&str; 2] = ["at-open", "at-first-run"];
-    const ALL: [Self; 2] = [Self::AtOpen, Self::AtFirstRun];
+    const CHOICES: [&str; 3] = ["at-open", "at-first-run", "dials-at-first-run"];
+    const ALL: [Self; 3] = [Self::AtOpen, Self::AtFirstRun, Self::DialsAtFirstRun];
 
     const fn stated() -> Option<Self> {
         let stated = option_env!("WZ_POLICY_LINK_ACTIVATION");
@@ -2884,12 +2918,12 @@ impl Default for LinkActivation {
 
 /// `endpoint-pair-rule`: How the pairs of an endpoint's `#config` span are read, by the
 /// dial's reader of the text, the open's judgement of it and a group's or a scout's
-/// endpoint alike. `pico` is zenoh-pico's: a key written twice keeps its last value, a key
-/// the link does not read ends the reading and nothing after it is read, each key is the
-/// text up to the next `=` over the rest of the span, so a pair with no `=` joins the next
-/// pair's key, and a rest with no `=` at all refuses the endpoint. `zenoh` is zenoh's: a
-/// key written twice keeps its first value, the span is cut at each `;` and a key the link
-/// does not read is passed over.
+/// endpoint alike. `pico` is zenoh-pico's: a key written twice keeps its last value, and a
+/// word with no `=` refuses the endpoint. `zenoh` is zenoh's: a key written twice keeps its
+/// first value, and a word with no `=` is a key with no value. By either, a key the link
+/// does not read refuses the open of an endpoint whose link is encrypted, where it may be a
+/// check of the peer misspelt, and on any other link is passed over and named in the log,
+/// the keys after it read.
 /// Upstream: Takes the first value of a key an endpoint's config states twice and passes
 /// over every key its link does not read (`commons/zenoh-protocol/src/core/parameters.rs` @
 /// `iter(s).find(|(key, _)| *key == k).map(|(_, value)| value)`).
@@ -3494,9 +3528,10 @@ pub struct SessionPolicy {
     /// that transport (`io/zenoh-transport/src/unicast/manager.rs` @
     /// `self.init_existing_transport_unicast(`).
     crossing_links: CrossingLinksBound,
-    /// `query-unanswerable-final`. Upstream: Drops a query from a peer whose key it cannot
-    /// resolve (an id the peer never declared to it) before the query reaches any
-    /// queryable, and sends nothing back, so the asker waits out its own timeout.
+    /// `query-unanswerable-final`. Upstream: Answers a query from a peer whose key it
+    /// cannot resolve (an id the peer never declared to it) at once with a RESPONSE_FINAL
+    /// and no reply. zenoh-pico drops the query before it reaches any queryable and sends
+    /// nothing back, `none`, so the asker waits out its own timeout.
     query_unanswerable_final: QueryUnanswerableFinalBound,
     /// `zid-derivation`. Upstream: Draws every byte of a zid the configuration does not
     /// state from its random source.
@@ -3540,10 +3575,14 @@ pub struct SessionPolicy {
     /// write filter once for the whole session, open when a peer behind any of its
     /// transports declared a match, and then sends the put or the query to every peer the
     /// session holds (`vendor/zenoh-pico/src/api/api.c` @
-    /// `!_z_write_filter_active(&pub->_filter)`): `session`. zenoh's peer routes each put,
-    /// a publisher's or not, to the peers that declared a matching subscriber or have not
-    /// ended their initial declarations (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
-    /// `fn compute_data_route(`): `peer-told`.
+    /// `!_z_write_filter_active(&pub->_filter)`): `session`. Its filter holds the writes
+    /// back from the entity's declaration on, before any peer answered, and answers each as
+    /// sent (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `ctx->state = WRITE_FILTER_ACTIVE;`), which loses them with nobody told: no value
+    /// here does that. zenoh's peer routes each put, a publisher's or not, to the peers
+    /// that declared a matching subscriber or have not ended their initial declarations
+    /// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn compute_data_route(`):
+    /// `peer-told`.
     write_filter_scope: WriteFilterScopeBound,
     /// `querier-matching-includes`. Upstream: zenoh-pico counts a peer's queryable toward a
     /// querier's matching status when the peer declared it in answer to the querier's
@@ -3855,6 +3894,12 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/session/utils.c` @
     /// `z_result_t _z_session_close(_z_session_t *zn) {`).
     close_tells_peers: CloseTellsPeersBound,
+    /// `get-tells-cut-short`. Upstream: Calls a get's callback with an error reply,
+    /// Timeout, before the get's end where its deadline ended it, after the replies it held
+    /// (`zenoh/src/api/session.rs` @ `Timeout on query {}! Send error and close.`), a
+    /// liveliness get's too (`zenoh/src/api/session.rs` @
+    /// `Timeout on liveliness query {}! Send error and close.`).
+    get_tells_cut_short: GetTellsCutShortBound,
     /// `initial-final-every-peer-link`. Upstream: zenoh-pico pushes nothing to its first
     /// transport and ends its push to every other peer link with the DeclareFinal of the
     /// initial interest (`vendor/zenoh-pico/src/session/interest.c` @
@@ -3933,6 +3978,12 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
     /// `if (!ztu->_common._transmitted) {`).
     keep_alive_pace: KeepAlivePaceBound,
+    /// `lease-beside-read`. Upstream: zenoh-pico's read, lease and keep-alive are futures
+    /// of one executor, whose one thread runs the callbacks too
+    /// (`vendor/zenoh-pico/src/api/api.c` @
+    /// `z_result_t zp_start_lease_task(z_loaned_session_t *zs, const zp_task_lease_options_t *options) {`,
+    /// a no-op).
+    lease_beside_read: LeaseBesideReadBound,
 }
 
 impl SessionPolicy {
@@ -4044,6 +4095,7 @@ impl SessionPolicy {
             retraction_naming: Bound::build_default(),
             entity_key_declaration: Bound::build_default(),
             close_tells_peers: Bound::build_default(),
+            get_tells_cut_short: Bound::build_default(),
             initial_final_every_peer_link: Bound::build_default(),
             initial_push_interest_id: Bound::build_default(),
             initial_push_remote: Bound::build_default(),
@@ -4056,6 +4108,7 @@ impl SessionPolicy {
             peer_asks_peers_entities: Bound::build_default(),
             peer_ends_asks_on_peers: Bound::build_default(),
             keep_alive_pace: Bound::build_default(),
+            lease_beside_read: Bound::build_default(),
         }
     }
 
@@ -5769,6 +5822,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `get-tells-cut-short` as this snapshot holds it: `true` for `on`.
+    pub const fn get_tells_cut_short(&self) -> bool {
+        self.get_tells_cut_short.get().is_on()
+    }
+
+    /// Selects `get-tells-cut-short`, when the build's domain holds `value`.
+    pub fn select_get_tells_cut_short(
+        &mut self,
+        value: GetTellsCutShort,
+    ) -> Result<(), OutsideDomain<GetTellsCutShort>> {
+        self.get_tells_cut_short = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `initial-final-every-peer-link` as this snapshot holds it: `true` for `on`.
     pub const fn initial_final_every_peer_link(&self) -> bool {
         self.initial_final_every_peer_link.get().is_on()
@@ -5934,6 +6001,20 @@ impl SessionPolicy {
         value: KeepAlivePace,
     ) -> Result<(), OutsideDomain<KeepAlivePace>> {
         self.keep_alive_pace = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `lease-beside-read` as this snapshot holds it: `true` for `on`.
+    pub const fn lease_beside_read(&self) -> bool {
+        self.lease_beside_read.get().is_on()
+    }
+
+    /// Selects `lease-beside-read`, when the build's domain holds `value`.
+    pub fn select_lease_beside_read(
+        &mut self,
+        value: LeaseBesideRead,
+    ) -> Result<(), OutsideDomain<LeaseBesideRead>> {
+        self.lease_beside_read = Bound::select(value)?;
         Ok(())
     }
 }
@@ -9394,7 +9475,7 @@ impl PolicyValue for QueryUnanswerableFinal {
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
-        None => Self::None,
+        None => Self::EmptyFinal,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -17222,6 +17303,115 @@ impl PolicyField for CloseTellsPeers {
     }
 }
 
+/// `get-tells-cut-short` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GetTellsCutShort {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl GetTellsCutShort {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_GET_TELLS_CUT_SHORT");
+        policy_bool(stated, true)
+    }
+}
+
+impl From<bool> for GetTellsCutShort {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<GetTellsCutShort> for bool {
+    fn from(value: GetTellsCutShort) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for GetTellsCutShort {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `get-tells-cut-short` is held: in no byte when its domain is one value.
+type GetTellsCutShortBound = Bound<GetTellsCutShort, { GetTellsCutShort::HELD }>;
+
+impl PolicyValue for GetTellsCutShort {
+    const POLICY: &'static str = "get-tells-cut-short";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "get-tells-cut-short\x03off\x02on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GET_TELLS_CUT_SHORT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::On,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    GetTellsCutShort::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<GetTellsCutShort>(GetTellsCutShort::DEFAULT as usize),
+    "the default of get-tells-cut-short is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for GetTellsCutShort {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::GetTellsCutShort);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_get_tells_cut_short(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.get_tells_cut_short.get()
+    }
+}
+
 /// `initial-final-every-peer-link` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InitialFinalEveryPeerLink {
@@ -17716,13 +17906,14 @@ type LinkActivationBound = Bound<LinkActivation, { LinkActivation::HELD }>;
 
 impl PolicyValue for LinkActivation {
     const POLICY: &'static str = "link-activation";
-    const ALL: &'static [Self] = &[Self::AtOpen, Self::AtFirstRun];
-    const IDS: &'static [&'static str] = &["at-open", "at-first-run"];
-    const NAMES: &'static str = "link-activation\x07at-open\x0cat-first-run";
+    const ALL: &'static [Self] = &[Self::AtOpen, Self::AtFirstRun, Self::DialsAtFirstRun];
+    const IDS: &'static [&'static str] = &["at-open", "at-first-run", "dials-at-first-run"];
+    const NAMES: &'static str = "link-activation\x07at-open\x0cat-first-run\x12dials-at-first-run";
     const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
             option_env!("WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_OPEN"),
             option_env!("WZ_POLICY_LINK_ACTIVATION_ALLOWS_AT_FIRST_RUN"),
+            option_env!("WZ_POLICY_LINK_ACTIVATION_ALLOWS_DIALS_AT_FIRST_RUN"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
@@ -18402,9 +18593,134 @@ impl PolicyField for KeepAlivePace {
     }
 }
 
+/// `lease-beside-read` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseBesideRead {
+    /// `off`.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl LeaseBesideRead {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_LEASE_BESIDE_READ");
+        policy_bool(stated, false)
+    }
+}
+
+impl From<bool> for LeaseBesideRead {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<LeaseBesideRead> for bool {
+    fn from(value: LeaseBesideRead) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for LeaseBesideRead {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `lease-beside-read` is held: in no byte when its domain is one value.
+type LeaseBesideReadBound = Bound<LeaseBesideRead, { LeaseBesideRead::HELD }>;
+
+impl PolicyValue for LeaseBesideRead {
+    const POLICY: &'static str = "lease-beside-read";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "lease-beside-read\x03off\x02on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-lease-beside-read"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LeaseBesideRead {
+    /// The domain the build states of `lease-beside-read`, read as though it carried
+    /// `carries-lease-beside-read`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, which runs none of that code, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LEASE_BESIDE_READ_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    LeaseBesideRead::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LeaseBesideRead>(LeaseBesideRead::DEFAULT as usize),
+    "the default of lease-beside-read is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+#[cfg(feature = "carries-lease-beside-read")]
+impl PolicyField for LeaseBesideRead {
+    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::LeaseBesideRead);
+
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_lease_beside_read(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.lease_beside_read.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 50] = [
+const CARRIED: [bool; 51] = [
     cfg!(feature = "carries-multicast-loopback"),
     cfg!(feature = "carries-switch-doors"),
     cfg!(feature = "carries-zenoh-session-rules"),
@@ -18455,6 +18771,7 @@ const CARRIED: [bool; 50] = [
     cfg!(feature = "carries-initial-final-every-peer-link"),
     cfg!(feature = "carries-zenoh-session-rules"),
     cfg!(feature = "carries-keep-alive-after-send"),
+    cfg!(feature = "carries-lease-beside-read"),
 ];
 
 /// How many of `flags` are set.
@@ -18626,6 +18943,7 @@ pub enum SnapshotField {
     RetractionNaming,
     EntityKeyDeclaration,
     CloseTellsPeers,
+    GetTellsCutShort,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink,
     InitialPushInterestId,
@@ -18641,6 +18959,8 @@ pub enum SnapshotField {
     PeerEndsAsksOnPeers,
     #[cfg(feature = "carries-keep-alive-after-send")]
     KeepAlivePace,
+    #[cfg(feature = "carries-lease-beside-read")]
+    LeaseBesideRead,
 }
 
 impl SnapshotField {
@@ -18815,6 +19135,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(RetractionNaming, retraction_naming),
     field_held!(EntityKeyDeclaration, entity_key_declaration),
     field_held!(CloseTellsPeers, close_tells_peers),
+    field_held!(GetTellsCutShort, get_tells_cut_short),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     field_held!(InitialFinalEveryPeerLink, initial_final_every_peer_link),
     field_held!(InitialPushInterestId, initial_push_interest_id),
@@ -18830,6 +19151,8 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(PeerEndsAsksOnPeers, peer_ends_asks_on_peers),
     #[cfg(feature = "carries-keep-alive-after-send")]
     field_held!(KeepAlivePace, keep_alive_pace),
+    #[cfg(feature = "carries-lease-beside-read")]
+    field_held!(LeaseBesideRead, lease_beside_read),
 ];
 
 /// The values of each policy a session may run and become a node, a bit for each by its place
@@ -18859,7 +19182,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b11,
     0b111,
-    0b1,
+    0b11,
     0b1111,
     #[cfg(feature = "carries-zenoh-session-rules")]
     0b11,
@@ -18891,7 +19214,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-keyexpr-declare-on-interest")]
     0b11,
     0b11,
-    0b1011,
+    0b1111,
     0b11,
     0b11,
     #[cfg(feature = "carries-multicast-declarations")]
@@ -18926,8 +19249,8 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-interest-future")]
     0b11,
     #[cfg(feature = "carries-interest-answer")]
-    0b10,
-    0b1,
+    0b11,
+    0b11,
     0b11,
     #[cfg(feature = "carries-reconnect-pace")]
     0b111111,
@@ -18943,7 +19266,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     #[cfg(feature = "carries-concurrent-reads")]
     0b11,
     #[cfg(feature = "carries-query-replies-with-final")]
-    0b1,
+    0b11,
     #[cfg(feature = "carries-reassembly-router")]
     0b11,
     #[cfg(feature = "carries-multicast-send-hold")]
@@ -18985,6 +19308,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b111,
     0b11,
+    0b111,
     0b11,
     0b11,
     0b11,
@@ -18995,7 +19319,7 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     0b11,
     0b11,
-    0b11,
+    0b111,
     0b11,
     0b11,
     0b11,
@@ -19003,14 +19327,13 @@ pub(crate) static RUNS_ON_NODE: [u32; POLICY_COUNT] = [
     0b11,
     #[cfg(feature = "carries-keep-alive-after-send")]
     0b11,
+    #[cfg(feature = "carries-lease-beside-read")]
+    0b11,
 ];
 
 /// The policies the build has no row of, as it does not carry their capability, whose one value
 /// keeps a session from becoming a node.
-pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[
-    #[cfg(not(feature = "carries-interest-answer"))]
-    "interest-answer",
-];
+pub(crate) static OFF_NODE_UNCARRIED: &[&str] = &[];
 
 /// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`].
 const NAME_PARTS: [&str; POLICY_COUNT] = [
@@ -19165,6 +19488,7 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     RetractionNaming::NAMES,
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
+    GetTellsCutShort::NAMES,
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     InitialFinalEveryPeerLink::NAMES,
     InitialPushInterestId::NAMES,
@@ -19180,6 +19504,8 @@ const NAME_PARTS: [&str; POLICY_COUNT] = [
     PeerEndsAsksOnPeers::NAMES,
     #[cfg(feature = "carries-keep-alive-after-send")]
     KeepAlivePace::NAMES,
+    #[cfg(feature = "carries-lease-beside-read")]
+    LeaseBesideRead::NAMES,
 ];
 
 /// The names of every policy of the build in one text, each followed by a NUL, which
@@ -19195,7 +19521,7 @@ const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS)
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 66 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 67 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -19351,6 +19677,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<RetractionNaming>(),
     PolicyEntry::of::<EntityKeyDeclaration>(),
     PolicyEntry::of::<CloseTellsPeers>(),
+    PolicyEntry::of::<GetTellsCutShort>(),
     #[cfg(feature = "carries-initial-final-every-peer-link")]
     PolicyEntry::of::<InitialFinalEveryPeerLink>(),
     PolicyEntry::of::<InitialPushInterestId>(),
@@ -19366,6 +19693,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<PeerEndsAsksOnPeers>(),
     #[cfg(feature = "carries-keep-alive-after-send")]
     PolicyEntry::of::<KeepAlivePace>(),
+    #[cfg(feature = "carries-lease-beside-read")]
+    PolicyEntry::of::<LeaseBesideRead>(),
 ];
 
 /// The names of every policy a profile or a document may state, whether or not the build
@@ -19373,7 +19702,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
 /// its value type keeps them (`NAMES`). What a profile the build declares may state for a
 /// build that has the policy (`crate::profile_table::check_when_built`); read as the build
 /// compiles.
-pub const STATABLE_POLICY_NAMES: [&str; 112] = [
+pub const STATABLE_POLICY_NAMES: [&str; 114] = [
     MulticastLoopback::NAMES,
     TcpKeepalive::NAMES,
     UdpInterfaceBind::NAMES,
@@ -19476,6 +19805,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 112] = [
     RetractionNaming::NAMES,
     EntityKeyDeclaration::NAMES,
     CloseTellsPeers::NAMES,
+    GetTellsCutShort::NAMES,
     InitialFinalEveryPeerLink::NAMES,
     InitialPushInterestId::NAMES,
     InitialPushRemote::NAMES,
@@ -19486,6 +19816,7 @@ pub const STATABLE_POLICY_NAMES: [&str; 112] = [
     PeerAsksPeersEntities::NAMES,
     PeerEndsAsksOnPeers::NAMES,
     KeepAlivePace::NAMES,
+    LeaseBesideRead::NAMES,
 ];
 
 /// The profile `standard`: Every policy at its default, zenoh-pico's own value, stated
@@ -19539,7 +19870,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "drawn"),
@@ -19644,6 +19975,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
@@ -19657,11 +19989,13 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
         Statement::new("keep-alive-pace", "tick"),
+        #[cfg(feature = "carries-lease-beside-read")]
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 62 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 63 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at its default, as in standard. A
@@ -19713,7 +20047,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "drawn"),
@@ -19818,6 +20152,7 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         #[cfg(feature = "carries-initial-final-every-peer-link")]
         Statement::new("initial-final-every-peer-link", "on"),
         Statement::new("initial-push-interest-id", "zero"),
@@ -19831,18 +20166,20 @@ const PROFILE_EXTENDED: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-ends-asks-on-peers", "always"),
         #[cfg(feature = "carries-keep-alive-after-send")]
         Statement::new("keep-alive-pace", "tick"),
+        #[cfg(feature = "carries-lease-beside-read")]
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 62 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 63 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED];
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 116] = [
+const OWN_ZENOH_PICO: [OwnValue; 118] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20031,7 +20368,7 @@ const OWN_ZENOH_PICO: [OwnValue; 116] = [
     ),
     OwnValue::new(
         "query-unanswerable-final",
-        "none",
+        "empty-final",
         <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -20360,6 +20697,11 @@ const OWN_ZENOH_PICO: [OwnValue; 116] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "get-tells-cut-short",
+        "on",
+        <GetTellsCutShort as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-final-every-peer-link",
         "off",
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
@@ -20419,6 +20761,11 @@ const OWN_ZENOH_PICO: [OwnValue; 116] = [
         "tick",
         <KeepAlivePace as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "lease-beside-read",
+        "off",
+        <LeaseBesideRead as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-pico`: every policy a document may state at `zenoh-pico`'s own value,
@@ -20464,7 +20811,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "keep-each"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "drawn"),
@@ -20528,6 +20875,7 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "declared"),
         Statement::new("entity-key-declaration", "zenoh-pico"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "zero"),
         Statement::new("initial-push-remote", "any-role"),
@@ -20538,12 +20886,13 @@ const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "when-a-router"),
         Statement::new("peer-ends-asks-on-peers", "always"),
         Statement::new("keep-alive-pace", "tick"),
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 116] = [
+const OWN_ZENOH_C: [OwnValue; 118] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -20732,7 +21081,7 @@ const OWN_ZENOH_C: [OwnValue; 116] = [
     ),
     OwnValue::new(
         "query-unanswerable-final",
-        "none",
+        "empty-final",
         <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21061,6 +21410,11 @@ const OWN_ZENOH_C: [OwnValue; 116] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "get-tells-cut-short",
+        "on",
+        <GetTellsCutShort as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-final-every-peer-link",
         "off",
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
@@ -21120,6 +21474,11 @@ const OWN_ZENOH_C: [OwnValue; 116] = [
         "after-last-send",
         <KeepAlivePace as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "lease-beside-read",
+        "off",
+        <LeaseBesideRead as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh-c`: every policy a document may state at `zenoh-c`'s own value, so a
@@ -21165,7 +21524,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "tie-by-zid"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
@@ -21229,6 +21588,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("initial-push-remote", "north-bound-peer"),
@@ -21239,12 +21599,13 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "never"),
         Statement::new("peer-ends-asks-on-peers", "never"),
         Statement::new("keep-alive-pace", "after-last-send"),
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 116] = [
+const OWN_ZENOH: [OwnValue; 118] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21433,7 +21794,7 @@ const OWN_ZENOH: [OwnValue; 116] = [
     ),
     OwnValue::new(
         "query-unanswerable-final",
-        "none",
+        "empty-final",
         <QueryUnanswerableFinal as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21762,6 +22123,11 @@ const OWN_ZENOH: [OwnValue; 116] = [
         <CloseTellsPeers as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
+        "get-tells-cut-short",
+        "on",
+        <GetTellsCutShort as PolicyValue>::DEFAULT as usize,
+    ),
+    OwnValue::new(
         "initial-final-every-peer-link",
         "off",
         <InitialFinalEveryPeerLink as PolicyValue>::DEFAULT as usize,
@@ -21821,6 +22187,11 @@ const OWN_ZENOH: [OwnValue; 116] = [
         "after-last-send",
         <KeepAlivePace as PolicyValue>::DEFAULT as usize,
     ),
+    OwnValue::new(
+        "lease-beside-read",
+        "off",
+        <LeaseBesideRead as PolicyValue>::DEFAULT as usize,
+    ),
 ];
 
 /// The profile `zenoh`: every policy a document may state at `zenoh`'s own value, so a
@@ -21866,7 +22237,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("fragment-first-after-gap", "restart"),
         Statement::new("link-tie-order", "zid-number"),
         Statement::new("crossing-links", "tie-by-zid"),
-        Statement::new("query-unanswerable-final", "none"),
+        Statement::new("query-unanswerable-final", "empty-final"),
         Statement::new("zid-derivation", "random"),
         Statement::new("handshake-stray-message", "fail"),
         Statement::new("handshake-cookie", "stateless"),
@@ -21930,6 +22301,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("retraction-naming", "none"),
         Statement::new("entity-key-declaration", "zenoh"),
         Statement::new("close-tells-peers", "on"),
+        Statement::new("get-tells-cut-short", "on"),
         Statement::new("initial-final-every-peer-link", "off"),
         Statement::new("initial-push-interest-id", "none"),
         Statement::new("initial-push-remote", "north-bound-peer"),
@@ -21940,6 +22312,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("peer-asks-peers-entities", "never"),
         Statement::new("peer-ends-asks-on-peers", "never"),
         Statement::new("keep-alive-pace", "after-last-send"),
+        Statement::new("lease-beside-read", "off"),
     ]),
 };
 

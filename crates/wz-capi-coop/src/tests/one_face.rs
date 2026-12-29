@@ -12,19 +12,23 @@
 //! whose domain holds no such value runs none of them.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+#[cfg(all(wz_leaders, feature = "model"))]
+use wz_capi_port::SessionDrive;
 use wz_capi_port::{Refusal, SubscriberSink, WireKey};
+use wz_host_sync::Mutex;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
-use wz_session_core::policy::SessionPolicy;
+use wz_session_core::policy::{LinkRefusal, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
 
 use super::listen::{host, world_listener_under};
-use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
-use super::{admitting, client_config, config_zid};
+use super::sim::{each_seed, HandedSession, IpEngine, Sim, StandIn, SESSION_HOST};
+use super::{admitting, client_config, config_zid, CatchAll};
 use crate::CoopConfig;
 
 /// How long both sessions are watched to keep their one face, on the session's clock.
@@ -69,7 +73,7 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().push(sample.payload.to_vec());
+                    into.lock().push(sample.payload.to_vec());
                 }),
             ),
         )
@@ -92,7 +96,7 @@ fn puts_and_is_heard(
         &PublishOptions::put().with_locality(Locality::Remote),
     )
     .expect("a put the link carries");
-    sim.turns_until(what, || into.lock().unwrap().iter().any(|got| got == text));
+    sim.turns_until(what, || into.lock().iter().any(|got| got == text));
 }
 
 /// How many faces `session` has been told came up and went down since this call. A build without
@@ -104,7 +108,7 @@ fn counting_faces(session: &IpEngine) -> Option<Arc<Mutex<(usize, usize)>>> {
     let watched = wz_capi_port::SessionApi::watch_faces(
         session,
         FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
-            let mut counts = into.lock().unwrap();
+            let mut counts = into.lock();
             // A link that joined a face, or left it, is no face that came or went.
             if kind.of_face() {
                 if kind.is_arrival() {
@@ -155,11 +159,7 @@ fn settle_on_one_face(sim: &Sim, a: &IpEngine, b: &IpEngine) {
 /// The two ends of the link the session on `host` dialled to `endpoint` last: the end it dialled,
 /// and the end the node there takes off its port.
 fn ends_of_the_dial(sim: &Sim, host: IpAddr, endpoint: &str) -> (SocketAddr, SocketAddr) {
-    let port: SocketAddr = endpoint
-        .strip_prefix("tcp/")
-        .expect("a stream endpoint")
-        .parse()
-        .expect("a bound address");
+    let port = port_of(endpoint);
     let dialled = sim
         .dialled_from(host, port)
         .expect("the node dialled the port");
@@ -236,12 +236,12 @@ fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
             // first. Told only by a build with the connectivity plane.
             if let (Some(first_faces), Some(second_faces)) = (&first_faces, &second_faces) {
                 assert_eq!(
-                    *first_faces.lock().unwrap(),
+                    *first_faces.lock(),
                     (1, 0),
                     "first low {first_low}, taken first {taken_first}: the first node's faces (up, down)"
                 );
                 assert_eq!(
-                    *second_faces.lock().unwrap(),
+                    *second_faces.lock(),
                     (1, 0),
                     "first low {first_low}, taken first {taken_first}: the second node's faces (up, down)"
                 );
@@ -259,6 +259,250 @@ fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
                 &first_heard,
                 b"to-first",
                 "the first node to hear the second",
+            );
+        }
+    });
+}
+
+/// How long the session gives the link it dialled, in the tests of a crossing with a peer that
+/// does not know the rule.
+const OWN_DIAL_MS: u64 = 500;
+
+/// How long it gives a link it took off its port, in the same tests but the one whose peer is let
+/// wait for longer.
+const TAKEN_MS: u64 = 5_000;
+
+/// A session and a peer that dial each other at once, the peer keeping each link as upstream's node
+/// does: it answers the session's OpenSyn though it dialled the session itself. The session has the
+/// higher zid, so the rule keeps the peer's dial. Both handshakes stand past their OpenSyn.
+struct Crossed {
+    session: HandedSession,
+    faces: Option<Arc<Mutex<(usize, usize)>>>,
+    /// The peer at the end of the link the session dialled, which has not read the session's
+    /// OpenSyn yet, and that link's end at the session, whose input is held.
+    accepting: StandIn,
+    dialled_at: SocketAddr,
+    /// The peer at the end of the link it dialled itself, whose OpenSyn the session has read, and
+    /// that link's end at the peer.
+    dialling: StandIn,
+    peer_dialled_at: SocketAddr,
+}
+
+/// [`Crossed`], the session under `policy` giving a link it takes off its port `taken_ms`, and
+/// answering the peer's OpenSyn with nothing: the world rests with neither end of either link up.
+fn crossed_with_a_peer_that_keeps_both(sim: &Sim, policy: SessionPolicy, taken_ms: u64) -> Crossed {
+    const PEER: u8 = 0x10;
+    let (session, endpoint) = listening_on(sim, host(3), policy, |config| {
+        config.zid = config_zid(0xa0);
+        config.open_timeout_ms = OWN_DIAL_MS;
+        config.timeouts.accepting_inactivity_ms = taken_ms;
+    });
+    let faces = counting_faces(&session);
+    let port = SocketAddr::new(host(4), 7447);
+    let accepting = sim.tcp_stand_in_announcing(port, PEER, WhatAmI::Peer, CatchAll::None);
+    session
+        .attach_face(&format!("tcp/{port}"))
+        .expect("the session dials the peer");
+    let dialled_at = sim
+        .dialled_from(host(3), port)
+        .expect("the session dialled the port");
+    // The session's OpenSyn leaves and the peer has not read it.
+    sim.hold_input_at(dialled_at);
+    sim.turns_to_rest();
+    accepting.freeze();
+    sim.carry_input_at(dialled_at);
+    sim.turns_to_rest();
+    sim.hold_input_at(dialled_at);
+
+    let listening = port_of(&endpoint);
+    let dialling = sim.tcp_stand_in_dialling(host(4), listening, PEER, WhatAmI::Peer);
+    let peer_dialled_at = sim
+        .dialled_from(host(4), listening)
+        .expect("the peer dialled the session");
+    sim.turns_to_rest();
+    assert!(
+        !dialling.established() && !dialling.ended(),
+        "the peer's link is neither let in nor refused while the session's own dial is open"
+    );
+    assert_eq!(session.faces_up(), 0, "neither link is up");
+    Crossed {
+        session,
+        faces,
+        accepting,
+        dialled_at,
+        dialling,
+        peer_dialled_at,
+    }
+}
+
+impl Crossed {
+    /// The peer reads the session's OpenSyn and answers it, and the session reads the answer.
+    fn the_peer_takes_the_sessions_dial(&self, sim: &Sim) {
+        self.accepting.thaw();
+        sim.carry_input_at(self.dialled_at);
+        sim.turns_until("the peer to take the session's dial", || {
+            self.accepting.established()
+        });
+        sim.turns_to_rest();
+    }
+
+    /// The session holds one face, over `kept`, and the peer had no other link up: it goes on so
+    /// for [`KEPT_US`].
+    fn keeps_one_face(&self, sim: &Sim, kept: &StandIn, let_go: &StandIn, what: &str) {
+        let since = sim.clock().now_us();
+        sim.turns_with_time(10, "the clock to move on", || {
+            sim.clock().now_us() - since >= KEPT_US
+        });
+        assert_eq!(self.session.faces_up(), 1, "{what}: one face");
+        assert!(kept.established() && !kept.ended(), "{what}: the link kept");
+        assert!(!let_go.established(), "{what}: the link let go of");
+        if let Some(faces) = &self.faces {
+            assert_eq!(
+                *faces.lock(),
+                (1, 0),
+                "{what}: the faces that came up and went down"
+            );
+        }
+    }
+}
+
+/// The port the stream endpoint `endpoint` names.
+fn port_of(endpoint: &str) -> SocketAddr {
+    endpoint
+        .strip_prefix("tcp/")
+        .expect("a stream endpoint")
+        .parse()
+        .expect("a bound address")
+}
+
+/// A peer that keeps each link takes the session's dial while the session holds the peer's own
+/// back: the session keeps the link the peer has up, and refuses the other before any OpenAck, as
+/// its `link-refusal` says, with a Close or the stream's end alone. Turned red by an admission that lets the peer's link in and closes its own dial at the
+/// OpenAck: the peer reads a Close on a link it had up, which upstream's node ends the session
+/// with.
+#[test]
+fn a_dial_the_peer_took_is_kept_and_the_peers_own_link_refused() {
+    each_seed(|seed| {
+        for (refusal, closes) in [
+            (LinkRefusal::CloseWithReason, true),
+            (LinkRefusal::Fin, false),
+        ] {
+            let sim = Sim::new(seed);
+            let mut policy = admitting();
+            policy
+                .select_link_refusal(refusal)
+                .expect("a build that selects policies holds every value of link-refusal");
+            let crossed = crossed_with_a_peer_that_keeps_both(&sim, policy, TAKEN_MS);
+            crossed.the_peer_takes_the_sessions_dial(&sim);
+            assert_eq!(
+                (crossed.dialling.ended(), crossed.dialling.read_a_close()),
+                (true, closes),
+                "seed {seed:#x}, {refusal:?}: the peer's link ended, and whether by a Close"
+            );
+            crossed.keeps_one_face(&sim, &crossed.accepting, &crossed.dialling, "taken");
+        }
+    });
+}
+
+/// The session's dial ends with no answer to its OpenSyn, its stream closed by the peer or its time
+/// run out: the peer's link is let in then, and not before. Turned red by a wait that one of the
+/// two ends does not answer.
+#[test]
+fn a_dial_that_ends_unanswered_lets_the_peers_link_in() {
+    each_seed(|seed| {
+        for closed in [true, false] {
+            let sim = Sim::new(seed);
+            let crossed = crossed_with_a_peer_that_keeps_both(&sim, admitting(), TAKEN_MS);
+            let since = sim.clock().now_us();
+            if closed {
+                sim.end_stream_at(crossed.dialled_at);
+                sim.carry_input_at(crossed.dialled_at);
+                sim.turns_until("the peer's link let in", || crossed.dialling.established());
+            } else {
+                sim.turns_with_time(10, "the peer's link let in", || {
+                    crossed.dialling.established()
+                });
+                let waited_us = sim.clock().now_us() - since;
+                assert!(
+                    waited_us + 20_000 >= OWN_DIAL_MS * 1_000 && waited_us < TAKEN_MS * 1_000,
+                    "seed {seed:#x}: let in at the dial's own deadline, not {waited_us} us"
+                );
+            }
+            sim.turns_until("the face up", || crossed.session.faces_up() == 1);
+            crossed.keeps_one_face(
+                &sim,
+                &crossed.dialling,
+                &crossed.accepting,
+                if closed { "closed" } else { "out of time" },
+            );
+        }
+    });
+}
+
+/// The dial's end is read by one thread of the program's beside a step of another, which may be
+/// turning the link that waits for it: the peer's link is let in whichever thread meets which. Its
+/// place in the admission is the thread's that turns its face, so the one that read the dial's end
+/// asks nothing of it. Turned red by an end that reads the waiting link's lease itself
+/// (`SessionLinkActions::ask_admission_again`), which the lockset check of a debug build fails, or
+/// by an ask a step in flight loses.
+#[cfg(all(wz_leaders, feature = "model"))]
+#[test]
+fn a_dials_end_read_on_one_thread_lets_in_the_link_another_turns() {
+    use wz_session_core::policy::ConcurrentReads;
+
+    super::sim::every_schedule(|sim| {
+        let mut policy = admitting();
+        policy
+            .select_concurrent_reads(ConcurrentReads::On)
+            .expect("a build that reads from several threads admits it on");
+        let crossed = crossed_with_a_peer_that_keeps_both(sim, policy, TAKEN_MS);
+        sim.end_stream_at(crossed.dialled_at);
+        sim.carry_input_at(crossed.dialled_at);
+        let engine: &IpEngine = &crossed.session;
+        wz_host_sync::model::scope(|threads| {
+            for _ in 0..2 {
+                threads.spawn(|| {
+                    let _ = SessionDrive::step_once(engine, 0);
+                });
+            }
+        });
+        sim.turns_until("the peer's link let in", || crossed.dialling.established());
+    });
+}
+
+/// The link that waits ends first, given up by the peer or by the session's time for a link it took
+/// off its port, which runs while it waits: it is let in nowhere, and the session's own dial goes on
+/// to its end alone. Turned red by a wait that holds the time of the link that waits, or by an
+/// answer that reaches a link that ended.
+#[test]
+fn a_link_that_ends_while_it_waits_leaves_the_sessions_dial_alone() {
+    /// Under the time of the session's own dial.
+    const SHORT_MS: u64 = 200;
+    each_seed(|seed| {
+        for given_up in [true, false] {
+            let sim = Sim::new(seed);
+            let taken_ms = if given_up { TAKEN_MS } else { SHORT_MS };
+            let crossed = crossed_with_a_peer_that_keeps_both(&sim, admitting(), taken_ms);
+            let since = sim.clock().now_us();
+            if given_up {
+                sim.end_stream_at(crossed.peer_dialled_at);
+                sim.turns_until("the peer's link ended", || crossed.dialling.ended());
+            } else {
+                sim.turns_with_time(10, "the peer's link ended", || crossed.dialling.ended());
+                let waited_us = sim.clock().now_us() - since;
+                assert!(
+                    waited_us < OWN_DIAL_MS * 1_000,
+                    "seed {seed:#x}: ended at its own deadline, not {waited_us} us"
+                );
+            }
+            sim.turns_to_rest();
+            assert_eq!(crossed.session.faces_up(), 0);
+            crossed.the_peer_takes_the_sessions_dial(&sim);
+            crossed.keeps_one_face(
+                &sim,
+                &crossed.accepting,
+                &crossed.dialling,
+                if given_up { "given up" } else { "out of time" },
             );
         }
     });

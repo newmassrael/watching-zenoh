@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-QUERY-1 (purposes/network.toml): the parameters of a Query are those of the query indicated.
+  TP-QUERY-1 (purposes/network): the parameters of a Query are those of the query indicated.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"

@@ -172,7 +172,6 @@ capabilities! {
     171 "named-link-sets"
     172 "link-dtls"
     173 "link-tls-psk"
-    175 "get-legs-by-face"
     176 "declaration-sync-lose-link"
     177 "keyexpr-declare-on-interest"
     178 "keep-alive-after-send"
@@ -189,6 +188,7 @@ capabilities! {
     189 "zenoh-session-rules"
     190 "listen-set"
     191 "app-transport-lend"
+    192 "lease-beside-read"
 }
 
 retired_capabilities! {
@@ -200,4 +200,5 @@ retired_capabilities! {
     155 "window-joins"
     159 "rest-puts"
     174 "congestion-control-check"
+    175 "get-legs-by-face"
 }

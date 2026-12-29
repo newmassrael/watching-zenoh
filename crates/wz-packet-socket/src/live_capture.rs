@@ -367,10 +367,8 @@ fn set_timestamping(fd: std::os::fd::RawFd) -> io::Result<()> {
 /// ordinary host that ceiling is 208 KiB: an 8 MiB request came back as 208 KiB
 /// and the measured drop rate did not move. `SO_RCVBUFFORCE` bypasses the
 /// ceiling and needs `CAP_NET_ADMIN` — which a process already holding
-/// `CAP_NET_RAW` to open this socket very often has, and which is exactly the
-/// shape of provisioning R311y593 settled for the io_uring lane: try the
-/// privileged route, fall back, and REPORT what was granted rather than what
-/// was asked for.
+/// `CAP_NET_RAW` to open this socket very often has: try the privileged route,
+/// fall back, and REPORT what was granted rather than what was asked for.
 fn set_recv_buffer(fd: std::os::fd::RawFd, bytes: usize) -> io::Result<()> {
     let val = bytes as libc::c_int;
     for name in [libc::SO_RCVBUFFORCE, libc::SO_RCVBUF] {

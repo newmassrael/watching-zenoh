@@ -1092,6 +1092,34 @@ release of the session and its close do.
 
 **Sizes and instructions** are filed in its row as they are read.
 
+### 6.17 An entity put in its row by one ask
+
+Step `ALLOC-one-ask`. What an entity's declaration states was written again at each of the four bodies
+between its door and its row, and a refusal at each of them on the way back.
+
+- **A refusal has one shape.** The tables answer the `DeclareRefusal` the C ABIs read, with the step it
+  was refused at; the engine and the port rewrite none.
+- **What a declaration tells is worked out by who tells it.** `Made` carries what was made alone. A
+  session with links up hands the tables a place for what its faces are told; a prepared session, which
+  has none, hands none, and nothing of it is worked out.
+- **A write filter is asked by one `FilterAsk`.** Its door writes it once, in the door's own frame, and
+  hands it on by `&mut`. The tables fill in what they find as they declare it (the entity's id, what
+  is counted, what numbers it on the wire) and the row is written from it as it lies.
+- **An open's elements are declared in one frame.** The settings every one of them is declared under
+  are read once (`PreparedRules`), and the door's half and the engine's lie in the loop that calls
+  them.
+
+**What it deletes.** `RefusedAt` and `Unnamed` with the engine's two rewrites of them, the port's
+`refusal` module, `PublishStatement` beside the statements the port names, `Made::says`, and the
+tables' own copy of a filter's ask with the four arguments that travelled beside it.
+
+**What stays, though the first plan deletes it.** `KeyStated` and `KeyForm` are what a listener's
+declaration, a key's own and a filter's all state of a key; an ask that held them would be a second
+shape beside them. A listener's order travels apart from the ask, as its row takes the order whole.
+
+**Sizes and instructions** are filed in its row as they are read. A running declaration is read beside
+the open: it goes by the same bodies, and the step stands only if it grows by nothing.
+
 ## 7. The steps
 
 1. **ALLOC-1**: the axis's default and the three originals to `at-open`, the pico crate's default

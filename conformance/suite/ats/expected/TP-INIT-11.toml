@@ -1,0 +1,26 @@
+format = "wz-conformance-expected"
+format_version = 1
+
+[libraries]
+zenoh-pico = "fail"
+wz-pico = "pass"
+zenoh = "pass"
+wz-zenoh = "pass"
+zenoh-c = "pass"
+wz-zenoh-c = "pass"
+
+[[why]]
+libraries = ["zenoh-pico"]
+text = '''
+zenoh does not read an InitAck whose zenoh id is zero, and wz's library does not either. zenoh-pico
+copies the bytes and does not look at them: it takes zero for the id of its peer and opens the session.
+'''
+sources = [
+    '`commons/zenoh-codec/src/core/zenohid.rs` @ `ZenohIdProto::try_from(&id[..size]).map_err(|_| DidntRead)`',
+    '`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `param->_remote_zid = iam._body._init._zid;`',
+]
+
+[faults]
+TakesZeroId = "fail"
+Silent = "inconc"
+NoUpperTester = "inconc"

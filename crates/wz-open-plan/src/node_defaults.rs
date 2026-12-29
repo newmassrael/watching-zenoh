@@ -72,3 +72,33 @@ pub const DEFAULT_BATCH_SIZE: u16 = 65535;
 /// The lease a session advertises when nothing states another: zenoh's own default
 /// (`transport/link/tx/lease`, 10000 ms), which is also zenoh-pico's `Z_TRANSPORT_LEASE`.
 pub const DEFAULT_LEASE_MS: u64 = 10_000;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one reading of `scouting/multicast/address` every reader of the key shares: a socket in
+    /// upstream's form, upstream's default where none is stated, and the text itself handed back
+    /// where it names no socket, a zenoh-pico locator among them. Turned red by a reader that falls
+    /// back to the default for a text it cannot read, or takes a locator for a socket.
+    #[test]
+    fn the_scouting_address_is_read_as_upstreams_socket_or_its_default() {
+        let socket = |text: &str| text.parse::<std::net::SocketAddr>().expect("a socket");
+        assert_eq!(
+            scout_multicast_socket(None),
+            Ok(socket("224.0.0.224:7446")),
+            "upstream's default"
+        );
+        assert_eq!(
+            scout_multicast_socket(Some("224.0.0.231:7511")),
+            Ok(socket("224.0.0.231:7511"))
+        );
+        assert_eq!(
+            scout_multicast_socket(Some("[ff05::231]:7511")),
+            Ok(socket("[ff05::231]:7511"))
+        );
+        for refused in ["udp/224.0.0.231:7511", "224.0.0.231", "ff05::231:7511", ""] {
+            assert_eq!(scout_multicast_socket(Some(refused)), Err(refused));
+        }
+    }
+}

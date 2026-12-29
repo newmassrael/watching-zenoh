@@ -33,7 +33,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 use crate::read_right::ReadRight;
 use crate::session_drive::LinkProto;
 use crate::stream_link::{
-    made_in_waits, DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+    made_in_waits, DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken, WriteWake,
 };
 #[cfg(feature = "link-expiry")]
 use crate::stream_link::{ms_until_unix, WallClock};
@@ -458,6 +458,11 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         self.socket.holds_sent()
     }
 
+    // What the channel sealed is acknowledged and comes in as a plain stream's bytes are.
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.socket.peer_counts()
+    }
+
     // A record the stream below took in part is the channel's to finish, and no byte of it is
     // answered until it is.
     const TAKES_UNCOUNTED: bool = true;
@@ -509,6 +514,12 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     // room is the channel's.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         self.socket.wait_writable(timeout_us)
+    }
+
+    // The input the channel has read is the link's to take with its next read; the stream below
+    // tells of what comes after it.
+    fn wait_to_write(&self, timeout_us: u64, input: bool) -> (WriteWake, u64) {
+        self.socket.wait_to_write(timeout_us, input)
     }
 
     // The same room, waited on from another thread: the stream's own wait, handed out.

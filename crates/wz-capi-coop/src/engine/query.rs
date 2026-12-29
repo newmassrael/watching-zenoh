@@ -32,8 +32,11 @@
 //! thread is inside of is called there too, as zenoh-pico calls it.
 //!
 //! The holds are rows of a fixed table, as many as the session's `MAX_PENDING_FINALS`. A query that
-//! arrives when every row is taken is refused and counted: it is not handed to a callback, and
-//! nothing answers it, not even a Final, as zenoh-pico refuses a query it cannot build.
+//! arrives when every row is taken is refused, counted and told in the log: it is not handed to a
+//! callback, and its asker is answered with an Err that says why, where a queryable would have been
+//! asked, and its Final, so that it neither waits its time out nor reads that nothing answers its
+//! key. A session on a host keeps rows for more queries than a program holds unanswered (their
+//! memory is touched as they are used), and one of a target with no host the few it states.
 //!
 //! ## A query belongs to its link
 //!
@@ -130,7 +133,7 @@ pub(super) struct Answer {
     pub(super) at: usize,
     /// Whether a reply of the query told as sent was lost, so it takes no other
     /// (`RowAnswer::short`).
-    #[cfg(any(wz_holds_in_call, wz_owes_answers))]
+    #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
     pub(super) short: bool,
     /// Whether the turn holds the link's replies: raised by an earlier reply of the call the reply
     /// joins, or by this one, which the turn's end lets go of.
@@ -331,7 +334,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// cannot leave before it. A closed session answers nothing: [`ReplyError::NoRoom`], as a link
     /// that is gone; [`ReplyError::NoQuery`] for a row no query of the session holds: one whose Final left, or a
     /// link generation or request id it never answered; [`ReplyError::NoRoom`] for one the program
-    /// makes from inside a call into its own transport (`Session::is_in_program_call`).
+    /// makes from inside a call into its own transport ([`super::Shut::InCall`]).
+    // In the body of the door that calls it, the one of an image: what the door was handed and what
+    // the reply's send reads of it then lie in one frame, once each, and a value read for the last
+    // time leaves its place to another. Apart, the door's whole frame stood under the send.
+    #[inline(always)]
     pub(crate) fn reply_query(
         &self,
         row: QueryRow,
@@ -339,14 +346,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         answer: &QueryAnswer<'_>,
         from: ReplyFrom<'_>,
     ) -> Result<(), ReplyError> {
-        if super::SessionApi::is_closed(self) {
-            return Err(ReplyError::NoRoom);
-        }
-        // Refused, and not held as a reply its link has no room for is: a reply is written into
-        // bytes by the link's own session, which is out on the send this one is made inside of.
-        #[cfg(feature = "app-transport")]
-        if self.is_in_program_call() {
-            return Err(ReplyError::NoRoom);
+        match self.shut() {
+            None => {}
+            // Refused in a call of its own too, and not held as a reply its link has no room for is: a
+            // reply is written into bytes by the link's own session, which is out on the send this one
+            // is made inside of.
+            Some(_) => return Err(ReplyError::NoRoom),
         }
         #[cfg(feature = "router")]
         if row.generation == super::router_role::ROUTED_QUERY {
@@ -364,7 +369,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             accept: found.accept,
             qos: found.qos,
             at: found.at,
-            #[cfg(any(wz_holds_in_call, wz_owes_answers))]
+            #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
             short: found.short,
             raised: Cell::new(found.in_call && found.raised),
         };

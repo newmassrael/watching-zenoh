@@ -344,6 +344,24 @@ pub trait Storage: 'static {
     /// [`IdMap`](crate::id_map::IdMap).
     type Ids<V, const N: usize>: crate::id_map::PeerIds<V, Self::Keys> + Default;
 
+    /// [`Self::Ids`] of the key expressions a peer declared ([`crate::id_map::PeerAliases`]): of at
+    /// most [`caps::MAX_PEER_KEYEXPR_ALIASES`](crate::caps::MAX_PEER_KEYEXPR_ALIASES), and no more
+    /// than a table lays out in itself
+    /// ([`caps::INLINE_KEY_ALIASES`](crate::caps::INLINE_KEY_ALIASES)) where its rows are inline.
+    type KeyIds<V>: crate::id_map::PeerIds<V, Self::Keys> + Default;
+
+    /// [`Self::Ids`] of what a peer declared of one kind ([`crate::id_map::PeerDeclarations`]): of
+    /// at most [`caps::MAX_REMOTE_DECLS`](crate::caps::MAX_REMOTE_DECLS), and no more than a table
+    /// lays out in itself ([`caps::INLINE_REMOTE_DECLS`](crate::caps::INLINE_REMOTE_DECLS)) where
+    /// its rows are inline.
+    type DeclIds<V>: crate::id_map::PeerIds<V, Self::Keys> + Default;
+
+    /// [`Self::Pooled`] of the subscriber interests a peer asked: at most
+    /// [`caps::MAX_INBOUND_SUB_INTERESTS`](crate::caps::MAX_INBOUND_SUB_INTERESTS), and no more than
+    /// a table lays out in itself
+    /// ([`caps::INLINE_SUB_INTERESTS`](crate::caps::INLINE_SUB_INTERESTS)) where its rows are inline.
+    type Interests<T>: crate::row_pool::PeerSeq<T, Self::Keys>;
+
     /// A table a peer writes that is a sequence, of at most `N` rows: the policy's own sequence
     /// where it keeps its rows itself, and on the lent policy a list whose rows lie in a pool every
     /// face of the session shares ([`PooledRows`](crate::row_pool::PooledRows)), named by the
@@ -762,7 +780,7 @@ unsafe impl<const N: usize> ZeroEmpty for heapless::String<N> {}
 
 // SAFETY: `wz_heap`'s `LateRows` is an `Option` of a `NonNull`, whose none is null, and two
 // `u32`s; all zero is `LateRows::WHOLE`, a column committed whole, which holds nothing to drop.
-#[cfg(feature = "commit-rows")]
+#[cfg(wz_rows_late)]
 unsafe impl ZeroEmpty for wz_heap::late_commit::LateRows {}
 
 /// The counter of a table's changes; see [`Storage::Epoch`].
@@ -1020,6 +1038,21 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     #[cfg(feature = "filter-room")]
     fn room(&self, len: usize) -> Result<K::Bytes, KeyUnkept>;
 
+    /// `len` bytes that are no key's, unwritten, where the policy keeps its keys, until they are given
+    /// back ([`Self::give_apart`]): what a table keeps there that no row of its own holds. `None`
+    /// where there are none to spare, and on every policy whose keys lie in their rows.
+    #[cfg(feature = "storage-profile")]
+    fn apart(&self, _len: usize) -> Option<core::ptr::NonNull<u8>> {
+        None
+    }
+
+    /// Give back bytes [`Self::apart`] handed out.
+    ///
+    /// # Safety
+    /// `_at` is what `apart` of the same keys handed out, given back once, and read no more.
+    #[cfg(feature = "storage-profile")]
+    unsafe fn give_apart(&self, _at: core::ptr::NonNull<u8>) {}
+
     /// `text` as a row keeps it as a key, or why it is not kept, under the bounds
     /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
@@ -1193,6 +1226,9 @@ impl Storage for Heap {
     type PlanPresence = KeyPlans;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
+    type KeyIds<V> = crate::id_map::GrowableIdMap<V>;
+    type DeclIds<V> = crate::id_map::GrowableIdMap<V>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::MAX_INBOUND_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
     type Aliases =
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
@@ -1248,10 +1284,13 @@ impl Storage for Static {
     type PlanPresence = crate::session_tables::Absent;
     type Offset = u16;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
+    type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
     #[cfg(feature = "alloc")]
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -1321,8 +1360,20 @@ impl Storage for Lent {
     type Offset = u32;
     #[cfg(feature = "peer-row-pools")]
     type Ids<V, const N: usize> = crate::id_map::PooledIdMap<V, N>;
+    #[cfg(feature = "peer-row-pools")]
+    type KeyIds<V> = Self::Ids<V, { crate::caps::MAX_PEER_KEYEXPR_ALIASES }>;
+    #[cfg(feature = "peer-row-pools")]
+    type DeclIds<V> = Self::Ids<V, { crate::caps::MAX_REMOTE_DECLS }>;
+    #[cfg(feature = "peer-row-pools")]
+    type Interests<T> = Self::Pooled<T, { crate::caps::MAX_INBOUND_SUB_INTERESTS }>;
     #[cfg(not(feature = "peer-row-pools"))]
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
+    #[cfg(not(feature = "peer-row-pools"))]
+    type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    #[cfg(not(feature = "peer-row-pools"))]
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    #[cfg(not(feature = "peer-row-pools"))]
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     #[cfg(feature = "peer-row-pools")]
     type Pooled<T, const N: usize> = crate::row_pool::PooledRows<crate::row_pool::Seq<T>, N>;
     #[cfg(not(feature = "peer-row-pools"))]
@@ -1331,7 +1382,7 @@ impl Storage for Lent {
     type Aliases = crate::id_map::IdAliases;
     #[cfg(all(feature = "alloc", not(feature = "peer-row-pools")))]
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -1385,10 +1436,13 @@ impl Storage for Region {
     type PlanPresence = KeyPlans;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
+    type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
     #[cfg(feature = "alloc")]
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
@@ -1465,9 +1519,12 @@ impl Storage for OnUse {
     type PlanPresence = KeyPlans;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
+    type KeyIds<V> = Self::Ids<V, { crate::caps::INLINE_KEY_ALIASES }>;
+    type DeclIds<V> = Self::Ids<V, { crate::caps::INLINE_REMOTE_DECLS }>;
+    type Interests<T> = Self::Pooled<T, { crate::caps::INLINE_SUB_INTERESTS }>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, OnUse>;
     type Aliases =
-        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
+        crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::INLINE_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]

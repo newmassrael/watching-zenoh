@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-ZENC-1 (purposes/network.toml): an encoding, with a schema and without one, is written and
+  TP-ZENC-1 (purposes/network): an encoding, with a schema and without one, is written and
   read as an id and a schema.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

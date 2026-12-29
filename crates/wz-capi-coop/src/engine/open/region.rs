@@ -290,7 +290,7 @@ pub(in crate::engine) fn reserve_session<
     #[cfg(feature = "commit-rows")]
     let rows_kept = rows_kept(limits);
     #[cfg(wz_rows_late)]
-    let late = rows_wait::<L, C, Abi>(limits);
+    let waits = plan.waits(rows_wait::<L, C, Abi>(limits));
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
     // the arena of what the open sizes at run time after it and last the rows its application's half's
@@ -308,7 +308,7 @@ pub(in crate::engine) fn reserve_session<
         past,
         reserved,
         #[cfg(wz_rows_late)]
-        late,
+        waits,
         ahead,
         memory,
     )?;
@@ -536,6 +536,10 @@ pub(in crate::engine) unsafe fn lend_session<
                 kept: plan.places().kept_places_at(),
             },
             counts.kinds,
+            #[cfg(wz_rows_late)]
+            wz_session_core::cache_arena::CacheLate::of((*core).holds._state.cache_late()),
+            #[cfg(not(wz_rows_late))]
+            wz_session_core::cache_arena::CacheLate::WHOLE,
         ));
     }
     // The span of the session's runtime, made in it with its tables, which the plan laid out of the
@@ -585,9 +589,9 @@ pub(in crate::engine) unsafe fn lend_session<
     };
     // The rows of the engine's own tables, where the plan laid them out (`lay_engine_rows`), or in
     // each table where the image is not the system's pages.
-    #[cfg(wz_rows_apart)]
+    #[cfg(all(wz_rows_handed, wz_rows_apart))]
     let engine_rows = table_rows::EngineTableRows::laid(&laid, plan.places().engine_rows_at());
-    #[cfg(all(wz_engine_tables, not(wz_rows_apart)))]
+    #[cfg(all(wz_rows_handed, not(wz_rows_apart)))]
     let engine_rows = table_rows::EngineTableRows::inline();
     // The faces' plane, the queryables' plane, the declaration watches and the plain tables' rows
     // lie in the region, each in a field of it no other owner reaches.
@@ -601,9 +605,19 @@ pub(in crate::engine) unsafe fn lend_session<
         feature = "connectivity"
     ))]
     let region_places = unsafe { StateLayout::places_at(state) };
+    // The rows of the queries held lie with those of the engine's own tables where they lie apart,
+    // so a limit a host states high costs no page before a query is kept.
+    #[cfg(all(feature = "queryable", wz_rows_apart))]
+    let tables = PlacedTables {
+        held_finals: table_rows::EngineTableRows::<Abi>::held_finals(
+            &laid,
+            plan.places().engine_rows_at(),
+            counts.held_queries,
+        ),
+    };
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
-    #[cfg(feature = "queryable")]
+    #[cfg(all(feature = "queryable", not(wz_rows_apart)))]
     let tables = unsafe { StatePlaces::tables(region_places, counts.held_queries) };
     // SAFETY: as above, for the queryables' and the watches' fields.
     let StateParts::<Abi> {
@@ -644,6 +658,14 @@ pub(in crate::engine) unsafe fn lend_session<
             plan.peers().pools,
             crate::arena::ROWS_BESIDE,
         );
+        // SAFETY: the state's hold was written by the prepare, and the image was taken over this
+        // plan, whose slots are those the pools were just laid in.
+        #[cfg(wz_rows_late)]
+        unsafe {
+            if let Some((beside, apart)) = (*core).holds._state.pools_late() {
+                wz_session_core::peer_tables::leave_peer_pools(keys, beside, apart);
+            }
+        }
         registry::Sets::laid(
             &laid,
             plan.session().face_rows_at().0,
@@ -759,7 +781,7 @@ pub(in crate::engine) unsafe fn lend_session<
         ),
         #[cfg(wz_leaders)]
         claim_room,
-        #[cfg(wz_engine_tables)]
+        #[cfg(wz_rows_handed)]
         engine_rows,
         room,
         #[cfg(feature = "connectivity")]

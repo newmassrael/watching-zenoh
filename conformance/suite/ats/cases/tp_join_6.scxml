@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-JOIN-6 (purposes/transport.toml): a member of a group takes no member whose Join states another
+  TP-JOIN-6 (purposes/transport): a member of a group takes no member whose Join states another
   request id resolution than its own.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

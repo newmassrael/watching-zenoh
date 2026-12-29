@@ -15,9 +15,8 @@
 use wz_session_core::link_restriction::{judge_peer_slots, PeerSlotError, PeerSlotRow};
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
-use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::config::{stating, ConfigState};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL};
 
 /// One row of a config's table of peers: the node's zid, its first `zid_len` bytes (1 to 16, not
 /// all zero), the slot its faces are given (below 64) and six reserved bytes, zero.
@@ -67,35 +66,30 @@ pub unsafe extern "C" fn zext_config_set_peer_slots(
     rows: *const zext_peer_slot_row_t,
     count: usize,
 ) -> ZResult {
-    guarded(|| {
-        // SAFETY: the caller's: `config` is null or a live loaned config.
-        if config.is_null() || unsafe { (*config).handle.is_null() } {
-            return Z_ERR_NULL;
-        }
-        // SAFETY: as above, and not null here.
-        let state = unsafe { &mut *((*config).handle as *mut ConfigState) };
+    let change = |state: &mut ConfigState| {
         if count == 0 {
             state.peer_slots = &[];
-            return Z_OK;
+            return Ok(());
         }
         if rows.is_null() {
-            return Z_ERR_NULL;
+            return Err(Z_ERR_NULL);
         }
         // SAFETY: the caller's: `count` readable rows that stay readable and unchanged while the
         // config or a session opened from it stands, which is what the config keeps them for.
         let lent: &'static [PeerSlotRow] = unsafe { core::slice::from_raw_parts(rows, count) };
         // The slots the session takes are judged at the open, which knows its ports and groups.
-        if let Err(refused) = judge_peer_slots(lent, |_| false) {
-            return code(refused);
-        }
+        judge_peer_slots(lent, |_| false).map_err(code)?;
         state.peer_slots = lent;
-        Z_OK
-    })
+        Ok(())
+    };
+    // SAFETY: the caller's: `config` is null or a live loaned config.
+    unsafe { stating(config, change) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::Z_OK;
 
     /// `state` as the loaned config the door is handed.
     fn loaned(state: &mut ConfigState) -> z_loaned_config_t {

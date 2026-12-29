@@ -2431,12 +2431,12 @@ fn a_tables_one_call_change_reaches_what_its_lend_reaches() {
 }
 
 /// The bytes of a table's columns whose rows a set lends: where the first slot lies, the step
-/// to the next, the room and the count of slots, with no pointer to the rows and no bound. A build with `commit-rows` keeps
-/// beside them how far the rows are committed ([`LateRows`]), which the region's and the lent
-/// policy's columns hold alike, being the one type.
+/// to the next, the room and the count of slots, with no pointer to the rows and no bound. A build
+/// whose open may leave rows to commit later keeps beside them how far the rows are committed
+/// ([`LateRows`]), which the region's and the lent policy's columns hold alike, being the one type.
 const SPAN_COLUMNS_BYTES: usize = {
     let spans = 4 + 4 + 2 + 2;
-    #[cfg(feature = "commit-rows")]
+    #[cfg(wz_rows_late)]
     let spans = usize::next_multiple_of(spans, core::mem::align_of::<LateRows>())
         + core::mem::size_of::<LateRows>();
     spans
@@ -2486,8 +2486,8 @@ fn a_lent_slot_map_holds_offsets_not_a_pointer() {
     );
 }
 
-/// The columns a set lends take no more than where their slots lie, how many they are and, with
-/// `commit-rows`, how far their rows are committed ([`SPAN_COLUMNS_BYTES`]). Turned red by a field
+/// The columns a set lends take no more than where their slots lie, how many they are and, where
+/// an open leaves rows to commit later, how far they are committed ([`SPAN_COLUMNS_BYTES`]). Turned red by a field
 /// added to them, a bound among them. That none of these is a pointer is
 /// `a_lent_slot_map_holds_offsets_not_a_pointer`'s to say: a span is as large as a pointer.
 #[test]

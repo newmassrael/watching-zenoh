@@ -21,7 +21,7 @@ about = "a handshake longer than the link's buffer read through, extensions pass
 id = "scouting"
 kind = "P"
 areas = ["sessions", "driver", "transport"]
-wz = ["\\bz_scout\\b", "scout::", "scout_port::", "look_up::", "Lookup>?::", "scouting_host", "ScoutWindow", "HelloTable", "ScoutMembers", "parse_multicast_locator", "scouting::", "::lookup_turn\\b"]
+wz = ["\\bz_scout\\b", "scout::", "scout_port::", "look_up::", "Lookup>?::", "scouting_host", "ScoutWindow", "HelloMarks", "HeldHello", "ScoutMembers", "parse_multicast_locator", "scouting::", "::lookup_turn\\b"]
 pico = ["scout", "_z_hello", "copy_hello"]
 about = "scouting and the open's lookup of a node: the stepped scout's port, the windows, the Hello tables, the multicast sockets"
 
@@ -994,6 +994,10 @@ about = "ST-8: the open built in place, every value written where the session ke
 [[document]]
 path = "docs/size/steps/open-engine-driven.md"
 about = "OE: the open driven by the engine's step: one start, one wait, one dial (replacement OE)"
+
+[[document]]
+path = "docs/size/steps/open-size-check.md"
+about = "OSC: an Open counted against a peer's batch size by the body that writes it"
 
 [[document]]
 path = "docs/size/steps/payload-arena.md"

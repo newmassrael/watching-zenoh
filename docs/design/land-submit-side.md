@@ -385,6 +385,11 @@ action's or the merge's failure there.
 reads the pipe until every process that holds it is gone, so a process a gate left running would hold
 the push after the hook had ended. What a gate prints goes to a file and is said when it ends.
 
+**The gates of seconds run side by side** (2026-12-27; `_prepush_start`, the same file and gate). One after
+another they were most of the hook. A push to main starts them together once the public gates passed, and each
+gate's section waits for its own: the order, the words and the status are what they were. A hook that ends at
+a refusal ends what it started. It says at its end how long it took and each gate that took a second or more.
+
 ## 9. Relation to other designs
 
 - docs/design/ledger-entry-at-author-time.md (2026-12-04, no code) moves the append, with its gates,

@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-KA-3 (purposes/transport.toml): a KeepAlive takes no sequence number, and one with an optional
+  TP-KA-3 (purposes/transport): a KeepAlive takes no sequence number, and one with an optional
   extension the reader does not know is read as any other.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

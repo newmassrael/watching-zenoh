@@ -153,6 +153,13 @@ impl DriveThread {
         None
     }
 
+    /// The drive thread's word, for a step this thread was not refused ([`Self::refuses_step`]): the
+    /// calling thread's own then, which the engine need not read again.
+    #[cfg(feature = "session-step")]
+    pub(crate) fn thread_word(&self) -> Option<core::num::NonZeroUsize> {
+        core::num::NonZeroUsize::new(self.word)
+    }
+
     /// The datagrams not sent since the last take, made off the drive thread over the program's
     /// transport (`AppTransport::take_sends_not_made`): none for a session over no such transport.
     #[cfg(feature = "session-step")]

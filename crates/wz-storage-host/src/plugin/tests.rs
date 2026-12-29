@@ -145,6 +145,39 @@ fn a_write_with_a_step_the_manager_cannot_apply_does_not_land() {
     assert_eq!(member(&session, "storages/s"), None);
 }
 
+/// The steps a refused write applied before the one that failed stay applied, and the document keeps
+/// what it said: a storage whose key moved is let go of and hosted again under its name, on the new
+/// key, and the one after it, on a volume no one declared, refuses the write. Turned red by a change
+/// that is undone where a step of it fails, or one whose steps are not run in their order.
+#[test]
+fn a_refused_write_leaves_the_steps_before_the_failure_applied() {
+    let world = world();
+    let session = admin_peer(
+        &world,
+        Some(r#"{ storages: { s: { key_expr: "old/**", volume: "memory" } } }"#),
+    );
+    assert_eq!(start(&session), Vec::new());
+    assert!(session
+        .config()
+        .insert_json5(
+            "plugins/storage_manager/storages",
+            r#"{ s: { key_expr: "new/**", volume: "memory" },
+                 z: { key_expr: "z/**", volume: "absent" } }"#
+        )
+        .is_err());
+    assert_eq!(
+        member(&session, "storages"),
+        Some(serde_json::json!({ "s": { "key_expr": "old/**", "volume": "memory" } }))
+    );
+    for key in ["old/a", "new/a", "z/a"] {
+        session.put(key, "one").wait().expect("puts");
+    }
+    assert_eq!(
+        stored(&world, &session, "**"),
+        [("new/a".to_owned(), b"one".to_vec())]
+    );
+}
+
 /// A storage intent a peer writes to the node's admin space is hosted, and answers that peer; its
 /// removal lets the storage go. The write arrives on the thread that reads the peer's face, and
 /// the manager declares the storage from its own: turned red by a check that applies nothing, or

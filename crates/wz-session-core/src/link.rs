@@ -497,6 +497,16 @@ impl LinkKind {
         Self::RELIABLE.holds(*self)
     }
 
+    /// Whether a link brings its peer each message once, and its end when it is closed with
+    /// nothing written on it: a stream, told by the length its batches are written behind
+    /// (`prefixed`), or a `kind` that delivers reliably, whose protocol closes with its peer. A
+    /// datagram may be lost or come again and has no end to read, nor has a serial line, and a
+    /// driver that says neither is taken for one of them: its peer learns that the link is gone
+    /// from a Close alone.
+    pub fn brings_each_once(prefixed: bool, kind: Option<Self>) -> bool {
+        prefixed || kind.is_some_and(|kind| kind.is_reliable())
+    }
+
     /// Whether the link `scheme` names delivers reliably where its locator states no class: the
     /// answer of the kind whose locators carry no metadata of their own. No scheme no link is named
     /// by does.
@@ -707,6 +717,13 @@ pub enum LinkDropCause {
     /// Not terminal: the link takes the next frame once it has room, so closing
     /// the F2 gate on it would turn one full buffer into a dead session.
     NoRoom,
+    /// The host refused the frame's one datagram for a reason of its own (a
+    /// filter, a route that is not there now), and the link keeps none of it.
+    /// Apart from [`Self::NoRoom`], as no wait for room answers it: a link that
+    /// keeps what its socket has no room for loses it.
+    ///
+    /// Not terminal: the next datagram may meet no such refusal.
+    Refused,
 }
 
 /// R2921 — what [`BoxedLinkDriver::wait_for_room`] found.
@@ -1415,13 +1432,14 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
-    /// The lease the link's established session adopted, in milliseconds: the longest a link that
-    /// waits for its stream to take what it owes may see none of it taken before it ends as lost,
-    /// as upstream's link ends once its lease runs out
+    /// The lease the link's established session adopted, the one its peer said, in milliseconds: the
+    /// longest a link that waits for its stream to take what it owes may see none of it taken before
+    /// it ends as lost, as upstream's link ends once its lease runs out
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
-    /// A driver that never waits for its stream has nothing to bound. A driver that WRAPS another
-    /// must forward this.
+    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`), and
+    /// all a peer says of how long it is silent, which a close listens for ([`CloseWait::PeerEnd`]).
+    /// A driver that waits for neither has nothing to bound. A driver that WRAPS another must
+    /// forward this.
     fn set_lease(&self, lease_ms: u64) {
         let _ = lease_ms;
     }
@@ -1590,8 +1608,9 @@ pub trait BoxedLinkDriver {
     /// ([`CloseWait::PeerEnd`]).
     fn close(&self, wait: CloseWait);
 
-    /// The link's peer went quiet past its lease and reads nothing more: the link's close, when it
-    /// comes, writes what its stream takes at once, its Close behind it, and waits for no room
+    /// The link's peer closed the session, ended its stream or went quiet past its lease, and reads
+    /// nothing more: a wait for the link's room ends, and the link's close, when it comes, writes
+    /// what its stream takes at once, its Close behind it, and waits for no room
     /// ([`CloseWait::Room`] is then a wait for nothing). A wait for room that never comes
     /// would hold the thread that closes the link, and the session's other links that thread
     /// reads, for the close's whole wait. The provided form is a link whose close waits for
@@ -1940,6 +1959,14 @@ pub trait BoxedLinkDriver {
     /// window asks, and sends that batch. The default has no such order.
     #[cfg(wz_bands_share_ring)]
     fn tx_held_back(&self) -> bool {
+        false
+    }
+
+    /// Whether the link ended as a send waited in it for room, or for what that send had begun,
+    /// asked by that send's owner once the send failed and forgotten as it is answered: such a send
+    /// is one its link failed, where one made as the link had ended is one more made after its
+    /// end. The default is a link no send waits in.
+    fn ended_a_wait(&self) -> bool {
         false
     }
 
@@ -2823,6 +2850,10 @@ pub struct LocalHeld;
 ///   awaiting their finals (`DeclarationSync`), noted by the thread that sends one and answered
 ///   by the read.
 ///
+/// - with `link-pipeline`, the block-first messages that wait for a link's room (`FirstWaits`),
+///   left there by the thread that sends one and offered the link again by the read and by every
+///   other send.
+///
 /// Each is reached under the locks of its own path alone. The list is the impls of this trait and
 /// no other: it is sealed, so no other value takes a lock of its own by naming the family.
 ///
@@ -2865,6 +2896,9 @@ mod own_locked {
 
     #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
     impl Listed for crate::declaration_sync::DeclarationSync {}
+
+    #[cfg(wz_first_waits)]
+    impl Listed for crate::session_actions::FirstWaits {}
 }
 
 #[cfg(feature = "session-unicast")]
@@ -2896,6 +2930,9 @@ impl OwnLocked for crate::reconnect::DeclarationCache {}
 
 #[cfg(all(feature = "session-reconnect", feature = "session-unicast"))]
 impl OwnLocked for crate::declaration_sync::DeclarationSync {}
+
+#[cfg(wz_first_waits)]
+impl OwnLocked for crate::session_actions::FirstWaits {}
 
 /// The heap had no room for a value a runtime keeps behind its pointer
 /// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).
@@ -3145,13 +3182,6 @@ pub trait SessionRuntime: Runtime + Sized {
     /// to ask but [`Self::LINKS_WAIT_FOR_ROOM`]'s wait and keeps a message for no sender, and
     /// compiles neither (`RoomAsk`, a heap profile's alone, so named and not linked).
     const SENDS_END_IN_CALL: bool = false;
-
-    /// Whether one hold of the session's owner covers a send whole, from the write of its message
-    /// to the leaving of its frame, so nothing else reaches the conduit between the two: the
-    /// frame then leaves once the body that wrote it returned, over its caller's frame, and the
-    /// numbers still leave in the order they were taken. A profile whose conduits are held by a
-    /// lock of their own, let go as the write returns, says `false`.
-    const SENDS_UNDER_ONE_HOLD: bool = false;
 
     /// Whether a link of this profile has a writer of its own to tell of a frame a send left in the
     /// link's window ([`BoxedLinkDriver::tx_staged`]): a profile whose links are written by the
@@ -3917,8 +3947,8 @@ pub enum CloseWait {
     /// The stream's room for what the link holds, no longer than the close's wait
     /// ([`TxPipeline::close_wait_us`]), and not the peer's end.
     Room,
-    /// The room as [`Self::Room`], then the peer's end of its stream or its having every byte,
-    /// within the link's linger.
+    /// The room as [`Self::Room`], then the peer's end of its stream, or its silence for the lease it
+    /// said with every byte in its stack, within the link's linger.
     PeerEnd,
 }
 

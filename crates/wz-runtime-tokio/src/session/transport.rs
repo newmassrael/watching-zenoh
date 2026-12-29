@@ -151,19 +151,9 @@ pub trait TransportState<R: SessionRuntime, T: TimeSource>: sealed::Sealed {
     /// the unicast bundle encodes from the borrowed parts straight into its batch frame, and
     /// a multicast group queues an owned item for its own pipeline.
     ///
-    /// Whether this transport rewrites the key of each message the session originates on its way
-    /// out (a routing namespace), so that a send written from borrowed parts must leave the
-    /// message to the owned send. The unicast bundle answers from its own namespace; a group has
-    /// no plain send (`Self::send_plain_put_qos` answers `None` for it whatever this says), and
-    /// its namespace is applied by its drive loop to the owned items it queues.
-    fn rewrites_originated_keys(payload: &Self::Payload) -> bool {
-        let _ = payload;
-        false
-    }
-
     /// Every build with a Push codec has it. What can stop it is a fact about the session: an
     /// egress policy judges the owned message, which is asked at the call
-    /// ([`Session::plain_put_lane_open`](super::Session::plain_put_lane_open)), and a routing
+    /// (`Session::egress_policy_active`), and a routing
     /// namespace rewrites its key, which the unicast bundle answers with `None` too
     /// (`SessionLinkActions::send_plain_put_qos`). The network counters count the plain Put as
     /// its owned message.
@@ -494,10 +484,6 @@ impl<R: SessionRuntime, T: TimeSource> TransportState<R, T> for Unicast {
             let _ = (payload, msg, reliable, express, priority);
             Err(SendWireError::FeatureDisabled)
         }
-    }
-
-    fn rewrites_originated_keys(payload: &Self::Payload) -> bool {
-        payload.rewrites_originated_keys()
     }
 
     // The unicast bundle encodes a plain Put from the borrowed parts, into the frame its

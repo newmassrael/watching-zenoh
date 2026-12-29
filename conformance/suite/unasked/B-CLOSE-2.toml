@@ -1,0 +1,14 @@
+[[unasked]]
+text = "unsupported 0x01"
+because = "unobservable"
+why = "No rule says when a node sends it, and neither the pinned implementation nor zenoh-pico ever does."
+
+[[unasked]]
+text = "maximum sessions 0x03"
+because = "unobservable"
+why = "No rule says when a node sends it. The pinned implementation never does: past its number of sessions it says invalid."
+
+[[unasked]]
+text = "unresponsive 0x06"
+because = "unobservable"
+why = "No rule says when a node sends it, and neither the pinned implementation nor zenoh-pico ever does."

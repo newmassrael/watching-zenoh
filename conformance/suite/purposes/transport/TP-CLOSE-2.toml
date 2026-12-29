@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-CLOSE-4", words = ["What a node took ... ends the link."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT", "SESSION-CLOSE"]
+with = "A session is established, the LT has declared a subscriber on a/b, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts three payloads on a/b with congestion control block, and closes the session as its next request."
+then = "The LT reads the three Pushes in the order of the puts, and no Close before the last of them. That a Close comes is what TP-CLOSE-1 judges."

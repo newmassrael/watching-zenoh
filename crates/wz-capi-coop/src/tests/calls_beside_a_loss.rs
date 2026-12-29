@@ -261,7 +261,12 @@ fn an_undeclaration_waits_for_the_read_that_drops_the_lost_link() {
             let params = blocking().plain_put_params().expect("a plain put");
             session.put_plain_filtered(declared.unheard, b"lost", &params)
         },
-        |put| assert_eq!(put, FilteredPut::Suppressed),
+        // Read before the loss is written, its filter's word holds it back; after, the session
+        // has no link to send it on.
+        |put| {
+            let unsent = FilteredPut::Sent(Err(wz_capi_port::FanoutError::LinkLost));
+            assert!(put == FilteredPut::Suppressed || put == unsent, "{put:?}")
+        },
     );
     assert!(
         held_back.returned.load(Ordering::SeqCst) > 0,

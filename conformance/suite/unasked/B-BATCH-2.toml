@@ -1,0 +1,7 @@
+[[unasked]]
+text = "(a datagram link)"
+because = "waits"
+why = '''
+It waits for a configuration of a unicast session over a datagram link: the datagrams the cases
+read and send are those of a group.
+'''

@@ -247,9 +247,9 @@ _add("valgrind", "Layers C1st and C1sp build the GNU/Linux C library a package h
 # `cargo tree -e normal,build -i bindgen@<version> --workspace --all-features`
 # on each of the two `crates` versions and on SCE's.
 #
-# Item 861 -- WHO NEEDS IT, measured. The consumers are four crates in the
-# `crates` workspace (`librocksdb-sys`, `lwip-sys`, `zenoh-pico-sys`,
-# `io-uring`), which put 29 of its 66 members above one, plus `libxml` in the
+# Item 861 -- WHO NEEDS IT, measured. The consumers are three crates in the
+# `crates` workspace (`librocksdb-sys`, `lwip-sys`, `zenoh-pico-sys`), which put
+# the `wz` facade and the integration tests among its members above one, plus `libxml` in the
 # generator's part of SCE's workspace, so every job below builds something that
 # reaches a consumer EXCEPT the ones in BINDGEN_FREE (see that arm: one job
 # today, `validate-codegen`, shown by a recording run to compile nothing). The
@@ -259,7 +259,7 @@ _add("valgrind", "Layers C1st and C1sp build the GNU/Linux C library a package h
 _add(
     "libclang-dev",
     "bindgen, reached through librocksdb-sys (wz-runtime-tokio's storage "
-    "engine), lwip-sys, zenoh-pico-sys, io-uring, and the `libxml` crate in "
+    "engine), lwip-sys, zenoh-pico-sys, and the `libxml` crate in "
     "SCE's workspace. Every job here builds a member above "
     "one of them; the exception is BINDGEN_FREE (item 861).",
     [
@@ -1926,10 +1926,10 @@ def excess() -> list[str]:
 
 # ─── The BINDGEN-FREE arm (open-debt item 861) ──────────────────────────────
 #
-# `libclang-dev` and `clang` serve bindgen, and four crates in the `crates`
-# workspace run it (`librocksdb-sys`, `lwip-sys`, `zenoh-pico-sys`, `io-uring`),
-# which puts 29 of its 66 members -- the `wz` facade, `wz-runtime-tokio` and
-# `wz-integration-tests` among them -- above a consumer, besides `libxml` in the
+# `libclang-dev` and `clang` serve bindgen, and three crates in the `crates`
+# workspace run it (`librocksdb-sys`, `lwip-sys`, `zenoh-pico-sys`), which puts
+# the `wz` facade, `wz-runtime-tokio` and `wz-integration-tests` among its
+# members above a consumer, besides `libxml` in the
 # generator's part of SCE's workspace. So the item's premise, "only two jobs
 # consume bindgen", did not survive measuring: nearly every job builds a member
 # that reaches one, and the packages stayed on 19 of 20 jobs because they are

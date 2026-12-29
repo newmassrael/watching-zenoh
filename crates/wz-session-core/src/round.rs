@@ -12,6 +12,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::bounded::SeqsGrow;
 
 /// What a declaration watch is told.
+// A byte, so that zero is its first kind and a place of zero bytes holds a valid one.
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeclEventKind {
     /// A peer declared an entity.
@@ -26,6 +28,11 @@ pub enum DeclEventKind {
     /// The watch was owed events there was no room for.
     Lost,
 }
+
+// SAFETY: the kind is one byte (`repr(u8)`) whose zero is its first variant, and holds nothing to
+// give back.
+unsafe impl crate::bounded::ZeroEmpty for DeclEventKind {}
+const _: () = assert!(DeclEventKind::Declared as u8 == 0);
 
 /// One event a declaration watch is handed; what it borrows lives for the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

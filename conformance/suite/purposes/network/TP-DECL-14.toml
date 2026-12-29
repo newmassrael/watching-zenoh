@@ -1,0 +1,10 @@
+asks = [
+    { of = "B-DECL-4", words = ["token declaration: ... the wire expression"] },
+    { of = "B-DECL-2", words = ["token 0x06 and 0x07"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+selection = "N-TOKEN"
+primitives = ["SESSION-OPEN", "TOKEN-DECLARE"]
+with = "A session is established."
+when = "The UT declares 20 liveliness tokens, on a/b, a/a/b and so on, each a chunk longer than that before it, and undeclares none."
+then = "The LT reads a Declare of each token, on its key and under another entity id than the first and than the one before it."

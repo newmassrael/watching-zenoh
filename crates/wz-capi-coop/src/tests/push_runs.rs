@@ -496,10 +496,11 @@ fn texts(texts: impl IntoIterator<Item = String>) -> Vec<&'static str> {
 /// Keys named by ids that take turns are each told once, and then handed off the names a link's read
 /// keeps, as many as those: with no take of the session where the links are read side by side
 /// (`KeptNames`), and else under one that tells nothing (`PlacedNames`). A key whose name was put out is
-/// told again, as each is where the names hold their texts and those are longer than their room together.
+/// told again, as each is where the names hold their texts and those are longer than their room together,
+/// and where the names lie in the kept Push's bytes and one takes those.
 /// Every Push is heard on its own key whichever way it went. The CONTROL is that each was handed as a
-/// repeat. Red on a link that knows the last key alone, on a name read off another's place or text, and
-/// on a take for a key told where the names hold their texts.
+/// repeat. Red on a link that knows the last key alone, on a name read off another's place, text
+/// or bytes, and on a take for a key told where the names hold their texts.
 #[cfg(feature = "std")]
 #[test]
 fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
@@ -509,6 +510,8 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
         ids.iter().copied().zip(texts(named)).collect()
     };
     let long = texts((1..=4).map(|at| format!("demo/{at}{}", "l".repeat(74))));
+    // A key of `len` bytes, or the shortest that a subscriber hears.
+    let sized = |len: usize| texts([format!("demo/{}", "s".repeat(len.max(6) - 5))])[0];
     let all: Vec<u16> = (1..=NAMES as u16).collect();
     let past = NAMES as u16 + 1;
     let apart = |takes: usize, elsewhere: usize| {
@@ -563,14 +566,36 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
             (1..).zip(long).collect(),
             vec![
                 (vec![1, 2, 3, 4], 4, 4, "the long ones are told"),
-                // No room holds the texts of the four, which a name of a place needs none for.
+                // No room holds the texts of the four, and one of them leaves the names no bytes where
+                // they lie in the Push's.
+                (vec![1, 2, 3, 4], 4, 4, "the long ones again"),
                 (
-                    vec![1, 2, 3, 4],
-                    4,
-                    apart(4, kept(0, 4)),
-                    "the long ones again",
+                    vec![3, 4, 3, 4],
+                    apart(0, 4),
+                    apart(0, 4),
+                    "two of them fit",
                 ),
-                (vec![3, 4, 3, 4], apart(0, 4), kept(0, 4), "two of them fit"),
+            ],
+        ),
+        (
+            // The second and its Push end where the names begin, and the third's one byte past it.
+            (1..).zip([1, 54, 55].map(sized)).collect(),
+            vec![
+                (vec![1, 2], 2, 2, "the short ones are told"),
+                (
+                    vec![1, 2, 1, 2],
+                    apart(0, 4),
+                    kept(0, 4),
+                    "each leaves the names",
+                ),
+                (vec![1, 3], apart(1, 2), kept(1, 2), "a longer one is told"),
+                (
+                    vec![1, 2],
+                    apart(0, 2),
+                    apart(0, 2),
+                    "and leaves none where it lies on them",
+                ),
+                (vec![1, 2], apart(0, 2), kept(0, 2), "which are kept again"),
             ],
         ),
     ];
@@ -610,6 +635,65 @@ fn keys_named_by_ids_take_turns_with_no_take_of_the_sessions_lock() {
             }
         });
     }
+}
+
+/// A peer names its keys by any id the wire has: seventeen keys by the ids 1 to 17, more than the rows
+/// kept for it, and one by the last id, are each heard by a Push that names its id alone, and so is
+/// the last id once it names another key, and once more after it was taken back. The CONTROL is that
+/// the session refused none. Turned red by a bound on a peer's ids, whose key past it a Push names and
+/// nobody hears.
+#[test]
+fn a_push_is_heard_by_every_id_its_peer_declared() {
+    use wz_session_core::wire_id::ExprId;
+    const IDS: ExprId = 17;
+    const LAST: ExprId = ExprId::MAX;
+    if wz_session_core::caps::MAX_PEER_KEYEXPR_ALIASES < usize::from(LAST) {
+        // A microcontroller's image keeps a peer the few rows it states.
+        return;
+    }
+    let keys: Vec<(ExprId, &'static str)> = (1..=IDS)
+        .chain([LAST])
+        .map(|id| (id, &*Box::leak(format!("demo/id/{id}").into_boxed_str())))
+        .collect();
+    each_seed(|seed| {
+        super::warnings::keep();
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        let mut told = Vec::new();
+        let names = |told: &mut Vec<(u8, String, Vec<u8>)>, named: &[(ExprId, &'static str)]| {
+            router.send(Command::PushNamed(
+                named.iter().map(|(id, _)| (*id, None)).collect(),
+            ));
+            told.extend(
+                (0u8..)
+                    .zip(named)
+                    .map(|(place, (_, key))| (b'a', (*key).to_owned(), vec![place])),
+            );
+            sim.reads_until(&engine, "the frame", || {
+                heard.lock().unwrap().len() >= told.len()
+            });
+            assert_eq!(*heard.lock().unwrap(), *told);
+        };
+        for (id, key) in &keys {
+            router.send(Command::DeclareKeyexpr(*id, key));
+        }
+        names(&mut told, &keys);
+        names(&mut told, &[keys[0], keys[usize::from(IDS) - 1]]);
+        router.send(Command::DeclareKeyexpr(LAST, "demo/again"));
+        names(&mut told, &[(LAST, "demo/again"), keys[0]]);
+        router.send(Command::PushAliasThenUndeclare(LAST, b"gone"));
+        told.push((b'a', "demo/again".to_owned(), b"gone".to_vec()));
+        router.send(Command::DeclareKeyexpr(LAST, "demo/back"));
+        names(&mut told, &[(LAST, "demo/back"), keys[0]]);
+        assert_eq!(
+            super::warnings::take(),
+            [""; 0],
+            "CONTROL: none was refused"
+        );
+    });
 }
 
 /// What the kept names of a peer's ids stand on changes between two frames that name the same ids: a

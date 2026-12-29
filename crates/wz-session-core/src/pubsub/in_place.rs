@@ -1218,9 +1218,11 @@ mod tests {
                 .expect("the arena is the key arena's span");
         let rows = crate::peer_tables::PeerPoolRows {
             aliases: 4,
+            shared_aliases: 0,
             remote_decls: 4,
             shared_decls: 0,
             interests: 4,
+            shared_interests: 0,
         };
         crate::peer_tables::lend_peer_pools(
             &mut arena(rows.arena_bytes().expect("small pools")),

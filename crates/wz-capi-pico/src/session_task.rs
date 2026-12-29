@@ -15,7 +15,9 @@
 //! The cooperative engine runs a read task per session, which reads every link of the session,
 //! keeps each lease, dials a lost link again and runs what is due, and, in a build with
 //! `link-tasks`, after it in the count, the receive task of each path that asks one, named as its
-//! path is, which reads the path's links apart from the rest, then the lease task of each path
+//! path is, which reads the path's links apart from the rest, then, for a session whose
+//! `lease-beside-read` policy is on, the session's own lease task, named `lease`, which sends the
+//! keep-alives of every link apart from the reads, then the lease task of each path
 //! that asks one, named `<path>/lease`, which sends the path's keep-alives apart from its reads,
 //! and, in a build with `link-dispatch`, the dispatch task of each path that asks one, named
 //! `<path>/dispatch`, which runs the callbacks of what the path's links deliver; a session the
@@ -37,12 +39,12 @@ const READ_TASK: &core::ffi::CStr = c"read";
 pub(crate) enum Task {
     /// The read task, the first.
     Read,
-    /// The receive task of the session's path task `n`, after the read task.
-    #[cfg(feature = "link-tasks")]
+    /// The session's task `n` past the read task: a path's, or its own lease task.
+    #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
     Path(usize),
 }
 
-/// How many tasks `handle`'s session runs: its read task and its paths' receive tasks, or none
+/// How many tasks `handle`'s session runs: its read task, its paths' and its own lease task, or none
 /// for a session the application drives; `None` on the tokio engine, whose session runs on a
 /// thread of its own.
 fn task_count(handle: &PicoSessionHandle) -> Option<usize> {
@@ -52,14 +54,14 @@ fn task_count(handle: &PicoSessionHandle) -> Option<usize> {
     Some(path_tasks(handle).saturating_add(1))
 }
 
-/// How many receive tasks of its paths `handle`'s session runs.
-#[cfg(feature = "link-tasks")]
+/// How many tasks `handle`'s session runs beside its read task: its paths' and its own lease task.
+#[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
 fn path_tasks(handle: &PicoSessionHandle) -> usize {
     handle.drive.path_task_count()
 }
 
-/// How many receive tasks of its paths `handle`'s session runs: none in a build that runs none.
-#[cfg(not(feature = "link-tasks"))]
+/// How many tasks `handle`'s session runs beside its read task: none in a build that runs none.
+#[cfg(not(any(feature = "link-tasks", feature = "lease-beside-read")))]
 fn path_tasks(_: &PicoSessionHandle) -> usize {
     0
 }
@@ -70,16 +72,16 @@ pub(crate) fn task_of(handle: &PicoSessionHandle, index: usize) -> Result<Task, 
         None => Err(ZEXT_ERR_UNSUPPORTED),
         Some(count) if index >= count => Err(Z_EINVAL),
         Some(_) if index == 0 => Ok(Task::Read),
-        #[cfg(feature = "link-tasks")]
+        #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
         Some(_) => index.checked_sub(1).map(Task::Path).ok_or(Z_EINVAL),
-        #[cfg(not(feature = "link-tasks"))]
+        #[cfg(not(any(feature = "link-tasks", feature = "lease-beside-read")))]
         Some(_) => Err(Z_EINVAL),
     }
 }
 
-/// How many tasks `session` runs, in `out`: on the cooperative engine its read task and, in a
-/// build with `link-tasks`, each receive, lease and dispatch task of its paths, 0 for a session the
-/// application drives. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
+/// How many tasks `session` runs, in `out`: on the cooperative engine its read task, its own lease
+/// task where its `lease-beside-read` policy is on and, in a build with `link-tasks`, each receive,
+/// lease and dispatch task of its paths, 0 for a session the application drives. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
 /// `ZEXT_ERR_UNSUPPORTED` on the tokio engine, `out` left as it was.
 ///
 /// # Safety
@@ -108,8 +110,8 @@ pub unsafe extern "C" fn zext_session_get_task_count(
 }
 
 /// The name of `session`'s task `index`, in `out`: `"read"` for the read task, a static string
-/// of the library, and a path's name for its receive task, held by the session until it is
-/// dropped. `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for an index past the count;
+/// of the library, `"lease"` for the session's own lease task, and a path's name for its receive
+/// task, held by the session until it is dropped. `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for an index past the count;
 /// `ZEXT_ERR_UNSUPPORTED` on the tokio engine; `out` is written only with `Z_OK`.
 ///
 /// # Safety
@@ -129,7 +131,7 @@ pub unsafe extern "C" fn zext_session_get_task_name(
         }
         let name = match task_of(handle, index) {
             Ok(Task::Read) => READ_TASK,
-            #[cfg(feature = "link-tasks")]
+            #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
             Ok(Task::Path(path)) => match handle.drive.path_task_name(path) {
                 Some(name) => name,
                 None => return Z_EINVAL,
@@ -148,7 +150,8 @@ pub unsafe extern "C" fn zext_session_get_task_name(
 /// session; `ZEXT_ERR_APP_DRIVEN` for a session the application drives, which runs no task;
 /// `Z_EINVAL` for an index past the count; `ZEXT_ERR_READ_TASK_RUNS` while the library's read
 /// task runs or the task is armed already; `Z_ERR_SESSION_CLOSED` for a closed session;
-/// `ZEXT_ERR_UNSUPPORTED` on the tokio engine.
+/// `ZEXT_ERR_UNSUPPORTED` on the tokio engine. Beside another thread's stop of the library's read
+/// task it answers at once, as `zext.h` says.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null.
@@ -166,13 +169,15 @@ pub unsafe extern "C" fn zext_session_task_arm(
         }
         let armed = match task_of(handle, index) {
             Ok(Task::Read) => handle.drive.arm_program_read_task(),
-            #[cfg(feature = "link-tasks")]
+            #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
             Ok(Task::Path(path)) => handle.drive.arm_path_task(path),
             Err(code) => return code,
         };
         match armed {
             Ok(()) => Z_OK,
-            Err(ProgramTaskRefused::Closed) => Z_ERR_SESSION_CLOSED,
+            Err(ProgramTaskRefused::Closed) => {
+                crate::session::shut_or(handle.drive.engine_ref(), Z_ERR_SESSION_CLOSED)
+            }
             Err(_) => ZEXT_ERR_READ_TASK_RUNS,
         }
     })
@@ -184,8 +189,8 @@ pub unsafe extern "C" fn zext_session_task_arm(
 /// a NULL session; `Z_EINVAL` for an index past the count, a task not armed, or one whose run
 /// began already; `ZEXT_ERR_SESSION_NOT_STARTED` for a session `zext_open` left prepared and
 /// not started, the task still armed; `Z_ERR_SESSION_CLOSED` for a session closed before the run
-/// began, or one whose open returned before its links (`link-activation` `at-first-run`) and
-/// whose links did not come up, which closes it;
+/// began; the code `z_open` would have answered for one whose open returned before its links
+/// (`link-activation` `at-first-run`) and whose links did not come up, which closes it;
 /// `ZEXT_ERR_UNSUPPORTED` on the tokio engine. The library holds nothing of the thread once this
 /// returns.
 ///
@@ -202,13 +207,15 @@ pub unsafe extern "C" fn zext_session_task_run(
         };
         let ran = match task_of(handle, index) {
             Ok(Task::Read) => handle.drive.run_program_read_task(),
-            #[cfg(feature = "link-tasks")]
+            #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
             Ok(Task::Path(path)) => handle.drive.run_path_task(path),
             Err(code) => return code,
         };
         match ran {
             Ok(()) => Z_OK,
-            Err(ProgramTaskRefused::Stopped) if handle.is_closed() => Z_ERR_SESSION_CLOSED,
+            Err(ProgramTaskRefused::Stopped) if handle.drive.is_closed() => {
+                handle.closed_code(Z_ERR_SESSION_CLOSED)
+            }
             Err(ProgramTaskRefused::Stopped) => Z_OK,
             Err(ProgramTaskRefused::NotStarted) => crate::result::ZEXT_ERR_SESSION_NOT_STARTED,
             Err(_) => Z_EINVAL,
@@ -234,7 +241,7 @@ pub unsafe extern "C" fn zext_session_task_cancel(
         };
         let withdrawn = match task_of(handle, index) {
             Ok(Task::Read) => handle.drive.cancel_program_read_task(),
-            #[cfg(feature = "link-tasks")]
+            #[cfg(any(feature = "link-tasks", feature = "lease-beside-read"))]
             Ok(Task::Path(path)) => handle.drive.cancel_path_task(path),
             Err(code) => return code,
         };

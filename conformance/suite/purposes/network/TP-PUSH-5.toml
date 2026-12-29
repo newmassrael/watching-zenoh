@@ -1,0 +1,8 @@
+asks = [
+    { of = "B-NET-4", words = ["bit 3 (D) is the congestion control block, clear for drop", "A sender writes it exactly when ... takes a message without it as that"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE", "SESSION-PUT"]
+with = "A session is established, the UT has declared a subscriber on fence, the LT has declared a subscriber on a/**, and a sample of a Push sent after the declaration shows that the implementation has read it."
+when = "The UT puts on a/b to drop and not express, of the priority 5 and then of the priority 2; the LT then sends on fence a Push of the priority 3 and one without a QoS extension."
+then = "The first Push the LT reads has no QoS extension and the second has one (id 0x1) of the value 0x02, and the UT indicates the first sample on fence as of the priority 3 and the second as of the priority 5."

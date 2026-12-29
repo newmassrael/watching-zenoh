@@ -1,0 +1,12 @@
+asks = [
+    { of = "B-OPEN-4", words = ["The cookie ... byte for byte."] },
+    { of = "B-OPEN-1", words = ["Open: header flags ... the cookie as a byte sequence;"] },
+    { of = "B-INIT-1", words = ["On InitAck only, the cookie as <u8;z16>."] },
+    { of = "B-ENC-1", words = ["A variable-length integer ... every byte but the last."] },
+    { of = "B-ENC-7", words = ["Open 0x02"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation is idle."
+when = "The UT opens a client session, and the LT answers the InitSyn with an InitAck carrying a cookie of 32 bytes the LT chose."
+then = "The implementation's next message is an OpenSyn whose cookie is the InitAck's, byte for byte, and whose lease is the PICS's T-LEASE in the unit its flag T names."

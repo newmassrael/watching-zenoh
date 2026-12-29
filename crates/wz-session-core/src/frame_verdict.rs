@@ -64,9 +64,10 @@ pub struct Verdict {
     pub result: Option<u64>,
     /// See [`Verdict::kind`].
     pub sender: Option<u64>,
-    /// The silence before the frame exceeded the profile's timeout (the
-    /// judge's); false for a frame judged in no stream, and
-    /// always under a profile that states no timeout (`timeout_ms` 0).
+    /// The stream is silent past the profile's timeout once the frame is judged
+    /// (the judge's): false for the frame that ends a silence, however long it
+    /// was, for a frame judged in no stream, and always under a profile that
+    /// states no timeout (`timeout_ms` 0).
     pub timeout: bool,
     /// The silence before the frame, when the stream has an instant to measure
     /// it from.

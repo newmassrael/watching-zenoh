@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-INIT-7", words = ["A node ... (0x02)."] },
+    { of = "B-CLOSE-2", words = ["invalid 0x02"] },
+]
+configuration = "CF-UC-LT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "The implementation listens on the locator the LT dials."
+when = "The LT sends an InitSyn of the version 0x08."
+then = "The implementation answers with a Close of reason invalid (0x02), and with no InitAck."

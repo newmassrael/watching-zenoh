@@ -204,8 +204,15 @@ pub struct Installed;
 /// the target compares and swaps a pointer, which the facade's one logger is held by.
 #[cfg(all(feature = "log", target_has_atomic = "ptr"))]
 pub fn install<S: Sink>(logger: &'static Logger<S>) -> Result<(), Installed> {
-    log::set_logger(logger).map_err(|_| Installed)
+    log::set_logger(logger).map_err(|_| Installed)?;
+    SINK_INSTALLED.store(true, core::sync::atomic::Ordering::Release);
+    Ok(())
 }
+
+/// Whether [`install`] made a sink's logger the process's: what [`flush`] asks, so a process with no
+/// sink, as most have, calls no logger at the end of each pass.
+#[cfg(all(feature = "log", target_has_atomic = "ptr"))]
+static SINK_INSTALLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Refuse every record less serious than `level`, and every record with `None`, before its
 /// message is formatted: one comparison where the diagnostic is written.
@@ -267,8 +274,11 @@ macro_rules! __diag_log {
 /// holds nothing of the library. Nothing without the `log` feature, or before a sink is installed.
 #[inline]
 pub fn flush() {
-    #[cfg(feature = "log")]
-    log::logger().flush();
+    #[cfg(all(feature = "log", target_has_atomic = "ptr"))]
+    if SINK_INSTALLED.load(core::sync::atomic::Ordering::Acquire) {
+        core::hint::cold_path();
+        log::logger().flush();
+    }
 }
 
 /// The expansion of a diagnostic without the `log` feature: nothing runs, but the format string
@@ -400,9 +410,56 @@ macro_rules! diag_debug {
     };
 }
 
+/// A count of what a bound turned out too small for, told to the log at the first and at each
+/// doubling, so a program that goes on past the bound does not fill the log. All zeroes count
+/// nothing, and a build without the `log` feature keeps no count.
+#[derive(Debug, Default)]
+pub struct Doublings {
+    #[cfg(feature = "log")]
+    count: u32,
+}
+
+impl Doublings {
+    /// Whether the build's log is told of any.
+    pub const TELLS: bool = cfg!(feature = "log");
+
+    /// Nothing counted.
+    pub const fn new() -> Self {
+        Self {
+            #[cfg(feature = "log")]
+            count: 0,
+        }
+    }
+
+    /// Count one more, and answer how many were, itself among them, where the log is to be told.
+    pub fn count(&mut self) -> Option<u32> {
+        #[cfg(feature = "log")]
+        {
+            self.count = self.count.saturating_add(1);
+            self.count.is_power_of_two().then_some(self.count)
+        }
+        #[cfg(not(feature = "log"))]
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
+
+    /// A count is told at the first and at each doubling, and never in a build with no log. Turned
+    /// red by a count that tells of each, or of none.
+    #[test]
+    fn a_count_is_told_at_each_doubling() {
+        let mut count = super::Doublings::new();
+        let told: alloc::vec::Vec<u32> = (0..9).filter_map(|_| count.count()).collect();
+        let doubled: &[u32] = if super::Doublings::TELLS {
+            &[1, 2, 4, 8]
+        } else {
+            &[]
+        };
+        assert_eq!(told, doubled);
+    }
 
     /// Counts the times it is formatted, so a test can tell whether a diagnostic formatted it.
     struct Counted<'a>(&'a Cell<u32>);

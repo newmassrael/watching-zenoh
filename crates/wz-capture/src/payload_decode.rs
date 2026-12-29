@@ -1947,7 +1947,7 @@ impl PayloadDecoding {
 /// under `demo/sensor/temp`. That is a wrong keyexpr rather than a missing one,
 /// and a rule keyed on `demo/**` silently did not fire on traffic it covers.
 ///
-/// The resolution itself is [`KeyexprSpaces::resolve_parts`], never a second
+/// The resolution itself is `KeyexprSpaces::resolve_parts`, never a second
 /// copy of the rule.
 ///
 /// A reference the wire's tables did not answer is read under the key a

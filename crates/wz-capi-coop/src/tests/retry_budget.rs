@@ -148,10 +148,40 @@ fn a_port_is_listened_on_again_inside_the_opens_time_alone() {
     }
 }
 
+/// A port whose schedule states no first wait is tried once, and refused then fails the open that
+/// requires it, whatever time that open's listening has left. The CONTROL is the same port free at
+/// that one try. zenoh's open goes on without the port: the time it bounds its listening by drops
+/// what the listening answered (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `self.bind_listeners_impl(listeners).await.ok()`), and with it the `exit_on_failure` its
+/// operator wrote, which is not followed here. Turned red by an open that passes over a required
+/// port because its listening is timed (`LinkPlan::judge_ports`), or by a second try of the port
+/// (`OpenPersistence::listen_next`).
+#[test]
+fn a_port_tried_once_fails_the_timed_open_that_requires_it() {
+    for (refusals, listens) in [(1, false), (0, true)] {
+        let sim = Sim::new(0x5eed_b0d9);
+        let persistence = OpenPersistence {
+            listen: OpenRetry::For { ms: 600 },
+            listen_required: true,
+            listen_pace: doubling(0),
+            ..OpenPersistence::default()
+        };
+        let (engine, open_ms) = listening(&sim, refusals, persistence, false);
+        assert_eq!(engine.is_some(), listens, "{refusals} refusals");
+        assert_eq!(open_ms, 0, "{refusals} refusals: tried once");
+        if let Some(engine) = engine {
+            SessionDrive::close(&*engine);
+        }
+    }
+}
+
 /// A port listened on again behind the open is tried inside its time alone too, and let go of at
 /// that time's end, the session going on without it: due at the end, it is not listened on though
-/// it is free. The CONTROL is zenoh-pico's rule, which listens on it there. Turned red by a due
-/// port listened on whatever its pace says (`LinkSupervisor::port_tries_at`).
+/// it is free. The CONTROL is zenoh-pico's rule, which listens on it there. A session with nothing to
+/// dial answers a write as one whose port waits for a peer until then, and as one with no link once
+/// it has no port left. Turned red by a due port listened on whatever its pace says
+/// (`LinkSupervisor::port_tries_at`), or by a session that goes on holding the transport of a port
+/// let go of (`LinkPlan::settle_ports_alone`).
 #[test]
 fn a_port_retried_behind_the_open_is_let_go_of_at_the_end_of_its_time() {
     for (pace, listens) in [(doubling(A_DAY_MS), 0), (PaceRule::PICO, 1)] {
@@ -165,10 +195,37 @@ fn a_port_retried_behind_the_open_is_let_go_of_at_the_end_of_its_time() {
         let (engine, open_ms) = listening(&sim, 1, persistence, true);
         let engine = engine.expect("the open does not wait for the port");
         assert_eq!(open_ms, 0, "{pace:?}");
+        // What a write answers of a session with no peer: sent to nobody while its port may still
+        // listen, or does, and refused for want of a link once it has none left.
+        #[cfg(feature = "push")]
+        let put = || {
+            engine.publish_on_wire_all(
+                "demo/a",
+                &wz_capi_port::WireKey::literal(),
+                b"v",
+                &wz_session_core::publish_options::PublishOptions::put()
+                    .with_locality(wz_session_core::locality::Locality::Remote),
+            )
+        };
+        #[cfg(feature = "push")]
+        assert_eq!(
+            put(),
+            Ok(0),
+            "{pace:?}: refused once and to be listened on again"
+        );
         for (past_ms, listened) in [(99, 0), (1, listens), (A_DAY_MS, listens)] {
             sim.advance_ms(past_ms);
             assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()), "{pace:?}");
             assert_eq!(crate::tests::listened(&engine).len(), listened, "{pace:?}");
+            #[cfg(feature = "push")]
+            {
+                let answered = if past_ms == 99 || listened == 1 {
+                    Ok(0)
+                } else {
+                    Err(wz_capi_port::FanoutError::LinkLost)
+                };
+                assert_eq!(put(), answered, "{pace:?}: {past_ms} ms on");
+            }
         }
         SessionDrive::close(&*engine);
     }

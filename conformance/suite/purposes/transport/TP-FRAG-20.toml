@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-FRAG-5", words = ["A receiver ... the session goes on."] },
+    { of = "B-FRAG-4", words = ["A message ... one network message."] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN", "SUBSCRIBER-DECLARE", "SAMPLE"]
+with = "A session is established whose InitAck states no patch, and the UT has declared a subscriber on a/b."
+when = "The LT sends the first, the third and the last of the four Fragments of a Push on a/b, each with its own sequence number, then another Push in two Fragments, none missing, and then a Frame with a third."
+then = "The first sample the UT indicates is that of the second Push, whole, and the next is that of the third."

@@ -153,7 +153,7 @@ pub trait FaceNumbers: Default {
     fn get(&self, psid: u64) -> Option<Zid>;
 }
 
-/// What a face is still to be told: which fields ([`Details`]) of the entry of which node rows.
+/// What a face is still to be told: which fields (`Details`) of the entry of which node rows.
 pub trait FaceDebt: Default {
     /// `fields` of the entry of the node of `row` are owed, beside those owed already. A store
     /// keeps room for every row it holds, so none is refused.

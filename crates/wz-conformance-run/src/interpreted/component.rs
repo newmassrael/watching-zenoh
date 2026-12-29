@@ -12,10 +12,10 @@ use sce_rust_runtime::test::{ComponentContext, ComponentMachine, Verdict};
 use wz_conformance_suite::ats::guard_duration;
 
 use super::expression::{Expression, Held, Kind, Names, Place, Scalar, Taken, MESSAGE};
-use super::record_named;
-use super::source::{attribute, elements, only, required, Node, Source};
+use super::source::{attribute, bound, elements, only, required, Node, Source};
 use super::template::Template;
 use super::value::{message, Datum, Enum, Type};
+use super::{octets_of, record_named, OCTETS};
 
 /// How many branches with no event a component takes after one before it is taken to loop.
 const EVENTLESS: usize = 1000;
@@ -117,16 +117,22 @@ impl PortType {
             sends: Vec::new(),
         };
         for node in source.body() {
-            only(node, &["type", "direction"])?;
-            let import = source.import(required(node, "type")?)?;
-            let of = Source::read(&import.path, &import.kind)?;
-            let name = of.name()?;
+            only(node, &["type", "direction", "max-size"])?;
+            let name = match required(node, "type")? {
+                OCTETS => octets_of(bound(node, "max-size")?),
+                alias if attribute(node, "max-size").is_none() => {
+                    let import = source.import(alias)?;
+                    let of = Source::read(&import.path, &import.kind)?;
+                    of.name()?.to_string()
+                }
+                alias => return Err(source.wrong(format!("{alias} has a bound of its own"))),
+            };
             match required(node, "direction")? {
-                "in" => port.takes.push(name.to_string()),
-                "out" => port.sends.push(name.to_string()),
+                "in" => port.takes.push(name),
+                "out" => port.sends.push(name),
                 "inout" => {
-                    port.takes.push(name.to_string());
-                    port.sends.push(name.to_string());
+                    port.takes.push(name.clone());
+                    port.sends.push(name);
                 }
                 other => return Err(source.wrong(format!("{other} is no direction"))),
             }
@@ -816,6 +822,26 @@ mod tests {
     fn reason(result: &TestCaseResult, kind: LogKind) -> &str {
         let line = result.log.iter().find(|line| line.kind == kind);
         &line.expect("a line of the log").detail
+    }
+
+    #[test]
+    fn a_port_type_lists_a_codec_s_messages_and_those_that_are_their_octets() {
+        let read = |message: &str| {
+            let import = r#"<sce:import kind="codec" src="../../tmp/tmp_upper.scxml" as="Upper"/>"#;
+            let body = format!("{import}{message}");
+            PortType::read(&written("ats/ports", "test-port-type", "", &body))
+        };
+        let port = read(
+            r#"<sce:message type="Upper" direction="inout"/>
+               <sce:message type="octets" max-size="16" direction="out"/>"#,
+        );
+        let port = port.unwrap();
+        assert_eq!(port.takes, ["tmp_upper"]);
+        assert_eq!(port.sends, ["tmp_upper", "octets_16"]);
+        let unbounded = read(r#"<sce:message type="octets" direction="out"/>"#);
+        assert!(unbounded.unwrap_err().contains("max-size"));
+        let bounded = read(r#"<sce:message type="Upper" max-size="16" direction="out"/>"#);
+        assert!(bounded.unwrap_err().contains("a bound of its own"));
     }
 
     #[test]

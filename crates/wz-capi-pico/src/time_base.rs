@@ -35,7 +35,7 @@ use core::mem::ManuallyDrop;
 use wz_node_time::time_base::TimeBaseHold;
 
 use crate::abi::z_loaned_config_t;
-use crate::config::ConfigState;
+use crate::config::stating;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
@@ -166,16 +166,10 @@ pub unsafe extern "C" fn zext_config_set_time_base(
     config: *mut z_loaned_config_t,
     time_base: *const zext_loaned_time_base_t,
 ) -> ZResult {
-    guarded(|| {
-        if config.is_null() || (*config).handle.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(hold) = hold_of(time_base) else {
-            return Z_ERR_NULL;
-        };
-        let state = &mut *((*config).handle as *mut ConfigState);
+    stating(config, |state| {
+        let hold = hold_of(time_base).ok_or(Z_ERR_NULL)?;
         state.time_base = Some(TimeBaseHold::clone(&hold));
-        Z_OK
+        Ok(())
     })
 }
 
@@ -357,7 +351,9 @@ mod tests {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::abi::z_owned_config_t;
-    use crate::config::{z_config_default, z_config_drop, z_config_loan_mut, z_config_move};
+    use crate::config::{
+        z_config_default, z_config_drop, z_config_loan_mut, z_config_move, ConfigState,
+    };
 
     /// The program's time and how often its drop ran: the context the test's calls read.
     #[derive(Default)]

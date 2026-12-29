@@ -107,7 +107,8 @@ impl TransportTimers {
     /// leaves the due to be read anew, for the turn to judge after the input the link holds
     /// ([`Self::due_ms`]). Outside a handshake a turn before the held due reads nothing. A request
     /// from outside the link's loop that stands (`SessionLinkActions::out_of_band_owed`) is due at
-    /// once, so it leaves the due to be read anew until the loop's service takes it.
+    /// once, so it leaves the due to be read anew until the loop's service takes it; so does a
+    /// waiter's read of a link that ended under its session (`SessionLinkActions::link_end_owed`).
     // Over no sink's type, so the turn and every waiter of every driver share one body. A hint and
     // not `inline(never)`: forced out of line, it moved the inlining of the record walk beside it.
     #[inline]
@@ -134,6 +135,7 @@ impl TransportTimers {
             }
             handshake_ms = deadline_ms;
         } else if judging
+            && !actions.firsts_wait()
             && actions
                 .link
                 .held_due_ms()
@@ -146,8 +148,9 @@ impl TransportTimers {
         let due_ms =
             check_link_deadlines(engine, actions, now_ms, handshake, judge).min(handshake_ms);
         // Asked after the reading began: a request staged before it re-armed the due the reading
-        // took, and one staged since takes the reading's mark away.
-        let due_ms = if actions.out_of_band_owed() {
+        // took, and one staged since takes the reading's mark away. A link that ended under its
+        // session is the next step's to read, not a wait's: the step that judges here read it.
+        let due_ms = if actions.out_of_band_owed() || (!judging && actions.link_end_owed()) {
             DUE_READ_ANEW
         } else {
             due_ms
@@ -246,6 +249,26 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
             Some(pace_ms) if now_ms >= pace_ms => reached = true,
             Some(pace_ms) => due_ms = due_ms.min(pace_ms),
             None => {}
+        }
+    }
+    // A block-first message that waits at the link is offered it at each turn, as an owed KeepAlive
+    // is, and at once where another send's hold kept the turn out. Judged or not, the end of its
+    // wait is due.
+    #[cfg(wz_first_waits)]
+    if actions.link.firsts_wait() {
+        let offered = judge.as_mut().is_none_or(|sink| {
+            sink.sends(
+                false,
+                crate::thin_call::Step::new(&mut || actions.send_waiting_firsts()),
+            )
+        });
+        let until_ms = actions.link.firsts_until_ms();
+        if !offered {
+            due_ms = due_ms.min(now_ms);
+        } else if now_ms >= until_ms {
+            reached = true;
+        } else {
+            due_ms = due_ms.min(until_ms);
         }
     }
     // The KeepAlive the tick owes is sent here, and one owed since its link had no room is tried at

@@ -201,11 +201,12 @@ session's transport is that group; beside unicast locators each group is a row o
 
 - `OpenConfig` reads the listen values in the rows' order; every reader of section 1.1 walks them.
   The engine binds them in that order, as `bind_listeners_impl` does.
-- Q4: `judged_endpoints` applies the session's one `exit_on_failure` and timeout
-  (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, `Z_CONFIG_LISTEN_TIMEOUT_KEY`) to each address on its own,
+- Q4: `judged_endpoints` refuses the open for an address its reading refuses, whatever the flag
+  says. The session's one `exit_on_failure` and timeout
+  (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, `Z_CONFIG_LISTEN_TIMEOUT_KEY`) apply to each address on its own,
   as zenoh applies its retry config to each endpoint
   (`zenoh/src/net/runtime/orchestrator.rs` @
-  `zenoh_config::get_retry_config(guard, Some(endpoint), true)`): one refused under
+  `zenoh_config::get_retry_config(guard, Some(endpoint), true)`): one that does not open under
   `exit_on_failure` refuses the open with its code; otherwise it is passed over and the others go
   on. The session listens when at least one address is admitted.
 - A link that closes frees its face and no other; a port the network refuses after the open is
@@ -264,8 +265,8 @@ Unit, wz-capi-pico (document and open reading):
 5. Refused, each with `Z_ERR_CONFIG_INVALID_VALUE` and the config as it was: a bind of another
    scheme, one address twice, an endpoint not in the list, an `accept-pending` of 0.
 6. `read_open`: two listen values open with `listen-set`; more than `MAX_LISTENS` are refused with
-   `Listens`; `judged_endpoints` passes over a refused address under `exit_on_failure = false` and
-   refuses the open under `true`.
+   `Listens`; `judged_endpoints` refuses the open for an address its reading refuses, wherever the
+   list holds it.
 
 Unit, wz-capi-coop (budget and hold):
 

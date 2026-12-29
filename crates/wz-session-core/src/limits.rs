@@ -878,7 +878,8 @@ mod enforcement {
     #[test]
     fn max_inbound_sub_interests_with_nothing_stated_admits_what_the_build_admitted() {
         admits_what_the_build_admitted::<MaxInboundSubInterests>(
-            caps::MAX_INBOUND_SUB_INTERESTS,
+            // A host's bound is past what a test fills.
+            caps::MAX_INBOUND_SUB_INTERESTS.min(1024),
             future_interest,
             |o| o.face_ref().subscribers.interest_count(),
         );
@@ -1191,7 +1192,8 @@ mod enforcement {
     #[test]
     fn max_peer_keyexpr_aliases_with_nothing_stated_admits_what_the_build_admitted() {
         declarations_admit_what_the_build_admitted(
-            caps::MAX_PEER_KEYEXPR_ALIASES,
+            // A table that grows is handed one past this, still an id of the wire.
+            caps::MAX_PEER_KEYEXPR_ALIASES.min(usize::from(u16::MAX) - 1),
             alias,
             alias_tally,
         );
@@ -1336,6 +1338,19 @@ mod enforcement {
         )
     }
 
+    /// The declarations handed to a table held to the build's own bound: a host's bound is past what
+    /// a test fills, each new key looked for among those held.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "liveliness-subscriber"
+    ))]
+    const DECLARED: usize = if caps::MAX_REMOTE_DECLS > 1024 {
+        1024
+    } else {
+        caps::MAX_REMOTE_DECLS
+    };
+
     /// `MAX_REMOTE_DECLS` with nothing stated, in each declaration table the build carries.
     #[cfg(any(
         feature = "declare-subscriber",
@@ -1346,22 +1361,18 @@ mod enforcement {
     fn max_remote_decls_with_nothing_stated_admits_what_the_build_admitted() {
         #[cfg(feature = "declare-subscriber")]
         declarations_admit_what_the_build_admitted(
-            caps::MAX_REMOTE_DECLS,
+            DECLARED,
             remote_subscriber,
             remote_subscriber_tally,
         );
         #[cfg(feature = "declare-queryable")]
         declarations_admit_what_the_build_admitted(
-            caps::MAX_REMOTE_DECLS,
+            DECLARED,
             remote_queryable,
             remote_queryable_tally,
         );
         #[cfg(feature = "liveliness-subscriber")]
-        declarations_admit_what_the_build_admitted(
-            caps::MAX_REMOTE_DECLS,
-            peer_token,
-            peer_token_tally,
-        );
+        declarations_admit_what_the_build_admitted(DECLARED, peer_token, peer_token_tally);
     }
 
     /// `MAX_REMOTE_DECLS` stated as two, in each declaration table the build carries: one
@@ -1486,14 +1497,22 @@ mod enforcement {
         );
     }
 
-    /// A reply on `bound/reply` whose payload and attachment are the ones given, as a queryable
-    /// of a peer's session describes it.
+    /// An answer whose payload and attachment are the ones given.
     #[cfg(feature = "query-queryable")]
-    fn reply_carrying<'a>(
-        payload: &'a [u8],
-        attachment: Option<&'a [u8]>,
-    ) -> crate::reply_stage::ReplyParts<'a> {
-        use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
+    fn answer_carrying<'a>(payload: &'a [u8], attachment: Option<&'a [u8]>) -> AnswerParts<'a> {
+        AnswerParts::stated(
+            crate::reply_stage::PartsBody::Put(crate::byte_run::ReplyRun::of(payload)),
+            None,
+            None,
+            attachment.map(crate::byte_run::ReplyRun::of),
+            None,
+        )
+    }
+
+    /// The reply of `answer` on `bound/reply`, as a queryable of a peer's session describes it.
+    #[cfg(feature = "query-queryable")]
+    fn reply_carrying<'a>(answer: &'a AnswerParts<'a>) -> crate::reply_stage::ReplyParts<'a> {
+        use crate::reply_stage::{PartsKind, ReplyParts};
         ReplyParts {
             rid: 0,
             keyexpr: "bound/reply",
@@ -1502,11 +1521,8 @@ mod enforcement {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::ReplyRun::of(payload)),
-                encoding: None,
-                timestamp: None,
-                attachment: attachment.map(crate::byte_run::ReplyRun::of),
-                source_info: None,
+                answer,
+                stamp: None,
             },
         }
     }
@@ -1598,15 +1614,21 @@ mod enforcement {
                             written += 1;
                         });
                     assert_eq!(
-                        pass.stage_reply(&reply_carrying(b"abc", None)),
+                        pass.stage_reply(&reply_carrying(&answer_carrying(b"abc", None))),
                         Err(ReplyError::PayloadTooLarge)
                     );
                     assert_eq!(
-                        pass.stage_reply(&reply_carrying(b"a", Some(&b"abc"[..]))),
+                        pass.stage_reply(&reply_carrying(&answer_carrying(
+                            b"a",
+                            Some(&b"abc"[..])
+                        ))),
                         Err(ReplyError::PayloadTooLarge)
                     );
                     assert_eq!(
-                        pass.stage_reply(&reply_carrying(b"ab", Some(&b"ab"[..]))),
+                        pass.stage_reply(&reply_carrying(&answer_carrying(
+                            b"ab",
+                            Some(&b"ab"[..])
+                        ))),
                         Ok(())
                     );
                     pass.refusals()
@@ -2738,7 +2760,7 @@ mod tests {
     fn a_snapshot_is_a_word_for_each_limit_left_open_and_shows_each_by_its_id() {
         fn words<S: LimitIds>(table: &[LimitEntry<S>]) -> usize {
             let open = table.iter().filter(|entry| !entry.domain().is_singleton());
-            open.count() * core::mem::size_of::<usize>()
+            open.count() * core::mem::size_of::<u32>()
         }
         assert_eq!(
             core::mem::size_of::<SessionLimits>(),

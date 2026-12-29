@@ -4,7 +4,7 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  TP-FRAG-11 (purposes/transport.toml): the Fragments of two priorities are rejoined apart where they
+  TP-FRAG-11 (purposes/transport): the Fragments of two priorities are rejoined apart where they
   come by turns.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"

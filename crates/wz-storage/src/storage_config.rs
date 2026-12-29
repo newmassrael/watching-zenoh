@@ -121,9 +121,7 @@ pub struct StorageConfig {
     /// the `storage-mgr-strip-prefix` feature) to the capture + query key path,
     /// including the §5.11 backend `Option`-key for the exact-prefix (mount-root)
     /// case; the composed strip-on-capture / restore-on-query is proven e2e through
-    /// the manager (wz-runtime-tokio `storage_manager_service` tests). (Pre-y61 the
-    /// logic existed but was not applied from this field — the note here used to
-    /// say so.)
+    /// the service (`storage_service::tests::a_mounted_storage_holds_keys_relative_to_its_mount`).
     pub strip_prefix: Option<String>,
     /// The stale-metadata GC schedule (the `storage-mgr-garbage-collection` atom).
     pub garbage_collection: GarbageCollectionConfig,

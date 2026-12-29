@@ -83,7 +83,8 @@ pub(super) type Deliveries = OneThreadDeliveries;
 /// of threads leaves it, with no read-modify-write and no lock.
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 pub(super) struct OneThreadDeliveries {
-    delivering: core::sync::atomic::AtomicBool,
+    /// [`IDLE`], [`DELIVERING`] or [`DELIVERED`].
+    delivering: core::sync::atomic::AtomicU8,
     /// Whether the read under way takes one unit of input, a link's batch or a datagram, and leaves
     /// what lies past it to the next ([`Self::reading_one`]). It lies here and not in the session,
     /// which it would make eight bytes larger.
@@ -97,11 +98,22 @@ pub(super) struct OneThreadDeliveries {
     deferred: core::sync::atomic::AtomicPtr<DeferredLetGo>,
 }
 
+/// No delivery is in flight, and none ended since it was last asked
+/// ([`OneThreadDeliveries::take_delivered`]).
+#[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
+const IDLE: u8 = 0;
+/// A delivery is in flight.
+#[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
+const DELIVERING: u8 = 1;
+/// None is, and one ended since it was last asked.
+#[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
+const DELIVERED: u8 = 2;
+
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 impl OneThreadDeliveries {
     pub(super) fn new() -> Self {
         Self {
-            delivering: core::sync::atomic::AtomicBool::new(false),
+            delivering: core::sync::atomic::AtomicU8::new(IDLE),
             #[cfg(not(feature = "threads"))]
             single: core::sync::atomic::AtomicBool::new(false),
             #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
@@ -160,7 +172,7 @@ impl OneThreadDeliveries {
     /// # Safety
     /// As that method's.
     pub(super) unsafe fn defer(&self, node: core::ptr::NonNull<DeferredLetGo>) {
-        if !self.delivering.load(Ordering::Relaxed) {
+        if self.delivering.load(Ordering::Relaxed) != DELIVERING {
             // SAFETY: the caller's; no delivery is in flight to reach it.
             unsafe { DeferredLetGo::run(node) };
             return;
@@ -186,12 +198,26 @@ impl OneThreadDeliveries {
 
     /// Run `f` as a delivery, or inside the one already made, which a callback that steps its
     /// session again is.
-    // One call of `f` for both: a hand-out's body, laid here, is then the callback's own loop.
+    // One call of `f` for both, written into its caller as the threads' form is: a hand-out's loop
+    // then lies in the frame that holds its calls, and one frame stands under the callback.
+    #[inline(always)]
     pub(super) fn within<R>(&self, f: impl FnOnce() -> R) -> R {
-        let outer = !self.delivering.load(Ordering::Relaxed);
-        self.delivering.store(true, Ordering::Relaxed);
+        let outer = self.delivering.load(Ordering::Relaxed) != DELIVERING;
+        self.delivering.store(DELIVERING, Ordering::Relaxed);
         let _delivering = outer.then(|| Delivering(self));
         f()
+    }
+
+    /// Whether a delivery ended since this was last asked: what the program was called with may have
+    /// run for long.
+    #[cfg(all(not(feature = "threads"), wz_keeps_between))]
+    #[inline(always)]
+    pub(super) fn take_delivered(&self) -> bool {
+        let delivered = self.delivering.load(Ordering::Relaxed) == DELIVERED;
+        if delivered {
+            self.delivering.store(IDLE, Ordering::Relaxed);
+        }
+        delivered
     }
 
     /// No list of other threads is kept, so none is ever taken.
@@ -207,9 +233,8 @@ impl OneThreadDeliveries {
 #[cfg(not(feature = "threads"))]
 impl OneThreadDeliveries {
     #[inline(always)]
-    #[cfg(wz_room_asks)]
     pub(super) fn delivers_as(&self, _me: usize) -> bool {
-        self.delivering.load(Ordering::Relaxed)
+        self.delivering.load(Ordering::Relaxed) == DELIVERING
     }
 }
 
@@ -217,7 +242,7 @@ impl OneThreadDeliveries {
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 impl EngineDeliveries for OneThreadDeliveries {
     fn delivers_here(&self) -> bool {
-        self.delivering.load(Ordering::Relaxed)
+        self.delivering.load(Ordering::Relaxed) == DELIVERING
     }
 }
 
@@ -234,7 +259,7 @@ struct Delivering<'a>(&'a OneThreadDeliveries);
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 impl Drop for Delivering<'_> {
     fn drop(&mut self) {
-        self.0.delivering.store(false, Ordering::Relaxed);
+        self.0.delivering.store(DELIVERED, Ordering::Relaxed);
         let head = self
             .0
             .deferred
@@ -433,12 +458,14 @@ impl Deliveries {
     /// Whether no delivery is in flight: none counted in beside the owner, and the owner's place
     /// free. Read under the list of the let-goes deferred, after the reader counted what it
     /// owes or itself out.
-    fn none_in_flight(&self) -> bool {
+    pub(super) fn none_in_flight(&self) -> bool {
         self.active.load(Ordering::SeqCst) == 0 && self.owner.load(Ordering::SeqCst) == NO_THREAD
     }
 
     /// Run the let-goes deferred where no delivery is in flight, taken out of the list under its
-    /// lock and run with none held; where one is, its own end runs them.
+    /// lock and run with none held; where one is, its own end runs them. They run as a delivery of
+    /// this thread's, as each may drop a callback of the program's: what it asks of the session there
+    /// waits for no let-go, its own among them.
     #[cold]
     #[inline(never)]
     fn pay_owed(&self) {
@@ -449,10 +476,17 @@ impl Deliveries {
                 core::ptr::null_mut()
             }
         });
-        // SAFETY: each was deferred while a delivery was in flight, and none is now: none can
-        // reach it, and each stands until it runs.
-        let ran = unsafe { run_deferred(head) };
-        self.paid(ran);
+        if head.is_null() {
+            return;
+        }
+        self.within(|| {
+            // SAFETY: each was deferred while a delivery was in flight, and none that could reach it
+            // is now, a delivery begun since reaching only what the tables hold still; each stands
+            // until it runs.
+            let ran = unsafe { run_deferred(head) };
+            // Paid before this delivery ends, which reads what is owed as it does.
+            self.paid(ran);
+        });
     }
 
     /// Enter a delivery of the thread of `word`, which found the owner's place held:
@@ -544,11 +578,10 @@ impl Deliveries {
         });
     }
     /// [`EngineDeliveries::delivers_here`] inlined, for the thread of `me`, the word its caller
-    /// read: the session's send path asks it on every put with the seat (`Session::reads_here`),
-    /// where a call out of line and a second read of the word would cost each put. Every other
-    /// asker, a wait or a door, calls the one body out of line.
+    /// read: the session's send path asks it on every put with the seat (`Session::reads_here`), and
+    /// a read as it begins (`Session::read_direct`), where a call out of line and a second read of
+    /// the word would cost each. Every other asker, a wait or a door, calls the one body out of line.
     #[inline(always)]
-    #[cfg(wz_room_asks)]
     pub(super) fn delivers_as(&self, me: usize) -> bool {
         self.delivers(me)
     }
@@ -558,19 +591,23 @@ impl Deliveries {
         // Every delivery but the owner's is counted in from before it holds a place until after, so
         // its own thread reads the count above zero.
         self.owner.load(Ordering::Acquire) == word
-            || (self.active.load(Ordering::Acquire) != 0
-                && (self
-                    .places
-                    .iter()
-                    .any(|place| place.load(Ordering::Acquire) == word)
-                    || (self.beside.load(Ordering::Acquire) > 0 && self.is_beside(word))))
+            || (self.active.load(Ordering::Acquire) != 0 && self.is_beside(word))
     }
 
-    /// Whether the thread of `word` is linked in the list of those delivering beside the owner.
+    /// Whether the thread of `word` delivers beside the owner: in a place, or linked in the list
+    /// of those past the places.
     // Out of line, as the list's link and its unlink are: each delivery site and each read of
-    // whether this thread delivers inlined the list's lock and its walk.
+    // whether this thread delivers inlined the walk of the places, the list's lock and its walk.
+    #[cold]
     #[inline(never)]
     fn is_beside(&self, word: usize) -> bool {
+        let placed = self
+            .places
+            .iter()
+            .any(|place| place.load(Ordering::Acquire) == word);
+        if placed || self.beside.load(Ordering::Acquire) == 0 {
+            return placed;
+        }
         self.with_others(|others| {
             let mut at = others.0;
             while !at.is_null() {
@@ -609,9 +646,12 @@ impl Deliveries {
             false
         });
         if now {
-            // SAFETY: the caller's; no delivery is in flight to reach it.
-            unsafe { DeferredLetGo::run(node) };
-            self.paid(1);
+            // As a delivery, as the end of one runs it (`Self::pay_owed`).
+            self.within(|| {
+                // SAFETY: the caller's; no delivery is in flight to reach it.
+                unsafe { DeferredLetGo::run(node) };
+                self.paid(1);
+            });
         }
     }
 
@@ -642,7 +682,6 @@ impl Deliveries {
 
     /// Whether no thread delivers for the session and no let-go of it is owed, read by a thread
     /// that delivers none.
-    #[cfg(feature = "held-close")]
     pub(super) fn at_rest(&self) -> bool {
         self.none_in_flight() && !self.owes()
     }

@@ -31,7 +31,7 @@
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread"
+    any(feature = "multi-thread", feature = "single-thread")
 ))]
 
 use std::ffi::{c_void, CStr, CString};
@@ -173,6 +173,12 @@ impl Peer {
 
     /// A publishing peer on `session`, which it closes when it finishes.
     unsafe fn on(session: Node) -> Self {
+        Self::shaped(session, DEPTH, 1, 64)
+    }
+
+    /// [`Self::on`] whose cache holds `depth` frames of up to `frame_max` bytes for each of
+    /// `instances`.
+    unsafe fn shaped(session: Node, depth: u32, instances: u32, frame_max: usize) -> Self {
         let ke = view(KEY);
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
@@ -186,9 +192,9 @@ impl Peer {
         );
         let shape = zext_replay_shape_t {
             struct_size: core::mem::size_of::<zext_replay_shape_t>(),
-            frame_max: 64,
-            depth: DEPTH,
-            instances: 1,
+            frame_max,
+            depth,
+            instances,
         };
         let mut size = 0usize;
         assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
@@ -237,8 +243,18 @@ impl Peer {
 
     /// [`Self::serve`] on [`KEY`] followed by `suffix`, answering what the door answers.
     unsafe fn serve_on(&self, suffix: &CStr) -> wz_capi_pico::ZResult {
+        self.serve_as(suffix, SEGMENTS, CHUNK)
+    }
+
+    /// [`Self::serve_on`] with the pieces of the profile `segments`, `chunk` bytes in each.
+    unsafe fn serve_as(
+        &self,
+        suffix: &CStr,
+        segments: &str,
+        chunk: usize,
+    ) -> wz_capi_pico::ZResult {
         let ke = view(KEY);
-        let profile = CString::new(SEGMENTS).unwrap();
+        let profile = CString::new(segments).unwrap();
         let values = CString::new(SEGMENT_VALUES).unwrap();
         let mut options: zext_replay_serve_options_t = std::mem::zeroed();
         options.struct_size = core::mem::size_of::<zext_replay_serve_options_t>();
@@ -246,7 +262,7 @@ impl Peer {
         options.segment_profile = profile.as_ptr();
         options.segment_values = values.as_ptr();
         options.first_transfer = 1;
-        options.chunk_bytes = CHUNK;
+        options.chunk_bytes = chunk;
         zext_replay_publisher_serve(
             zext_replay_publisher_loan(&self.cache),
             z_view_keyexpr_loan(&ke),
@@ -774,8 +790,20 @@ unsafe fn config_under(policies: &[(&CStr, &CStr)]) -> Option<z_owned_config_t> 
 
 // What another thread puts while the cache answers: the host's threads are its subject, so it
 // runs apart from the file's other tests, which run on one thread.
-#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[cfg(all(
+    feature = "link-tcp",
+    feature = "config-policy",
+    feature = "multi-thread"
+))]
 mod held_sends;
+
+// An answer longer than its link takes at once.
+#[cfg(feature = "link-tcp")]
+mod long_answer;
+
+// What a subscriber tells of an answer that ends with an error.
+#[cfg(feature = "link-tcp")]
+mod failed_answer;
 
 /// A publisher whose link was lost and stood up again is asked again: what it sent while the link
 /// was down is in its ring and reached no one. The CONTROL is the first answer, and that nothing
@@ -1007,6 +1035,48 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
         );
         assert!(facts.closed, "a closed session is answered too");
         World::release(session);
+    }
+}
+
+/// Under `segmented` a cache whose serving the session refused puts nothing, as one that was never told
+/// to serve: `Z_EINVAL`, with nothing recorded. Turned red by a refusal that leaves the cache the pieces
+/// it was to serve in.
+#[cfg(all(feature = "link-tcp", feature = "config-policy"))]
+#[test]
+fn a_cache_refused_to_serve_puts_nothing() {
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: one session of this library, closed under its cache and released at the end.
+    unsafe {
+        // A build that sends no segments has no such cache.
+        let Some(mut cfg) = config_under(&[(c"replay-reply-shape", c"segmented")]) else {
+            return;
+        };
+        let mut peer = Peer::on(streams.open_listening(&world, &mut cfg));
+        world.close_keeping(&mut peer.session);
+        assert_ne!(peer.serve_on(SUFFIX), Z_OK, "the session is closed");
+        let one = frame(1);
+        let cache = zext_replay_publisher_loan(&peer.cache);
+        assert_eq!(
+            zext_replay_publisher_put(
+                cache,
+                0,
+                1,
+                one.as_ptr(),
+                one.len(),
+                ZEXT_REPLAY_SEND_EVENT,
+                std::ptr::null_mut(),
+            ),
+            Z_EINVAL
+        );
+        let mut counts: zext_replay_publisher_counts_t = std::mem::zeroed();
+        counts.struct_size = std::mem::size_of::<zext_replay_publisher_counts_t>();
+        assert_eq!(zext_replay_publisher_get_counts(cache, &mut counts), Z_OK);
+        assert_eq!(counts.recorded, 0);
+        zext_replay_publisher_drop(zext_replay_publisher_move(&mut peer.cache));
+        z_undeclare_publisher(z_publisher_move(&mut peer.publisher));
+        World::release(peer.session);
     }
 }
 

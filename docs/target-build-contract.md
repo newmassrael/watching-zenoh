@@ -615,7 +615,9 @@ manifest of the lanes bundles it. `inputs`, added the same way, lists what the p
 made from and carries beside it: for a node, its declaration (`{ "kind": "node-declaration",
 "id": "<node id>", "path": "node/<id>.toml", "sha256": "...", "size": N }`, see 5b), and for
 a library built by a profile kept outside this tree, that file (`"kind": "profile"`,
-`"path": "profile/<id>.conf"`, T13); it is empty for any other package. `headers`, the last key, added the same way, lists every file
+`"path": "profile/<id>.conf"`, T13), and for a pico library compiled by a record of its runs,
+the record's key (`"kind": "compile-record"`, `"path": "record/<name>.json"`), which names the
+record by its digest (docs/design/release-profile.md); it is empty for any other package. `headers`, the last key, added the same way, lists every file
 under `include/` of a package that holds a pico library, in path order, each `{ "path": ...,
 "sha256": ..., "size": N }`: zenoh-pico's API as its install lays it out, wz's own headers
 (`zext.h`, `zext/`, `zext_spi.h`) and `include/zenoh-pico/config.h`, the header of that

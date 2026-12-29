@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-KA-1", words = ["KeepAlive: ... when Z is set."] },
+    { of = "B-ENC-7", words = ["KeepAlive 0x04"] },
+]
+configuration = "CF-UC-IUT-DIALS"
+primitives = ["SESSION-OPEN"]
+with = "A session is established in which the LT stated a lease longer than the test case, and the UT requests nothing more."
+when = "The LT sends nothing more."
+then = "The LT reads a KeepAlive: a header byte of id 0x04 whose bits 6 and 5 are clear, with extensions only when Z is set. When it comes is what TP-KA-1 judges."
