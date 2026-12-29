@@ -21311,6 +21311,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`CoreGuard::let_go_read`). `None` once the session is closed.
     #[cfg(any(
         feature = "link-facts",
+        feature = "call-cause",
         all(feature = "link-sets", feature = "liveliness")
     ))]
     #[inline(always)]
