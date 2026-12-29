@@ -17179,7 +17179,7 @@ layer_c1bs_live_capture() {
             echo "  C1bs FAIL: could not locate the built test binary" >&2
             return 1
         fi
-        bin="$WZ_ARTIFACTS/crates/$bin"
+        bin="$WZ_ARTIFACTS/$bin"
     }
         # Three ways to hold CAP_NET_RAW, tried in this order: the process already
         # has it, non-interactive sudo (a hosted runner), or the namespace sandbox of
