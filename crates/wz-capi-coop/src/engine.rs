@@ -25032,7 +25032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Decided under the session's lock alone where the request is written after the take: each
             // face is written what it is owed of the declarations before it (`Self::legs_after_take`).
             #[cfg(wz_request_after_take)]
-            let decided = self.decided(|core| in_its_own_frame(|| decide(core)));
+            let decided = in_its_own_frame(|| self.decided(decide));
             #[cfg(not(wz_request_after_take))]
             let decided = self.planned_with(Some(&message), decide);
             // The own tokens of a session told each token answer a snapshot before its links are asked,
