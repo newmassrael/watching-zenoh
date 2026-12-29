@@ -12066,7 +12066,7 @@ impl TxHeldWait {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_TX_HELD_WAIT");
-        policy_bool(stated, false)
+        policy_bool(stated, cfg!(feature = "carries-tx-held-wait"))
     }
 }
 
@@ -12108,7 +12108,7 @@ impl PolicyValue for TxHeldWait {
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
@@ -12133,6 +12133,12 @@ impl TxHeldWait {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl TxHeldWait {
+    /// Whether the build's environment states `tx-held-wait` (`WZ_POLICY_TX_HELD_WAIT`), which
+    /// then holds over the declared default.
+    pub const STATED: bool = option_env!("WZ_POLICY_TX_HELD_WAIT").is_some();
 }
 
 const _: () = assert!(
@@ -19828,7 +19834,7 @@ const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {
         #[cfg(feature = "carries-tx-fragment-credit")]
         Statement::new("tx-fragment-credit", "off"),
         #[cfg(feature = "carries-tx-held-wait")]
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "off"),
         #[cfg(feature = "carries-handshake-sieve")]
@@ -21117,7 +21123,7 @@ const OWN_ZENOH_C: [OwnValue; 118] = [
     ),
     OwnValue::new(
         "tx-held-wait",
-        "off",
+        "on",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -21468,7 +21474,7 @@ const PROFILE_OF_ZENOH_C: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),
@@ -21830,7 +21836,7 @@ const OWN_ZENOH: [OwnValue; 118] = [
     ),
     OwnValue::new(
         "tx-held-wait",
-        "off",
+        "on",
         <TxHeldWait as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22181,7 +22187,7 @@ const PROFILE_OF_ZENOH: DeclaredProfile = DeclaredProfile {
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-fragment-credit", "off"),
-        Statement::new("tx-held-wait", "off"),
+        Statement::new("tx-held-wait", "on"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("handshake-sieve", "on"),
         Statement::new("interest-future", "on"),

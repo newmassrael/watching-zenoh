@@ -280,10 +280,12 @@ UNITS: tuple[Unit, ...] = (
     Unit("seat", "wz-capi-coop", "args", (), lanes=MIRI, filters=("seat::",)),
     Unit("seat-one-thread", "wz-capi-coop", "args",
          ("--no-default-features", "--features", "std,declare"), lanes=MIRI, filters=("seat::",)),
-    # A watch of a time base dropped while another thread wakes its waker, and one dropped from
-    # inside its own wake: the order the time base's wake section forces, read by the interpreter.
+    # A watch of a time base dropped from inside its own wake, and from inside another's: what the
+    # wake reads after it, read by the interpreter. One dropped while another thread wakes its waker
+    # is searched in every schedule by the model checker (`time_base::tests::interleavings::`), whose
+    # build this lane does not make.
     Unit("time-base-watch", "wz-node-time", "args", ("--features", "time-base,threads"), lanes=MIRI,
-         filters=("time_base::tests::an_unwatch_", "time_base::tests::a_watch_dropped_")),
+         filters=("time_base::tests::a_watch_dropped_",)),
 )
 
 # What a lane sets for its own builds and a resolution must not see: the feature sets are read with

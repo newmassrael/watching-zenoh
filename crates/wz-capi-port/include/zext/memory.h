@@ -720,10 +720,10 @@ zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
  * commit-rows capability commits the rows of each table past the ones the open
  * guarantees (OPEN_COMMITTED_ROWS) as they are first used, and committed_bytes
  * counts what is committed now; it rises as the session uses more rows and
- * never falls while the session is open. Every other library commits the whole
- * at the open, and committed_bytes is total_bytes, but on Windows, where
- * committed_bytes leaves out the bytes of the session's keys (KEY_ARENA_BYTES)
- * that no key has reached yet.
+ * never falls while the session is open. A build without this capability
+ * commits the whole at the open, and committed_bytes is total_bytes, but on
+ * Windows, where committed_bytes leaves out the bytes of the session's keys
+ * (KEY_ARENA_BYTES) that no key has reached yet.
  *
  * THE BOUNDS. bounded is false for a row past the address space, and then for
  * the report, whose total_bytes is 0.
@@ -798,14 +798,24 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * An advanced publisher's cache keeps whole samples (key, payload, encoding,
  * attachment, timestamp, source info, kind) and answers zenoh's cache
  * queries with them on the reply QoS of its cache options. By default it
- * keeps them in its session's cache memory (ADVANCED_CACHE_BYTES), which the
- * caches of the session share evenly: a cache may keep more than its share
+ * keeps them in its session's cache memory: ADVANCED_CACHE_BYTES and, once
+ * those are full, the bytes of each place the session has for an advanced
+ * subscriber while none is declared in it. With no subscriber the caches of a
+ * session so keep up to ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS *
+ * ADVANCED_SUBSCRIBER_PENDING_BYTES together, as their max_samples ask for; no
+ * sample longer than one place's bytes is kept in a place. The memory is
+ * reserved at the open and taken from the system as samples first reach it,
+ * and what was taken is given back when the session closes, not before. The
+ * caches share what there is evenly: a cache may keep more than its share
  * (the bytes, over as many caches as are declared) while the memory has room,
  * and where it has none the cache that is furthest past its share lets its
- * oldest samples go. A cache within its share loses no sample to another's
- * put. One that has let its own go to keep to its share, and holds more than
+ * oldest samples go. A subscriber's declaration takes its place's bytes back:
+ * the samples in them move to where the rest has room, made the same way. A
+ * cache within its share loses no sample to another's put or to a
+ * declaration. One that has let its own go to keep to its share, and holds more than
  * seven eighths of it, may let one more of its own go for its own put where
- * the free room lies in pieces. A sample longer than its cache's share, while
+ * the free room lies in pieces, and for a declaration's the cache that keeps the
+ * most may, where it holds as much of its share. A sample longer than its cache's share, while
  * the others are within theirs, is sent and not kept, and the log is told. The
  * room of a put still under way is counted in no cache's share until it ends.
  * A program can lend a cache bytes of its own instead, sized for that

@@ -856,7 +856,7 @@ struct Span {
 }
 
 /// The block a queue takes, and the one [`plain_body`]'s sample does under its test stamps.
-const QUEUE: usize = wz_heap::tlsf::LEAST_BLOCK;
+const QUEUE: usize = records::QUEUE_BYTES;
 const PLAIN: usize = records::tests::block_of(1 + 8);
 
 impl Span {

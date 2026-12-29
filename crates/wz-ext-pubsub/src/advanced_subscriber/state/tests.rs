@@ -3142,3 +3142,38 @@ fn a_restarted_publishers_token_says_so_until_its_first_sample_past_the_last() {
     live(&mut state, &sequenced(0, 0));
     assert_eq!(*delivered.lock().unwrap(), [0, 1, 2]);
 }
+
+/// The time of the first get of a source's first samples bounds each asked while they are held, and
+/// no get asked once they went on, nor those of the first samples of the publisher's next life. A
+/// bound that passed stays, for the host to ask no longer than it can. Turned red by a mark that
+/// outlives the samples it was set for (`SourceState::begin_again`, `State::first_by`).
+#[cfg(feature = "engine-host")]
+#[test]
+fn the_first_get_of_first_samples_bounds_the_next_until_they_go_on() {
+    let (state, delivered, _misses) = telling();
+    let mut state = state.with_history(1, usize::MAX);
+    let tag = state
+        .handle_live(&put_at(5, 1_000, 5).record(), NOW)
+        .expect("a first sample held asks its source")
+        .tag;
+    assert_eq!(state.first_by(tag, 11_000), 11_000);
+    state.note_asking(tag, 11_000, 0);
+    assert_eq!(state.first_by(tag, 15_000), 11_000);
+    assert_eq!(state.first_by(tag, 30_000), 11_000, "it passed");
+    assert_eq!(
+        state.first_by(tag, 10_999),
+        10_999,
+        "never later than asked"
+    );
+    assert!(state.finish_recovery(tag).is_none());
+    state.finish_history();
+    assert_eq!(*delivered.lock().unwrap(), [5]);
+    assert_eq!(state.first_by(tag, 15_000), 15_000, "they went on");
+
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    live(&mut state, &put_at(0, 5_000, 10));
+    assert_eq!(*delivered.lock().unwrap(), [5], "CONTROL: held");
+    assert_eq!(state.first_by(tag, 20_000), 20_000, "of a new life");
+}

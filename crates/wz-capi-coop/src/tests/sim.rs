@@ -6340,11 +6340,7 @@ impl Sim {
     /// wait and the unit the next look's time is held in. The longest silence is what the peer counts against the lease,
     /// so each is judged and no count or mean of them. The CONTROL is that nothing but KeepAlives was
     /// written on it meanwhile.
-    #[cfg(all(
-        feature = "listen",
-        feature = "push",
-        any(not(feature = "threads"), wz_peer_progress)
-    ))]
+    #[cfg(all(feature = "listen", feature = "push", wz_peer_progress))]
     pub(super) fn keeps_alive(&self, stream: usize, from_us: u64, lease_ms: u64) {
         use wz_session_core::policy::KeepAlivePace;
         use wz_session_core::session_init_params::KeepAliveConf;
@@ -6846,6 +6842,13 @@ impl Sim {
         self.net.state().writes_lost.insert(peer);
     }
 
+    /// Writes to `peer` reach it again from now on ([`Self::lose_writes_to`]): a link made after
+    /// takes what it is sent, the one that lost a write staying closed to its sends.
+    #[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+    pub(super) fn take_writes_to(&self, peer: SocketAddr) {
+        self.net.state().writes_lost.remove(&peer);
+    }
+
     /// Run `beside` once, on this thread, inside the next wait with a bound for room withheld,
     /// before the wait spends it: a stream's sender's, made holding the link's send part
     /// (`StreamSocket::wait_writable`), or the owner's (`LinkWaits::wait_room`), which a blocking
@@ -6964,7 +6967,6 @@ impl Sim {
             wz_place_waits,
             not(wz_dial_alone),
             wz_runtime_link_owes,
-            any(wz_send_lock, wz_put_marks),
             feature = "push"
         ),
         all(feature = "push", feature = "listen")
@@ -6993,7 +6995,6 @@ impl Sim {
             wz_place_waits,
             not(wz_dial_alone),
             wz_runtime_link_owes,
-            any(wz_send_lock, wz_put_marks),
             feature = "push"
         ),
         all(feature = "push", feature = "listen")
@@ -8415,17 +8416,15 @@ impl StandIn {
 
     /// Read and send again after a [`Self::freeze`], as a node that hung and came back: what
     /// reached the end meanwhile is read when the world next turns the stand-in.
-    #[cfg(all(
-        any(
-            feature = "push",
-            all(
-                feature = "listen",
-                feature = "query",
-                feature = "queryable",
-                feature = "local-queryable"
-            )
-        ),
-        feature = "listen"
+    #[cfg(any(
+        all(feature = "push", feature = "listen"),
+        all(feature = "query", feature = "declaration-refusal-excludes"),
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "local-queryable"
+        )
     ))]
     pub(super) fn thaw(&self) {
         self.inner.frozen.set(false);

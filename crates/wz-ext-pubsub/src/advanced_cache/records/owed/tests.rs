@@ -5,7 +5,7 @@ use wz_session_core::time_range::core_float;
 
 use super::super::super::TimeGrammar;
 use super::super::tests::Span as Memory;
-use super::super::LEAST_BLOCK;
+use super::super::QUEUE_BYTES;
 use super::*;
 
 /// The block of the arena one answer owed takes.
@@ -147,7 +147,7 @@ fn an_answer_let_go_of_gives_its_block_back() {
 /// past the arena's end.
 #[test]
 fn room_come_is_for_what_was_owed_then() {
-    let mut memory = Memory::of_blocks(LEAST_BLOCK + 2 * OWED);
+    let mut memory = Memory::of_blocks(QUEUE_BYTES + 2 * OWED);
     let mut table = memory.table();
     let queue = RecordQueue::declare(&mut table, 4).expect("a free block");
     assert_eq!(queue.next_ready(&mut table, true), None, "nothing is owed");

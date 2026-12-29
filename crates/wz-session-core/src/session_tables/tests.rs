@@ -5266,6 +5266,41 @@ fn a_full_get_table_refuses_and_hands_the_callback_back() {
     assert_eq!(refused.callback, 5);
 }
 
+/// A session begins as many gets as it is asked for, one after another, however long it stands: with
+/// room for one get at a time, each of far more gets than a row's handle tells apart is begun and
+/// found by the request its legs carry. Turned red by a table whose rows are spent for good
+/// (`slot_map`'s `Core::revive`), which refuses every get past its rows' 65536th each as
+/// full, with none pending.
+#[test]
+fn a_session_goes_on_beginning_gets_past_every_generation_of_its_rows() {
+    let (mut tables, _space) = placed::<Calls>(
+        &TableRows {
+            pending_gets: 1,
+            ..small_rows()
+        },
+        64,
+    );
+    for n in 0..(1 << 17) + 1_u32 {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::None,
+                    deadline: u64::MAX,
+                },
+                n,
+            )
+            .unwrap_or_else(|refused| panic!("get {n} is refused: {:?}", refused.why));
+        let found = tables.pending_get(get.request()).map(|(row, _)| row);
+        assert_eq!(found, Some(get.handle), "get {n}");
+        assert!(matches!(
+            tables.cancel_get(get.handle, |_| {}),
+            Some(Removal::Taken(_))
+        ));
+    }
+}
+
 /// A get retired while a call of it ran keeps its slot until that call ends, and is then let go
 /// of by its handle, as the other rows a call may outlive are. The CONTROL is the slot the get
 /// still holds while the call runs.
@@ -6876,7 +6911,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 /// The tables say whether a liveliness subscriber stands from the one written first to the end of
 /// the last, by its undeclaration or by an end whose caller names any kind, and a refused one is not
 /// said. The CONTROL is the subscriber and the token beside it, which hear no peer's token. Turned
-/// red by another kind counted among the hearers, or by one `count_kind` leaves uncounted as it
+/// red by another kind counted among the hearers, or by one `KindCounts::count` leaves uncounted as it
 /// comes or goes.
 #[test]
 fn the_tables_say_whether_a_liveliness_subscriber_stands() {
@@ -6923,7 +6958,7 @@ fn the_tables_say_whether_a_liveliness_subscriber_stands() {
 /// sample reaches. Turned red by `declare_token` writing a row of another kind or none, by
 /// `crowded_room` counting another kind's rows for a token, by a walk of the samples or
 /// of a peer's tokens that does not pass a token's row by, by `end_entity` handing a token
-/// back as another kind, or by a token `count_kind` leaves uncounted as it comes or goes.
+/// back as another kind, or by a token `KindCounts::count` leaves uncounted as it comes or goes.
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
