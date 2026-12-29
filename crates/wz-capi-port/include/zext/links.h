@@ -66,7 +66,8 @@ extern "C" {
  *
  * A peer of another key, or of another identity, is refused at once by a tls/
  * link. A dtls/ port tells such a peer nothing, so its dial waits as for a
- * peer that is not there, until the open's own timeout.
+ * peer that is not there, until the open's own timeout. No answer of either
+ * link tells whether it was the key or the identity.
  *
  * zp_config_get hands back an endpoint as the program wrote it, its psk
  * included. No log line, report or locator told to a peer holds the key.
@@ -492,11 +493,19 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * waits for room on the link or the group, in place of the session's wait for
  * room, and on a link at most the lease it advertises; 0 for the session's. A
  * message that may be dropped waits no longer than that, and never longer than
- * it would without it. A reply made in its queryable's callback does not wait,
- * but in a library whose every send waits for room in its call: the library
- * keeps some for a link with no room and refuses the next at once, so a program
- * with more to answer keeps the query with z_query_clone and answers from a
- * thread of its own. A reply such a thread makes to a query a link brought waits
+ * it would without it. A reply waits as a blocking message does, whatever
+ * congestion control its get stated, as zenoh-pico's does.
+ * The library keeps some replies for a link with no room. Since revision
+ * @abi-revision(callback-reply-waits), one past them made in its queryable's
+ * callback waits there where the callback-reply-waits policy is on, until the
+ * link has room or its peer acknowledged nothing for that wait, once for a peer
+ * that stopped: the next such replies to it are refused at once until it takes
+ * more. The session's other links are read meanwhile, and what they brought is
+ * handed to the callbacks after. With the policy off it is refused at once, and
+ * so it is, whatever the policy, in a step the program makes with
+ * zext_session_step, which waits for no room, and where the library has no
+ * thread to read the other links meanwhile. A program with more to answer keeps the query with z_query_clone
+ * and answers from a thread of its own. A reply such a thread makes to a query a link brought waits
  * for as long as the peer's host tells of more it took within each wait. It is
  * refused between one and two of its waits after the last byte
  * the peer acknowledged: its wait is send_ms as above, or, where the link states

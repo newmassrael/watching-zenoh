@@ -717,6 +717,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// departure tells a program of why its link went. Cleared by
     /// [`SessionLinkActions::reset_for_reopen`].
     end_cause: AtomicU64,
+    /// Why the send that ended the link's sends failed, a word of
+    /// [`crate::link::LinkCause::to_bits`], `0` for none: what a write made before the session
+    /// learns of the link's end is told, and no other send reads. Cleared by [`SessionLinkActions::reset_for_reopen`].
+    #[cfg(feature = "call-cause")]
+    send_ended: AtomicU64,
     /// When the peer's last declaration arrived on this session, for the no-progress watch of its
     /// initial declarations (`DECLARATION_SYNC_RX_NO_PROGRESS_MS`) and the `lose-link` time of
     /// `declaration-sync-timeout`: `0` while it has sent none, and `u64::MAX` while no engine has
@@ -1110,11 +1115,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// Of the place the link is made in, so a reopen leaves it.
     #[cfg(feature = "call-cause")]
     link_slot: AtomicU8,
-    /// Why the send that ended the link's sends failed, a word of
-    /// [`crate::link::LinkCause::to_bits`], `0` for none: what a write made before the session
-    /// learns of the link's end is told. Cleared by [`SessionLinkActions::reset_for_reopen`].
-    #[cfg(feature = "call-cause")]
-    send_ended: AtomicU64,
     /// Whether the peer's Init announced the key table the build was made with
     /// (`crate::extkeytable`): only then does a put name a key of the table by its id with nothing
     /// declared, and does the link's peer have an id of it read there. Written by the admission
@@ -20966,21 +20966,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let priority = self.link.tx.facts().numbered_lane()?;
         // Tried: a sender may hold the conduit while it waits for room, and speaks next itself.
         let ring = self.negotiated_sn_mask();
-        let sn = self.tx.conduits.take_conduit(priority, false, |batch| {
-            batch.place.last_left(ring, priority, true)
-        })??;
-        // The header, a number of at most nine bytes and the priority.
-        let mut room = [0u8; 13];
-        let mut out = crate::tx_buf::Layout::window(&mut room);
-        crate::frame_encode::begin_frame(
-            &mut out,
-            crate::sn::to_wire(sn),
-            crate::frame_encode::frame_flags(true),
-            (priority != crate::qos::Priority::DEFAULT).then_some(priority),
-        );
-        let len = out.stored().ok()?;
-        let bytes = room.get(..len)?;
-        Some(self.hand_keep_alive(bytes, crate::reliability::Reliability::Reliable))
+        // Handed over under the hold the number is read in, so no chain begins in between: zenoh-pico
+        // empties the place it puts a message together in at a number it had
+        // (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+        // `_z_wbuf_clear(&peer->common._dbuf_reliable);`).
+        self.tx.conduits.take_conduit(priority, false, |batch| {
+            let sn = batch.place.last_left(ring, priority, true)?;
+            // The header, a number of at most nine bytes and the priority.
+            let mut room = [0u8; 13];
+            let mut out = crate::tx_buf::Layout::window(&mut room);
+            crate::frame_encode::begin_frame(
+                &mut out,
+                crate::sn::to_wire(sn),
+                crate::frame_encode::frame_flags(true),
+                (priority != crate::qos::Priority::DEFAULT).then_some(priority),
+            );
+            let len = out.stored().ok()?;
+            let bytes = room.get(..len)?;
+            Some(self.hand_keep_alive(bytes, crate::reliability::Reliability::Reliable))
+        })?
     }
 
     /// Hand `bytes`, a KeepAlive, to the carriage that frames of `class` leave by.
