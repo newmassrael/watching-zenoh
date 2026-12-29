@@ -4120,6 +4120,13 @@
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c local-queryable" = ""
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c replay-cache" = ""
 
+# A put whose link goes in its wait is counted lost once by its session (`session-counts`), and one a
+# link that ended did not take is told why the link ended (`call-cause`).
+"wz-capi-coop:tests::lost_in_a_wait:::0b1462d3" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
+"wz-capi-coop:tests::lost_in_a_wait:::0b1462d3 call-cause" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0b1462d3 listen" = ""
+"wz-capi-coop:tests::lost_in_a_wait:::0b1462d3 session-counts" = ""
+
 # The same calls in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`), which wait for room with that
 # lock let go of.
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
@@ -4129,13 +4136,6 @@
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 listen" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 model" = ""
 "wz-capi-coop:tests::lost_in_a_wait:::0ccc67f7 publish-targets" = ""
-
-# A put whose link goes in its wait is counted lost once by its session (`session-counts`), and one a
-# link that ended did not take is told why the link ended (`call-cause`).
-"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7" = "wz-capi-coop|hook|tests::lost_in_a_wait::|"
-"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 call-cause" = ""
-"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 listen" = ""
-"wz-capi-coop:tests::lost_in_a_wait:::21c3a5c7 session-counts" = ""
 
 # The same calls where the faces share the send lock and a call waits for room with nothing held
 # (`reader-never-waits` without `face-send-places`).
@@ -9636,8 +9636,9 @@
 
 # What a write is told of a datagram its stack refused alone (`call-cause`): why, and the number the
 # stack gave.
-"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:cee55bec" = "wz-runtime-coop|hook|erased_socket::tests::a_datagram_refused_alone_|"
-"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:cee55bec call-cause" = ""
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:6a450fcf" = "wz-runtime-coop|hook|erased_socket::tests::a_datagram_refused_alone_|"
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:6a450fcf call-cause" = ""
+"wz-runtime-coop:erased_socket::tests::a_datagram_refused_alone_:6a450fcf session-unicast" = ""
 
 # The faces of a session where the departures of their links are held for watchers
 # (`connectivity`): the dial role's face whose link was lost reads its departure told before
@@ -13034,8 +13035,8 @@
 
 # Which links did not take a write, and why the first did not, kept for the thread that made it
 # (`call-cause`).
-"wz-session-core:write_failure:::cee55bec" = "wz-session-core|hook|write_failure::|"
-"wz-session-core:write_failure:::cee55bec call-cause" = ""
+"wz-session-core:write_failure:::e7f3f7d3" = "wz-session-core|hook|write_failure::|"
+"wz-session-core:write_failure:::e7f3f7d3 call-cause" = ""
 
 # Fixed-memory step S4 — the same crate under the LEND-ONLY send profile, a
 # separate row because `tx-lend-only` (forwarded to wz-session-core) turns the
