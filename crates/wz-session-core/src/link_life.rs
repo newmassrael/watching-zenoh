@@ -3842,6 +3842,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "link-times")]
     use crate::link_settings::LinkRetry;
+    use alloc::format;
     use alloc::vec::Vec;
 
     /// The census an open leaves as its zeroed image holds it is the census of no handshake. Turned

@@ -250,7 +250,8 @@ struct State {
         feature = "config-limits",
         feature = "config-policy",
         feature = "entropy-source",
-        feature = "link-tasks"
+        feature = "link-tasks",
+        feature = "unstable-api"
     ))]
     statements: Vec<Configure>,
 }
@@ -263,7 +264,8 @@ struct State {
     feature = "config-limits",
     feature = "config-policy",
     feature = "entropy-source",
-    feature = "link-tasks"
+    feature = "link-tasks",
+    feature = "unstable-api"
 ))]
 type Configure = Box<dyn FnOnce(*mut crate::z_loaned_config_t) + Send>;
 
@@ -1131,7 +1133,8 @@ impl World {
                 feature = "config-limits",
                 feature = "config-policy",
                 feature = "entropy-source",
-                feature = "link-tasks"
+                feature = "link-tasks",
+                feature = "unstable-api"
             ))]
             {
                 let statements = core::mem::take(&mut self.state().statements);
