@@ -104,6 +104,28 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     DriverLoopOutcome::LinkLost(cause)
 }
 
+/// The link a dial waited for was not made, `cause` being why: the session's machine is told it is
+/// lost. No message of the session's left over it, so its handshake ended unanswered, as one whose
+/// link is never made does.
+pub fn link_not_made<R: SessionRuntime, T: TimeSource>(
+    engine: &mut SessionEngine<R, T>,
+    cause: crate::link::LostCause,
+    sink: &mut dyn crate::driver_loop::EventSink,
+) {
+    #[cfg(feature = "call-cause")]
+    engine.policy().actions().note_end(
+        cause.link_cause(),
+        crate::transport_refusal::HandshakeLoss::Unanswered,
+    );
+    #[cfg(not(feature = "call-cause"))]
+    let _ = cause;
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
+        sink,
+    );
+}
+
 /// The one place a failure of the link under a session is told to its machine: the event for a
 /// link this end lets go of, `quiet` being the one that writes nothing (`link.lost`, the
 /// session's own lease's end included, or `peer.close` for a Close its peer sent). `link.failing` where the session's

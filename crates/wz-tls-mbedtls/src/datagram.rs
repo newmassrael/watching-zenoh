@@ -544,6 +544,16 @@ impl<S: DatagramSocket, C: ClockSource> DatagramSocket for DtlsSocket<S, C> {
         }
     }
 
+    // The library's own transport failure is the socket below's, which gave no error of its own.
+    fn unsealed_cause_of(error: &Self::Error) -> LostCause {
+        match error {
+            DtlsError::Channel(why) if *why != TlsError::Transport => {
+                LostCause::of_channel(why.code())
+            }
+            error => Self::lost_cause_of(error).unwrap_or(LostCause::OsError(0)),
+        }
+    }
+
     fn lost_datagram(error: &Self::Error) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
         match error {
             DtlsError::Socket(error) => S::lost_datagram(error),
@@ -1892,6 +1902,32 @@ mod tests {
         crosses::<Mem>();
         crosses::<Sealed>();
         crosses::<Port>();
+    }
+
+    /// A dial whose session is not made is told as the session's own failure with its number, and a
+    /// failure of the socket below as that socket's; the CONTROL is a link that stands, which a
+    /// refused call of its session does not end. Turned red by a failed handshake that names no
+    /// number (`DtlsSocket::unsealed_cause_of`), or by the library's word for a failure of the
+    /// socket below told as its own.
+    #[test]
+    fn a_session_that_is_not_made_is_told_with_the_librarys_number() {
+        let refused = DtlsError::Channel(TlsError::Code(-0x2700));
+        assert_eq!(Sealed::lost_cause_of(&refused), None);
+        for (error, cause) in [
+            (refused, LostCause::of_channel(-0x2700)),
+            (
+                DtlsError::Channel(TlsError::NoPeerCertificate),
+                LostCause::of_channel(0),
+            ),
+            (
+                DtlsError::Channel(TlsError::Transport),
+                LostCause::OsError(0),
+            ),
+            (DtlsError::Socket(()), LostCause::OsError(0)),
+            (DtlsError::Closed, LostCause::PeerClosed),
+        ] {
+            assert_eq!(Sealed::unsealed_cause_of(&error), cause, "{error:?}");
+        }
     }
 
     /// A sealed socket is its socket, its clock and a few words, holding no datagram, and a port
