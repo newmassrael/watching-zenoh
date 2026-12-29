@@ -40,6 +40,40 @@ impl Tree {
     }
 }
 
+/// The words before the times of a block that notes some ([`Held::note`]).
+#[cfg(feature = "advanced-history")]
+const TIMES_HEAD: usize = 4;
+
+/// The first word of a block of times ([`Held::note`]): the next block's id, zero for none, in its low
+/// half, how many times it notes past that and how many it can past those.
+#[cfg(feature = "advanced-history")]
+#[derive(Clone, Copy)]
+struct Times(u64);
+
+#[cfg(feature = "advanced-history")]
+impl Times {
+    /// A block that notes one time and can note `most`, before `next`.
+    fn of(next: Option<NonZeroU32>, most: usize) -> Self {
+        Self(u64::from(next.map_or(0, NonZeroU32::get)) | 1 << 32 | (most as u64) << 48)
+    }
+
+    fn next(self) -> Option<NonZeroU32> {
+        NonZeroU32::new(self.0 as u32)
+    }
+
+    fn len(self) -> usize {
+        usize::from((self.0 >> 32) as u16)
+    }
+
+    fn most(self) -> usize {
+        usize::from((self.0 >> 48) as u16)
+    }
+
+    fn with_one_more(self) -> Self {
+        Self(self.0 + (1 << 32))
+    }
+}
+
 /// How high the record `id` hangs in its tree: another number for each id, and none that follows from
 /// where its block lies or the order it was taken in (the finalizer of MurmurHash3).
 fn rank(id: NonZeroU32) -> u32 {
@@ -245,6 +279,118 @@ impl Held {
         let (id, _) = take(self.table(), bytes.checked_add(GRANULE)?)?;
         // SAFETY: the block just taken is longer than its head.
         Some(unsafe { at(self.area, id).cast::<u8>().add(GRANULE) })
+    }
+
+    /// The words of the times noted in the block `id` ([`Self::note`]).
+    #[cfg(feature = "advanced-history")]
+    fn times_at(&self, id: NonZeroU32) -> NonNull<u64> {
+        // SAFETY: a block a note took, longer than its head.
+        unsafe { at(self.area, id).cast::<u8>().add(GRANULE).cast() }
+    }
+
+    /// Whether `time` is among the times noted from `first` on.
+    // Out of line: only a source that handed samples on for the room notes any.
+    #[cfg(feature = "advanced-history")]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn is_noted(&self, first: Option<NonZeroU32>, time: u64) -> bool {
+        let mut next = first;
+        while let Some(id) = next {
+            let words = self.times_at(id);
+            // SAFETY: a block of times, written to its count ([`Self::note`]) and kept until
+            // [`Self::let_go_times`].
+            unsafe {
+                let head = Times(words.read());
+                let (least, most) = (words.add(2).read(), words.add(3).read());
+                let within = least <= time && time <= most;
+                if within && (0..head.len()).any(|nth| words.add(TIMES_HEAD + nth).read() == time) {
+                    return true;
+                }
+                next = head.next();
+            }
+        }
+        false
+    }
+
+    /// Whether one time more may be noted from `first` on: the notes take no more than half the
+    /// share, which the samples held back need too.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn may_note(&self, first: Option<NonZeroU32>) -> bool {
+        // SAFETY: the arena's bounds, which no operation writes, and as [`Self::is_noted`]'s.
+        let (share, noted) = unsafe {
+            let noted = first.map_or(0, |id| self.times_at(id).add(1).read());
+            (self.table.as_ref().area_bytes(), noted)
+        };
+        noted < share as u64 / 2
+    }
+
+    /// Note `time` beside those noted from `first` on, which it moves where the time begins a new
+    /// block: whether the share had room for it.
+    ///
+    /// A block of times is this many words: the next block, how many it notes and how many it can
+    /// ([`Times`]), the bytes of it and of the blocks after it, its least time and its latest, then
+    /// the times as they came.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn note(&mut self, first: &mut Option<NonZeroU32>, time: u64) -> bool {
+        /// The words of a block, long where the share is, and no longer than the shortest record's,
+        /// whose room the note of its own time takes.
+        const LONG: [usize; 2] = [62, 10];
+        if let Some(id) = *first {
+            let words = self.times_at(id);
+            // SAFETY: as [`Self::is_noted`]'s, the time written within the block.
+            unsafe {
+                let head = Times(words.read());
+                if head.len() < head.most() {
+                    words.add(TIMES_HEAD + head.len()).write(time);
+                    words.write(head.with_one_more().0);
+                    words.add(2).write(words.add(2).read().min(time));
+                    words.add(3).write(words.add(3).read().max(time));
+                    return true;
+                }
+            }
+        }
+        // SAFETY: as [`Self::may_note`]'s.
+        let (share, noted) = unsafe {
+            let noted = first.map_or(0, |id| self.times_at(id).add(1).read());
+            (self.table.as_ref().area_bytes(), noted)
+        };
+        for long in LONG {
+            let bytes = long * size_of::<u64>() + GRANULE;
+            if long != LONG[1] && bytes > share / 16 {
+                continue;
+            }
+            let Some((id, _)) = take(self.table(), bytes) else {
+                continue;
+            };
+            let words = self.times_at(id);
+            // SAFETY: the block just taken, so many words past its head.
+            unsafe {
+                words.write(Times::of(*first, long - TIMES_HEAD).0);
+                words.add(1).write(noted + bytes as u64);
+                words.add(2).write(time);
+                words.add(3).write(time);
+                words.add(TIMES_HEAD).write(time);
+            }
+            *first = Some(id);
+            return true;
+        }
+        false
+    }
+
+    /// Let go of the times noted from `first` on: the latest of them.
+    #[cfg(feature = "advanced-history")]
+    pub(crate) fn let_go_times(&mut self, first: Option<NonZeroU32>) -> Option<u64> {
+        let (mut next, mut latest) = (first, None);
+        while let Some(id) = next {
+            let words = self.times_at(id);
+            // SAFETY: as [`Self::is_noted`]'s, each block given back once and read no more.
+            unsafe {
+                next = Times(words.read()).next();
+                latest = latest.max(Some(words.add(3).read()));
+                give(self.table(), id);
+            }
+        }
+        latest
     }
 
     /// The key `order` reads off the record `id`: a sequenced source's holds its stamp too
@@ -904,6 +1050,41 @@ mod tests {
                 .collect();
             assert_eq!(left, map.into_values().collect::<Vec<_>>(), "{named}");
             assert_eq!(held.free(), whole, "every block comes back");
+        }
+    }
+
+    /// Every time noted is found and no other, whatever order they came in, up to half the share, and the
+    /// blocks they lie in come back with the latest of them. Turned red by a note that writes past its
+    /// block, or a search that stops at the first block or at a block whose span holds the time.
+    #[cfg(feature = "advanced-history")]
+    #[test]
+    fn a_time_noted_is_found_until_the_times_are_let_go_of() {
+        for blocks in [40 * block(), 400 * block()] {
+            let mut span = Span::of(blocks);
+            let mut held = span.held();
+            let mut tree = Tree::default();
+            assert!(hold(&mut held, &mut tree, &numbered(7)));
+            let whole = held.free();
+            let mut first = None;
+            // Odd times alone, two runs of them one among the other, each going up.
+            let mut noted = Vec::new();
+            while held.may_note(first) {
+                let nth = noted.len() as u64;
+                let time = 1 + 4 * (nth / 2) + 2 * (nth % 2) * 1000;
+                assert!(held.note(&mut first, time), "room for a note");
+                noted.push(time);
+            }
+            assert!(whole - held.free() < blocks / 2 + blocks / 16 + GRANULE);
+            assert!(noted.len() > 30, "CONTROL: {}", noted.len());
+            assert!(noted.iter().all(|&time| held.is_noted(first, time)));
+            assert!((0..noted.len() as u64 * 4).all(|time| !held.is_noted(first, 2 * time)));
+            assert_eq!(held.let_go_times(first), noted.iter().copied().max());
+            assert_eq!(held.free(), whole, "every block comes back");
+            assert_eq!(
+                handed(&mut held, &mut tree),
+                [7],
+                "the held record is whole"
+            );
         }
     }
 
