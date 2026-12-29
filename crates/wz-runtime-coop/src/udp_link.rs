@@ -2647,7 +2647,9 @@ impl<S: DatagramSocket, N: CountKind> DatagramSocket for PortPeer<S, N> {
     fn unsealed_cause_of(error: &Self::Error) -> LostCause {
         match error {
             PortPeerError::Socket(error) => S::unsealed_cause_of(error),
-            PortPeerError::Unbound => LostCause::OsError(0),
+            PortPeerError::Unbound | PortPeerError::Replaced => {
+                Self::lost_cause_of(error).unwrap_or(LostCause::OsError(0))
+            }
         }
     }
 
