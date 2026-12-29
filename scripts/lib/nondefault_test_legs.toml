@@ -1187,6 +1187,21 @@
 "wz-capi-coop:engine::answered:::09c7a5f1" = "wz-capi-coop|hook|engine::answered::|"
 "wz-capi-coop:engine::answered:::09c7a5f1 replay-cache" = ""
 
+# The same table beside threads (`threads`, `listen`), each link's own node in it: a run that has
+# the turn while another thread ends an answer, every schedule of the two searched (`model`).
+"wz-capi-coop:engine::answered:::c0b3dbc2" = "wz-capi-coop|hook|engine::answered::|"
+"wz-capi-coop:engine::answered:::c0b3dbc2 -default" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 key-matching-listener" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 listen" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 model" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 push" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 query" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 queryable" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 reader-never-waits" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 replay-cache" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 std" = ""
+"wz-capi-coop:engine::answered:::c0b3dbc2 threads" = ""
+
 # A publish to all of its faces or none (`atomic-tx`) on a build that listens: the passes of its
 # two phases.
 # A publish to all of its faces or none (`atomic-tx`), carried out on a build that listens: the
