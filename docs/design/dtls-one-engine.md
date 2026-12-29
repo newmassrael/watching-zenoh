@@ -96,8 +96,8 @@ look, so the read sleeps until the peer answers or the timer falls due (step 2).
 | state | entered by | stepped when | leaves to |
 | --- | --- | --- | --- |
 | (none) | - | a ClientHello datagram (`holds_client_hello`, `datagram.rs:200-204`) | (none) if it carried no good cookie (HelloVerifyRequest sent, nothing held, RFC 6347 4.2.1), Handshake |
-| Handshake | hello with the port's cookie | input from that peer, or its timer due | Open, gone (Mbed TLS's last delay passed, an alert, the peer's session evicted) |
-| Open | handshake over | input from that peer (a retransmitted client Finished is answered with the last flight again by Mbed TLS) | Closing, Handshake (the peer restarted on its address) |
+| Handshake | hello with the port's cookie, beside the peer's open session if it has one (RFC 6347 4.2.8) | input from that peer, or its timer due | Open, in the place of the peer's open session if it has one; gone (Mbed TLS's last delay passed, an alert, or a newer handshake with no other place left) |
+| Open | handshake over | input from that peer (a retransmitted client Finished is answered with the last flight again by Mbed TLS) | Closing, gone (the peer's next handshake done, or another peer's with every place open and this one heard from longest ago) |
 | Closing | the link over the peer closed, or close_notify read | once | gone |
 
 The port names one time to the engine: the earliest timer among its peers' handshakes. The

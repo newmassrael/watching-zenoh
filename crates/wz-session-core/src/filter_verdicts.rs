@@ -27,13 +27,13 @@
 //! values under the one lock every keep and read of them takes; a session whose puts go to its
 //! groups alone keeps there the put its take named for them.
 
-use core::borrow::Borrow;
 use core::ptr::{addr_of_mut, NonNull};
 
 use crate::atomic::{AtomicU32, Ordering};
 
 use crate::bounded::{KeyBacking, ZeroEmpty};
 use crate::locality::Locality;
+use crate::placed::PlacedRef;
 use crate::session_tables::{WriteFilterHandle, WriteFilterRow, FILTER_ROWS};
 
 /// A write filter's row and its handle, whatever the policy keeps its key in.
@@ -113,7 +113,7 @@ fn generation_of(filter: WriteFilterHandle) -> u32 {
 
 /// How many filters have their words and marks among the fields a session's open writes: every one
 /// in a build of few, and the first of a build of many, whose others' lie apart
-/// ([`FarWords`], `PutSlots`), where a filter past the first ones takes their pages and an open
+/// ([`FarWords`], `FilterRows`), where a filter past the first ones takes their pages and an open
 /// takes none. Whole words of marks, so that a mark's word is on one side.
 const NEAR_ROWS: usize = if FILTER_ROWS > 256 { 64 } else { FILTER_ROWS };
 /// How many have theirs apart.
@@ -134,15 +134,16 @@ fn place_bit(at: usize) -> (usize, u32) {
     (at.wrapping_shr(5), 1u32.wrapping_shl((at & 31) as u32))
 }
 
-/// Word `at` of a run of words, the first of which are `near` and the others `far`'s.
+/// Word `at` of a run of words, the first of which are `near` and the others what `far` answers,
+/// asked by the word's place past the near ones.
 #[inline(always)]
 fn word_in<'a>(
     near: &'a [AtomicU32],
-    far: impl FnOnce() -> &'a [AtomicU32],
+    far: impl FnOnce(usize) -> Option<&'a AtomicU32>,
     at: usize,
 ) -> Option<&'a AtomicU32> {
     match near.get(at) {
-        None if HAS_FAR => far().get(at.wrapping_sub(near.len())),
+        None if HAS_FAR => far(at.wrapping_sub(near.len())),
         word => word,
     }
 }
@@ -234,6 +235,38 @@ impl FarWords {
     }
 }
 
+/// Where the words of the filters past the first ones ([`NEAR_ROWS`]) lie, each asked by its place
+/// past the near ones: [`FarWords`], or a session's rows of its filters (`FilterRows`).
+pub trait FarPlaces {
+    /// The word of the filter `past` places past the first ones, `None` past the filters.
+    fn word(&self, past: usize) -> Option<&AtomicU32>;
+
+    /// Word `past` of the far places written.
+    fn written(&self, past: usize) -> Option<&AtomicU32>;
+}
+
+impl FarPlaces for FarWords {
+    #[inline(always)]
+    fn word(&self, past: usize) -> Option<&AtomicU32> {
+        self.words.get(past)
+    }
+
+    fn written(&self, past: usize) -> Option<&AtomicU32> {
+        self.written.get(past)
+    }
+}
+
+impl<T: FarPlaces> FarPlaces for PlacedRef<T> {
+    #[inline(always)]
+    fn word(&self, past: usize) -> Option<&AtomicU32> {
+        T::word(self, past)
+    }
+
+    fn written(&self, past: usize) -> Option<&AtomicU32> {
+        T::written(self, past)
+    }
+}
+
 impl Default for FarWords {
     fn default() -> Self {
         Self::new()
@@ -252,22 +285,16 @@ impl RowWords<FarWords> {
     }
 }
 
-impl<F: Borrow<FarWords>> RowWords<F> {
-    /// The words of the filters past the first ones.
-    #[inline(always)]
-    fn far(&self) -> &FarWords {
-        self.far.borrow()
-    }
-
+impl<F: FarPlaces> RowWords<F> {
     /// The word at place `at`, `None` past the filters.
     #[inline(always)]
     fn word(&self, at: usize) -> Option<&AtomicU32> {
-        word_in(&self.words, || &self.far().words, at)
+        word_in(&self.words, |past| self.far.word(past), at)
     }
 
     /// Word `on` of the places written.
     fn set(&self, on: usize) -> Option<&AtomicU32> {
-        word_in(&self.written, || &self.far().written, on)
+        word_in(&self.written, |past| self.far.written(past), on)
     }
 
     /// The word of each row of `rows` at its place, which `place` reads of it, a later one than the
@@ -404,7 +431,7 @@ impl FilterVerdicts {
     }
 }
 
-impl<F: Borrow<FarWords>> FilterVerdicts<F> {
+impl<F: FarPlaces> FilterVerdicts<F> {
     /// Lie at `at` with no verdict written, the words past the first filters' in `far`.
     ///
     /// # Safety
@@ -612,7 +639,7 @@ mod ways {
         }
     }
 
-    impl<F: Borrow<FarWords>> FilterWays<F> {
+    impl<F: FarPlaces> FilterWays<F> {
         /// Lie at `at` with no way written, as [`FilterVerdicts::lie_over`].
         ///
         /// # Safety
@@ -696,14 +723,13 @@ mod ways {
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod held;
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
-pub use held::{HeldPuts, Kept, PutPlaces, PutSlots};
+pub use held::{FarVerdicts, FarWays, FilterRows, HeldPuts, Kept, PutPlaces, PutSlots};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::placed::PlacedRef;
 
     /// The word at place `at`.
-    fn word_at<F: Borrow<FarWords>>(words: &RowWords<F>, at: usize) -> u32 {
+    fn word_at<F: FarPlaces>(words: &RowWords<F>, at: usize) -> u32 {
         let word = words.word(at).expect("a filter's place");
         word.load(Ordering::Acquire)
     }
