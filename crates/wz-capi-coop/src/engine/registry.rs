@@ -1983,8 +1983,25 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 came = came | read;
                 return;
             }
+            // What the peer says in answer to an Interest of the session's is told apart from what it
+            // says unasked: it goes with that Interest (`Self::let_go_answers`).
+            let mut answers = Answers::Nothing;
+            if let Some(interest) = answered_interest(declare) {
+                core::hint::cold_path();
+                answers = answer_of(app, set, declare, interest);
+                if matches!(answers, Answers::EndedInterest) {
+                    return;
+                }
+            }
             came =
                 app.dispatch_declare_record(delivery, &mut set.peer, asks, declare, &others, taken);
+            if let Answers::Interest(interest, kind, id) = answers {
+                core::hint::cold_path();
+                let link = super::link_sets::face_link(set);
+                (set.peer.remote_mut()).mark_answer(kind, id, &|key| {
+                    app.tables.asks_peers_for(Some(interest), kind, key, link)
+                });
+            }
             miss_number(set, declare, came);
             // The end of a face's answer to a write filter's Interest: from here on the filter holds
             // back what the face's peer did not declare. What the peers declared the filters stands,
@@ -2189,6 +2206,93 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             app.let_go_unheard_among(&mut set.peer, &others);
         });
     }
+
+    /// An Interest of a write filter's ended: each subscriber and queryable the peer of face `face`
+    /// said in answer to one alone that none left asks for is taken as undeclared, and the matching
+    /// listeners are told what that makes of them (`SlotObserverOf::let_go_answers_among`). The
+    /// faces' tables are marked written only where something went.
+    #[cfg(feature = "declare")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn let_go_answers(&mut self, face: HeldFace) {
+        let mut went = false;
+        self.with_face(face, false, |app, _, set, _, others| {
+            went = app.let_go_answers_among(&mut set.peer, &others);
+        });
+        if went {
+            self.matching.wrote();
+        }
+        self.tell_watches_after(
+            face,
+            // The end of an Interest is no end of the peer's declarations.
+            #[cfg(feature = "declarations-synced-event")]
+            true,
+        );
+    }
+}
+
+/// What a peer's declaration of a subscriber or a queryable answers ([`answer_of`]).
+#[cfg(feature = "declare")]
+enum Answers {
+    /// Nothing the session asks for by a write filter's Interest, or an entity the peer said unasked
+    /// too: it stands until the peer's own retraction.
+    Nothing,
+    /// The Interest of a write filter, with entity `.2` of kind `.1`.
+    Interest(
+        wz_session_core::wire_id::InterestId,
+        wz_session_core::declare::remote::DeclKind,
+        u64,
+    ),
+    /// An Interest that ended before the answer came.
+    EndedInterest,
+}
+
+/// The Interest of the session's own a link's peer says `record` in answer to: none for what it says
+/// unasked, its initial declarations among it.
+#[cfg(feature = "declare")]
+#[inline(always)]
+fn answered_interest(record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>) -> Option<u64> {
+    let named = record.view().interest_id.as_option().copied()?;
+    (named != wz_session_core::extbound::INITIAL_INTEREST_ID && record.sender() == 0)
+        .then_some(named)
+}
+
+/// What the declaration `record` of the peer of the face `set` is of, said in answer to `interest`,
+/// answers. An answer to an Interest that ended is one the peer let go of as it read that end, as
+/// zenoh's does what it answered before it, and retracts no more. One that answers an ask for all the
+/// peer declares (`wz_session_core::reask`) says again what it said unasked, and a build that routes
+/// asks by the router's ids, so neither is told of here; nor is an entity declared under `0`, whose
+/// row is held under an id of the rows' own.
+#[cfg(feature = "declare")]
+#[cold]
+#[inline(never)]
+fn answer_of<Abi: EngineCallbacks>(
+    app: &App<Abi>,
+    set: &mut FaceRow,
+    record: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
+    interest: u64,
+) -> Answers {
+    use wz_session_core::declare::remote::{declared_id, DeclKind};
+    let declare = record.view();
+    let kind = DeclKind::named_by(&declare.body).filter(|&kind| kind != DeclKind::Token);
+    let (Some(kind), Some(id)) = (kind, declared_id(declare).filter(|&id| id != 0)) else {
+        return Answers::Nothing;
+    };
+    if set.reask.iter().any(|reask| reask.names(Some(interest))) {
+        return Answers::Nothing;
+    }
+    let interest = wz_session_core::wire_id::interest_id_as_read(interest);
+    if !app.tables.asks_under(interest) {
+        return if cfg!(feature = "router") {
+            Answers::Nothing
+        } else {
+            Answers::EndedInterest
+        };
+    }
+    if set.peer.remote_mut().holds_unasked(kind, id) {
+        return Answers::Nothing;
+    }
+    Answers::Interest(interest, kind, id)
 }
 
 /// Tell the ask of the face `set` is of, where one is under way, that its peer declared `record`: one

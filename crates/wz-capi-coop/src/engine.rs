@@ -15325,6 +15325,12 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
+    /// Let go of what the peers of the faces said in answer to an Interest of a write filter's alone,
+    /// once one ended: each subscriber and queryable that no Interest left asks its link for
+    /// (`ControlParts::let_go_answers`), the declaration watches told each is gone.
+    #[cfg(feature = "declare")]
+    fn let_go_answers(&mut self);
+
     /// Take the row `row` names out of the tables, of any table of the session's declarations
     /// (`SessionTables::undeclare`): the one body of a row's going, an undeclaration's, a
     /// declaration's taken back whole (`Going::Untold`, nothing of the entity told), the session's
@@ -15674,6 +15680,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                     .unwrap_or(StaleWord::Unknown))
             }
         };
+        // What a peer said in answer to the Interest that went with a write filter, and to no other,
+        // went with it.
+        #[cfg(feature = "declare")]
+        if gone.tells && gone.row.table == DeclaredTable::Interests {
+            self.let_go_answers();
+        }
         #[cfg(not(wz_told_at_once))]
         self.hand_gone(gone.row, legs);
         // A gated publisher's gates go with its filter.
@@ -15725,6 +15737,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             let _ = self.undo(aggregate, None, Going::Told, false, &mut None, legs);
         }
         Ok(Ok(joined))
+    }
+
+    #[cfg(feature = "declare")]
+    #[cold]
+    #[inline(never)]
+    fn let_go_answers(&mut self) {
+        for at in 0..self.faces.places() {
+            let Some(place) = self.faces.face(at) else {
+                continue;
+            };
+            let face = registry::HeldFace::new(at, place.id);
+            #[cfg(any(
+                feature = "remote-declaration-watch",
+                feature = "declarations-synced-event"
+            ))]
+            let peer = FaceRec::facts(place).and_then(|facts| facts.peer);
+            let mut hand = self.hand();
+            #[cfg(any(
+                feature = "remote-declaration-watch",
+                feature = "declarations-synced-event"
+            ))]
+            hand.hear_decl_link(face, || peer);
+            hand.control().let_go_answers(face);
+        }
     }
 
     // Out of line: the holds a row's going lets go of and each door whose key step evicted a
@@ -24740,6 +24776,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if matched {
             self.tell_matching(matched);
+        }
+        // What went with a write filter's Interest is told the watches by this call, as no record of
+        // the link brings the reader to it.
+        if self.owes_decl_watches() {
+            cold_path();
+            self.tell_decl_watches();
         }
         retraction
     }

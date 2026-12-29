@@ -611,6 +611,19 @@ pub trait ObserverTables: LocalSubscribers + Sized {
         crate::declare::remote::Meeting::SOME
     }
 
+    /// Whether an Interest of these tables' that a peer on `link` is asked asks for a declaration of
+    /// `kind` on `key`, which stands with it where the peer said it in answer alone. Tables that do
+    /// not say keep every answer.
+    fn asks_peers_for(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+        link: crate::link_restriction::FaceLink,
+    ) -> bool {
+        let _ = (kind, key, link);
+        true
+    }
+
     /// How many times the filters [`Self::watches_declared`] reads moved: an answer of it stands
     /// under one count. Tables that do not count them are read at each declaration.
     fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
@@ -986,6 +999,15 @@ impl<F: RowCallbacks, P: Storage> ObserverTables for SessionTables<F, P> {
             return Meeting::SOME;
         }
         met
+    }
+
+    fn asks_peers_for(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+        key: &str,
+        link: crate::link_restriction::FaceLink,
+    ) -> bool {
+        SessionTables::asks_peers_for(self, None, kind, key, link)
     }
 
     fn filter_moves(&self) -> crate::declare::remote::FilterMoves {
@@ -2412,6 +2434,49 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             crate::declare::remote::LocalMatch::new(&own),
         );
         let _ = (peers, others);
+    }
+
+    /// An Interest of the session's ended: each subscriber and queryable the peer said in answer to
+    /// one alone (`TableViewMut::mark_answer`) that none left asks its link for is taken as undeclared,
+    /// and the matching watches are re-evaluated so, as [`Self::let_go_unheard_among`] re-evaluates
+    /// them. Whether anything went. The tokens stand: zenoh retracts one it said in answer after the
+    /// Interest's end too (`zenoh/src/net/routing/hat/peer/token.rs` @
+    /// `ext_wire_expr: WireExprType::null(),`).
+    #[cold]
+    #[inline(never)]
+    pub fn let_go_answers_among<O: OtherPeers, T: Storage>(
+        &mut self,
+        peers: &mut PeerTables<T>,
+        others: &O,
+    ) -> bool {
+        #[allow(unused_mut)]
+        let mut went = false;
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        use crate::declare::remote::DeclKind;
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let (own_tables, link) = (&self.tables, peers.face_link());
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let own = |criterion: &crate::declare::remote::Criterion| {
+            Self::own_half(own_tables, others, criterion)
+        };
+        #[cfg(feature = "declare-subscriber")]
+        {
+            went |= self.remote_subscribers.let_go_answers_of_kind(
+                peers.remote_subscribers_mut(),
+                crate::declare::remote::LocalMatch::new(&own),
+                &|key| own_tables.asks_peers_for(DeclKind::Subscriber, key, link),
+            );
+        }
+        #[cfg(feature = "declare-queryable")]
+        {
+            went |= self.remote_queryables.let_go_answers_of_kind(
+                peers.remote_queryables_mut(),
+                crate::declare::remote::LocalMatch::new(&own),
+                &|key| own_tables.asks_peers_for(DeclKind::Queryable, key, link),
+            );
+        }
+        let _ = (peers, others);
+        went
     }
 
     /// The liveliness gets that terminated, through `prune_liveliness_get_interest`.

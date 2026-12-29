@@ -917,6 +917,48 @@ impl<P: Storage> RemoteDeclPeer<P> {
         }
     }
 
+    /// Whether the rows of `kind` hold `id` as one the peer said unasked ([`RowSaid::answers`]).
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn holds_unasked(&self, keys: &P::Keys, kind: DeclKind, id: u64) -> bool {
+        use crate::id_map::IdRead;
+        (self.rows(keys, kind).find(id)).is_some_and(|row| !row.said.answers())
+    }
+
+    /// Mark the row `id` of `kind`, if the rows hold one, as said in answer to an Interest alone,
+    /// where that Interest `asks` for its key.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn mark_answer(
+        &mut self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        id: u64,
+        asks: &dyn Fn(&str) -> bool,
+    ) {
+        use crate::id_map::IdMap;
+        // SAFETY: as `declared_ref`'s.
+        let mut rows =
+            unsafe { PeerIds::lend(self.declared.of_mut(kind), keys, PeerSlot::Declarations) };
+        if let Some(row) = rows.find_mut(id).filter(|row| asks(row.keyexpr.as_ref())) {
+            row.said = row.said.in_answer();
+        }
+    }
+
+    /// The lowest id of a row of `kind` said in answer to an Interest alone that no filter `asks` for.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    fn least_unasked_answer(
+        &self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        asks: &dyn Fn(&str) -> bool,
+    ) -> Option<u64> {
+        self.rows(keys, kind)
+            .into_entries()
+            .filter_map(|(id, row)| {
+                (row.said.answers() && !asks(row.keyexpr.as_ref())).then_some(id)
+            })
+            .min()
+    }
+
     /// The lowest id of a row of `kind` marked unheard still.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(super) fn first_unheard(&self, keys: &P::Keys, kind: DeclKind) -> Option<u64> {
@@ -1437,6 +1479,24 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteDeclPeer<P>> {
         peer.mark_unheard(keys, asks);
     }
 
+    /// Whether what the peer declared of `kind` under `id` is held as said unasked: what it says in
+    /// answer to an Interest under the same id is that declaration again.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn holds_unasked(&mut self, kind: DeclKind, id: u64) -> bool {
+        let (peer, keys) = self.parts();
+        peer.holds_unasked(keys, kind, id)
+    }
+
+    /// Mark what the peer declared of `kind` under `id` as said in answer to an Interest alone, where
+    /// that Interest `asks` for its key: it goes as the last Interest that asks for it ends
+    /// (`SlotObserverOf::let_go_answers_among`). A declaration of the peer's own under the id takes
+    /// the mark back.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    pub fn mark_answer(&mut self, kind: DeclKind, id: u64, asks: &dyn Fn(&str) -> bool) {
+        let (peer, keys) = self.parts();
+        peer.mark_answer(keys, kind, id, asks);
+    }
+
     /// Hold what a group's member tagged `from` declared as the one tagged `to` did from here on, as
     /// a node that stood at the address of each stands at the second alone: but what `to` declared
     /// something by the id of itself. Whether anything went over.
@@ -1954,6 +2014,32 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         }
     }
 
+    /// An Interest of the session's ended: each of the peer's rows of `kind` said in answer to an
+    /// Interest alone ([`RowSaid::answers`]) that none left `asks` for is taken as undeclared, as the
+    /// peer retracts it no more. Whether any was.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[cold]
+    pub(super) fn let_go_answers<Q: Storage>(
+        &mut self,
+        kind: DeclKind,
+        peer: &mut RemoteDeclPeer<Q>,
+        keys: &Q::Keys,
+        local_matching: LocalMatch<'_>,
+        asks: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let mut went = false;
+        while let Some(id) = peer.least_unasked_answer(keys, kind, asks) {
+            // As `Self::let_go_unheard` reads them.
+            let reads = Reads {
+                local: local_matching,
+                watches: Watches::every(),
+            };
+            self.apply_undeclared(kind, peer, keys, id, reads);
+            went = true;
+        }
+        went
+    }
+
     /// What a declaration does once its keyexpr and completeness are read, whichever form carried
     /// it: bind it in the peer's rows (refusing and counting past the room, the quota or a row's
     /// text, which the rows then miss), tell the observers once per entity, and flip-fire the
@@ -2322,11 +2408,11 @@ impl Meeting {
     pub const SOME: Self = Self(1);
 
     /// It met the filter that `nth` others stand before, and no other: [`Self::SOME`] past the room
-    /// a row keeps it in, whose last value is left out, so no entity's row, marked unheard, reads as
-    /// a token taken back ([`RowSaid::TAKEN_BACK`]).
+    /// a row keeps it in, whose last value is left out, so no entity's row, whatever its marks, reads
+    /// as a token taken back ([`RowSaid::TAKEN_BACK`]).
     pub fn alone(nth: usize) -> Self {
         match u16::try_from(nth) {
-            Ok(nth) if nth < (u16::MAX >> 1) - 2 => Self(nth.saturating_add(2)),
+            Ok(nth) if nth < (u16::MAX >> 2) - 2 => Self(nth.saturating_add(2)),
             _ => Self::SOME,
         }
     }
@@ -2343,7 +2429,7 @@ impl Meeting {
 }
 
 /// Which of the session's write filters the key of a peer's declaration met, as its declaration read
-/// it ([`Meeting`], above a low bit left to the row), with the moves of the filters it was read after
+/// it ([`Meeting`], between a low and a top bit left to the row), with the moves of the filters it was read after
 /// ([`FilterMoves`]), from one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Met([u16; 2]);
@@ -2372,7 +2458,8 @@ impl Met {
 /// states, and how its key met the session's write filters ([`Met`]); of a token, which states
 /// neither, the last entity id the session had handed out as the token was bound. In the top bit,
 /// which none of them reaches, whether the peer was asked for all it declares since it last said
-/// this one ([`Self::unheard`]).
+/// this one ([`Self::unheard`]); and of a subscriber or a queryable, in the top bit of the first
+/// half, whether the peer said it in answer to an Interest alone ([`Self::answers`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowSaid([u16; 2]);
 
@@ -2380,6 +2467,11 @@ pub struct RowSaid([u16; 2]);
 /// an entity's row keeps ([`FilterMoves::UNCOUNTED`], under which none is kept), and past every id a
 /// token's does ([`LAST_GIVEN`]).
 const UNHEARD: u16 = 1 << 15;
+
+/// The mark of an entity's row said in answer to an Interest alone, in the first half of its room: past
+/// every filter its key is told to have met ([`Meeting::alone`]). A token's row reaches the bit and
+/// carries no such mark.
+const ANSWERS: u16 = 1 << 15;
 
 /// The greatest entity id a token's row keeps: marked unheard it is not [`RowSaid::TAKEN_BACK`] yet.
 const LAST_GIVEN: crate::wire_id::EntityId = (1 << 31) - 2;
@@ -2433,7 +2525,21 @@ impl RowSaid {
 
     /// How the key of the subscriber or the queryable met the session's write filters.
     pub fn met(self) -> Met {
-        Met([self.0[0] & !1, self.0[1] & !UNHEARD])
+        Met([self.0[0] & !(ANSWERS | 1), self.0[1] & !UNHEARD])
+    }
+
+    /// The same subscriber or queryable, said in answer to an Interest alone.
+    pub fn in_answer(self) -> Self {
+        Self([self.0[0] | ANSWERS, self.0[1]])
+    }
+
+    /// Whether the peer said the subscriber or the queryable in answer to an Interest of the
+    /// session's and not unasked: it retracts it no more once that Interest ended, as zenoh's peer
+    /// lets go of what it answered one with
+    /// (`zenoh/src/net/routing/dispatcher/local_resources.rs` @
+    /// `pub(crate) fn remove_simple_resource_interest(&mut self, simple_interest: InterestId) {`).
+    pub fn answers(self) -> bool {
+        self.0[0] & ANSWERS != 0
     }
 
     /// The last entity id handed out as the token was bound.
@@ -3105,7 +3211,7 @@ mod tests {
     #[test]
     fn a_mark_unheard_changes_nothing_a_row_states() {
         let last = FilterMoves(FilterMoves::UNCOUNTED.0 - 1);
-        let (nth, past) = (usize::from(u16::MAX >> 1) - 3, Meeting::SOME);
+        let (nth, past) = (usize::from(u16::MAX >> 2) - 3, Meeting::SOME);
         assert_eq!(Meeting::alone(nth).nth(), Some(nth), "CONTROL: the last");
         assert_eq!(Meeting::alone(nth + 1), past, "no row keeps a later one");
         let met = Met::read(last, Meeting::alone(nth));
@@ -3113,6 +3219,7 @@ mod tests {
             RowSaid::token(0),
             RowSaid::token(LAST_GIVEN),
             RowSaid::entity(true, met),
+            RowSaid::entity(true, met).in_answer(),
             RowSaid::entity(false, Met::UNREAD),
         ] {
             assert!(!said.unheard(), "{said:?}");
@@ -3129,6 +3236,73 @@ mod tests {
             assert_eq!(taken.marked(unheard), taken);
         }
         assert!(!taken.unheard());
+    }
+
+    /// The mark of an entity's row said in answer changes nothing the row states, at the ends of its
+    /// room, and none is marked before. Turned red by a mark in a bit a meeting or the completeness
+    /// reaches (`ANSWERS`).
+    #[test]
+    fn a_mark_of_an_answer_changes_nothing_a_row_states() {
+        let last = FilterMoves(FilterMoves::UNCOUNTED.0 - 1);
+        let nth = usize::from(u16::MAX >> 2) - 3;
+        for met in [
+            Met::UNREAD,
+            Met::read(last, Meeting::SOME),
+            Met::read(last, Meeting::alone(nth)),
+        ] {
+            for complete in [true, false] {
+                let said = RowSaid::entity(complete, met);
+                assert!(!said.answers(), "{said:?}");
+                let marked = said.in_answer();
+                assert!(marked.answers() && !marked.unheard(), "{said:?}");
+                assert_eq!((marked.complete(), marked.met()), (complete, met));
+            }
+        }
+    }
+
+    /// The end of an Interest takes what the peer said in answer alone on a key none asks for, told as
+    /// an undeclaration is; what one still asks for, what the peer said unasked, and an answer it said
+    /// unasked since stand. An answer on a key its Interest does not ask for is marked none. Turned red
+    /// by a declaration that leaves the mark (`RemoteDeclTable::apply_declared`), or by an end that
+    /// reads no key.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn the_end_of_an_interest_takes_the_answers_none_asks_for() {
+        let sub = DeclKind::Subscriber;
+        let mut own: HashMap<crate::wire_id::ExprId, String> = HashMap::new();
+        for id in 1..=5 {
+            own.insert(id, alloc::format!("held/{id}"));
+        }
+        let keys = &<Profile as Storage>::Keys::default();
+        let gone: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let into = Arc::clone(&gone);
+        let mut table = Table::default();
+        table
+            .on_undeclared_sink(BoxedUndeclSink::new(move |id| {
+                into.lock().unwrap().push(id)
+            }))
+            .expect("the first observer");
+        let mut peer = RemoteDeclPeer::<Profile>::default();
+        for id in 1..=5 {
+            let _ = declare_on_ours(&mut table, &mut peer, id, id as _, &own);
+        }
+        assert!(peer.holds_unasked(keys, sub, 1) && !peer.holds_unasked(keys, sub, 6));
+        for id in 2..=5 {
+            peer.mark_answer(keys, sub, id, &|key| key != "held/5");
+        }
+        assert!(!peer.holds_unasked(keys, sub, 2) && peer.holds_unasked(keys, sub, 5));
+        let _ = declare_on_ours(&mut table, &mut peer, 4, 4, &own);
+        let none = |_: &Criterion| false;
+        let local = LocalMatch::new(&none);
+        let asks: &dyn Fn(&str) -> bool = &|key| key == "held/3";
+        assert!(table.let_go_answers(sub, &mut peer, keys, local, asks));
+        assert_eq!(*gone.lock().unwrap(), [2]);
+        assert!(!table.let_go_answers(sub, &mut peer, keys, local, asks));
+        assert!(table.let_go_answers(sub, &mut peer, keys, local, &|_| false));
+        assert_eq!(*gone.lock().unwrap(), [2, 3]);
+        let mut held: Vec<u64> = peer.iter_declared(keys, sub).map(|(id, _)| id).collect();
+        held.sort_unstable();
+        assert_eq!(held, [1, 4, 5]);
     }
 
     /// An ask marks the rows it names by their key alone, and takes back the marks of the others; one
@@ -3244,7 +3418,7 @@ mod tests {
     fn a_row_keeps_which_filter_its_key_met_alone() {
         let at = FilterMoves::default();
         let kept = |met| Met::read(at, met).under(at).expect("read under this count");
-        let last = usize::from(u16::MAX >> 1) - 3;
+        let last = usize::from(u16::MAX >> 2) - 3;
         for nth in [0, 1, 2, last] {
             let met = kept(Meeting::alone(nth));
             assert_eq!((met.met(), met.nth()), (true, Some(nth)));
