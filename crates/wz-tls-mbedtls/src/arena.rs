@@ -11,7 +11,11 @@ use core::ffi::c_void;
 use core::mem::{align_of, size_of};
 use core::ptr::{self, NonNull};
 
+#[cfg(feature = "host-lock")]
+use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, LateRows, OpenCommit};
 use wz_heap::tlsf::GRANULE;
+#[cfg(feature = "host-lock")]
+use wz_heap::tlsf::LEAST_BLOCK;
 use wz_session_core::cache_arena::{table_over, Blocks};
 
 /// What the C side reads of the head, its `struct wz_tls_arena`: the two functions and the
@@ -36,23 +40,49 @@ pub(crate) struct Head {
     /// blocks ever reached, which a block given back into the untouched tail does not take back,
     /// or every byte of an arena not said to be zero.
     written: usize,
+    /// How far the blocks' bytes are committed, all of them where the arena is not a reserved block
+    /// ([`lay_reserved`]), and how many they are, committed or not. Of a host alone, whose memory
+    /// has addresses apart from pages.
+    #[cfg(feature = "host-lock")]
+    late: LateRows,
+    #[cfg(feature = "host-lock")]
+    room: usize,
 }
 
 /// Lay the head at the start of `arena` and the allocator over the bytes after it, its control on
 /// their first granule as the cache's table lays it (`table_over`): `None` where they hold no
 /// control and block. `zeroed` says the arena's bytes are all zero as they are handed here.
 pub(crate) fn lay(arena: &'static mut [u8], zeroed: bool) -> Option<NonNull<Head>> {
-    let start = arena.as_mut_ptr();
-    let skip = start.align_offset(align_of::<Head>());
-    let after = skip.checked_add(size_of::<Head>())?;
-    let rest = arena.len().checked_sub(after)?;
+    let bytes = arena.len();
+    // SAFETY: the arena's own bytes, which live for the program and which nothing else reaches once
+    // they are handed here (the slice is consumed).
+    unsafe { lay_over(NonNull::from(arena).cast(), bytes, 0, zeroed) }
+}
+
+/// [`lay`] over the `bytes` bytes at `start`, with `beside` bytes left after the head for the
+/// caller.
+///
+/// # Safety
+/// The head, the bytes beside it, the allocator's control and its first block are valid for reads and
+/// writes, and the rest of the bytes once a take reaches them; nothing else reaches any of them, and
+/// they live for the program.
+unsafe fn lay_over(
+    start: NonNull<u8>,
+    bytes: usize,
+    beside: usize,
+    zeroed: bool,
+) -> Option<NonNull<Head>> {
+    let skip = start.as_ptr().align_offset(align_of::<Head>());
+    let after = skip.checked_add(size_of::<Head>())?.checked_add(beside)?;
+    let rest = bytes.checked_sub(after)?;
     // SAFETY: `after` bytes lie in the arena, so the span after them does.
-    let span = NonNull::new(unsafe { start.add(after) })?;
-    // SAFETY: the span is the arena's, which lives for the program and which nothing else reaches
-    // once it is handed here (the slice is consumed).
+    let span = unsafe { start.add(after) };
+    // SAFETY: the caller's.
     let blocks = unsafe { table_over(span, rest) }?;
     // SAFETY: `skip` bytes lie in the arena, before the span.
     let head = unsafe { start.add(skip) }.cast::<Head>();
+    #[cfg(feature = "host-lock")]
+    let room = blocks.area_bytes();
     // SAFETY: the head's bytes lie in the arena before the span, aligned for it, and no one's.
     unsafe {
         head.write(Head {
@@ -66,9 +96,76 @@ pub(crate) fn lay(arena: &'static mut [u8], zeroed: bool) -> Option<NonNull<Head
             },
             blocks,
             written: if zeroed { 0 } else { usize::MAX },
+            #[cfg(feature = "host-lock")]
+            late: LateRows::WHOLE,
+            #[cfg(feature = "host-lock")]
+            room,
         })
     };
-    NonNull::new(head)
+    Some(head)
+}
+
+/// [`lay`] over a block of `bytes` bytes of addresses at `base`, whose pages `door` commits: the
+/// pages of the head, the control and the first block are committed here, the rest as a take first
+/// reaches them. `None` too where the system has no page for those.
+///
+/// # Safety
+/// `base` lies on a page and starts a block the memory of `door` reserved, which reads zero once it
+/// is committed, lives for the program and is reached by nothing else.
+#[cfg(feature = "host-lock")]
+pub(crate) unsafe fn lay_reserved(
+    base: NonNull<u8>,
+    bytes: usize,
+    door: CommitDoor,
+) -> Option<NonNull<Head>> {
+    // The account the pages are committed by lies beside the head and not in it: a take holds the
+    // whole head while the allocator reads the account.
+    const BESIDE: usize = size_of::<LateBlock>();
+    const { assert!(size_of::<Head>().is_multiple_of(align_of::<LateBlock>())) };
+    // The span's own rounding to a granule is counted, so the control lies in what is committed.
+    let first = (size_of::<Head>() + BESIDE + GRANULE + LEAST_BLOCK)
+        .checked_add(Blocks::control_bytes(bytes))
+        .filter(|first| *first <= bytes)?;
+    // SAFETY: the caller's block, of `first` bytes at least.
+    if !unsafe { commit_span(door, base, 0, first) } {
+        return None;
+    }
+    // SAFETY: the caller's; what is written of it here is committed above.
+    let head = unsafe { lay_over(base, bytes, BESIDE, true) }?;
+    // SAFETY: the bytes left beside the head, which starts the block, aligned as asserted above.
+    let account = unsafe { base.add(size_of::<Head>()) }.cast::<LateBlock>();
+    // SAFETY: as above, committed and no one's.
+    unsafe { account.write(LateBlock::new(door)) };
+    // SAFETY: the head laid above, which nothing else reaches yet.
+    let laid = unsafe { &mut *head.as_ptr() };
+    let column = (laid.blocks.area(), laid.room);
+    let at = (column.0.as_ptr() as usize).wrapping_sub(base.as_ptr() as usize);
+    // SAFETY: the account and its block stand for the program, and the blocks are the one column
+    // of the block, none of them reached.
+    unsafe {
+        let mut walk = OpenCommit::new(base, first, LateRef::new(account));
+        laid.late = walk.column(at, 1, laid.room, LEAST_BLOCK)?;
+        if !walk.finish(bytes) {
+            return None;
+        }
+        laid.blocks.end_at_committed(column, &laid.late);
+    }
+    Some(head)
+}
+
+impl Head {
+    /// A block of `bytes` bytes, the pages it lies in committed first where they wait.
+    fn block(&mut self, bytes: usize) -> Option<NonNull<u8>> {
+        #[cfg(feature = "host-lock")]
+        if self.late.waiting() != 0 {
+            let column = (self.blocks.area(), self.room);
+            // SAFETY: the column [`lay_reserved`] walked, whose blocks end where `late` says it is
+            // committed, and the one column of its block, reached by one call at a time.
+            let taken = unsafe { self.blocks.take_reaching(bytes, 0, column, &mut self.late) };
+            return taken.map(|(block, _)| block);
+        }
+        self.blocks.take(bytes).map(|(block, _)| block)
+    }
 }
 
 /// Mbed TLS's `calloc`: `count` items of `size` bytes, zero, after the head of a block of the
@@ -85,9 +182,9 @@ unsafe extern "C" fn take(shared: *mut Shared, count: usize, size: usize) -> *mu
     let Some(bytes) = count.checked_mul(size).filter(|&bytes| bytes != 0) else {
         return ptr::null_mut();
     };
-    let Some((block, _)) = bytes
+    let Some(block) = bytes
         .checked_add(GRANULE)
-        .and_then(|asked| head.blocks.take(asked))
+        .and_then(|asked| head.block(asked))
     else {
         return ptr::null_mut();
     };
@@ -266,6 +363,114 @@ mod tests {
                 "{taken} takes, {emptied} emptied"
             );
         }
+    }
+
+    /// A block of `PAGES` pages on a page, every byte of it one no commit leaves, for the program.
+    #[cfg(feature = "host-lock")]
+    fn addresses(pages: usize) -> NonNull<u8> {
+        let layout = std::alloc::Layout::from_size_align(pages * PAGE, PAGE).expect("a layout");
+        // SAFETY: a layout of some bytes, written whole below and never given back.
+        let base = NonNull::new(unsafe { std::alloc::alloc(layout) }).expect("memory");
+        // SAFETY: the block just taken.
+        unsafe { base.write_bytes(UNGIVEN, layout.size()) };
+        base
+    }
+
+    #[cfg(feature = "host-lock")]
+    const PAGE: usize = wz_heap::late_commit::PAGE;
+    #[cfg(feature = "host-lock")]
+    const UNGIVEN: u8 = 0xa5;
+
+    #[cfg(feature = "host-lock")]
+    std::thread_local! {
+        /// Whether the test's door has a page to give.
+        static GIVES: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+    }
+
+    /// A door that makes the pages it commits zero, as a host's are, where it has any to give.
+    #[cfg(feature = "host-lock")]
+    unsafe fn door(at: NonNull<u8>, bytes: usize) -> bool {
+        assert!((at.as_ptr() as usize).is_multiple_of(PAGE));
+        let gives = GIVES.get();
+        if gives {
+            let first = at.as_ptr() as usize;
+            for page in (first..first + bytes).step_by(PAGE) {
+                let page = at.as_ptr().wrapping_add(page - first);
+                // SAFETY: a page of the block under test. One committed before stays as it is, and
+                // is told by its last byte, which no block of these tests writes the mark to.
+                unsafe {
+                    if page.add(PAGE - 1).read() == UNGIVEN {
+                        page.write_bytes(0, PAGE);
+                    }
+                }
+            }
+        }
+        gives
+    }
+
+    /// How many of the `pages` pages at `base` the door has not committed.
+    #[cfg(feature = "host-lock")]
+    fn waiting(base: NonNull<u8>, pages: usize) -> usize {
+        (0..pages)
+            .filter(|page| {
+                // SAFETY: a byte of the block, which is written.
+                let last = unsafe { base.add(page * PAGE + PAGE - 1).read() };
+                last == UNGIVEN
+            })
+            .count()
+    }
+
+    /// An arena over addresses commits what its takes reach and no more than a chunk past it, hands
+    /// out zero bytes, and reaches the whole block. Turned red by a lay that commits the block, by a
+    /// take that reads a page before it is committed, or by one refused with addresses left.
+    #[cfg(feature = "host-lock")]
+    #[test]
+    fn an_arena_over_addresses_commits_the_pages_its_takes_reach() {
+        const PAGES: usize = 256;
+        const TAKE: usize = 9000;
+        let base = addresses(PAGES);
+        // SAFETY: the block just made, on a page, which the door makes zero.
+        let head = unsafe { lay_reserved(base, PAGES * PAGE, door) }.expect("room");
+        assert!(waiting(base, PAGES) >= PAGES - 4, "the open's pages alone");
+        let mut taken = 0;
+        loop {
+            let place = calloc(head, 1, TAKE);
+            if place.is_null() {
+                break;
+            }
+            taken += 1;
+            assert_eq!(read(place, TAKE), std::vec![0; TAKE], "take {taken}");
+            // SAFETY: the bytes the take handed out.
+            unsafe { place.write_bytes(0xff, TAKE) };
+            let chunk = wz_heap::late_commit::CHUNK / PAGE;
+            let reached = taken * (TAKE + GRANULE) / PAGE;
+            assert!(PAGES - waiting(base, PAGES) <= reached + chunk + 4);
+        }
+        assert!((taken + 1) * (TAKE + 2 * GRANULE) > (PAGES - 2) * PAGE);
+        assert_eq!(waiting(base, PAGES), 0, "the whole block is reached");
+    }
+
+    /// A take whose pages the system has not to give is null and counted as nothing, and the next
+    /// is answered once it has; a lay with no page for its head lays nothing. Turned red by a take
+    /// that hands out bytes not committed, or by a refusal that lasts.
+    #[cfg(feature = "host-lock")]
+    #[test]
+    fn a_take_the_system_has_no_page_for_is_asked_again() {
+        const PAGES: usize = 64;
+        let base = addresses(PAGES);
+        GIVES.set(false);
+        // SAFETY: as above.
+        assert!(unsafe { lay_reserved(base, PAGES * PAGE, door) }.is_none());
+        GIVES.set(true);
+        // SAFETY: as above; the lay refused wrote nothing.
+        let head = unsafe { lay_reserved(base, PAGES * PAGE, door) }.expect("room");
+        GIVES.set(false);
+        assert!(calloc(head, 1, 20_000).is_null());
+        assert_eq!(counts(head), (0, 0, 0, 0));
+        GIVES.set(true);
+        assert_eq!(read(calloc(head, 1, 20_000), 20_000), std::vec![0; 20_000]);
+        // SAFETY: a block of no page for the head.
+        assert!(unsafe { lay_reserved(base, 64, door) }.is_none());
     }
 
     /// No bytes, bytes past the address space, and bytes no free block holds are null and
