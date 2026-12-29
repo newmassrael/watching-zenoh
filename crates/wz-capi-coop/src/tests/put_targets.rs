@@ -350,7 +350,7 @@ struct TwoClients {
     heard: [Keys; 2],
     reads_at: [SocketAddr; 2],
     /// Where the listener is dialled.
-    #[cfg(feature = "call-cause")]
+    #[cfg(all(feature = "call-cause", not(wz_in_place)))]
     listener_endpoint: String,
 }
 
@@ -410,7 +410,7 @@ impl TwoClients {
             _clients: clients,
             heard,
             reads_at,
-            #[cfg(feature = "call-cause")]
+            #[cfg(all(feature = "call-cause", not(wz_in_place)))]
             listener_endpoint: endpoint,
         }
     }
@@ -1299,7 +1299,7 @@ fn a_long_put_to_a_set_is_sent_once_a_link_took_it_whichever_others_were_reset()
 /// one link that failed, by its slot and by what ended it. CONTROL: the link was lost inside the wait,
 /// beside another waited for. Turned red by a wait on several links that tells the loss of one as a
 /// failure of a link unknown (`Session::note_went`), or as one of the link that stood.
-#[cfg(feature = "call-cause")]
+#[cfg(all(feature = "call-cause", not(wz_in_place)))]
 #[test]
 fn a_put_that_loses_one_of_the_links_it_waits_for_tells_that_link_and_its_end() {
     use wz_session_core::link::LinkCauseKind;
