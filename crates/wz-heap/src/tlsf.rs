@@ -534,29 +534,6 @@ impl<const SLI: u32, const SHIFT: u32> Tlsf<SLI, SHIFT> {
         None
     }
 
-    /// The block after the one at `place`, or the first, the granule `first`, for none: where it lies,
-    /// its bytes and whether it is free; `None` where the untouched tail starts.
-    ///
-    /// # Safety
-    /// `place` is a block's start, and `first` the area's first block.
-    pub unsafe fn block_after(
-        &self,
-        first: u32,
-        place: Option<NonNull<u8>>,
-    ) -> Option<(NonNull<u8>, usize, bool)> {
-        // SAFETY: the caller's.
-        unsafe {
-            let at = match place.map(|place| self.index_of(place)) {
-                Some(before) => before + self.granules_of(before),
-                None => first,
-            };
-            (at < self.fresh).then(|| {
-                let bytes = self.granules_of(at) as usize * GRANULE;
-                (self.place(at), bytes, self.is_free(at))
-            })
-        }
-    }
-
     /// A block of `granules` cut from the front of the untouched tail, which holds them, and the
     /// bytes it has: the whole tail where what is left after it is less than a least block. The
     /// block before the tail is held, so the head written is the block's only write.

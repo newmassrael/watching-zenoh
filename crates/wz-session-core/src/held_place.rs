@@ -291,6 +291,8 @@ pub struct SparePlaces {
     own: u32,
     /// The granules of a place's bytes the arena joins.
     span: u32,
+    /// How many places the arena has joined.
+    joined: u32,
     /// The admitted puts whose blocks were moved out of a place taken back, which hold where the block
     /// was: kept for the caches' own.
     moved: u32,
@@ -341,6 +343,7 @@ impl SparePlaces {
             low: 0,
             own: 0,
             span: 0,
+            joined: 0,
             moved: 0,
         }
     }
@@ -499,9 +502,20 @@ impl CacheTable {
     }
 
     /// The bytes from where the blocks are counted to the arena's own.
-    #[cfg(wz_rows_late)]
     pub(crate) fn below_own(&self) -> usize {
         self.spare().map_or(0, |spare| spare.own as usize * GRANULE)
+    }
+
+    /// How many places the arena has borrowed.
+    pub(crate) fn borrowed_places(&self) -> usize {
+        self.spare().map_or(0, |spare| spare.joined as usize)
+    }
+
+    /// The bytes of the blocks it has in them.
+    pub(crate) fn borrowed_bytes(&self) -> usize {
+        self.spare().map_or(0, |spare| {
+            spare.joined as usize * (spare.span as usize).saturating_sub(1) * GRANULE
+        })
     }
 
     /// Whether a block of the arena may lie in a place it borrowed.
@@ -534,6 +548,7 @@ impl CacheTable {
             self.blocks
                 .join(places.low, places.start(index), places.span)
         };
+        places.joined += 1;
         true
     }
 
@@ -564,6 +579,7 @@ impl CacheTable {
             let places = &mut *spare.0.as_ptr();
             let start = places.start(places.index_of(at));
             places.low = self.blocks.leave(places.low, start, places.span);
+            places.joined -= 1;
         }
     }
 
@@ -597,19 +613,6 @@ impl CacheTable {
     /// Call `each` with every block, its bytes and whether it is free, in the order they lie.
     pub fn each_block(&self, each: &mut dyn FnMut(NonNull<u8>, usize, bool)) {
         self.blocks.each_block_from(self.low(), each);
-    }
-
-    /// The block after the one at `place`, or the first for none, as [`Self::each_block`] calls with it:
-    /// for a walk that takes blocks between two steps.
-    ///
-    /// # Safety
-    /// `place` is a block's start.
-    pub unsafe fn block_after(
-        &self,
-        place: Option<NonNull<u8>>,
-    ) -> Option<(NonNull<u8>, usize, bool)> {
-        // SAFETY: the caller's.
-        unsafe { self.blocks.block_after(self.low(), place) }
     }
 
     /// `Tlsf::gather` of the arena, the places borrowed among it.
