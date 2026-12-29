@@ -39,7 +39,7 @@ use core::slice;
 
 use sce_forge_runtime::codec::CodecError;
 
-use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxLent, TxSlot, TxSlotGrant};
+use crate::link::{BoxedLinkDriver, Carried, LinkSendOutcome, TxLent, TxSlot, TxSlotGrant};
 use crate::qos::Priority;
 use crate::reliability::Reliability;
 use crate::tx_buf::TxBuf;
@@ -162,6 +162,8 @@ pub struct TxLease<'a, D: BoxedLinkDriver + ?Sized = dyn BoxedLinkDriver> {
     /// The slot has been handed to the link, or put down as an [`OpenSlot`];
     /// either way dropping the lease must not abort it.
     sent: bool,
+    /// What the frame carries, which its link is told with it.
+    carried: Carried,
 }
 
 /// A lent slot with a frame open in it, put down between two calls by a holder that guards it
@@ -307,6 +309,7 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
                 len: 0,
             },
             sent: false,
+            carried: Carried::NONE,
         }
     }
 
@@ -347,7 +350,15 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
             slot: open.slot,
             frame: open.frame,
             sent: false,
+            carried: Carried::NONE,
         }
+    }
+
+    /// The frame carries `carried`, which the link counts where it answers the frame sent and
+    /// drops it unwritten ([`BoxedLinkDriver::take_unwritten`]).
+    #[cfg(feature = "link-loss-count")]
+    pub(crate) fn carries(&mut self, carried: Carried) {
+        self.carried = carried;
     }
 
     /// The frame, to write into: the slot's memory past the headroom, held to the lease's budget
@@ -427,12 +438,13 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
         priority: Priority,
     ) -> LinkSendOutcome {
         self.sent = true;
-        self.driver.tx_slot_send(
+        self.driver.tx_slot_send_carrying(
             self.slot,
             self.frame.headroom,
             self.frame.len,
             reliability,
             priority,
+            self.carried,
         )
     }
 
@@ -451,6 +463,7 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
             self.frame.len,
             reliability,
             priority,
+            self.carried,
         );
         self.sent = offered.is_some();
         offered

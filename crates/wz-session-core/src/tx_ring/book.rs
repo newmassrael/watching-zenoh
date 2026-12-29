@@ -5,6 +5,12 @@
 //! record names its own turn, so the book holds nothing beside its records and a place whose record
 //! is gone is free at once, whatever is held around it.
 
+use crate::link::Carried;
+#[cfg(feature = "link-loss-count")]
+use crate::link::Unwritten;
+
+use super::Marked;
+
 /// Whose a record is. `Gone` first, so a book of no record is all zero bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -23,8 +29,8 @@ enum State {
 struct Record {
     /// The first of its bytes: of those lent the writer while it is reserved, of those left to
     /// take once it is published.
-    at: usize,
-    end: usize,
+    at: u32,
+    end: u32,
     /// Its turn, one past the newest record's when it was reserved. Turns are compared as they
     /// wrap: each record lies behind the one before it and none passes the oldest, so the turns of
     /// the records held at once span no more than the ring has bytes.
@@ -32,6 +38,8 @@ struct Record {
     /// What the writer marked it with as it handed it back.
     mark: u8,
     state: State,
+    /// What the writer handed back in it, for the count of what is dropped unwritten.
+    carried: Carried,
 }
 
 impl Record {
@@ -41,7 +49,13 @@ impl Record {
         turn: 0,
         mark: 0,
         state: State::Gone,
+        carried: Carried::NONE,
     };
+
+    /// The bytes of it, as places of the ring.
+    fn span(&self) -> (usize, usize) {
+        (self.at as usize, self.end as usize)
+    }
 
     /// Whether the record waits for the reader or is being taken.
     fn published(&self) -> bool {
@@ -58,12 +72,18 @@ impl Record {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Book<const R: usize> {
     records: [Record; R],
+    /// What was dropped unwritten of the records handed back, since it was last taken
+    /// ([`Self::take_unwritten`]).
+    #[cfg(feature = "link-loss-count")]
+    unwritten: Unwritten,
 }
 
 impl<const R: usize> Book<R> {
     /// No record held.
     pub(super) const EMPTY: Self = Self {
         records: [Record::NONE; R],
+        #[cfg(feature = "link-loss-count")]
+        unwritten: Unwritten::NONE,
     };
 
     /// The records held, each with its place.
@@ -99,8 +119,8 @@ impl<const R: usize> Book<R> {
         let (Some((_, oldest)), Some(newest)) = (self.oldest(), self.newest()) else {
             return Some(0);
         };
-        let (tail, head) = (oldest.at, newest.end);
-        if newest.at >= tail {
+        let ((tail, _), (newest_at, head)) = (oldest.span(), newest.span());
+        if newest_at >= tail {
             if len.checked_sub(head)? >= need {
                 Some(head)
             } else {
@@ -140,6 +160,11 @@ impl<const R: usize> Book<R> {
     /// Book a record of `want` bytes in a ring of `len`: its place and where it starts.
     pub(super) fn reserve(&mut self, len: usize, want: usize) -> Option<(usize, usize)> {
         let at = self.place(len, want)?;
+        // A record is named in 32 bits: a ring longer than they count lends none past them.
+        let (first, end) = (
+            u32::try_from(at).ok()?,
+            u32::try_from(at.checked_add(want)?).ok()?,
+        );
         let turn = self
             .newest()
             .map_or(0, |newest| newest.turn.wrapping_add(1));
@@ -149,12 +174,12 @@ impl<const R: usize> Book<R> {
             .enumerate()
             .find(|(_, record)| record.state == State::Gone)?;
         *record = Record {
-            at,
-            // Inside the ring, which `place` found room in.
-            end: at.wrapping_add(want),
+            at: first,
+            end,
             turn,
             mark: 0,
             state: State::Reserved,
+            carried: Carried::NONE,
         };
         Some((index, at))
     }
@@ -165,7 +190,7 @@ impl<const R: usize> Book<R> {
         self.records
             .get(index)
             .filter(|record| record.state == State::Reserved)
-            .map(|record| (record.at, record.end))
+            .map(Record::span)
     }
 
     /// Whether the record at place `index` is the oldest held. One that leads while it is reserved
@@ -187,8 +212,9 @@ impl<const R: usize> Book<R> {
     /// reservation published or let go, a frame its writer wrote through, a take.
     pub(super) fn leave(&mut self, index: usize, at: usize, end: usize) {
         if let Some(record) = self.records.get_mut(index) {
-            record.at = at;
-            record.end = end;
+            // Of a record's own bytes, which its reservation named in 32 bits.
+            record.at = at as u32;
+            record.end = end as u32;
             record.state = if at < end {
                 State::Published
             } else {
@@ -197,12 +223,56 @@ impl<const R: usize> Book<R> {
         }
     }
 
-    /// [`Self::leave`] of the writer, the record marked `mark`: whether the oldest record is now
-    /// published, which the reader is owed.
+    /// The record at place `index` is let go of unwritten, as a record handed back that no write
+    /// can leave is: what it carried is counted ([`Self::take_unwritten`]).
+    pub(super) fn drop_unwritten(&mut self, index: usize) {
+        #[cfg(feature = "link-loss-count")]
+        if let Some(record) = self.records.get(index) {
+            self.unwritten.add(record.carried);
+        }
+        self.leave(index, 0, 0);
+    }
+
+    /// Drop unwritten every record published from the oldest on, up to the first still reserved or
+    /// being taken ([`Self::drop_unwritten`]).
+    pub(super) fn discard(&mut self) {
+        while let Some((index, _, _)) = self.take() {
+            self.drop_unwritten(index);
+        }
+    }
+
+    /// The published record at place `index` carries `carried` from here on: what its writer
+    /// answers for itself is told so ([`Carried::ANSWERED`]), and told back once it answers that
+    /// the record was sent. A record gone meanwhile is left gone.
+    #[cfg(feature = "link-loss-count")]
+    pub(super) fn carries(&mut self, index: usize, carried: Carried) {
+        if let Some(record) = self.records.get_mut(index) {
+            if record.published() {
+                record.carried = carried;
+            }
+        }
+    }
+
+    /// What was dropped unwritten since this was last asked.
+    #[cfg(feature = "link-loss-count")]
+    pub(super) fn take_unwritten(&mut self) -> Unwritten {
+        core::mem::replace(&mut self.unwritten, Unwritten::NONE)
+    }
+
+    /// [`Self::leave`] of the writer, the record marked as `marked` says: whether the oldest record
+    /// is now published, which the reader is owed.
     #[cfg_attr(not(wz_ring_of_batches), inline(never))]
-    pub(super) fn hand_back(&mut self, index: usize, at: usize, end: usize, mark: u8) -> bool {
+    pub(super) fn hand_back(
+        &mut self,
+        index: usize,
+        at: usize,
+        end: usize,
+        marked: impl Into<Marked>,
+    ) -> bool {
+        let Marked { mark, carried } = marked.into();
         if let Some(record) = self.records.get_mut(index) {
             record.mark = mark;
+            record.carried = carried;
         }
         self.leave(index, at, end);
         self.first_mark().is_some()
@@ -217,7 +287,8 @@ impl<const R: usize> Book<R> {
             return None;
         }
         record.state = State::Taking;
-        Some((index, record.at, record.end))
+        let (at, end) = record.span();
+        Some((index, at, end))
     }
 
     /// [`Self::take`], and what is left of each record published behind it, oldest first, up to
@@ -233,7 +304,7 @@ impl<const R: usize> Book<R> {
             let Some(record) = next.filter(|record| record.published()) else {
                 break;
             };
-            *span = (record.at, record.end);
+            *span = record.span();
             spans = spans.saturating_add(1);
             next = self
                 .held()
@@ -249,10 +320,10 @@ impl<const R: usize> Book<R> {
     /// rest first.
     pub(super) fn leave_run(&mut self, mut taken: usize) {
         for _ in 0..R {
-            let Some((index, at, end)) = self
+            let Some((index, (at, end))) = self
                 .oldest()
                 .filter(|(_, record)| record.published())
-                .map(|(index, record)| (index, record.at, record.end))
+                .map(|(index, record)| (index, record.span()))
             else {
                 return;
             };
@@ -380,6 +451,54 @@ mod tests {
         assert!(
             !book.published_behind_reserved(),
             "reserved behind them all"
+        );
+    }
+
+    /// What a record carried is counted once as it is dropped with its frame, whichever way it goes:
+    /// by a discard, which stops at the first record still reserved, or alone. A record sent, one
+    /// let go by its writer and one its writer answers for count nothing, and what was taken is
+    /// not counted again. Turned red by a discard that forgets what a record carried, or one that
+    /// counts a record its sender counts too.
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn what_a_dropped_record_carried_is_counted_once() {
+        use super::super::Marked;
+        use crate::link::{Carried, Unwritten};
+
+        let mut book = Book::<4>::EMPTY;
+        let lost = |frames, messages| Unwritten {
+            frames,
+            messages,
+            ..Unwritten::NONE
+        };
+        for (index, messages) in [(0, 3), (1, 5), (2, 7)] {
+            assert_eq!(book.reserve(16, 4), Some((index, index * 4)));
+            let at = index * 4;
+            let carried = Marked::of(0, Carried::messages(messages));
+            book.hand_back(index, at, at + 4, carried);
+        }
+        assert_eq!(book.reserve(16, 4), Some((3, 12)));
+        book.leave(0, 4, 4);
+        assert_eq!(book.take_unwritten(), Unwritten::NONE, "the first was sent");
+        book.carries(1, Carried::ANSWERED);
+        book.discard();
+        assert_eq!(
+            book.take_unwritten(),
+            lost(1, 7),
+            "the second is answered for"
+        );
+        assert_eq!(book.take_unwritten(), Unwritten::NONE, "taken once");
+        assert!(book.any_reserved(), "the last is its writer's still");
+        book.carries(3, Carried::messages(9));
+        book.hand_back(3, 12, 16, Marked::of(0, Carried::messages(1)));
+        book.drop_unwritten(3);
+        assert_eq!(book.take_unwritten(), lost(1, 1));
+        assert_eq!(book.reserve(16, 16), Some((0, 0)), "every place is free");
+        book.leave(0, 0, 0);
+        assert_eq!(
+            book.take_unwritten(),
+            Unwritten::NONE,
+            "its writer let it go"
         );
     }
 
