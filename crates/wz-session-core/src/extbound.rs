@@ -296,6 +296,18 @@ pub fn multicast_region_and_bound_of(mode: WhatAmI, remote: WhatAmI) -> Option<(
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
 pub const INITIAL_INTEREST_ID: u64 = 0;
 
+/// The interest id of a declaration said for its end's sake alone: the highest an interest has on the
+/// wire, which no node asks by, as each counts its ids up from 1 and a group's turned ids meet it no
+/// more than each other's (`crate::wire_id::RequestNames`).
+///
+/// A group's sender says an entity again ahead of its end, as one that held no such entity would end
+/// its transport at the end alone. Said as the answer to an interest nobody asked, it is no news of an
+/// entity come alive to a member that never held it: zenoh tells such a token to no subscriber without
+/// history (`zenoh/src/api/session.rs` @ `&& (!historical || sub.history)`), and zenoh-pico tells such
+/// a declaration to no write filter (`vendor/zenoh-pico/src/session/interest.c` @
+/// `ignore 0 id, since it is the one initially used by peers for declarations propagation`).
+pub const UNASKED_INTEREST_ID: u64 = u32::MAX as u64;
+
 /// Whether a declaration whose envelope carries `interest_id` answers a CURRENT interest a
 /// session sent, which only its subscribers that asked for history are told.
 ///
