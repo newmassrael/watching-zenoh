@@ -6838,16 +6838,27 @@ binding_heap = "build"
 binding_fixed = "build"
 wire = "none"
 help = '''
-The bytes the caches of a session's advanced publishers keep their samples in
-together, reserved when the session opens: one arena, each cache a queue in a
-block of its own and each sample a block as long as what it has: its header,
-encoding schema, payload and attachment. A cache keeps at most its own
-max_samples samples, and the caches share the bytes evenly: a cache may keep more
-than its share, the bytes over as many caches as are declared, while a block is
-free, and where none is the cache furthest past its share lets its oldest samples
-go. A cache within its share loses no sample to another's put; one that has let
+The bytes the caches of a session's advanced publishers always have to keep their
+samples in together, reserved when the session opens: one arena, each cache a
+queue in a block of its own and each sample a block as long as what it has: its
+header, encoding schema, payload and attachment. Once they are full the caches
+borrow the bytes of each place the session has for an advanced subscriber while
+none is declared in it, so with no subscriber they keep up to
+ADVANCED_CACHE_BYTES + MAX_ADVANCED_SUBSCRIBERS * ADVANCED_SUBSCRIBER_PENDING_BYTES
+together, as their max_samples ask for. A subscriber's declaration takes its
+place's bytes back, and the samples in them move to the bytes left; the pages
+samples have reached stay the session's until it closes. No sample longer than
+ADVANCED_SUBSCRIBER_PENDING_BYTES is kept in a place, and a value below that many
+bytes borrows no more of each place than itself. A cache keeps at most its own
+max_samples samples, and the caches share the bytes there are evenly: a cache may
+keep more than its share, the bytes over as many caches as are declared, while a
+block is free, and where none is, for a put or for a sample moved out of a place,
+the cache furthest past its share lets its oldest samples go. A cache within its
+share loses no sample to another's put or to a declaration; one that has let
 its own go to keep to its share, and holds more than seven eighths of it, may let
-one more of its own go for its own put where the free bytes lie in pieces. A put
+one more of its own go for its own put where the free bytes lie in pieces, and
+the cache that keeps the most, where it holds as much of its share, for a
+declaration. A put
 its cache cannot hold even so, longer than its share while the others are within
 theirs, is sent all the same and not kept, as zenoh-pico's is. A sample a cache
 loses below its max_samples, and one never kept, are told to the log, each at the
@@ -7039,7 +7050,10 @@ is reported as a miss and what follows it goes on, in order, until there is room
 An open reserves the addresses of as many as the
 session admits subscribers (MAX_ADVANCED_SUBSCRIBERS) and writes none of them,
 and a declaration writes the first page alone: the others are taken as samples
-reach them, and stay the place's for its next subscriber. On Windows, which
+reach them, and stay the place's for its next subscriber. While no subscriber is
+declared in a place, the caches of the session's advanced publishers may keep
+samples in its bytes once theirs are full (ADVANCED_CACHE_BYTES); a declaration
+moves them out. On Windows, which
 charges memory as it is committed, they are committed so too. A subscriber the
 program lends bytes of its own (zext_declare_advanced_subscriber) holds its
 samples there instead, sized for it.

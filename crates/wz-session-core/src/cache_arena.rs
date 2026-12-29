@@ -5,6 +5,7 @@
 //! hold theirs back in, sized once: an arena over one span ([`CacheTable`]), in which a kept sample
 //! is one block, a cache's queue one, and a subscriber's share one, an arena of its own.
 
+use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
@@ -49,6 +50,8 @@ pub struct CacheTable {
     pub(crate) blocks: Blocks,
     /// The places of its session's subscribers its samples may lie in too (`crate::held_place`).
     pub(crate) spare: Option<SpareAt>,
+    /// The block its holder starts from ([`Self::holders`]).
+    holders: Option<NonZeroU32>,
     /// The samples its caches lost for want of room.
     lost: Doublings,
     /// The samples no cache had room to keep at all.
@@ -103,6 +106,7 @@ impl CacheTable {
         let table = Self {
             blocks,
             spare: None,
+            holders: None,
             lost: Doublings::new(),
             unkept: Doublings::new(),
             #[cfg(wz_rows_late)]
@@ -229,6 +233,31 @@ impl CacheTable {
             .saturating_add(self.below_own())
             .saturating_sub(self.blocks.area_bytes());
         free
+    }
+
+    /// The bytes of the blocks held, those between the places it borrowed not among them.
+    pub fn held_bytes(&self) -> usize {
+        self.blocks
+            .area_bytes()
+            .saturating_sub(self.below_own())
+            .saturating_add(self.borrowed_bytes())
+            .saturating_sub(self.blocks.free_bytes())
+    }
+
+    /// The most blocks that can lie between those of `bytes` held bytes and the free ones.
+    pub fn most_apart(&self, bytes: usize) -> usize {
+        self.held_bytes().saturating_sub(bytes) / LEAST_BLOCK + self.borrowed_places()
+    }
+
+    /// The block the arena's holder finds its others from, by the holder's own name for it, and none
+    /// until it says one.
+    pub fn holders(&self) -> Option<NonZeroU32> {
+        self.holders
+    }
+
+    /// Say it is `first`.
+    pub fn set_holders(&mut self, first: Option<NonZeroU32>) {
+        self.holders = first;
     }
 
     /// Count a sample a cache of the arena's lost for want of room, and answer how many were where

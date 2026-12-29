@@ -193,25 +193,32 @@ fn subscribers_take_their_places_back_and_the_caches_keep_the_rest() {
     const LONG: usize = 20_000;
     const PUTS: u32 = 700;
     let session = Session::of(PLACES, 2 << 20);
-    let long = session.declare(PUTS as usize);
-    let short = [4_000, 90, 10].map(|size| (session.declare(100), size));
-    let fill = || {
+    let declare = || {
+        let long = session.declare(PUTS as usize);
+        (
+            long,
+            [4_000, 90, 10].map(|size| (session.declare(100), size)),
+        )
+    };
+    let fill = |(long, short): &(CacheIn, [(CacheIn, usize); 3])| {
         for sn in 0..PUTS {
-            put(&long, sn, LONG);
+            put(long, sn, LONG);
             if sn < 100 {
-                for (cache, size) in &short {
+                for (cache, size) in short {
                     put(cache, sn, *size);
                 }
             }
         }
-        kept(&session, &long, LONG).len()
+        kept(&session, long, LONG).len()
     };
-    let filled = fill();
+    let caches = declare();
+    let filled = fill(&caches);
+    let (long, short) = &caches;
     assert!(session.is_borrowing());
     let mut left = filled;
     for index in 0..PLACES {
         session.hold(index);
-        let now = kept(&session, &long, LONG);
+        let now = kept(&session, long, LONG);
         assert_eq!(now, newest(PUTS, now.len()), "its newest without a hole");
         // The place, and the rest of the block that goes for the last of it.
         assert!(
@@ -219,27 +226,39 @@ fn subscribers_take_their_places_back_and_the_caches_keep_the_rest() {
             "{left} {now:?}"
         );
         left = now.len();
-        for (cache, size) in &short {
+        for (cache, size) in short {
             assert_eq!(kept(&session, cache, *size), newest(100, 100), "{size}");
         }
     }
     assert!(!session.is_borrowing());
     assert!(session.free() < 2 * (LONG + 128), "{} free", session.free());
-    put(&long, PUTS, LONG);
-    assert_eq!(kept(&session, &long, LONG).last(), Some(&PUTS));
+    put(long, PUTS, LONG);
+    assert_eq!(kept(&session, long, LONG).last(), Some(&PUTS));
     for index in 0..PLACES {
         session.give(index);
     }
-    assert_eq!(fill(), filled, "as many as before");
+    // Short samples moved out lie between the long ones, each place's bytes short of one of those.
+    let again = fill(&caches);
+    assert!(
+        again <= filled && filled - again <= 2 * (PLACES + 2),
+        "{again} {filled}"
+    );
     for index in (0..PLACES).rev() {
         session.hold(index);
         session.give(index);
     }
     let whole = Session::of(PLACES, 2 << 20).free();
-    long.retract();
-    for (cache, _) in short {
-        cache.retract();
-    }
+    let retract = |(long, short): (CacheIn, [(CacheIn, usize); 3])| {
+        long.retract();
+        for (cache, _) in short {
+            cache.retract();
+        }
+    };
+    retract(caches);
+    let caches = declare();
+    let anew = fill(&caches);
+    assert!(anew >= filled, "no fewer than before: {anew} {filled}");
+    retract(caches);
     for index in 0..PLACES {
         session.hold(index);
     }
@@ -318,6 +337,84 @@ fn a_cache_declared_in_a_full_session_outlives_every_place_borrowed() {
     for cache in &later {
         assert_eq!(kept(&session, cache, SIZE), newest(10, 10));
     }
+}
+
+/// What each cache says it keeps is what its samples' blocks are, whatever was done: puts of any length
+/// kept, withdrawn and refused, caches declared and retracted, samples moved together, and places taken
+/// and given back under puts under way. Turned red by a path that takes a sample off a cache or moves it
+/// and leaves the cache's count, or its last sample, as it was.
+#[test]
+fn what_a_cache_says_it_keeps_is_what_its_samples_take() {
+    const PLACES: usize = 3;
+    const STEPS: u32 = if cfg!(miri) { 300 } else { 12_000 };
+    let session = Session::of(PLACES, 64 * 1024);
+    let mut caches = vec![(session.declare(40), 0u32)];
+    let mut under_way: Vec<(usize, CacheRoom, usize)> = Vec::new();
+    let mut held = [false; PLACES];
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 33) as usize % below
+    };
+    let (mut borrowed, mut moved) = (0, 0);
+    for _ in 0..STEPS {
+        match next(40) {
+            0 if caches.len() < 6 => {
+                let depth = [3, 40, 100_000][next(3)];
+                caches.push((session.declare(depth), 0));
+            }
+            1 if caches.len() > 1 && under_way.is_empty() => {
+                caches.swap_remove(next(caches.len())).0.retract();
+            }
+            2..=4 => {
+                let index = next(PLACES);
+                if held[index] {
+                    session.give(index);
+                } else {
+                    session.hold(index);
+                    let puts = session.memory.get().with_table(|table| table.puts_moved());
+                    moved += puts.unwrap_or(0);
+                }
+                held[index] = !held[index];
+            }
+            5..=8 if under_way.len() < 4 => {
+                let cache = next(caches.len());
+                let size = [1, 90, 2_000, 9_000][next(4)];
+                let bytes = payload(0, size);
+                let body = numbered_body(&bytes);
+                if let Ok(room) = caches[cache].0.check_room(&body) {
+                    under_way.push((cache, room, size));
+                }
+            }
+            9..=13 if !under_way.is_empty() => {
+                let (cache, room, size) = under_way.swap_remove(next(under_way.len()));
+                let (cache, sn) = &mut caches[cache];
+                if next(2) == 0 {
+                    cache.withdraw(room);
+                } else {
+                    keep_in(cache, room, *sn, size);
+                    *sn += 1;
+                }
+            }
+            _ => {
+                let index = next(caches.len());
+                let size = [1, 40, 90, 700, 2_000, 9_000, 70_000][next(7)];
+                let (cache, sn) = &mut caches[index];
+                put(cache, *sn, size);
+                *sn += 1;
+            }
+        }
+        borrowed += u32::from(session.is_borrowing());
+        session.memory.get().with_table(|table| {
+            records::recount(table);
+        });
+    }
+    assert!(
+        borrowed > STEPS / 4 && (cfg!(miri) || moved > 20),
+        "CONTROL: {borrowed} {moved}"
+    );
 }
 
 /// Caches put into from several threads while subscribers come and go keep their newest without a hole,
