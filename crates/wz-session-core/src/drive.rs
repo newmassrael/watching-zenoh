@@ -3408,8 +3408,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
 }
 
 /// Refuse a link its node's admission did not take ([`SessionLinkActions::refuse_link`]), what it
-/// writes made under `sink`'s hold of the link's sends, and end its session where this side ends
-/// the link.
+/// writes made under `sink`'s hold of the link's sends, and end its session.
 #[cfg(all(
     feature = "link-admission",
     target_has_atomic = "ptr",
@@ -3423,18 +3422,15 @@ fn refuse_link<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) {
-    let mut ends = false;
     sink.sends(
         true,
-        crate::thin_call::Step::new(&mut || ends = actions.refuse_link()),
+        crate::thin_call::Step::new(&mut || actions.refuse_link()),
     );
-    if ends {
-        step_session(
-            engine,
-            crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
-            sink,
-        );
-    }
+    step_session(
+        engine,
+        crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
+        sink,
+    );
 }
 
 /// Ask the node again of an acceptor's link that waited for a dial of the node to end
