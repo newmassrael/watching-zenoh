@@ -27,6 +27,10 @@
 //! The samples of several caches lie between each other, so the bytes free may be enough and in no
 //! one block. The samples are moved together ([`gather`]) where a cache would otherwise lose one
 //! within its share, or a put be refused.
+//!
+//! The arena borrows the bytes of its session's subscribers' places while no subscriber holds them.
+//! What lies in one is moved out before a subscriber is declared there, the blocks of puts under way
+//! among it, so no declaration waits for a put.
 
 use core::mem::{align_of, offset_of, size_of};
 use core::num::NonZeroU32;
