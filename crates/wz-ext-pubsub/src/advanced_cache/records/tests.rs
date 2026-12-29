@@ -4,6 +4,7 @@
 use core::ptr::NonNull;
 
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, SourceRef};
+use wz_session_core::session_zid::SessionZid;
 
 use super::*;
 
@@ -480,6 +481,7 @@ struct Parts {
     attachment: Option<Vec<u8>>,
     source: Option<SourceInfo>,
     time: Option<(u64, Vec<u8>)>,
+    link_peer: Option<SessionZid>,
 }
 
 impl Parts {
@@ -496,13 +498,15 @@ impl Parts {
             attachment: sample.attachment.map(<[u8]>::to_vec),
             source: sample.source_info.map(SourceRef::to_info),
             time: sample.timestamp.map(|(time, zid)| (time, zid.to_vec())),
+            link_peer: sample.stated_link_peer(),
         }
     }
 }
 
 /// A record is read back as the sample it was written of, each part alone there or absent, an
 /// empty one told from none, whatever is there beside it, in as many bytes as it was counted: in one
-/// fewer it is not written. Turned red by a part read from another's place, a flag shared by two, an
+/// fewer it is not written. The node of its link is one of its parts in a build whose samples carry
+/// one, and none of a build whose do not. Turned red by a part read from another's place, a flag shared by two, an
 /// empty attachment read as none, or a count that is not the sum of what is laid.
 #[test]
 fn a_record_is_read_back_as_its_sample() {
@@ -528,7 +532,12 @@ fn a_record_is_read_back_as_its_sample() {
                         Some((5, Some(&b"schema"[..]))),
                     ] {
                         for attachment in [None, Some(&b""[..]), Some(&b"attached"[..])] {
-                            for payload in [&b""[..], &[0xA5; 33]] {
+                            for (payload, link_peer) in [
+                                (&b""[..], None),
+                                (&[0xA5; 33], None),
+                                (&[0xA5; 33], Some(SessionZid::from([1, 2, 3]))),
+                                (&[0xA5; 33], Some(SessionZid::from([6; 16]))),
+                            ] {
                                 let sample = SampleRef {
                                     source_info,
                                     timestamp,
@@ -536,7 +545,8 @@ fn a_record_is_read_back_as_its_sample() {
                                     attachment,
                                     qos: (written % 2 == 0).then(|| QosLevel::from_raw(0x2D)),
                                     ..SampleRef::new(key, payload, kind, reliability)
-                                };
+                                }
+                                .stating_link_peer(link_peer);
                                 let bytes = Record::bytes(&sample, 0).expect("a short sample");
                                 let mut at = vec![0xEEEE_EEEE_EEEE_EEEEu64; bytes.div_ceil(8) + 1];
                                 let record = NonNull::new(at.as_mut_ptr().cast::<Record>())
@@ -576,7 +586,7 @@ fn a_record_is_read_back_as_its_sample() {
             }
         }
     }
-    assert_eq!(written, 2 * 2 * 3 * 4 * 4 * 3 * 2, "every case");
+    assert_eq!(written, 2 * 2 * 3 * 4 * 4 * 3 * 4, "every case");
 }
 
 /// A record says every source it is written of, on both sides of each number that takes a byte

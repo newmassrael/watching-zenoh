@@ -993,7 +993,7 @@ const fn places_basis(per: PlacesPer) -> &'static CStr {
     match per {
         PlacesPer::Session => c"",
         PlacesPer::RowOf(kind) => kind_limit(kind).c_name(),
-        PlacesPer::SessionCache => c"ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
+        PlacesPer::SessionCache => c"ADVANCED_CACHE_BYTES",
     }
 }
 
@@ -2412,6 +2412,13 @@ pub struct PlaceRows {
     /// start the first cache writes: none for a session that keeps none ([`ArenaPlan::waits`]).
     #[cfg(wz_rows_late)]
     cache: (At, Count, Count),
+    /// Where it laid out the places of the ABI's advanced publishers, the bytes of one and how many:
+    /// none for a table of no place ([`ArenaPlan::waits`]).
+    #[cfg(wz_rows_late)]
+    publishers: (At, Count, Count),
+    /// Those of its advanced subscribers.
+    #[cfg(wz_rows_late)]
+    subscribers: (At, Count, Count),
     /// Where it laid the link admission's place out.
     #[cfg(feature = "link-admission")]
     admission_at: At,
@@ -2547,6 +2554,10 @@ impl PlaceRows {
         kept_places_at: At::BODY,
         #[cfg(wz_rows_late)]
         cache: (At::BODY, Count::NONE, Count::NONE),
+        #[cfg(wz_rows_late)]
+        publishers: (At::BODY, Count::NONE, Count::NONE),
+        #[cfg(wz_rows_late)]
+        subscribers: (At::BODY, Count::NONE, Count::NONE),
         #[cfg(feature = "link-admission")]
         admission_at: At::START,
         #[cfg(feature = "link-admission")]
@@ -2788,8 +2799,9 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
 
     /// What an open of this plan leaves waiting of the block it takes, where the memory commits its
     /// pages in parts: the rows after the arena, which their owner walks, where `rows` says some
-    /// wait, the slots the peers share past those kept for each, and the memory of the session's
-    /// advanced caches past what the first of them writes. `None` where nothing does.
+    /// wait, the slots the peers share past those kept for each, the places of the ABI's tables, and
+    /// the memory of the session's advanced caches past what the first of them writes. `None` where
+    /// nothing does.
     #[cfg(wz_rows_late)]
     pub(crate) fn waits(&self, rows: bool) -> Option<crate::image::TailWaits> {
         #[cfg(wz_face_spans)]
@@ -2813,6 +2825,10 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
         };
         #[cfg(not(wz_face_spans))]
         let (apart, pools) = (None, None);
+        #[cfg(wz_links_lent)]
+        let receive = self.receive_waits();
+        #[cfg(not(wz_links_lent))]
+        let receive = None;
         let (at, bytes, kept) = self.places.cache;
         let (bytes, kept) = (bytes.get(), kept.get());
         // A page past those is one that can wait.
@@ -2827,13 +2843,59 @@ impl<const ROWS: usize> LaidPlan<ROWS> {
                 kept,
             }
         });
-        (rows || apart.is_some() || pools.is_some() || cache.is_some()).then_some(
-            crate::image::TailWaits {
-                apart,
-                pools,
-                cache,
-            },
-        )
+        // Every place of a table waits for the entity it is lent to.
+        let table = |(at, stride, room): (At, Count, Count)| {
+            (!room.is_none()).then(|| crate::image::WaitingSlots {
+                at: (self.head as usize).saturating_add(at.offset()),
+                stride: stride.get(),
+                room: room.get(),
+                kept: 0,
+            })
+        };
+        let publishers = table(self.places.publishers);
+        let subscribers = table(self.places.subscribers);
+        debug_assert!(
+            publishers
+                .zip(subscribers)
+                .is_none_or(|(first, next)| first.at < next.at),
+            "the publishers' table before the subscribers' (`AbiPlaces::ROWS`)"
+        );
+        let placed = cache.is_some() || publishers.is_some() || subscribers.is_some();
+        let waits = apart.is_some() || pools.is_some() || receive.is_some() || placed;
+        (rows || waits).then_some(crate::image::TailWaits {
+            apart,
+            pools,
+            receive,
+            publishers,
+            subscribers,
+            cache,
+        })
+    }
+
+    /// The receive buffers the links share past the first two, in a plan that lays them past the rows the
+    /// open writes: the next one is committed as a link first claims it.
+    #[cfg(all(wz_rows_late, wz_links_lent))]
+    fn receive_waits(&self) -> Option<crate::image::WaitingSlots> {
+        /// The buffers an open commits: one read into and one a link keeps a part of a batch in.
+        const RX_KEPT: usize = 2;
+        let rows = self.transport.link_rows();
+        let late = ROWS_BESIDE
+            && LINKS_SHARE_POOLS
+            && self.session.face_sets.get() > 1
+            && rows.rx_buffers > RX_KEPT;
+        let stride = CountedByteCells::<core::cell::Cell<bool>>::stride_for(rows.rx_len)?;
+        late.then(|| {
+            debug_assert!(
+                rows.rx_at.is_body(),
+                "no receive buffer lies among the rows the open writes"
+            );
+            crate::image::WaitingSlots {
+                at: (self.head as usize).saturating_add(rows.rx_at.offset()),
+                stride,
+                room: rows.rx_buffers,
+                kept: RX_KEPT,
+            }
+        })
     }
 
     /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
@@ -3244,6 +3306,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // link the session may hold, and of a datagram sorted for it for each slot a datagram
             // holds while it waits.
             if shape.udp_listens > 0 {
+                // Each port reads into a slot of its own, and a datagram waits for its link in
+                // another: of no more slots than ports, none is left to wait in and no port reads.
+                let slots = if slots > shape.udp_listens {
+                    slots
+                } else {
+                    shape.udp_listens.saturating_add(1)
+                };
                 self.laid.transport.port_rx = (self.held(slots), self.laid.transport.link_bytes);
                 self.laid.transport.port_peers = self.laid.transport.links;
                 self.laid.transport.udp_ports = self.held(shape.udp_listens);
@@ -3687,7 +3756,24 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             if count != 0 && row.per.with_the_open() == opened {
                 let (part, bytes) = (ArenaPart::AbiPlaces(row.per), row.bytes(kinds));
                 if row.per.in_a_table() {
+                    #[cfg(not(wz_rows_late))]
                     self.put_table(part, count, bytes);
+                    #[cfg(wz_rows_late)]
+                    {
+                        let links = self.put_table(part, count, bytes);
+                        let at = links.past(LentByteCells::links_bytes(count));
+                        let laid = (at, self.held(bytes), self.held(count));
+                        match row.per {
+                            PlacesPer::RowOf(EntityKind::AdvancedPublisher) => {
+                                self.laid.places.publishers = laid;
+                            }
+                            PlacesPer::RowOf(EntityKind::AdvancedSubscriber) => {
+                                self.laid.places.subscribers = laid;
+                            }
+                            // Committed at the open.
+                            _ => {}
+                        }
+                    }
                 } else {
                     #[cfg(not(wz_rows_late))]
                     self.put(part, count, bytes);
@@ -4659,16 +4745,14 @@ impl EntityRows {
 
     /// What counts the ABI's places ([`PlaceRow::count`]): the rows of each kind of the session's
     /// entities, and, in a build with the advanced plane, the bytes of the arena its advanced
-    /// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` in whole granules) and its
-    /// advanced subscribers hold samples back in, a share for each it holds at once
-    /// (`HOLD_BACK_BYTES`), reserved whole at its declaration so no cache and no other subscriber
-    /// takes it.
+    /// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` in whole granules). What an
+    /// advanced subscriber holds back lies in its own place, which no cache and no other subscriber
+    /// takes a byte of.
     const fn kind_rows(&self) -> KindRows {
         let rows = KindRows::new(self.kinds);
         #[cfg(feature = "advanced")]
-        let rows = rows.holding_cache(wz_session_core::cache_arena::session_bytes(
+        let rows = rows.holding_cache(wz_session_core::cache_arena::table_bytes(
             caps::ADVANCED_CACHE_BYTES,
-            self.of_kind(EntityKind::AdvancedSubscriber),
         ));
         rows
     }
@@ -7061,7 +7145,7 @@ mod tests {
         );
         assert_eq!(
             plan.rows().last().map(|row| row.basis()),
-            Some("ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS")
+            Some("ADVANCED_CACHE_BYTES")
         );
         assert_eq!(lent_from_plan(&plan, &rows, &kinds), [1]);
     }

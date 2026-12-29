@@ -1795,8 +1795,11 @@ pub trait EventSink {
     /// made under: a link has one writer at a time, as zenoh-pico's read and lease tasks send under
     /// the transmit lock its puts take
     /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_zp_unicast_send_keep_alive`).
-    /// Whether the step was run: with `waits` it always is, behind a send that holds the link;
-    /// without, not while one does, and the read goes on. A step that can be made later is asked
+    /// With `waits` the step is always run, behind a send that holds the link; without, not while
+    /// one does, and the read goes on. Whether the step is done with for this turn: run, or kept out
+    /// by a send whose let go has the host make the session's next step due
+    /// (`SessionLinkActions::due_as_let_in`); `false` for one the next turn is to ask for at once,
+    /// this one having waited for the link in its turn. A step that can be made later is asked
     /// for without: a read that waits for a send which waits for its peer to read, whose own read
     /// waits the same way, reads nothing until one of the sends gives up. A sink around another
     /// asks that one. Defaults to running it, for a host whose read makes every send.
@@ -1944,9 +1947,10 @@ pub trait EventSink {
     }
 
     /// Whether the host leaves an answer to a get unread now, having no place for it till the get may
-    /// be handed it: a message of at most `wire` bytes that begins with `head`
-    /// ([`crate::network_message::answered_by`]). Asked where [`Self::leaves_request`] is, of each
-    /// Response and each Declare made for an Interest, before it is read, counted or admitted, and of
+    /// be handed it, or a Declare, having none for what it tells the program: a message of at most
+    /// `wire` bytes that begins with `head` ([`crate::network_message::answered_by`],
+    /// [`crate::network_message::declares`]). Asked where [`Self::leaves_request`] is, of each
+    /// Response and each Declare, before it is read, counted or admitted, and of
     /// one in fragments before its last; and a host that leaves one says so of [`Self::reads_on`].
     /// Defaults to `false`.
     fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {

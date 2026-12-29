@@ -9,9 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
-#[cfg(any(not(feature = "threads"), feature = "udp-listen"))]
-use wz_capi_port::SessionDrive;
-use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
+use wz_capi_port::{SessionApi, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
@@ -278,6 +276,72 @@ fn sources_that_fill_a_port_end_the_silent_peers_link_alone() {
             }
         }
     });
+}
+
+/// A session told to hold few datagrams of its `udp/` ports hears every link of them and takes a new
+/// peer beside those it has, on each port it listens on. Turned red by a port with no slot past the
+/// one it reads into (`Planner::transport`), which hears nobody, or by a source that gives way in the
+/// last room though the port may take it at once (`PortRows::give_way`).
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_port_of_few_slots_hears_its_links_and_takes_a_new_peer() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::WhatAmI;
+
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    let ports = if cfg!(feature = "listen-set") { 2 } else { 1 };
+    let listeners = [7447, 7448].map(|port| SocketAddr::new(SESSION_HOST, port));
+    for (slots, ports) in (1..=3).flat_map(|slots| (1..=ports).map(move |ports| (slots, ports))) {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let limits = super::entity_tables::lowered(|l| l.select_udp_port_slots(slots));
+            let listen = listeners.iter().take(ports);
+            let engine = sim.open_ip(
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .under(limits)
+                    .listen(listen.map(|at| format!("udp/{at}")).collect::<Vec<_>>()),
+            );
+            let taken: Arc<Mutex<Vec<u8>>> = Arc::default();
+            let into = Arc::clone(&taken);
+            engine
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload[0]);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let mut peers = Vec::new();
+            for at in 0..4_u8 {
+                let port = listeners[usize::from(at) % ports];
+                let peer =
+                    sim.udp_stand_in_dialling(host(3 + at), port, 0xc1 + at, WhatAmI::Client);
+                let what = format!("the link of peer {at} over {slots} slots and {ports} ports");
+                sim.reads_until(&engine, &what, || peer.established());
+                peers.push(peer);
+            }
+            sim.rest(&engine);
+            for (peer, value) in peers.iter().zip(&VALUES) {
+                peer.push(KEY, core::slice::from_ref(value));
+            }
+            sim.reads_until(&engine, "a value of each peer", || {
+                taken.lock().unwrap().len() == peers.len()
+            });
+            assert_eq!(engine.faces_up(), peers.len(), "seed {seed:#x}");
+        });
+    }
 }
 
 /// A callback that outlasts the lease keeps the port unread, and the read after it tells the peers
@@ -569,6 +633,63 @@ fn what_two_peers_said_during_a_long_callback_is_handed() {
     });
 }
 
+/// A listener the program does not read for past the bound an accept is given takes the peer all the
+/// same, wherever in the handshake its reads stopped: what the peer said meanwhile is read before its
+/// time is judged. Turned red by a bound counted from when the connection was taken, whose first
+/// late read closes the link with the peer's word unread on it: over TCP the peer's open then ends
+/// on a reset.
+#[test]
+fn a_listener_read_late_takes_the_peer_that_spoke_meanwhile() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use super::sim::SESSION_HOST;
+    use crate::CoopConfig;
+    use wz_session_core::session_timeouts::SessionTimeouts;
+    use wz_session_core::WhatAmI;
+
+    /// Where the reads stop: past every read the exchange takes in this world.
+    const PLACES: usize = 12;
+    let listener = SocketAddr::new(SESSION_HOST, 7447);
+    let host = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+    let late_ms = 3 * SessionTimeouts::spec_defaults().accepting_inactivity_ms;
+    let schemes = ["tcp", "udp"];
+    let built = if cfg!(feature = "udp-listen") { 2 } else { 1 };
+    each_seed(|seed| {
+        for (scheme, place) in (0..PLACES).flat_map(|place| {
+            schemes
+                .iter()
+                .take(built)
+                .map(move |scheme| (scheme, place))
+        }) {
+            let sim = Sim::new(seed);
+            let engine = sim.open_ip(
+                super::client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        ..config
+                    })
+                    .listen(vec![format!("{scheme}/{listener}")]),
+            );
+            let peer = match *scheme {
+                #[cfg(feature = "udp-listen")]
+                "udp" => sim.udp_stand_in_dialling(host, listener, 0xc1, WhatAmI::Client),
+                _ => sim.tcp_stand_in_dialling(host, listener, 0xc1, WhatAmI::Client),
+            };
+            for _ in 0..place {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+            // The peer says what it can before the time passes, as one the listener's stop does
+            // not touch.
+            sim.turn();
+            sim.advance_ms(late_ms);
+            let what = format!("the {scheme} link of a peer unread after {place} reads");
+            sim.reads_until(&engine, &what, || {
+                engine.faces_up() == 1 && peer.established()
+            });
+        }
+    });
+}
+
 /// A read asked for one unit of input serves the time of the links it passes over, and ends none
 /// of them at its lease while their input waits unread: two peers' values are each handed in order,
 /// though the callback of one outlasts the lease of the other. CONTROL: once everything is read,
@@ -633,5 +754,56 @@ fn a_read_of_one_unit_ends_no_link_whose_input_it_passed_over() {
         sim.reads_until(&engine, "CONTROL: the silent peers' links to end", || {
             engine.faces_up() == 0
         });
+    });
+}
+
+/// A peer whose batch comes in parts, over a time longer than its lease, is heard by each: its link
+/// stands, reads the batch once it is whole, and ends a lease after the last byte of a batch the
+/// peer stopped in. Turned red by a lease that whole batches alone put off
+/// (`LinkSession::take_input_now`), and by one that a part held still puts off
+/// (`Behind::PartCame` in `wz-runtime-coop`).
+#[test]
+fn a_peer_is_heard_by_the_parts_of_a_batch() {
+    use super::sim::SESSION_HOST;
+    use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+
+    const STEPS_A_LEASE: usize = 8;
+    /// A batch of as many KeepAlives as bytes, one byte each half of the lease.
+    const BATCH: [u8; 8] = [T_MID_KEEP_ALIVE; 8];
+    const APART: usize = STEPS_A_LEASE / 2;
+    const HEAD: [u8; 2] = (BATCH.len() as u16).to_le_bytes();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        sim.rest(&engine);
+        let at = sim
+            .dialled_from(SESSION_HOST, STAND_IN_AT)
+            .expect("the session dialled the router");
+        peer.freeze();
+        let step = || {
+            sim.advance_ms(ROUTER_LEASE_MS / STEPS_A_LEASE as u64);
+            for _ in 0..4 {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        };
+        sim.write_into(at, &HEAD);
+        for byte in 0..BATCH.len() {
+            for _ in 0..APART {
+                step();
+            }
+            assert_eq!(engine.faces_up(), 1, "byte {byte} (seed {seed:#x})");
+            sim.write_into(at, &BATCH[byte..=byte]);
+        }
+        step();
+        sim.write_into(at, &[HEAD[0], HEAD[1], BATCH[0]]);
+        // Read at the first of these, from when the lease runs.
+        for after in 0..STEPS_A_LEASE {
+            step();
+            assert_eq!(engine.faces_up(), 1, "{after} after (seed {seed:#x})");
+        }
+        step();
+        step();
+        assert_eq!(engine.faces_up(), 0, "a lease after (seed {seed:#x})");
     });
 }

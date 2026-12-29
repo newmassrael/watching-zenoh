@@ -3794,11 +3794,10 @@ pub struct SessionPolicy {
     /// `z_result_t _z_init_decode_ext(`), so it reads no peer's region name or bound and
     /// announces no bound.
     handshake_regions: HandshakeRegionsBound,
-    /// `ext-body-rules`. Upstream: zenoh-pico reads an extension entry of the reserved
-    /// encoding as one with no body (`vendor/zenoh-pico/src/protocol/codec/ext.c` @
-    /// `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
-    /// has no reader of a timestamp stack, and leaves unread the bytes a body's fields do
-    /// not read.
+    /// `ext-body-rules`. Upstream: zenoh-pico has no reader of a timestamp stack
+    /// (`vendor/zenoh-pico/src/protocol/codec/network.c` @
+    /// `z_result_t _z_push_decode_ext_cb(_z_msg_ext_t *extension, void *ctx) {`), and
+    /// leaves unread the bytes a body's fields do not read.
     ext_body_rules: ExtBodyRulesBound,
     /// `tls-material-at-link`. Upstream: zenoh reads a TLS link's files as it makes the
     /// link: a listener's as it is added, failing the open where the listener must be added

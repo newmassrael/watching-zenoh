@@ -108,7 +108,9 @@ fn silent(retransmission: bool) -> State {
 #[cfg(feature = "advanced-recovery")]
 fn source_at(last_delivered: Option<u32>) -> SourceState {
     let mut state = SourceState::new(NOW);
-    state.last_delivered = last_delivered.map(u64::from);
+    if let Some(sn) = last_delivered {
+        state.deliver(u64::from(sn));
+    }
     state
 }
 
@@ -774,28 +776,53 @@ fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
     assert_eq!(seq_mut(&mut state, &src(&[0x0F], 3)).pending_queries, 1);
 }
 
-/// Under zenoh-pico a source nothing of which was delivered asks on every beacon, a get of it
-/// out or not, each ask one more get counted; once something of it is delivered, a beacon with
-/// a get out asks nothing, as under zenoh.
-#[cfg(feature = "advanced-recovery")]
+/// A source nothing of which was delivered is asked for by a beacon only with nothing out that
+/// brings it: under zenoh-pico neither while a history get is out, whether the source was met by a
+/// sample held for it or not, nor while a get of its own is, and once by the first beacon after. Its
+/// sample is handed on as the history and the get it asked itself end. Turned red by a beacon that
+/// asks under a get that is out: the sample then waits for that one's end too.
+#[cfg(feature = "advanced-history")]
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
-fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh_pico() {
-    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 0);
-    let first = state
+fn a_beacon_asks_nothing_more_of_a_source_whose_history_is_out_under_zenoh_pico() {
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |sample: Sample| sink.lock().unwrap().push(sample.payload[0])),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    )
+    .with_contract(crate::advanced_contract::AdvancedContract::ZenohPico);
+    let own = state
+        .ingest(sequenced(5, 0xA5), true, NOW)
+        .expect("the first sample asks its source");
+    assert!(has(&state, &src(&[0x02], 7)), "CONTROL: met by its sample");
+    for hb in [5, 6, 7] {
+        assert!(state.handle_heartbeat(&[0x02], 7, hb, NOW).is_none());
+    }
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "CONTROL: held for the history"
+    );
+    state.finish_recovery(own.tag);
+    assert!(
+        state.handle_heartbeat(&[0x02], 7, 8, NOW).is_none(),
+        "its own get over, the history still brings it"
+    );
+    state.finish_history();
+    assert_eq!(*delivered.lock().unwrap(), [0xA5]);
+
+    let asked = state
         .handle_heartbeat(&[0x10], 3, 5, NOW)
         .expect("nothing out, the beacon asks from no number");
-    assert_eq!((first.from_sn, first.to_sn), (None, Some(5)));
-    let second = state
-        .handle_heartbeat(&[0x10], 3, 6, NOW)
-        .expect("nothing delivered, the beacon asks with the first get out");
-    assert_eq!((second.from_sn, second.to_sn), (None, Some(6)));
-    assert_eq!(seq_mut(&mut state, &src(&[0x10], 3)).pending_queries, 2);
-
-    seq_mut(&mut state, &src(&[0x10], 3)).last_delivered = Some(2u64);
+    assert_eq!((asked.from_sn, asked.to_sn), (None, Some(5)));
+    assert!(state.handle_heartbeat(&[0x10], 3, 6, NOW).is_none());
+    state.finish_recovery(asked.tag);
     assert!(
-        state.handle_heartbeat(&[0x10], 3, 7, NOW).is_none(),
-        "something delivered, a get out holds the beacon back"
+        state.handle_heartbeat(&[0x10], 3, 7, NOW).is_some(),
+        "its get over with nothing brought, the next beacon asks"
     );
 }
 
@@ -1404,7 +1431,7 @@ fn the_holes_a_history_of_all_leaves_are_asked_for_at_its_end() {
 fn a_subscriber_with_no_recovery_gives_up_the_hole_at_its_historys_end() {
     let (mut state, delivered, misses) = past_its_first();
     state.retransmission = false;
-    seq_mut(&mut state, &src(&[0x02], 7)).last_delivered = None;
+    seq_mut(&mut state, &src(&[0x02], 7)).delivers = false;
     let tag = state
         .handle_late_publisher(&[0x02], 7, NOW)
         .expect("the token asks the history");
@@ -1870,7 +1897,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     assert_eq!(holes, [None, Some(1)], "6 is the hole before 7");
     assert_eq!(drained.held.len(), 0, "nothing of the source is left held");
     assert_eq!(
-        drained.last_delivered,
+        drained.last_delivered(),
         Some(7),
         "the last handed on is the last delivered"
     );
@@ -2408,7 +2435,8 @@ fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
                 wz_session_core::sample::SampleKind::Put,
                 wz_session_core::reliability::Reliability::Reliable,
             )
-        };
+        }
+        .stating_link_peer(Some([8; 16].into()));
         let beside = "demo/data".len() + "schema".len() + "att".len();
         let bytes = hold_back_bytes(samples, beside + payload.len()).expect("a span");
         let mut words = vec![u64::MAX; bytes.div_ceil(8)];
@@ -2587,4 +2615,279 @@ fn a_first_sample_held_for_the_history_asks_its_source_from_no_number() {
     );
     state.finish_recovery(request.tag);
     assert_eq!(*delivered.lock().unwrap(), [0xF5, 0xF6]);
+}
+
+/// The NTP64 time of the millisecond `ms` of a test's clock.
+fn ntp64(ms: u64) -> u64 {
+    ((ms / 1000) << 32) | (((ms % 1000) << 32) / 1000)
+}
+
+/// Sample `sn` of the publisher `(0x02, 7)`, put at the millisecond `ms` of its clock.
+fn put_at(sn: u32, ms: u64, v: u8) -> Sample {
+    let mut s = Sample::new_put("demo/data", vec![v]);
+    s.source_info = Some(wz_session_core::sample::SourceInfo::new(&[0x02], 7, sn));
+    s.timestamp = Some(wz_session_core::sample::TimestampHint::new(ntp64(ms), &[0x02u8]).unwrap());
+    s
+}
+
+/// What a machine handed on, by its payload, and the holes it told, by their size.
+type Told<T> = std::sync::Arc<std::sync::Mutex<Vec<T>>>;
+
+/// A machine of one live subscription, what it hands on and the holes it tells.
+fn telling() -> (State, Told<u8>, Told<u32>) {
+    let (delivered, misses) = (Told::<u8>::default(), Told::<u32>::default());
+    let (d, m) = (delivered.clone(), misses.clone());
+    let mut handlers = MissHandlers::default();
+    handlers.register(Box::new(move |miss: Miss| {
+        m.lock().unwrap().push(miss.nb())
+    }));
+    let state = State::new(
+        owned_samples(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        handlers,
+    );
+    #[cfg(feature = "advanced-recovery")]
+    let state = state.with_retransmission(true);
+    #[cfg(feature = "advanced-history")]
+    let state = state.with_history(0, usize::MAX);
+    (state, delivered, misses)
+}
+
+/// Hand the live `sample` to `state`, whatever the build.
+fn live(state: &mut State, sample: &Sample) {
+    #[cfg(feature = "advanced-recovery")]
+    let _ = state.handle_live(&sample.record(), 1_000);
+    #[cfg(not(feature = "advanced-recovery"))]
+    state.handle(&sample.record(), 1_000);
+}
+
+/// A publisher that starts again under its session's fixed id counts from zero, and is heard from
+/// its first sample on: a live number at or behind the last, put a second or more after it. The
+/// controls, late samples of the one life, are put no later than the last and stay dropped, and so
+/// does one put less than a second after it, which two threads of one publisher send out of order.
+/// Turned red by the numbers compared alone (`SourceState::life_of`).
+#[test]
+fn a_restarted_publisher_is_heard_from_its_first_sample_on() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &put_at(sn.into(), 100_000 + u64::from(sn), sn));
+    }
+    live(&mut state, &put_at(3, 100_003, 3));
+    live(&mut state, &put_at(5, 100_005, 5));
+    live(&mut state, &put_at(4, 100_900, 4));
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4, 5],
+        "CONTROL: late samples of one life"
+    );
+    for sn in 0..=1u8 {
+        live(
+            &mut state,
+            &put_at(sn.into(), 160_000 + u64::from(sn), 0x10 + sn),
+        );
+    }
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5, 0x10, 0x11]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A publisher that put one sample in each of its lives is heard in each: the number is the same
+/// and the time is not. Turned red by a number equal to the last read as the sample itself.
+#[test]
+fn a_restarted_publishers_only_sample_is_heard() {
+    let (mut state, delivered, _misses) = telling();
+    live(&mut state, &put_at(0, 100_000, 1));
+    live(&mut state, &put_at(0, 160_000, 2));
+    assert_eq!(*delivered.lock().unwrap(), [1, 2]);
+}
+
+/// A sample of the life before that comes late, by another link, is dropped and moves no count,
+/// one put after the last that was handed on too: what follows is still heard. Turned red by a
+/// larger number alone read as the next (`Life::Before`).
+#[test]
+fn a_restarted_publisher_is_heard_past_a_late_sample_of_its_life_before() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &put_at(sn.into(), 100_000, sn));
+    }
+    live(&mut state, &put_at(0, 160_000, 0x10));
+    live(&mut state, &put_at(5, 100_000, 5));
+    live(&mut state, &put_at(9, 130_000, 9));
+    live(&mut state, &put_at(1, 160_100, 0x11));
+    live(&mut state, &put_at(2, 160_200, 0x12));
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4, 5, 0x10, 0x11, 0x12]
+    );
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A publisher heard for years after it started again is still heard: the start its samples are
+/// compared with is let go of before the comparison goes round. Turned red by a start kept for good
+/// (`SourceState::deliver`).
+#[test]
+fn a_restarted_publisher_is_heard_for_years_after() {
+    /// A year of the test's clock, in milliseconds.
+    const YEAR: u64 = 365 * 86_400_000;
+    let (mut state, delivered, _misses) = telling();
+    live(&mut state, &put_at(5, 100_000, 1));
+    live(&mut state, &put_at(0, 160_000, 2));
+    for year in 1..=6u8 {
+        live(
+            &mut state,
+            &put_at(year.into(), 160_000 + u64::from(year) * YEAR, 2 + year),
+        );
+    }
+    assert_eq!(*delivered.lock().unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// What the subscriber held back of the life before goes on first, its hole told, and then the life
+/// that began. Turned red by a count begun again with the chain still full
+/// (`State::admit`): the held sample would go on after the new ones, or never.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_restarted_publishers_samples_held_before_go_on_first() {
+    let (mut state, delivered, misses) = telling();
+    live(&mut state, &put_at(0, 100_000, 0));
+    let request = state
+        .handle_live(&put_at(2, 100_002, 2).record(), NOW)
+        .expect("the gap asks");
+    live(&mut state, &put_at(0, 160_000, 0x10));
+    assert_eq!(*delivered.lock().unwrap(), [0, 2]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+    state.finish_recovery(request.tag);
+    live(&mut state, &put_at(1, 160_001, 0x11));
+    assert_eq!(*delivered.lock().unwrap(), [0, 2, 0x10, 0x11]);
+    assert_eq!(*misses.lock().unwrap(), [1]);
+}
+
+/// A publisher whose token came again and that only answers its history is heard: the history of
+/// its new life is handed on whole, with no live sample, and what the answer brings of the life
+/// before is not handed on again, whether it was heard or not. Turned red by a reply that begins no
+/// life (`renewed` unread), or by an old answer admitted with the new.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_restarted_publishers_history_is_handed_on_and_none_of_its_life_before() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &put_at(sn.into(), 100_000 + u64::from(sn), sn));
+    }
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    for (sn, ms, v) in [
+        (4, 100_004, 4),
+        (5, 100_005, 5),
+        (0, 160_000, 0x10),
+        (1, 160_100, 0x11),
+        (5, 100_005, 5),
+        (8, 130_000, 8),
+        (2, 160_200, 0x12),
+    ] {
+        let _ = state.ingest(put_at(sn, ms, v), false, NOW);
+    }
+    state.finish_recovery(tag);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4, 5, 0x10, 0x11, 0x12]
+    );
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A live sample that begins a life while its history is asked for is held for it, and goes on
+/// after what was put before it. Turned red by the sample handed on at once, past which the history
+/// is a duplicate.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_restarted_publishers_live_sample_waits_for_its_history() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &put_at(sn.into(), 100_000, sn));
+    }
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    live(&mut state, &put_at(3, 160_300, 0x13));
+    for (sn, ms, v) in [
+        (2, 100_000, 2),
+        (9, 130_000, 9),
+        (1, 160_100, 0x11),
+        (2, 160_200, 0x12),
+    ] {
+        let _ = state.ingest(put_at(sn, ms, v), false, NOW);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5]);
+    state.finish_recovery(tag);
+    live(&mut state, &put_at(4, 160_400, 0x14));
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0, 1, 2, 3, 4, 5, 0x11, 0x12, 0x13, 0x14]
+    );
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// The same publisher on a new link is not one that started again: its token comes anew, its
+/// history is what was heard, and a put that waited may come behind the one after it. None goes on
+/// twice. Turned red by a token that alone, or with a number behind, begins a life though the
+/// sample was put before the last (`SourceState::life_of`).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_publisher_on_a_new_link_is_not_a_restarted_one() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=3u8 {
+        live(&mut state, &put_at(sn.into(), 100_000 + u64::from(sn), sn));
+    }
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    live(&mut state, &put_at(2, 100_002, 2));
+    live(&mut state, &put_at(3, 100_003, 3));
+    for sn in 0..=3u8 {
+        let _ = state.ingest(put_at(sn.into(), 100_000 + u64::from(sn), sn), false, NOW);
+    }
+    state.finish_recovery(tag);
+    live(&mut state, &put_at(4, 107_000, 4));
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A publisher that stamps nothing is known to have started again by its token come anew and a live
+/// number behind the last, which goes on at once: what its history answers cannot be told from what
+/// was heard, so none of it goes on after. Without the token, the CONTROL, and for a number equal
+/// to the last, nothing tells it from a late sample. Turned red by an unstamped sample that begins no
+/// life, or one begun with no token.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_restarted_publisher_that_stamps_nothing_is_known_by_its_token() {
+    let (mut state, delivered, misses) = telling();
+    for sn in 0..=5u8 {
+        live(&mut state, &sequenced(sn.into(), sn));
+    }
+    live(&mut state, &sequenced(2, 0x12));
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5], "CONTROL");
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    live(&mut state, &sequenced(5, 5));
+    live(&mut state, &sequenced(2, 0x12));
+    let _ = state.ingest(sequenced(1, 1), false, NOW);
+    state.finish_recovery(tag);
+    live(&mut state, &sequenced(3, 0x13));
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2, 3, 4, 5, 0x12, 0x13]);
+    assert!(misses.lock().unwrap().is_empty());
+}
+
+/// A token's word is over once its history is in and a sample went on past the last: a late one
+/// behind it begins no life. Turned red by a word kept for good (`renewed` never taken back).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_restarted_publishers_token_says_so_until_its_first_sample_past_the_last() {
+    let (mut state, delivered, _misses) = telling();
+    live(&mut state, &sequenced(0, 0));
+    live(&mut state, &sequenced(1, 1));
+    let tag = state
+        .handle_late_publisher(&[0x02], 7, NOW)
+        .expect("the token asks the history");
+    state.finish_recovery(tag);
+    live(&mut state, &sequenced(2, 2));
+    live(&mut state, &sequenced(0, 0));
+    assert_eq!(*delivered.lock().unwrap(), [0, 1, 2]);
 }

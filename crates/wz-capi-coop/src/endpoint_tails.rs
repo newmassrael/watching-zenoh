@@ -10,7 +10,7 @@
 //! and each link reads the keys of its own kind as it is made
 //! (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`).
 //! The engine's locator reader reads of an IP scheme's `#` part the keys its dial or its listener
-//! applies alone, a stream's socket buffers (`wz_runtime_coop::stream_link::endpoint_buffers`) and
+//! applies alone, a link's socket buffers (`wz_runtime_coop::stream_link::endpoint_buffers`) and
 //! where a link's socket is placed (`wz_runtime_coop::socket_place`) among them, so
 //! the open reads the rest of the config here and hands the engine the text with those pairs alone
 //! ([`engine_text`]): a key the open acts on is read into its phases, a key upstream acts on and
@@ -37,7 +37,8 @@ enum Reads {
     /// loss, a message's total wait for room and its wait with no progress, read as
     /// [`Self::Retry`]'s are.
     LinkTimes,
-    /// The kernel buffers of a stream link's socket, which the engine's locator reader reads.
+    /// The kernel buffers of a `tcp/`, a `tls/` or a `udp/` link's socket, which the engine's
+    /// locator reader reads: upstream's for the streams alone, and wz's own for `udp/`.
     SocketBuffers,
     /// Where a link's socket is bound and how its packets are marked, which the engine's locator
     /// reader reads and its stack applies (`wz_runtime_coop::socket_place`) where the build places a
@@ -62,7 +63,7 @@ enum Reads {
 
 impl Reads {
     /// Whether this engine's links of `scheme` act on the keys: the connection keys, read into the
-    /// open's phases (`crate::open_plan::PlannedOpen::of`), a stream's socket buffers and a `udp/`
+    /// open's phases (`crate::open_plan::PlannedOpen::of`), a link's socket buffers and a `udp/`
     /// socket's interface, which the engine reads itself ([`Self::handed`]), an endpoint's batch
     /// where the build states links apart from the session, its waits and its link's times where
     /// the build states those, and a `tls/` or a `quic/` endpoint's own material, which the open
@@ -110,8 +111,9 @@ fn secure_link(scheme: &str) -> bool {
 
 /// Every IP scheme the engine's locator reader reads.
 const IP: &[&str] = &["udp", "tcp", "tls", "ws", "quic", "quic-datagram"];
-/// The schemes of a link over a TCP stream's socket.
-const STREAM: &[&str] = &["tcp", "tls"];
+/// The schemes of a link whose socket the engine sizes: a TCP stream's, and a datagram link's, which
+/// upstream's leaves the system's.
+const SIZED: &[&str] = &["tcp", "tls", "udp"];
 /// The schemes of a link whose socket upstream binds by `iface` or `bind` and marks by `dscp`
 /// (`io/zenoh-links/zenoh-link-udp/src/unicast.rs` @ `let iface = config.get(BIND_INTERFACE);`,
 /// `io/zenoh-link-commons/src/quic/socket.rs` @ `dscp: parse_dscp(epconf)?,`).
@@ -160,8 +162,8 @@ const KEYS: &[(&str, Reads, &[&str])] = &[
         Reads::LinkBatch,
         BATCHED,
     ),
-    ("so_rcvbuf", Reads::SocketBuffers, STREAM),
-    ("so_sndbuf", Reads::SocketBuffers, STREAM),
+    ("so_rcvbuf", Reads::SocketBuffers, SIZED),
+    ("so_sndbuf", Reads::SocketBuffers, SIZED),
     ("iface", Reads::Interface, &["udp"]),
     ("iface", Reads::SocketPlace, BOUND_BUT_UDP),
     ("bind", Reads::SocketPlace, BOUND),
@@ -307,7 +309,7 @@ mod tests {
     }
 
     /// An IP endpoint is handed to the engine up to its `#` config, its `?` metadata kept, with
-    /// the stream buffers of a `tcp/` or `tls/` config, the interface of a `udp/` one and the retry
+    /// the socket buffers of a `tcp/`, `tls/` or `udp/` config, the interface of a `udp/` one and the retry
     /// waits of any IP config after it, each link reading its own; the CONTROL is one with no
     /// config, handed as written, as is an empty config, which no reader takes, and an endpoint of
     /// another scheme, whose link reads its own config. Turned red by a text cut elsewhere than at
@@ -350,8 +352,8 @@ mod tests {
             )
         );
         assert_eq!(
-            engine_text("udp/127.0.0.1:7447#so_rcvbuf=65536"),
-            "udp/127.0.0.1:7447"
+            engine_text("udp/127.0.0.1:7447#so_rcvbuf=65536;exit_on_failure=true"),
+            "udp/127.0.0.1:7447#so_rcvbuf=65536"
         );
         assert_eq!(
             engine_text("udp/127.0.0.1:7447#retry_period_init_ms=250;iface=lo"),
@@ -385,13 +387,13 @@ mod tests {
             "tls/127.0.0.1:7447#so_rcvbuf=65536;exit_on_failure=true",
             "udp/127.0.0.1:7447#retry_period_init_ms=250;retry_period_max_ms=4000",
             "ws/127.0.0.1:7447#retry_period_increase_factor=2",
-            "udp/127.0.0.1:7447#iface=lo",
+            "udp/127.0.0.1:7447#iface=lo;so_rcvbuf=65536",
         ] {
             assert_eq!(uncarried_key(carried), None, "{carried}");
         }
         for passed in [
             "tcp/127.0.0.1:7447#root_ca_certificate_file=ca.pem",
-            "udp/127.0.0.1:7447#so_rcvbuf=65536",
+            "ws/127.0.0.1:7447#so_rcvbuf=65536",
             "quic/127.0.0.1:7447#tls_handshake_timeout_ms=500",
             "ws/127.0.0.1:7447#iface=lo",
             "tcp/127.0.0.1:7447#tout=5",
