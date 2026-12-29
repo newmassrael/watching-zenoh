@@ -189,8 +189,8 @@ fn a_peers_key_declaration_marks_nothing_written() {
 /// The hold of a peer's declaration that moved nothing a hold's end reads is let go of as a read's: a
 /// key's, a token's no subscriber stands to hear, a subscriber's on a key no filter meets, and the
 /// undeclaration of each. One that moved something ends as every other hold does: a subscriber's on
-/// a filter's key, declared and undeclared, and the first declaration that answers an Interest,
-/// whatever its key: of a peer that answered one before, it moved nothing. Each is read in a take of
+/// a filter's key, declared and undeclared. A declaration that answers an Interest is read as any
+/// other, of a peer that answered one before and of one that did not. Each is read in a take of
 /// its own. A session stepped under its own lock keeps
 /// that lock past the record, so no hold of it is a declaration's alone. Turned red by a
 /// `DirectSink::on_declare` that tells its end nothing of what the record moved, either way.
@@ -264,7 +264,6 @@ fn a_declaration_that_moved_nothing_lets_the_session_go_as_a_read() {
         ),
         moving
     );
-    // An answer is known by its id alone, any but the initial Interest's.
     let asked = wz_session_core::extbound::INITIAL_INTEREST_ID + 1;
     let answer = || Command::AnswerSubscriber(asked, 3, ELSEWHERE);
     assert_eq!(
@@ -281,7 +280,7 @@ fn a_declaration_that_moved_nothing_lets_the_session_go_as_a_read() {
     sim.rest(&engine);
     assert_eq!(
         ends_of(&sim, &router, &engine, answer(), "the first answer"),
-        moving
+        quiet
     );
 }
 

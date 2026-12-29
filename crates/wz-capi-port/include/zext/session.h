@@ -50,8 +50,10 @@ typedef uint8_t zext_declaration_kind_t;
  *                options say not to.
  *   2 tasks      zp_start_read_task if the open did not; a program may open
  *                without it, declare, then start it.
- *                zp_start_lease_task / zp_stop_lease_task answer Z_OK and do
- *                nothing, as in zenoh-pico 1.10.
+ *                zp_start_lease_task / zp_stop_lease_task start and stop the
+ *                session's own lease task where its lease-beside-read policy
+ *                is on; elsewhere they answer Z_OK and do nothing, as in
+ *                zenoh-pico 1.10.
  * @arm-end
  * @arm(single-threaded)
  *   2 tasks      None.
@@ -331,7 +333,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
  * a read task per session ("read"), which reads every link of
  * the session, keeps each lease, dials a lost link again and runs what is
  * due, and, where link-tasks is built, after it the receive task of each
- * path that asks one (zext_config_set_path), named as its path is, then the
+ * path that asks one (zext_config_set_path), named as its path is, then,
+ * where the session's lease-beside-read policy is on, its own lease task,
+ * named "lease", which sends the keep-alives of every link of the session
+ * apart from the reads, then the
  * lease task of each path that asks one, named <path>/lease, and, where
  * link-dispatch is built, the dispatch task of each path that asks one, named
  * <path>/dispatch, which the read task's start and stop start and stop too;
@@ -351,13 +356,14 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
 
-/* How many tasks session runs, in out: its read task and its paths' receive,
- * lease and dispatch tasks, or 0 when the application drives it. */
+/* How many tasks session runs, in out: its read task, its own lease task where
+ * its lease-beside-read policy is on, and its paths' receive, lease and
+ * dispatch tasks, or 0 when the application drives it. */
 ZEXT_API z_result_t ZEXT_CALL zext_session_get_task_count(
     const z_loaned_session_t *session, size_t *out);
 
 /* The name of task index, in out: "read", a static string of the library,
- * or a path's task's name, held by the session until it is dropped. */
+ * "lease", or a path's task's name, held by the session until it is dropped. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_get_task_name(const z_loaned_session_t *session, size_t index,
                            const char **out);
@@ -437,7 +443,7 @@ typedef struct zext_task_attributes_t {
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
-  uint64_t stack_bytes; /* 0: the host's default */
+  uint64_t stack_bytes; /* 0: the host's default; of "lease", the library's */
   uint64_t affinity;    /* 0: the starting thread's CPUs */
   int32_t priority;
   zext_task_policy_t policy; /* ZEXT_TASK_POLICY_* */

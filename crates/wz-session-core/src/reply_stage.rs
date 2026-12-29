@@ -383,6 +383,66 @@ impl<'a> ReplyParts<'a> {
     #[cfg(feature = "query-reply-err")]
     pub const UNWRITABLE_PAYLOAD: &'static [u8] = b"the reply could not be written";
 
+    /// The payload of the Err that answers a query refused for want of a row ([`Self::refusal`]).
+    #[cfg(feature = "query-reply-err")]
+    pub const REFUSAL_PAYLOAD: &'static [u8] = b"too many queries kept";
+
+    /// The payload of the Err before the Final of an answer cut short ([`Self::cut`]).
+    #[cfg(feature = "query-reply-err")]
+    pub const CUT_PAYLOAD: &'static [u8] = b"the answer was cut short";
+
+    /// The Err that answers the query `rid`, of `qos`, which a session refused for want of a row
+    /// to hold it by: it names no key, as the Err zenoh's router answers a query it ends itself
+    /// with names none (`zenoh/src/net/routing/dispatcher/queries.rs` @
+    /// `wire_expr: WireExpr::empty(),`), and no responder. `None` in a build that writes no Err
+    /// (`query-reply-err`).
+    pub const fn refusal(rid: crate::wire_id::RequestId, qos: QosLevel) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        return Some(Self::of_session(
+            rid,
+            qos,
+            &ErrParts {
+                encoding: None,
+                payload: Self::REFUSAL_PAYLOAD,
+            },
+        ));
+        #[cfg(not(feature = "query-reply-err"))]
+        {
+            let _ = (rid, qos);
+            None
+        }
+    }
+
+    /// The Err a session sends before the Final of the query `rid`, of `qos`, whose answer it could
+    /// not send whole, so its requester does not take what came for the whole: it names what
+    /// [`Self::refusal`] names. `None` in a build that writes no Err (`query-reply-err`).
+    pub const fn cut(rid: crate::wire_id::RequestId, qos: QosLevel) -> Option<Self> {
+        #[cfg(feature = "query-reply-err")]
+        return Some(Self::of_session(
+            rid,
+            qos,
+            &ErrParts {
+                encoding: None,
+                payload: Self::CUT_PAYLOAD,
+            },
+        ));
+        #[cfg(not(feature = "query-reply-err"))]
+        {
+            let _ = (rid, qos);
+            None
+        }
+    }
+
+    /// The Err of the session's own to the query `rid`, of `qos`: no key and no responder.
+    #[cfg(feature = "query-reply-err")]
+    const fn of_session(
+        rid: crate::wire_id::RequestId,
+        qos: QosLevel,
+        error: &'a ErrParts<'a>,
+    ) -> Self {
+        Self::new(rid, "", None, qos, PartsKind::Err { error })
+    }
+
     /// The Err that stands in the place of this reply where its own bytes cannot be written: of
     /// the same envelope (request, key, responder, QoS), its payload
     /// `Self::UNWRITABLE_PAYLOAD`, so the query's requester reads a failure rather than a reply
@@ -463,11 +523,13 @@ pub trait RequestFinals {
     fn forget(&mut self, rid: crate::wire_id::RequestId);
 
     /// The request `rid`, whose `Final` would carry `qos`, was refused ([`Self::arrive`]
-    /// answered `false`): a keeper that answers a refused query with its `Final` alone keeps it
-    /// here ([`Arrival::answering`]). Provided as nothing: the query is refused unanswered, as
-    /// zenoh-pico refuses one it cannot build.
-    fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+    /// answered `false`): whether the dispatch goes on with it ([`Arrival::answering`]), for a
+    /// keeper that answers it once its key was read and what it reaches is known. It holds no
+    /// row, and is told owing or closed as one taken is. Provided as `false`: the query is refused
+    /// unanswered, as zenoh-pico refuses one it cannot build.
+    fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) -> bool {
         let _ = (rid, qos);
+        false
     }
 }
 
@@ -491,7 +553,8 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
     }
 
     /// [`Self::of`] for a request whose `Final` would carry `qos`: one refused is told to
-    /// `finals` with that QoS ([`RequestFinals::refused`]), for a keeper that answers it.
+    /// `finals` with that QoS ([`RequestFinals::refused`]), and arrives all the same for a keeper
+    /// that answers it.
     pub fn answering(
         finals: &'f mut F,
         rid: crate::wire_id::RequestId,
@@ -509,8 +572,7 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
         accept: Option<crate::reply_acceptance::ReplyKeyExpr>,
         qos: QosLevel,
     ) -> Option<Self> {
-        if !finals.arrive_asked(rid, accept, qos) {
-            finals.refused(rid, qos);
+        if !finals.arrive_asked(rid, accept, qos) && !finals.refused(rid, qos) {
             return None;
         }
         Some(Self { finals, rid })
@@ -845,8 +907,11 @@ mod tests {
     #[derive(Default)]
     struct Told {
         rows: usize,
+        /// Whether a request refused is gone on with.
+        answers: bool,
         arrived: alloc::vec::Vec<crate::wire_id::RequestId>,
         refused: alloc::vec::Vec<(crate::wire_id::RequestId, QosLevel)>,
+        closed: alloc::vec::Vec<crate::wire_id::RequestId>,
     }
 
     impl RequestFinals for Told {
@@ -860,12 +925,15 @@ mod tests {
 
         fn owe_final(&mut self, _rid: crate::wire_id::RequestId, _qos: QosLevel) {}
 
-        fn close(&mut self, _rid: crate::wire_id::RequestId) {}
+        fn close(&mut self, rid: crate::wire_id::RequestId) {
+            self.closed.push(rid);
+        }
 
         fn forget(&mut self, _rid: crate::wire_id::RequestId) {}
 
-        fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) {
+        fn refused(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel) -> bool {
             self.refused.push((rid, qos));
+            self.answers
         }
     }
 
@@ -905,6 +973,43 @@ mod tests {
         assert!(Arrival::asked(&mut finals, 2, Some(ReplyKeyExpr::MatchingQuery), block).is_none());
         assert_eq!(finals.arrived, [1]);
         assert_eq!(finals.refused, [(2, block)], "told once, with its QoS");
+    }
+
+    /// A request refused by a keeper that answers it arrives all the same, told to the keeper once
+    /// and ended there as one taken is; `Arrival::of`, which tells no keeper, takes none so. Turned
+    /// red by a refusal that ends the dispatch whatever its keeper said.
+    #[test]
+    fn a_refused_request_goes_on_where_its_keeper_answers_it() {
+        let block = crate::declare_ext_qos::QOS_DECLARE;
+        let mut finals = Told {
+            answers: true,
+            ..Told::default()
+        };
+        Arrival::answering(&mut finals, 7, block)
+            .expect("gone on with")
+            .close();
+        assert!(Arrival::of(&mut finals, 8).is_none(), "CONTROL: told none");
+        assert!(finals.arrived.is_empty(), "no row was taken");
+        assert_eq!(finals.refused, [(7, block)]);
+        assert_eq!(finals.closed, [7]);
+    }
+
+    /// The Err of a refused query, and of an answer cut short, names its request and its QoS, no key
+    /// and no responder, and is written so whichever key the session's Errs name, each with its own
+    /// cause. Turned red by one that names a key, or that tells the other's cause.
+    #[cfg(feature = "query-reply-err")]
+    #[test]
+    fn an_err_of_the_sessions_names_its_request_alone() {
+        let block = crate::declare_ext_qos::QOS_DECLARE;
+        for (err, cause) in [
+            (ReplyParts::refusal(7, block), ReplyParts::REFUSAL_PAYLOAD),
+            (ReplyParts::cut(7, block), ReplyParts::CUT_PAYLOAD),
+        ] {
+            let err = err.expect("a build that writes an Err");
+            assert_eq!((err.rid, err.qos, err.responder), (7, block, None));
+            assert!(matches!(err.kind, PartsKind::Err { error } if error.payload == cause));
+            assert!(WireReply::of(&err).is_keyless_err());
+        }
     }
 
     /// The bound a `static` session slot holds is zero bytes until the slot's open states the

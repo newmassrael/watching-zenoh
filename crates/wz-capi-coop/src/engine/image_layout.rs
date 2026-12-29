@@ -190,7 +190,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("claim_room", offset_of!(Engine, claim_room)));
     #[cfg(wz_owners)]
     engine.push(("owners", offset_of!(Engine, owners)));
-    #[cfg(feature = "link-tasks")]
+    #[cfg(wz_path_tasks)]
     engine.push(("paths", offset_of!(Engine, paths)));
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     engine.push(("handed_limits", offset_of!(Engine, handed_limits)));
@@ -265,7 +265,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     engine.push(("joins_groups", offset_of!(Engine, joins_groups)));
     #[cfg(any(feature = "listen", feature = "group"))]
     engine.push(("idle_wait_ms", offset_of!(Engine, idle_wait_ms)));
-    #[cfg(wz_window_waits)]
+    #[cfg(any(wz_window_waits, wz_lane_finds_lost))]
     engine.push(("waits_written", offset_of!(Engine, waits_written)));
     #[cfg(wz_answers_unsent)]
     engine.push(("refuses_unlinked", offset_of!(Engine, refuses_unlinked)));
@@ -395,7 +395,7 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
     half.push(("verdict_writes", offset_of!(Half, verdict_writes)));
     #[cfg(feature = "listen")]
     half.push(("besides", offset_of!(Half, besides)));
-    #[cfg(feature = "lease-beside-read")]
+    #[cfg(feature = "paced-window")]
     half.push(("paced_wake", offset_of!(Half, paced_wake)));
     #[cfg(all(test, any(feature = "listen", feature = "group")))]
     half.push(("due_readings", offset_of!(Half, due_readings)));
@@ -489,8 +489,9 @@ pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
 }
 
 /// The engine's own tables keep their heads alone among the fields an open writes, whatever their
-/// rows come to: their rows are the arena's (`table_rows`). Turned red by a table that holds its
-/// rows again, or by one more pointer than its rows take.
+/// rows come to: their rows are the arena's (`table_rows`). The one set of faces a put held back for
+/// an answer stands on is no table of rows: a bit for each face the build holds, counted apart. Turned
+/// red by a table that holds its rows again, or by one more pointer than its rows take.
 #[cfg(wz_rows_apart)]
 #[test]
 fn the_engines_own_tables_keep_their_heads_alone() {
@@ -500,7 +501,13 @@ fn the_engines_own_tables_keep_their_heads_alone() {
         #[cfg(feature = "ticker")]
         ("tickers", size_of::<Tickers>()),
         #[cfg(feature = "replay-cache")]
-        ("answered", size_of::<answered::Answered<Abi>>()),
+        ("answered", {
+            #[cfg(wz_owes_answers)]
+            let set = size_of::<answered::PutFaces>();
+            #[cfg(not(wz_owes_answers))]
+            let set = 0;
+            size_of::<answered::Answered<Abi>>() - set
+        }),
         #[cfg(wz_pushes_apart)]
         (
             "published",

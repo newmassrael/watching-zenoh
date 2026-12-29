@@ -753,10 +753,11 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
 }
 
 /// A publisher with two faces, the first a stream whose peer reads nothing more, makes blocking
-/// puts until one has waited its whole wait on the first face: each is answered as sent, the
-/// second face's link having taken it, and each reaches the session's own subscriber where the
-/// build carries that delivery. zenoh-pico writes a put to each peer of its transport and answers
-/// it by none of their writes
+/// puts until one has waited its whole wait on the first face: that one is told as taken in part
+/// and each before it is answered as sent, the second face's link having taken every one, and each
+/// reaches the session's own subscriber where the build carries that delivery. zenoh-pico writes a
+/// put to each peer of its transport and answers it by none of their writes, which hides from the
+/// caller a peer that never reads a put it may not lose
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {`),
 /// then hands its own subscribers what it sent
@@ -764,17 +765,30 @@ fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it
 /// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`): its put fails only
 /// where it wrote the message to no peer. CONTROL: a put waited the whole wait, and the first
 /// face's peer, reading again, was sent fewer puts than the second's. Turned red by a link's
-/// expiry answered to the caller though another link took the put (`SendWait::answer`), which
-/// the caller reads as a put that went nowhere, and which hands its own subscribers nothing.
+/// expiry another link's taking hides (`SendWait::answer`).
 #[cfg(feature = "listen")]
 #[test]
-fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_spent() {
+fn a_blocking_put_one_face_took_is_told_that_another_faces_wait_was_spent() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use wz_capi_port::SubscriberSink;
+    use wz_session_core::sample::SampleKind;
     use wz_session_core::sink::SampleRef;
 
-    each_seed(|seed| {
+    let writes = [
+        (SampleKind::Put, 0),
+        (SampleKind::Del, 0),
+        // Past a batch, so each leaves as a chain of fragments.
+        (SampleKind::Put, 3_500),
+    ];
+    let each = |of: &dyn Fn(u64, SampleKind, usize)| {
+        each_seed(|seed| {
+            writes
+                .iter()
+                .for_each(|&(kind, longer)| of(seed, kind, longer))
+        });
+    };
+    each(&|seed, kind, longer| {
         let sim = Sim::new(seed);
         let stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
         let reading = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
@@ -820,21 +834,32 @@ fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_s
         let mut sent = Vec::new();
         let mut waited = false;
         while !waited && sent.len() < PUT_AT_MOST {
-            let payload = format!("one face {}", sent.len()).into_bytes();
+            let mut payload = format!("one face {}", sent.len()).into_bytes();
+            payload.resize(payload.len() + longer, b'c');
+            if kind == SampleKind::Del {
+                payload.clear();
+            }
             let started = clock.now_us();
             let answer = publisher
                 .publish_on_wire_all(
                     KEY,
                     &WireKey::literal(),
                     &payload,
-                    &PublishOptions::put().with_congestion_control(CongestionControl::Block),
+                    &PublishOptions::put()
+                        .with_kind(kind)
+                        .with_congestion_control(CongestionControl::Block),
                 )
                 .map(drop);
             waited = clock.now_us() - started >= CLOSE_WAIT_US;
+            let expected = if waited {
+                Err(FanoutError::TookInPart)
+            } else {
+                Ok(())
+            };
             assert_eq!(
                 answer,
-                Ok(()),
-                "put {}: the second face's link took it",
+                expected,
+                "{kind:?} {} of {longer} more, waited: {waited}",
                 sent.len()
             );
             sent.push(payload);
@@ -842,6 +867,12 @@ fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_s
         assert!(
             waited,
             "CONTROL: a put waited its whole wait on the first face"
+        );
+        #[cfg(feature = "link-facts")]
+        assert_eq!(
+            SessionApi::session_link_counts(&*publisher).messages_lost_this_life,
+            1,
+            "lost on the first face's link alone"
         );
         sim.give_room(STAND_IN_AT);
         sim.rest(&publisher);
@@ -858,7 +889,7 @@ fn a_blocking_put_one_face_took_is_answered_sent_though_another_faces_wait_was_s
         assert_eq!(
             own.load(Ordering::SeqCst),
             sent.len(),
-            "each put answered as sent reached the session's own subscriber"
+            "each put a link took reached the session's own subscriber"
         );
         #[cfg(not(feature = "local-subscriber"))]
         let _ = own;
@@ -1051,7 +1082,7 @@ fn waited_put(
 /// other, whose peer reads again later and is sent it. With the first link's wait the shorter by
 /// its statement, the put ends once the second took it, before the session's whole wait; with the
 /// second's the longer by its statement, the second takes it after the session's whole wait was
-/// spent on the first. The caller is answered as sent, as the second link took the put
+/// spent on the first. The caller is told that a link was owed the put and missed it
 /// (`SendWait::answer`). Turned red by one wait for every link, by a wait that ends every link
 /// at the first one's, or by a last pass that asks a link whose wait is not spent as one whose
 /// wait is.
@@ -1075,7 +1106,11 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
             sim.withhold_room(SECOND_AT);
             sim.room_again_at(SECOND_AT, sim.clock().now_us() + reads_at_us);
             let (answer, took_us, payload) = waited_put(&sim, &publisher);
-            assert_eq!(answer, Ok(()), "the second link took it");
+            assert_eq!(
+                answer,
+                Err(FanoutError::TookInPart),
+                "the second link took it, and the first is owed it"
+            );
             assert!(
                 (reads_at_us..most_us).contains(&took_us),
                 "links stated {first:?} and {second:?}: the put ended after {took_us} us"

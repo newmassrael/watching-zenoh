@@ -280,7 +280,9 @@ fn issue_recovery_get<R, T>(
     keyexpr: &str,
     sub_keyexpr: &str,
     opts: QueryOptions,
-    finish: impl Fn(&mut State) + Clone + Send + 'static,
+    dest: Locality,
+    timeout_ms: u32,
+    finish: impl Fn(&mut State) -> Option<RecoveryRequest> + Clone + Send + 'static,
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
@@ -291,6 +293,8 @@ fn issue_recovery_get<R, T>(
     let final_states = Arc::clone(statesref);
     let final_pending = Arc::clone(pending);
     let final_finish = finish.clone();
+    let final_session = session.downgrade();
+    let final_sub = sub_keyexpr.to_owned();
     let sub = sub_keyexpr.to_owned();
     // R2505 — EVERY recovery / history GET carries `QueryTarget::All`, and it
     // is pinned HERE rather than at the three call sites because this helper is
@@ -337,8 +341,15 @@ fn issue_recovery_get<R, T>(
             // terminal Final means there is nothing left for a teardown to
             // cancel, and `finish` re-enters the state lock.
             final_pending.finish(rid);
-            let mut guard = lock_state(&final_states);
-            final_finish(&mut guard);
+            end_recovery_get(
+                final_session.upgrade().as_ref(),
+                &final_states,
+                &final_pending,
+                &final_sub,
+                dest,
+                timeout_ms,
+                &final_finish,
+            );
         },
     );
     match issued {
@@ -354,9 +365,57 @@ fn issue_recovery_get<R, T>(
                 session.cancel_pending_query(handle.rid());
             }
         }
-        Err(_) => {
-            let mut guard = lock_state(statesref);
-            finish(&mut guard);
+        Err(_) => end_recovery_get(
+            Some(session),
+            statesref,
+            pending,
+            sub_keyexpr,
+            dest,
+            timeout_ms,
+            &finish,
+        ),
+    }
+}
+
+/// The end of a recovery / history GET: run its `finish` under the [`State`] lock, then issue,
+/// with the lock released, the recovery of each hole no GET asked for. With no session left to ask,
+/// such a hole is given up, so what lies behind it is still handed on.
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+fn end_recovery_get<R, T>(
+    session: Option<&Session<R, T, Unicast>>,
+    statesref: &Arc<StateLock>,
+    pending: &Arc<PendingGets>,
+    base_keyexpr: &str,
+    dest: Locality,
+    timeout_ms: u32,
+    finish: &impl Fn(&mut State) -> Option<RecoveryRequest>,
+) where
+    R: SessionRuntime,
+    T: TimeSource + 'static,
+    SessionLinkActions<R, T>: Send + Sync + 'static,
+{
+    let mut request = finish(&mut lock_state(statesref));
+    #[cfg(feature = "ext-pubsub-advanced-history")]
+    let mut from = 0;
+    loop {
+        #[cfg(feature = "ext-pubsub-advanced-history")]
+        if request.is_none() {
+            request = lock_state(statesref).next_hole(&mut from);
+        }
+        let Some(asked) = request.take() else {
+            return;
+        };
+        match session {
+            Some(session) => issue_recovery_query(
+                session,
+                statesref,
+                pending,
+                base_keyexpr,
+                asked,
+                dest,
+                timeout_ms,
+            ),
+            None => request = lock_state(statesref).finish_recovery(asked.tag),
         }
     }
 }
@@ -445,6 +504,8 @@ fn issue_recovery_query<R, T>(
         &recovery_ke,
         base_keyexpr,
         opts,
+        dest,
+        timeout_ms,
         move |state| state.finish_recovery(tag),
     );
 }
@@ -506,7 +567,12 @@ fn issue_history_query<R, T>(
         &history_ke,
         base_keyexpr,
         opts,
-        |state| state.finish_history(),
+        dest,
+        timeout_ms,
+        |state: &mut State| {
+            state.finish_history();
+            None
+        },
     );
 }
 
@@ -564,6 +630,8 @@ fn issue_late_publisher_query<R, T>(
         &recovery_ke,
         base_keyexpr,
         opts,
+        dest,
+        timeout_ms,
         move |state| state.finish_recovery(tag),
     );
 }
@@ -628,6 +696,8 @@ fn issue_timestamped_late_publisher_query<R, T>(
         token_keyexpr,
         base_keyexpr,
         opts,
+        dest,
+        timeout_ms,
         move |state| state.finish_recovery(tag),
     );
 }
@@ -687,9 +757,14 @@ fn issue_unidentified_late_publisher_query<R, T>(
         token_keyexpr,
         base_keyexpr,
         opts,
+        dest,
+        timeout_ms,
         // The GLOBAL finish, not a per-source one: this GET was counted
         // globally because it has no source to be counted against.
-        |state| state.finish_history(),
+        |state: &mut State| {
+            state.finish_history();
+            None
+        },
     );
 }
 
@@ -833,8 +908,8 @@ fn on_late_publisher_detected<R, T>(
     }
 }
 
-/// R311y83 — run ONE period of the periodic job `job`: its requests collected
-/// under the state lock ([`State::periodic_list`]), then each GET issued
+/// R311y83 — run ONE period of the periodic job `job`: each request read under
+/// the state lock ([`State::periodic_next`]) and its GET issued
 /// OUTSIDE the lock (same re-entrancy discipline as the sample-driven path).
 /// Every periodic task of the subscriber runs this one body, the declaration's
 /// (`Job::Periodic`) and each source's (`Job::Source`).
@@ -852,9 +927,14 @@ fn run_period<R, T>(
     T: TimeSource + 'static,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
-    // Kept here until the lock is let go, so each query is issued without the state held.
-    let requests = lock_state(statesref).periodic_list(job);
-    for req in requests {
+    let mut from = 0;
+    loop {
+        // The lock is let go at the end of the statement, so each query is issued without the
+        // state held.
+        let request = lock_state(statesref).periodic_next(job, &mut from);
+        let Some(req) = request else {
+            return;
+        };
         issue_recovery_query(
             session,
             statesref,
@@ -951,16 +1031,14 @@ where
 }
 
 /// The tasks of each source's periodic job, one row for each row of the machine's
-/// table of sources, which the machine's job signal fills and empties
+/// table of sources up to the last that ran one, which the machine's job signal fills and empties
 /// ([`State::with_source_jobs`]). A start for a row that holds a task replaces it,
 /// as zenoh replaces a source's `periodic_task` (the history get's end starts
 /// every source's again); once the subscriber is taken down no start is taken.
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
 struct SourceTasks {
     closing: std::sync::atomic::AtomicBool,
-    rows: std::sync::Mutex<
-        [Option<(u64, AbortOnDropTask)>; wz_session_core::caps::MAX_ADVANCED_SOURCES],
-    >,
+    rows: std::sync::Mutex<Vec<Option<(u64, AbortOnDropTask)>>>,
 }
 
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
@@ -968,7 +1046,7 @@ impl SourceTasks {
     fn new() -> Self {
         Self {
             closing: std::sync::atomic::AtomicBool::new(false),
-            rows: std::sync::Mutex::new(core::array::from_fn(|_| None)),
+            rows: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -988,8 +1066,12 @@ impl SourceTasks {
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return false;
         }
-        let Some(row) = rows.get_mut(SourceTag::of_word(word).slot()) else {
-            return false;
+        let slot = SourceTag::of_word(word).slot();
+        if matches!(job, JobOut::Start(_)) && slot >= rows.len() {
+            rows.resize_with(slot + 1, || None);
+        }
+        let Some(row) = rows.get_mut(slot) else {
+            return matches!(job, JobOut::Stop(_));
         };
         match job {
             JobOut::Start(_) => {

@@ -220,6 +220,27 @@ pub(crate) fn counted(f: impl FnOnce()) -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
+/// The blocks of the heap a link takes for the first message it sends once it is up: none where the
+/// session's open made its buffers, and one where they are its pipeline's (`link-pipeline`,
+/// docs/design/link-buffer-supply.md section 4), whose queue makes a batch when it is first wanted
+/// and lends it again from then on.
+#[cfg(any(
+    all(feature = "push", feature = "listen"),
+    wz_promises,
+    all(
+        feature = "shared-key-ids",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    )
+))]
+pub(super) const FIRST_MESSAGE_BLOCKS: u64 = if cfg!(feature = "link-pipeline") {
+    1
+} else {
+    0
+};
+
 /// The longest block of the heap this thread takes while `f` runs, 0 where it takes none.
 #[cfg(all(
     wz_links_lent,

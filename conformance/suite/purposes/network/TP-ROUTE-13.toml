@@ -1,0 +1,9 @@
+asks = [
+    { of = "B-INT-3", words = ["After an Interest of mode final with the same id it sends no declaration for that Interest.", "and sends a peer none"] },
+    { of = "B-ROUTE-3", words = ["A router declares to a face the subscribers", "of its other faces ... an Interest the face sent", "and B-INT-3"] },
+]
+configuration = "CF-ROUTER-PEER"
+primitives = ["SESSION-OPEN"]
+with = "The UT has opened a router session; lt1, a peer, has sent an Interest of mode current and future for the subscribers that match b/**, has read the declaration of the subscriber that lt2, a client, then declared on b/*, and has sent the Interest of mode final with the same id, which the implementation has read."
+when = "lt2 undeclares its subscriber and declares it anew, and once the implementation has read both, lt1 sends an Interest on e/f, where nothing is."
+then = "lt1 reads the final declaration of that Interest, and before it neither an undeclaration nor a declaration of a subscriber."

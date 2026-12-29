@@ -74091,7 +74091,7 @@ pub const FIELDS_R101_FAMILIES: &[ValueFamily] = &[
 pub const TRANSFER_ANSWERED_R102: &[&str] = &["accepted", "busy", "refused"];
 
 /// The one cause a document names for a content it no longer has: the body was
-/// let go of to stay inside the byte ceiling ([`crate::RETIRED`]).
+/// let go of to stay inside the byte ceiling (`retired`).
 pub const RETIRED_R104: &[&str] = &[crate::RETIRED];
 
 /// The closed value sets the `fields` document states at revision 104.

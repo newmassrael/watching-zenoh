@@ -73,12 +73,22 @@ pub trait GroupLink {
 }
 
 /// What a step sends of its own at its due ([`GroupHost::write_own`]).
-#[derive(Clone, Copy)]
 pub struct OwnSends<'p> {
     /// The group's parameters, where its JOIN beacon is due.
     pub join: Option<&'p MulticastParams>,
-    /// Whether the group's keep-alive tick ends.
-    pub end_tick: bool,
+    /// The group's keep-alive tick, where it ends.
+    pub end_tick: Option<TickEnd<'p>>,
+}
+
+/// The end of a group's keep-alive tick ([`OwnSends::end_tick`]).
+pub struct TickEnd<'p> {
+    /// The step's reading, in milliseconds on the session's epoch.
+    pub now_ms: u64,
+    /// How long the tick lasts.
+    pub interval_ms: u64,
+    /// When the group's keep-alive is due next: where the next tick ends, which a holder that
+    /// paces its keep-alives after its last send counts from that send instead.
+    pub next_ms: &'p mut u64,
 }
 
 /// What the holder of a group's session sends and runs beside the session's own messages, which
@@ -91,10 +101,10 @@ pub trait GroupHost<L: GroupLink + ?Sized> {
     /// path: the JOIN beacon where `sends.join` holds the group's parameters, then the end of the
     /// group's keep-alive tick where `sends.end_tick`, a KeepAlive where nothing of the group left
     /// in the tick, by the rule a link's tick ends by
-    /// ([`crate::transmitted::Transmitted::end_tick`]) over the mark the holder's sends write, the
-    /// beacon among them. Each onto `link`, or through the holder's own send path. Whether the
-    /// holder reached its send path: where it did not, the tick ends at a later step, and a holder
-    /// that could not send its beacon owes it again itself.
+    /// ([`crate::transmitted::Transmitted::end_tick`], or the pace the session states) over the
+    /// mark the holder's sends write, the beacon among them. Each onto `link`, or through the
+    /// holder's own send path. Whether the holder reached its send path: where it did not, the tick
+    /// ends at a later step, and a holder that could not send its beacon owes it again itself.
     fn write_own<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         link: &mut L,
@@ -542,10 +552,11 @@ pub struct GroupStep<W: WordCell, P> {
     read_to_bound: bool,
     /// The link did not open: the first step reports the loss.
     lost_at_open: bool,
-    /// When the keep-alive tick that runs ends, on the session's epoch: 0 before the first step
-    /// begins one, which is due at once and ends none, and `u64::MAX` for a group whose preset
-    /// keeps no tick ([`MulticastParams::keep_alive`]). A tick never ends at 0, as it lasts at
-    /// least a millisecond.
+    /// When the keep-alive tick that runs ends, or the holder said its keep-alive is due
+    /// ([`TickEnd::next_ms`]), on the session's epoch: 0 before the first step begins one, which is
+    /// due at once and ends none, and `u64::MAX` for a group whose preset keeps no tick
+    /// ([`MulticastParams::keep_alive`]). A tick never ends at 0, as it lasts at least a
+    /// millisecond.
     #[cfg(feature = "transport-keepalive")]
     alive_due_ms: u64,
     /// How many keepalives the group sends in a lease where its endpoint states it; `None` for
@@ -733,9 +744,9 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     }
 
     /// The keep-alive tick of a group whose preset keeps one, at `now`: where the tick that runs
-    /// ends, which the holder ends ([`OwnSends::end_tick`]), when the one after it does
-    /// ([`next_due`]). The first step begins the first tick here and ends none. A tick is the
-    /// group's least lease, its own and its members'
+    /// ends, which the holder ends ([`OwnSends::end_tick`]), how long a tick lasts and when the
+    /// one after it ends ([`next_due`]). The first step begins the first tick here and ends none.
+    /// A tick is the group's least lease, its own and its members'
     /// ([`MulticastDispatcher::least_member_lease_ms`]), divided as `params` states, read anew at
     /// each tick as zenoh-pico's keep-alive task reads it at each wake.
     #[cfg(feature = "transport-keepalive")]
@@ -745,7 +756,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         params: &MulticastParams,
         table: &TableRef<'_, MAX_PEERS, G, W2>,
         held: Hold<'_>,
-    ) -> Option<u64>
+    ) -> Option<(u64, u64)>
     where
         G: TableGrowth,
         W2: MemberRow,
@@ -766,12 +777,13 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             .get(held)
             .least_member_lease_ms()
             .map_or(own_ms, |member_ms| member_ms.min(own_ms));
-        let end_ms = next_due(self.alive_due_ms, now, conf.interval_ms(least_ms));
+        let interval_ms = conf.interval_ms(least_ms);
+        let end_ms = next_due(self.alive_due_ms, now, interval_ms);
         if self.alive_due_ms == 0 {
             self.alive_due_ms = end_ms;
             return None;
         }
-        Some(end_ms)
+        Some((interval_ms, end_ms))
     }
 
     /// Whether the session ended before this step, read under the table's lock, `held` since: its
@@ -984,17 +996,21 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             // The tick ends after the beacon, whose JOIN is speech in it, as zenoh-pico's JOIN task
             // marks its transport as having transmitted.
             #[cfg(feature = "transport-keepalive")]
-            let tick = self.alive_tick(now, params, table, held);
+            let mut tick = self.alive_tick(now, params, table, held);
             #[cfg(feature = "transport-keepalive")]
-            let end_tick = tick.is_some();
+            let end_tick = tick.as_mut().map(|(interval_ms, next_ms)| TickEnd {
+                now_ms: now,
+                interval_ms: *interval_ms,
+                next_ms,
+            });
             #[cfg(not(feature = "transport-keepalive"))]
-            let end_tick = false;
-            let reached = (join.is_some() || end_tick)
+            let end_tick = None;
+            let reached = (join.is_some() || end_tick.is_some())
                 && host.write_own(link, OwnSends { join, end_tick }, stats);
             // A tick the holder could not end runs on, its end owed at the next step.
             #[cfg(feature = "transport-keepalive")]
-            if let Some(end_ms) = tick.filter(|_| reached) {
-                self.alive_due_ms = end_ms;
+            if let Some((_, next_ms)) = tick.filter(|_| reached) {
+                self.alive_due_ms = next_ms;
             }
             #[cfg(not(feature = "transport-keepalive"))]
             let _ = reached;
@@ -1005,13 +1021,16 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
 
     /// One read of the step the walk began, against `params`: the next datagram the socket holds
     /// walked into `events`, from where an earlier walk of it stopped, or kept where the walk stops
-    /// inside it before a record `events` takes no other, each counted in the walk.
+    /// inside it before a record `events` takes no other, each counted in the walk. One read behind
+    /// another of the step is stamped by a reading of `clock` made as it is read, where the step
+    /// has one: the callbacks of the one before may have run for long.
     pub fn read_one<L, H, Q, R, E, const MAX_PEERS: usize, G, W2>(
         &mut self,
         params: &MulticastParams,
         parts: &mut StepParts<'_, '_, L, H, Q, MAX_PEERS, G, W2>,
         events: &mut E,
         stats: &R,
+        clock: Option<&StepClock<'_>>,
     ) -> ReadOne
     where
         L: GroupLink + ?Sized,
@@ -1025,9 +1044,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         let link = &mut *parts.link;
         let chains = &mut *parts.chains;
         let resume = &mut self.resume;
-        let (now_ms, may_stop) = (self.walk.now_ms, self.walk.may_stop);
+        let (mut now_ms, may_stop) = (self.walk.now_ms, self.walk.may_stop);
+        let behind = clock.filter(|_| self.walk.read != 0);
         let mut stopped = None;
         let took = link.recv_with(&mut |bytes, src| {
+            if let Some(clock) = behind {
+                now_ms = clock.call(ClockAsk::MsAt(clock.call(ClockAsk::NowUs)));
+                events.goes_on(Some(now_ms));
+            }
             let walked_from = resume.take();
             // A kept datagram walked on from where it stopped was counted at its first walk.
             if walked_from.is_none() {
@@ -1261,9 +1285,13 @@ where
     // receive.
     #[inline(never)]
     fn read<F: EventSink>(&mut self, sink: &mut F) -> bool {
-        self.step
-            .read_one(self.params, self.parts, sink, self.stats)
-            != ReadOne::Empty
+        self.step.read_one(
+            self.params,
+            self.parts,
+            sink,
+            self.stats,
+            self.clock.as_ref(),
+        ) != ReadOne::Empty
     }
 
     /// The next datagram the run's reads take into `sink` after a wait, waited for where the
@@ -2158,37 +2186,64 @@ mod tests {
     }
 
     /// A run with no time to wait, the step of a read that does not wait in the socket's receive,
-    /// reads once at the step's reading what the socket holds, up to the bound: it waits for
-    /// nothing, tells its hand of no wait and reads no clock. Turned red by a run that waits where
-    /// it has no time to (`GroupStep::waits_until`), that reads a clock of its own, or that reads
-    /// past its bound.
+    /// reads once what the socket holds, up to the bound: it waits for nothing and tells its hand of
+    /// no wait. Its first datagram is stamped with the step's reading and reads no clock, and the one
+    /// behind it with a reading made as it is read, so the member it names keeps its lease from
+    /// there. Turned red by a run that waits where it has no time to (`GroupStep::waits_until`), that
+    /// reads past its bound, that reads a clock for a step of one datagram, or that stamps every
+    /// datagram with the step's reading (`GroupStep::read_one` without its `behind`).
     #[cfg(feature = "session-unicast")]
     #[test]
     fn a_run_with_no_time_to_wait_reads_what_is_held_once_and_waits_for_nothing() {
-        let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut wire = Wire::default();
-        let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
-            GroupStep::opened(&mut dispatcher, &mut wire, None);
-        let member = (join_of([0x11, 0x22, 0x33, 0x44]), at(7447));
-        wire.inbound = core::iter::repeat_n(member.clone(), 3).collect();
-        wire.waiting.push_back(member);
-        let two = NonZeroUsize::new(2).expect("two");
-        let mut hand = RunHand::default();
-        let read = run_at(
-            &mut dispatcher,
-            &mut wire,
-            &mut step,
-            two,
-            0,
-            0,
-            &Readings::of(&[]),
-            &mut hand,
-        );
-        assert_eq!(read, 2, "one walk, up to the bound");
-        assert_eq!(wire.inbound.len(), 1, "what lies past the bound is left");
-        assert!(step.read_to_bound(), "and the step says so");
-        assert!(wire.waits.is_empty() && hand.waits.is_empty(), "no wait");
-        assert_eq!(wire.waiting.len(), 1, "CONTROL: a wait had one to keep");
+        let first = (join_of([0x11, 0x22, 0x33, 0x44]), at(7447));
+        let second = (join_of([0x55, 0x66, 0x77, 0x88]), at(7448));
+        let one: (&[u64], &[SocketAddr]) = (&[], &[]);
+        let two: (&[u64], &[SocketAddr]) = (&[3_000_000], &[at(7448)]);
+        for (most, (readings, left)) in [(1, one), (2, two)] {
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let mut wire = Wire::default();
+            let mut step: GroupStep<core::cell::Cell<u64>, core::convert::Infallible> =
+                GroupStep::opened(&mut dispatcher, &mut wire, None);
+            wire.inbound = [first.clone(), second.clone(), first.clone()]
+                .into_iter()
+                .collect();
+            wire.waiting.push_back(first.clone());
+            let clock = Readings::of(readings);
+            let mut hand = RunHand::default();
+            let read = run_at(
+                &mut dispatcher,
+                &mut wire,
+                &mut step,
+                NonZeroUsize::new(most).expect("a bound of one or more"),
+                0,
+                0,
+                &clock,
+                &mut hand,
+            );
+            assert_eq!(read, most, "one walk, up to the bound");
+            assert_eq!(
+                wire.inbound.len(),
+                3 - most,
+                "what lies past the bound is left"
+            );
+            assert!(step.read_to_bound(), "and the step says so");
+            assert!(wire.waits.is_empty() && hand.waits.is_empty(), "no wait");
+            assert_eq!(wire.waiting.len(), 1, "CONTROL: a wait had one to keep");
+            assert!(
+                clock.0.borrow().is_empty(),
+                "a reading for each datagram behind the first: {most}"
+            );
+            assert_eq!(dispatcher.active_peers(), most);
+
+            wire.inbound.clear();
+            let mut quiet = |_: IterationEvent<'_, '_>| {};
+            assert!(step_at(&mut dispatcher, &mut wire, &mut step, 5_050, 1, &mut quiet).is_none());
+            let stay: Vec<SocketAddr> = dispatcher.members().map(|m| m.addr).collect();
+            assert_eq!(
+                stay, left,
+                "at 5,050 the member heard at 0 is gone, the one heard at 3,000 is not"
+            );
+        }
     }
 
     /// A run ends at its deadline, where its hand owes the session a turn, and at a hand that
@@ -2533,7 +2588,7 @@ mod tests {
                         &MulticastTxConduits::new(mask_from_res(params.seq_num_res)),
                     ));
                 }
-                if sends.end_tick {
+                if sends.end_tick.is_some() {
                     self.0.borrow_mut().push("alive");
                 }
                 true
@@ -2777,7 +2832,7 @@ mod tests {
                 ));
                 self.line.mark();
             }
-            if sends.end_tick {
+            if sends.end_tick.is_some() {
                 let line = &self.line;
                 line.end_tick(|| {
                     link.send_to_group(&[crate::wire_const::T_MID_KEEP_ALIVE]);

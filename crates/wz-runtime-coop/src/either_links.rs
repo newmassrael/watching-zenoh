@@ -772,6 +772,11 @@ where
         on_side!(EitherListener, self, listener => listener.links_wait())
     }
 
+    #[cfg(feature = "udp-listen")]
+    fn hold(&self, held: bool) {
+        on_side!(EitherListener, self, listener => listener.hold(held));
+    }
+
     fn asked_when_ready(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
     }

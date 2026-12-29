@@ -1011,9 +1011,13 @@ struct KeptChain {
     to_end: bool,
 }
 
-/// The sender of a chain its own gave up ([`SendPlace::disown_chain`]): no send is named so
+/// The sender of a chain its own gave up ([`SendPlace::give_chain`]): no send is named so
 /// (`SessionLinkActions::set_chain_sender`).
-#[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+#[cfg(all(
+    feature = "tx-kept-chain",
+    feature = "transport-fragmentation",
+    wz_data_send
+))]
 const NO_SENDER: u64 = 0;
 
 /// The digest of the bytes `body` writes (FNV-1a, 64 bits), zero for a body that refuses its
@@ -1251,17 +1255,25 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         self.state.held() || self.state.kept.is_some_and(|kept| kept.to_end)
     }
 
-    /// Have the chain the place keeps for `sender` be no one's: the next message its link has room
-    /// for cuts it, whoever sends it.
+    /// Whether the place keeps a chain under a name `of` answers for.
+    #[cfg(all(
+        feature = "replay-cache",
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation"
+    ))]
+    pub fn keeps_chain_of(&self, of: &dyn Fn(u64) -> bool) -> bool {
+        self.state.kept.is_some_and(|kept| of(kept.sender))
+    }
+
+    /// Have the chain the place keeps under a name `of` answers for be kept under `to` from here on.
+    /// Under zero, the name of no sender, it is no one's: the next message its link has room for cuts
+    /// it, whoever sends it, but for the one it was cut from, sent under a name of many messages
+    /// (`tx_deadline::MANY_MESSAGES`), which goes on with it. Given to such a name again it is held
+    /// for that sender alone, so only a chain that was kept under one is given up so.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-    pub fn disown_chain(&mut self, sender: u64) {
-        if let Some(kept) = self
-            .state
-            .kept
-            .as_mut()
-            .filter(|kept| kept.sender == sender)
-        {
-            kept.sender = NO_SENDER;
+    pub fn give_chain(&mut self, of: &dyn Fn(u64) -> bool, to: u64) {
+        if let Some(kept) = self.state.kept.as_mut().filter(|kept| of(kept.sender)) {
+            kept.sender = to;
             #[cfg(wz_chain_to_end)]
             {
                 kept.to_end = false;
@@ -2480,6 +2492,13 @@ impl PlaceState {
         let message = FragmentBody::Encoded(body);
         #[cfg(feature = "tx-kept-chain")]
         let kept = if KEEPS { self.kept.take() } else { None };
+        // Nothing of it is numbered or written, so its sender comes back with the message whole. A
+        // chain begun before the hold goes on: its peer reads nothing else on the lane until then.
+        #[cfg(wz_chain_hold)]
+        if KEEPS && kept.is_none() && deadline.holds_chain() {
+            self.release(io);
+            return Ok(PushOutcome::Congested);
+        }
         #[cfg(feature = "tx-kept-chain")]
         let mut plan = kept.map_or_else(|| self.planned(io, sns, lane), |kept| kept.plan);
         #[cfg(not(feature = "tx-kept-chain"))]
@@ -2668,7 +2687,9 @@ impl PlaceState {
     /// came back for it on its lane (`PushDeadline::of_sender`) with the message it was cut from
     /// (`KeptChain`): from the fragment that found no room, at the lane's next number, which
     /// nothing took meanwhile. Its sender back with another message cuts it, with its stop
-    /// fragment, and that message is sent as any. Another sender is answered
+    /// fragment, and that message is sent as any; an answer's, which comes back with the message it
+    /// was refused alone, lost it (`tx_deadline::answer_sender`). A chain no one comes back for goes
+    /// on with its message too, where a sender of many messages brings it. Another sender is answered
     /// congested, as a sender behind a chain is answered by the link that holds its fragments, and
     /// is the caller's to send again. Two other senders cut the kept chain with its stop fragment
     /// and are sent: a blocking one whose wait was spent (`PushDeadline::waited_out`), which
@@ -2701,11 +2722,24 @@ impl PlaceState {
         body: WireWriter<'_>,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         let kept = self.kept?;
-        let its_sender = same_sender(kept.sender, deadline.sender()) && kept.lane == lane;
-        if its_sender
-            && kept.sender == deadline.sender()
+        let sender = deadline.sender();
+        let on_lane = kept.lane == lane;
+        // A sender that names none is not the one that gave the chain up.
+        #[cfg(feature = "replay-cache")]
+        let given_up =
+            kept.sender == NO_SENDER || crate::tx_deadline::names_no_ones_answer(kept.sender);
+        #[cfg(not(feature = "replay-cache"))]
+        let given_up = false;
+        let its_sender = !given_up && same_sender(kept.sender, sender) && on_lane;
+        let comes_back = if given_up {
+            sender & MANY_MESSAGES != 0
+        } else {
+            kept.sender == sender
+        };
+        if on_lane
+            && comes_back
             && kept.plan.cuts(crate::tx_buf::encoded_len(body))
-            && (kept.sender & MANY_MESSAGES == 0 || self.digest == message_digest(body))
+            && (sender & MANY_MESSAGES == 0 || self.digest == message_digest(body))
         {
             return Some(self.chain::<true, _, _, _>(io, sns, lane, deadline, body));
         }
@@ -2713,7 +2747,7 @@ impl PlaceState {
         if !its_sender && kept.to_end {
             return Some(Ok(PushOutcome::Congested));
         }
-        let gives_way = kept.sender == NO_SENDER || deadline.waited_out();
+        let gives_way = given_up || kept.sender == NO_SENDER || deadline.waited_out();
         if !its_sender && !gives_way && !ride.reserved {
             return Some(Ok(PushOutcome::Congested));
         }
@@ -4625,14 +4659,189 @@ mod tests {
                 PushDeadline::probe(true, &conf),
             )
         };
-        place.disown_chain(8);
+        place.give_chain(&|kept| kept == 8, super::NO_SENDER);
         assert_eq!(other(&mut place), Ok(PushOutcome::Congested), "not its own");
-        place.disown_chain(7);
+        place.give_chain(&|kept| kept == 7, super::NO_SENDER);
         assert!(!place.keeps_chain_for(7));
         assert_eq!(other(&mut place), Ok(PushOutcome::Pushed));
         assert!(!place.keeps_chain_for(8), "nor kept for another");
         let seen = socket.seen();
         assert!(seen.last().is_some_and(|last| last.ends_with(b"other")));
+    }
+
+    /// A chain its sender gave up goes on with its own message alone, brought back under a name of many
+    /// messages: a message as long under such a name, and one under no name, cut it and are sent as
+    /// their own. Given to a sender again it holds every other up, and the message goes on under that
+    /// name. CONTROL: the frames of an unbroken chain. Turned red by a chain given up that is gone on
+    /// with by its length alone (`PlaceState::resume_chain`), or by one given back that others cut.
+    #[cfg(all(
+        feature = "replay-cache",
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation"
+    ))]
+    #[test]
+    fn a_chain_given_up_goes_on_with_its_own_message_alone() {
+        const OTHER: &[u8] = b"ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihg";
+        assert_eq!(OTHER.len(), LONG.len(), "CONTROL");
+        let conf = waits(0);
+        let name = crate::tx_deadline::answer_sender(7);
+        let named = |sender| PushDeadline::probe(false, &conf).of_sender(sender);
+        let unbroken = Socket::with_room(64);
+        push_by(
+            &mut place(24, false),
+            &unbroken,
+            message(true, false),
+            LONG,
+            PushDeadline::new(false, &conf),
+        )
+        .expect("CONTROL: the unbroken chain");
+        let refused = crate::tx_deadline::refused_answer(7);
+        let cases = [
+            (name, LONG, false),
+            (name, LONG, true),
+            (name, OTHER, false),
+            (super::NO_SENDER, LONG, false),
+            (super::NO_SENDER, OTHER, false),
+        ];
+        let under = [super::NO_SENDER, refused];
+        for (no_one, (back, bytes, given_back)) in under
+            .iter()
+            .flat_map(|&no_one| cases.map(|case| (no_one, case)))
+        {
+            let socket = Socket::with_room(64);
+            let mut place = place(24, false);
+            keep_a_chain_within(&mut place, &socket, named(name));
+            place.give_chain(&|kept| kept == name, no_one);
+            assert!(!place.keeps_chain_of(&|kept| kept == name));
+            if given_back {
+                place.give_chain(&|kept| kept == no_one, name);
+                assert!(place.keeps_chain_for(name));
+                assert_eq!(
+                    push_by(&mut place, &socket, message(true, false), OTHER, named(9)),
+                    Ok(PushOutcome::Congested),
+                    "held for its sender"
+                );
+            }
+            assert_eq!(
+                push_by(
+                    &mut place,
+                    &socket,
+                    message(true, false),
+                    bytes,
+                    named(back)
+                ),
+                Ok(PushOutcome::Pushed)
+            );
+            let went_on = back == name && bytes == LONG;
+            assert_eq!(
+                socket.seen() == unbroken.seen(),
+                went_on,
+                "{back:#x} given back {given_back}"
+            );
+            let end = &bytes[bytes.len() - 4..];
+            let seen = socket.seen();
+            assert!(seen.last().is_some_and(|last| last.ends_with(end)));
+            // The first fragment of the cut chain, its stop or its lead, and the message's own chain.
+            let frames = unbroken.seen().len() + if went_on { 0 } else { 2 };
+            assert_eq!(seen.len(), frames);
+            #[cfg(feature = "link-loss-count")]
+            assert_eq!(socket.lost.get(), 0, "its program was told");
+        }
+    }
+
+    /// An answer that comes back with another reply than the one it was refused has it sent whole, the
+    /// chain of the first cut, and nothing is counted lost, as it was told of the refusal. CONTROL: the
+    /// same reply goes on. Turned red by a refused reply counted as a loss (`PlaceState::resume_chain`).
+    #[cfg(all(
+        feature = "replay-cache",
+        feature = "link-loss-count",
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation"
+    ))]
+    #[test]
+    fn a_refused_reply_another_is_made_for_is_no_loss() {
+        const OTHER: &[u8] = b"ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihg";
+        let conf = waits(0);
+        let name = crate::tx_deadline::answer_sender(7);
+        let named = || PushDeadline::probe(false, &conf).of_sender(name);
+        for bytes in [LONG, OTHER] {
+            let socket = Socket::with_room(64);
+            let mut place = place(24, false);
+            keep_a_chain_within(&mut place, &socket, named());
+            assert_eq!(
+                push_by(&mut place, &socket, message(true, false), bytes, named()),
+                Ok(PushOutcome::Pushed)
+            );
+            assert_eq!(socket.lost.get(), 0);
+            let end = &bytes[bytes.len() - 4..];
+            assert!(socket.seen().last().is_some_and(|last| last.ends_with(end)));
+        }
+    }
+
+    /// A message its session holds back leaves no fragment and takes no number, whether its sender
+    /// asked once or spent its wait, and is its sender's to send again as one its link has no room
+    /// for; one that fits the frame goes, and a chain begun before the hold goes to its end. The
+    /// CONTROL is the same message once let go. Turned red by a chain begun under the hold, a number
+    /// left out for it, or a kept chain that stops there.
+    #[cfg(wz_chain_hold)]
+    #[test]
+    fn a_chain_held_back_leaves_nothing_and_takes_no_number() {
+        let conf = waits(0);
+        let asks = || PushDeadline::probe(false, &conf).of_sender(7);
+        let socket = Socket::with_room(64);
+        let mut held = place(24, false);
+        for deadline in [asks(), PushDeadline::spent(false, &conf).of_sender(7)] {
+            assert_eq!(
+                push_by(
+                    &mut held,
+                    &socket,
+                    message(true, false),
+                    LONG,
+                    deadline.holding_chain()
+                ),
+                Ok(PushOutcome::Congested)
+            );
+        }
+        assert!(socket.seen().is_empty(), "nothing left");
+        assert_eq!(
+            held.next_sn(Priority::DEFAULT, true),
+            crate::sn::from_wire(0),
+            "no number is left out"
+        );
+        assert_eq!(
+            push_by(
+                &mut held,
+                &socket,
+                message(true, false),
+                b"other",
+                asks().holding_chain()
+            ),
+            Ok(PushOutcome::Pushed),
+            "one frame goes"
+        );
+        assert_eq!(socket.seen().len(), 1);
+        assert_eq!(
+            push_by(&mut held, &socket, message(true, false), LONG, asks()),
+            Ok(PushOutcome::Pushed),
+            "CONTROL: let go"
+        );
+        assert!(socket.seen().len() > 3, "a chain of three or more");
+
+        let socket = Socket::with_room(64);
+        let mut begun = place(24, false);
+        keep_a_chain(&mut begun, &socket, &conf);
+        assert_eq!(
+            push_by(
+                &mut begun,
+                &socket,
+                message(true, false),
+                LONG,
+                asks().holding_chain()
+            ),
+            Ok(PushOutcome::Pushed),
+            "begun before the hold"
+        );
+        assert!(socket.seen().len() > 2, "to its end");
     }
 
     /// A blocking chain whose fragment past its first finds no room is kept for the sender that

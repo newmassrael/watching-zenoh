@@ -428,7 +428,22 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * waits for room on the link or the group, in place of the session's wait for
  * room, and on a link at most the lease it advertises; 0 for the session's. A
  * message that may be dropped waits no longer than that, and never longer than
- * it would without it. A message sent on several links waits on each for that link's: one whose wait
+ * it would without it. A reply made in its queryable's callback does not wait,
+ * but in a library whose every send waits for room in its call: the library
+ * keeps some for a link with no room and refuses the next at once, so a program
+ * with more to answer keeps the query with z_query_clone and answers from a
+ * thread of its own. A reply such a thread makes to a query a link brought waits
+ * for as long as the peer goes on acknowledging what it is sent, however long
+ * that takes. It is refused between one and two of its waits after the last byte
+ * the peer acknowledged: its wait is send_ms as above, or, where the link states
+ * none, 5 seconds whatever the lease, so 5 to 10 seconds after that byte; under
+ * the tx-no-progress-deadline policy it is the policy's window where that is
+ * shorter. Until such a peer acknowledges more, each later reply to it waits as
+ * a blocking put does. Since revision
+ * @abi-revision(refused-reply-told), whoever asked a query one of whose replies
+ * was refused for want of room, in the callback or once its wait was spent, is
+ * told an error before the final, though the program made that reply again. A
+ * message sent on several links waits on each for that link's: one whose wait
  * is spent is settled as the session settles an expired wait, and the message
  * goes on waiting on the rest. A put to a set of nodes, all of them or none,
  * ends at the first. retry_ms is how long the session waits after a first try
@@ -871,13 +886,15 @@ ZEXT_API bool ZEXT_CALL zext_internal_link_event_with_cause_check(
  * messages_lost_this_life, one compiled before messages_lost_every_life to
  * end at dispatch_lost, and the function writes no further than its
  * struct_size.
- * messages_lost_this_life counts the network messages the session accepted
- * for the link and did not put on the wire in the link's current life, for
- * any cause on its own side: every message of a frame the link did not write
- * or of a batch given up, one dropped for want of room, one sent in fragments
- * once. A link that comes back is a new link and starts at 0, and
- * messages_lost_every_life goes on across the links one dial brought up; a
- * group's member reports its group's link. */
+ * messages_lost_this_life counts the network messages sent for the link that
+ * the session did not put on the wire in the link's current life, for any
+ * cause on its own side and whatever the calls that sent them answered: every
+ * message of a frame the link did not write or of a batch given up, one
+ * dropped for want of room, one sent in fragments once, and each piece of a
+ * message put in pieces, a network message of its own. A link that comes
+ * back is a new link and starts at 0, and messages_lost_every_life goes on
+ * across the links one dial brought up; a group's member reports its group's
+ * link. */
 typedef struct zext_link_facts_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu

@@ -607,6 +607,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.waits_for_buffer()
     }
 
+    #[cfg(feature = "session-unicast-accept")]
+    fn may_hold_unread(&self) -> bool {
+        self.0.may_hold_unread()
+    }
+
     #[cfg(feature = "keeps-rest")]
     fn owes_write(&self) -> bool {
         self.0.owes_write()
@@ -615,6 +620,16 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
     #[cfg(feature = "keeps-rest")]
     fn owes_write_if_free(&self) -> Option<bool> {
         self.0.owes_write_if_free()
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn took_owed(&self) -> bool {
+        self.0.took_owed()
+    }
+
+    #[cfg(feature = "keeps-rest")]
+    fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
+        self.0.peer_counts()
     }
 
     #[cfg(feature = "keeps-rest")]

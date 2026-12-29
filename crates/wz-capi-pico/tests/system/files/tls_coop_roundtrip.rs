@@ -29,12 +29,14 @@
 
 use std::ffi::{CStr, CString};
 
+use wz_capi_pico::result::Z_ERR_CONFIG_LOCATOR_INVALID;
 use wz_capi_pico::{
-    ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_TLS_ENABLE_MTLS_KEY,
-    Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
-    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
-    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
-    Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
+    ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
+    Z_CONFIG_TLS_ENABLE_MTLS_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+    Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
 };
 use wz_host_test_support::kept_port::KeptPort;
 use wz_host_test_support::{localhost_cert_key_pem, named_cert_key_pem};
@@ -315,6 +317,49 @@ fn a_dial_locators_own_tls_keys_stand_over_the_sessions() {
     carries(&client, &listener);
 }
 
+/// A `tls/` endpoint that states a key its link does not read refuses the open, to dial and to listen
+/// on, with the code of a locator that cannot be read: the checks it states after such a key (the
+/// listener's name, its root, a certificate of the client's) would be made by nobody, and a check
+/// whose name is misspelt is one of nobody's too. What zenoh-pico makes of such a config is the cell
+/// `z_open 0 scene-sealed-unread-key`. The CONTROLS: with no key of its own the dial opens by the session's
+/// keys, and each check stated alone is made. Turned red by an open that passes over the key.
+#[test]
+fn a_tls_endpoint_that_states_a_key_its_link_does_not_read_opens_nothing() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let (cert, key) = localhost_cert_key_pem();
+    let (stranger, _) = localhost_cert_key_pem();
+    let presents = [
+        (Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, base64_of(&cert)),
+        (Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, base64_of(&key)),
+    ];
+    let listener = listen_by(&time, "", &presents);
+    let at = listener.at("127.0.0.1");
+    let by_the_sessions = [roots(&cert), name_check(c"false")];
+    let other_root = format!("root_ca_certificate_base64={}", text(&base64_of(&stranger)));
+    let dialled = |own: &str| dial_with(&time, &[&format!("{at}{own}")], &by_the_sessions);
+
+    opened(dialled(""), "CONTROL: the dial by the session's keys");
+    let mut unread = vec!["#verify_names_on_connect=true".to_owned()];
+    for check in ["verify_name_on_connect=true", &other_root] {
+        refused(dialled(&format!("#{check}")), "the check it states fails");
+        unread.push(format!("#none=lo;{check}"));
+        unread.push(format!("#{check};none=lo"));
+    }
+    for own in &unread {
+        let code = dialled(own).err();
+        assert_eq!(code, Some(Z_ERR_CONFIG_LOCATOR_INVALID), "{own}");
+    }
+    for own in ["#none=lo;enable_mtls=true", "#enable_mlts=true"] {
+        let port = KeptPort::take();
+        let endpoint = format!("tls/127.0.0.1:{}{own}", port.port());
+        let mut entries = vec![(Z_CONFIG_LISTEN_KEY, value(&endpoint))];
+        entries.extend_from_slice(&presents);
+        let code = Opened::asked(config(&time, &entries)).err();
+        assert_eq!(code, Some(Z_ERR_CONFIG_LOCATOR_INVALID), "{own}");
+    }
+}
+
 /// A listen locator that states the certificate chain and key listens with them, the session
 /// stating none, as zenoh-pico's listen reads the merged keys
 /// (`vendor/zenoh-pico/src/link/unicast/tls.c` @
@@ -527,6 +572,76 @@ fn a_dial_locator_of_long_material_paths_presents_its_client_certificate() {
     let time = ProgramTime::new();
     let long = "d".repeat(wz_session_core::caps::MAX_LOCATOR_LEN / 2);
     present_a_client_certificate_from(&time, &Scratch::new(&long));
+}
+
+/// A dial and a listener whose mutual TLS the sessions' configs alone state, every key before the
+/// endpoint and then every key after it, open and carry a put each way, and so does a dial that
+/// states `enable_mtls` as no to a listener that asks for no certificate. Turned red by a value of
+/// `Z_CONFIG_TLS_ENABLE_MTLS_KEY`, a key of the connect key's bucket, read as an endpoint.
+#[test]
+fn mutual_tls_of_the_sessions_keys_opens_whichever_of_them_and_the_endpoint_is_stated_first() {
+    let _program = crate::programs::admit();
+    let time = ProgramTime::new();
+    let (server, server_key) = localhost_cert_key_pem();
+    let (client, client_key) = localhost_cert_key_pem();
+    let mutual = |on: &CStr| (Z_CONFIG_TLS_ENABLE_MTLS_KEY, on.to_owned());
+    let listens = [
+        mutual(c"true"),
+        (
+            Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
+            base64_of(&client_key),
+        ),
+        (
+            Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+            base64_of(&server),
+        ),
+        (
+            Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
+            base64_of(&server_key),
+        ),
+        roots(&client),
+    ];
+    let dials = [
+        mutual(c"true"),
+        (
+            Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
+            base64_of(&client),
+        ),
+        (
+            Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
+            base64_of(&client_key),
+        ),
+        roots(&server),
+        name_check(c"false"),
+    ];
+    let open = |endpoint: (u8, CString), keys: &[(u8, CString)], keys_first: bool| {
+        let mut entries = keys.to_vec();
+        entries.insert(if keys_first { keys.len() } else { 0 }, endpoint);
+        Opened::asked(config(&time, &entries))
+    };
+    for keys_first in [true, false] {
+        let port = KeptPort::take();
+        let at = format!("tls/127.0.0.1:{}", port.port());
+        let session = opened(
+            open((Z_CONFIG_LISTEN_KEY, value(&at)), &listens, keys_first),
+            "the listener of mutual TLS",
+        );
+        let listener = Listener { session, port };
+        let dialer = opened(
+            open((Z_CONFIG_CONNECT_KEY, value(&at)), &dials, keys_first),
+            "the dial of mutual TLS",
+        );
+        carries_each_way(&dialer, &listener);
+
+        let asks_none = listen(&time, &server, &server_key);
+        let at = asks_none.at("127.0.0.1");
+        let one_way = [mutual(c"false"), roots(&server), name_check(c"false")];
+        let dialer = opened(
+            open((Z_CONFIG_CONNECT_KEY, value(&at)), &one_way, keys_first),
+            "the dial that states mutual TLS as no",
+        );
+        carries(&dialer, &asks_none);
+    }
 }
 
 /// The text of a value this file made.

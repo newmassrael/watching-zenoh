@@ -489,12 +489,20 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.passes_interests()
     }
 
+    fn goes_on(&mut self, now_ms: Option<u64>) {
+        self.0.goes_on(now_ms);
+    }
+
     fn leaves_request(&mut self) -> bool {
         self.0.leaves_request()
     }
 
     fn leaves_long_request(&mut self, wire: usize) -> bool {
         self.0.leaves_long_request(wire)
+    }
+
+    fn leaves_answer(&mut self, head: &[u8], wire: usize) -> bool {
+        self.0.leaves_answer(head, wire)
     }
 
     fn end_records(&mut self) {

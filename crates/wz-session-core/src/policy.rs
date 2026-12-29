@@ -148,8 +148,9 @@ impl SendWithoutLink {
     /// and its put answers that failure
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). A write
     /// that went to several links failed only where none of them took it. A peer that lost its last
-    /// peer still holds its transport, and a write it makes after that went to no link that could
-    /// fail it. Under `accept` such a write is answered as sent, as zenoh's put is.
+    /// peer still holds its transport, and a write it makes from then on, the one that finds the
+    /// link ended too, went to no link that could fail it; one that waited on the link did. Under
+    /// `accept` such a write is answered as sent, as zenoh's put is.
     pub fn refuses_unlinked(self) -> bool {
         matches!(in_build(self), Self::Refuse)
     }
@@ -789,6 +790,7 @@ mod tests {
         carried!(ListenInBackground, "carries-listen-in-background");
         carried!(AcceptPendingClose, "carries-accept-pending-close");
         carried!(ConcurrentReads, "carries-concurrent-reads");
+        carried!(LeaseBesideRead, "carries-lease-beside-read");
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");

@@ -16,10 +16,7 @@ use wz_session_core::lease::KeepAliveCheckOutcome;
 use super::replay::SendTo;
 #[cfg(all(
     feature = "time-base",
-    any(
-        feature = "link-tasks",
-        all(feature = "lease-beside-read", feature = "std")
-    )
+    any(wz_path_tasks, all(feature = "paced-window", feature = "std"))
 ))]
 use super::{CoopLinks, EngineCallbacks, Session};
 use super::{DynSink, LinkActions};
@@ -49,7 +46,7 @@ impl OnLease {
     }
 
     /// How many links the turn sent a KeepAlive on: those whose tick ended silent.
-    #[cfg(any(test, feature = "lease-beside-read"))]
+    #[cfg(any(test, feature = "paced-window"))]
     pub(super) fn sent(&self) -> usize {
         self.sent.get()
     }
@@ -67,10 +64,7 @@ impl OnLease {
 
 #[cfg(all(
     feature = "time-base",
-    any(
-        feature = "link-tasks",
-        all(feature = "lease-beside-read", feature = "std")
-    )
+    any(wz_path_tasks, all(feature = "paced-window", feature = "std"))
 ))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>

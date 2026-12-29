@@ -8,6 +8,12 @@
 //! to. Every other build makes them of its [`Profile`](crate::bounded::Profile).
 //! A test that reads the growable policy's own behaviour names that policy and is built only
 //! where the build keeps it.
+//!
+//! A test holds its tables by a pointer whatever the policy ([`of_build`]): the fixed policy keeps
+//! every row inline, and a test thread's stack holds few such sets in the debug profile, whose every
+//! move of one is a copy of its own.
+
+use std::boxed::Box;
 
 use crate::session_tables::{RowCallbacks, SessionTables, TableRows};
 
@@ -27,8 +33,11 @@ pub(crate) fn rows() -> TableRows {
 /// enforces a bound, held to every table's build bound, as such an open holds its tables to the
 /// rows its limits resolved; on the growable one, bound by the allocator alone.
 #[cfg(not(all(feature = "alloc", feature = "heap-tables-refused")))]
-pub(crate) fn of_build<F: RowCallbacks>() -> SessionTables<F, Built> {
-    let mut tables = SessionTables::new();
+pub(crate) fn of_build<F: RowCallbacks>() -> Box<SessionTables<F, Built>> {
+    #[cfg(feature = "alloc")]
+    let mut tables = Box::new(SessionTables::new());
+    #[cfg(not(feature = "alloc"))]
+    let mut tables: Box<SessionTables<F, Built>> = zeroed();
     if <Built as crate::bounded::Storage>::ENFORCES_CAPACITY {
         tables.limit_to(&rows());
     }
@@ -38,8 +47,23 @@ pub(crate) fn of_build<F: RowCallbacks>() -> SessionTables<F, Built> {
 /// Tables of no rows of the build's policy, held to every table's build bound and keeping at most
 /// the build's near bytes of keys, their rows and keys in memory the test process leaks.
 #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
-pub(crate) fn of_build<F: RowCallbacks>() -> SessionTables<F, Built> {
-    crate::session_tables::tests::placed(&rows(), crate::session_tables::tests::PLACED_KEY_BYTES).0
+pub(crate) fn of_build<F: RowCallbacks>() -> Box<SessionTables<F, Built>> {
+    use crate::session_tables::tests::{placed, PLACED_KEY_BYTES};
+    Box::new(placed(&rows(), PLACED_KEY_BYTES).0)
+}
+
+/// Tables that hold no row, made where they stay: on no stack.
+#[cfg(not(feature = "alloc"))]
+fn zeroed<T: crate::bounded::ZeroEmpty>() -> Box<T> {
+    let layout = std::alloc::Layout::new::<T>();
+    assert_ne!(layout.size(), 0, "tables of some bytes");
+    // SAFETY: the layout is of some bytes; a value of the type of all zero bytes is valid
+    // (`ZeroEmpty`), and the block is the global allocator's at that type's layout, as a box's is.
+    unsafe {
+        let place = std::alloc::alloc_zeroed(layout).cast::<T>();
+        assert!(!place.is_null(), "the test allocator answers");
+        Box::from_raw(place)
+    }
 }
 
 /// Tables a holder that names them by their type alone is made with ([`of_build`]).
@@ -49,7 +73,7 @@ pub(crate) trait OfBuild {
 
 impl<F: RowCallbacks> OfBuild for SessionTables<F, Built> {
     fn of_build() -> Self {
-        of_build()
+        *of_build()
     }
 }
 

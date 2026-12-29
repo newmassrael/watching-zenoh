@@ -420,11 +420,10 @@ mod refused_asks {
     #[cfg(feature = "liveliness-get")]
     #[test]
     fn a_liveliness_get_the_egress_rules_deny_ends_at_once_with_no_reply() {
-        use wz_session_core::reply_sink::DeadlineTold;
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let (router, engine) = opened(&sim);
-            let tokens = || GetOf::tokens(300_000, DeadlineTold::Reply);
+            let tokens = || GetOf::tokens(300_000);
             let before = router.seen(|s| s.interests);
 
             let (issued, _allowed) = ask(&engine, "lab/open/a", tokens());

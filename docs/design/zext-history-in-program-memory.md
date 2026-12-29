@@ -164,7 +164,8 @@ span's room for records is refused under that policy too. Records are packed rat
 shorter samples take less and the same bytes hold more of them. The bytes have no teardown of their
 own while attached: they go back through the release the program named, once the subscriber's part is
 gone. One difference remains: how many sources one subscriber orders is the build's
-(`MAX_ADVANCED_SOURCES`, a table in each subscriber), not sized by the lent bytes.
+(`MAX_ADVANCED_SOURCES`, a table in each subscriber), not sized by the lent bytes. Past sixteen the
+rows take room of the lent bytes, as publishers are met.
 
 ## 5. Engines
 

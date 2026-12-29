@@ -1086,6 +1086,7 @@ mod tests {
                 ("CF-ROUTER-ONE", one("router listen-on")),
                 ("CF-ROUTER-TWO", one("router listen-on")),
                 ("CF-ROUTER-THREE", one("router listen-on")),
+                ("CF-ROUTER-PEER", one("router listen-on")),
             ]
         );
     }

@@ -15,6 +15,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
 use super::{client_config, config_zid};
+#[cfg(feature = "declare")]
 use crate::engine::BetweenLetGoes;
 use crate::CoopConfig;
 
@@ -130,6 +131,7 @@ fn a_count_of_the_links_lets_the_session_go_and_writes_nothing() {
             let first = SessionApi::session_link_counts(&**side);
             assert_eq!((first.dialled, first.accepted), up, "seed {seed:#x}");
             assert_eq!(SessionApi::session_link_counts(&**side), first);
+            #[cfg(feature = "declare")]
             assert_eq!(side.let_goes_written(BetweenLetGoes::Nothing), 0);
         }
     });

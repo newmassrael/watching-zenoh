@@ -244,6 +244,25 @@ pub(super) fn profile() -> GroupProfile {
 
 /// A peer's config that dials nothing and joins `endpoint`.
 pub(super) fn member_config(member: u8, endpoint: &str) -> crate::tests::Stated {
+    joining(member, endpoint, profile())
+}
+
+/// [`member_config`], whose group states `max_sessions` as the members it holds at most.
+#[cfg(all(feature = "host-pages", feature = "threads", feature = "push"))]
+pub(super) fn capped_config(
+    member: u8,
+    endpoint: &str,
+    max_sessions: Option<usize>,
+) -> crate::tests::Stated {
+    let profile = GroupProfile {
+        max_sessions,
+        ..profile()
+    };
+    joining(member, endpoint, profile)
+}
+
+/// A peer's config that dials nothing and joins `endpoint` under `profile`.
+fn joining(member: u8, endpoint: &str, profile: GroupProfile) -> crate::tests::Stated {
     client_config()
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
@@ -252,7 +271,7 @@ pub(super) fn member_config(member: u8, endpoint: &str) -> crate::tests::Stated 
         })
         .joining(vec![GroupJoin {
             endpoint: endpoint.to_owned(),
-            profile: profile(),
+            profile,
             is_shm: false,
             declarations: GroupDeclarations::Entities,
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
@@ -347,7 +366,7 @@ pub(super) fn open_in_world(
     feature = "listen",
     feature = "threads"
 ))]
-const TURN_MS: u64 = 5;
+pub(super) const TURN_MS: u64 = 5;
 
 /// The turns a wait of [`Turns`] takes before it names the run stalled: a guard against a hang,
 /// never a verdict, past the members' lease ([`profile`]).
@@ -492,8 +511,52 @@ impl Turns {
         Ok(engine)
     }
 
-    /// The world's clock: what an open that waited for nothing leaves where it was.
-    #[cfg(all(feature = "multicast-beside-unicast", feature = "threads"))]
+    /// [`Self::open`], the session's arena taken of `memory`.
+    #[cfg(all(
+        feature = "host-pages",
+        feature = "threads",
+        feature = "push",
+        any(target_os = "linux", target_os = "android")
+    ))]
+    pub(super) fn open_over(
+        &self,
+        network: &Arc<Network>,
+        member: u8,
+        config: crate::tests::Stated,
+        memory: crate::arena::AnyMemory,
+    ) -> Result<EngineHold<WorldMember>, OpenError> {
+        let policy = crate::engine::resolve_policy(&config);
+        let engine = WorldMember::open_made_in(
+            member_links(network, member, &config),
+            self.sim.clock(),
+            self.sim.entropy(),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )?;
+        self.members.borrow_mut().push(engine.clone());
+        Ok(engine)
+    }
+
+    /// The world's clock, which a callback that takes its time moves.
+    #[cfg(all(wz_keeps_between, feature = "threads", feature = "app-transport"))]
+    pub(super) fn clock(&self) -> super::sim::SetClock {
+        self.sim.clock()
+    }
+
+    /// The world's clock: what an open that waited for nothing leaves where it was, and what a
+    /// group's silence is measured by.
+    #[cfg(any(
+        all(feature = "multicast-beside-unicast", feature = "threads"),
+        all(
+            feature = "keep-alive-after-send",
+            any(feature = "listen", feature = "threads")
+        )
+    ))]
     pub(super) fn now_us(&self) -> u64 {
         wz_runtime_coop::ClockSource::now_us(&self.sim.clock())
     }
