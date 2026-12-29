@@ -15,6 +15,8 @@ use wz_session_core::link_restriction::LinkSlot;
 
 use crate::abi::{z_loaned_keyexpr_t, z_owned_keyexpr_t};
 use crate::call_cause::{last, Failure, Why};
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+use crate::ffi::SendPtr;
 use crate::keyexpr::{
     z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_from_str, z_keyexpr_move, z_undeclare_keyexpr,
 };
@@ -39,8 +41,9 @@ use crate::pubsub::{
 use crate::pubsub::{z_publisher_loan, z_publisher_put};
 use crate::querier::{z_declare_querier, z_owned_querier_t, z_querier_drop, z_querier_move};
 use crate::query::{
-    z_closure_query, z_closure_query_move, z_declare_queryable, z_owned_closure_query_t,
-    z_owned_queryable_t, z_queryable_drop, z_queryable_move,
+    z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
+    z_owned_closure_query_t, z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop,
+    z_query_loan, z_query_move, z_query_reply, z_queryable_drop, z_queryable_move,
 };
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -935,4 +938,139 @@ fn a_flush_a_full_link_refuses_tells_the_room() {
     assert_eq!(last(), next(before, code, LinkCauseKind::SendRoom));
     world.read_again();
     world.end([client, listening]);
+}
+
+/// Keep the query the callback is lent at `context`.
+unsafe extern "C" fn keep_query(query: *const z_loaned_query_t, context: *mut c_void) {
+    assert_eq!(z_query_clone(&mut *context.cast(), query), Z_OK);
+}
+
+/// What becomes of the link a query came by before the reply to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Query {
+    /// The network reset it, its end not read yet.
+    Reset,
+    /// The network reset it, and the session read its end.
+    ResetRead,
+    /// Its peer reads nothing.
+    Full,
+    /// Its session was closed.
+    Closed,
+    /// The reply is made inside the session's own send on it.
+    InSend,
+}
+
+/// A reply its query's link did not take tells why: the link's end, the want of room of one that
+/// stands, or the state of a session closed or in its own transport's send. The CONTROL is the reply
+/// made before. Turned red by a refused reply told as a failure of a cause unknown.
+#[test]
+#[cfg(all(not(wz_additional_apart), feature = "config-policy"))]
+fn a_reply_its_link_refuses_tells_why() {
+    /// More replies than a link of any test build holds unsent.
+    const FILL_AT_MOST: usize = 5_000;
+    /// How far the world's time moves at each look.
+    const STEP_MS: u64 = 100;
+    let slot = LinkSlot::listener(0).map(LinkSlot::get);
+    let link = |kind, native| Why {
+        kind,
+        native,
+        links_lost: 1,
+        slot,
+    };
+    let state = Why::of(LinkCauseKind::WrongState);
+    let mut told = Vec::new();
+    for (meets, why) in [
+        (Query::Reset, link(LinkCauseKind::Reset, 104)),
+        (Query::ResetRead, link(LinkCauseKind::Reset, 104)),
+        (Query::Full, link(LinkCauseKind::SendRoom, 0)),
+        (Query::Closed, state),
+        (Query::InSend, state),
+    ] {
+        let world = World::moving(STEP_MS);
+        let mut serving = world.listening();
+        let asking = world.dialling();
+        // SAFETY: sessions of the world's; every value is this frame's, which outlives the callback.
+        unsafe {
+            let zs = z_session_loan(serving.place());
+            let mut kept: z_owned_query_t = zeroed();
+            let mut closure: z_owned_closure_query_t = zeroed();
+            let at = (&raw mut kept).cast();
+            assert_eq!(
+                z_closure_query(&mut closure, Some(keep_query), None, at),
+                Z_OK
+            );
+            let mut queryable: z_owned_queryable_t = zeroed();
+            let answers = z_closure_query_move(&mut closure);
+            let on = key("demo/reply");
+            assert_eq!(
+                z_declare_queryable(zs, &mut queryable, &on, answers, null()),
+                Z_OK
+            );
+            world.turns_to_rest();
+            let mut closure: z_owned_closure_reply_t = zeroed();
+            assert_eq!(z_closure_reply(&mut closure, None, None, null_mut()), Z_OK);
+            let closure = z_closure_reply_move(&mut closure);
+            let far = z_session_loan(asking.place());
+            assert_eq!(z_get(far, &on, c"".as_ptr(), closure, null_mut()), Z_OK);
+            world.turns_until("the query", || {
+                crate::query::z_internal_query_check(&raw const kept)
+            });
+            let query = SendPtr(z_query_loan(&raw const kept).cast_mut().cast());
+            let reply = move || {
+                let query = query;
+                let mut payload: z_owned_bytes_t = zeroed();
+                let bytes = [b'x'; 1000];
+                let copied = z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len());
+                assert_eq!(copied, Z_OK);
+                let on = key("demo/reply");
+                z_query_reply(query.0.cast(), &on, z_bytes_move(&mut payload), null())
+            };
+            assert_eq!(reply(), Z_OK, "CONTROL: {meets:?}");
+            world.turns_to_rest();
+            world.refuse_dials();
+            let answered = match meets {
+                Query::Reset | Query::ResetRead => {
+                    world.fault(&serving, Fault::Reset);
+                    if meets == Query::ResetRead {
+                        world.turns_to_rest();
+                    }
+                    (reply(), last().why)
+                }
+                Query::Full => {
+                    world.stop_reading(&asking, 0);
+                    let refused = (0..FILL_AT_MOST)
+                        .map(|_| reply())
+                        .find(|code| *code != Z_OK);
+                    (refused.expect("the link fills"), last().why)
+                }
+                Query::Closed => {
+                    assert_eq!(world.close(&mut serving), Z_OK);
+                    (reply(), last().why)
+                }
+                Query::InSend => {
+                    let inside = std::sync::Arc::new(std::sync::Mutex::new(None));
+                    let into = std::sync::Arc::clone(&inside);
+                    world.call_inside_next_send(&serving, move || {
+                        *into.lock().unwrap() = Some((reply(), last().why));
+                    });
+                    assert_eq!(reply(), Z_OK, "the reply the send is of");
+                    let made = inside.lock().unwrap().take();
+                    made.expect("the send was made")
+                }
+            };
+            let code = if meets == Query::Closed {
+                Z_ERR_SESSION_CLOSED
+            } else {
+                Z_ERR_TRANSPORT_TX_FAILED
+            };
+            if answered != (code, why) {
+                told.push((meets, answered));
+            }
+            world.read_again();
+            z_query_drop(z_query_move(&mut kept));
+            z_queryable_drop(z_queryable_move(&mut queryable));
+        }
+        world.end([asking, serving]);
+    }
+    assert_eq!(told, []);
 }
