@@ -238,22 +238,27 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *   no call      waits for a transport event: a step waits for nothing, a
  *                send the transport cannot take now is held in the link's
  *                send ring and refused past it, the ring holding one batch
- *                at the least: a put or a delete past it is refused with
- *                ZEXT_ERR_TRANSPORT_TX_FAILED, Z_CONGESTION_CONTROL_DROP as
- *                BLOCK: none is dropped and answered Z_OK, as zenoh-pico
- *                answers no send it did not make. A put whose fragments
- *                the ring does not hold at once is refused at the first
- *                fragment it has no room for, the ones before it sent; the
- *                same put made again after a step goes on from that
- *                fragment, so a sample past the ring is sent whole once
- *                over the steps it takes. Any other message of the session
- *                the ring has room for lets the cut one go; one it has no
- *                room for either is refused and leaves the cut one to go
- *                on. The close offers its Close once. In a build without
- *                app-transport the session's links are the system's
- *                sockets, whose room the system makes: a put waits for it,
- *                and a DROP one is dropped, as in a session the library
- *                drives.
+ *                at the least. A put or a delete that may be dropped
+ *                (Z_CONGESTION_CONTROL_DROP) answers as in a session the
+ *                library drives: Z_OK where a link took it, and
+ *                ZEXT_ERR_TRANSPORT_TX_FAILED where none did; each link
+ *                that did not take it counts it in messages_lost_this_life
+ *                (zext/links.h), one made again as another. One that may
+ *                not be dropped (Z_CONGESTION_CONTROL_BLOCK) is refused
+ *                with ZEXT_ERR_TRANSPORT_TX_FAILED where any link had no
+ *                room for it: each such link counts it where another took
+ *                it, and none does where no link did. A put whose
+ *                fragments the ring does not hold at once stops at the
+ *                first fragment it has no room for, the ones before it
+ *                sent; refused, the same put made again after a step goes
+ *                on from that fragment, so a sample past the ring is sent
+ *                whole once over the steps it takes. Any other message of
+ *                the session the ring has room for lets the cut one go; one
+ *                it has no room for leaves the cut one to go on. The close
+ *                offers its Close once. In a build without app-transport
+ *                the session's links are the system's sockets, whose room
+ *                the system makes: a put waits for it, and a DROP one is
+ *                dropped, as in a session the library drives.
  *   before the   session holds a transport (a link up, a listener that
  *   transport    listens, or a group joined), a declaration is kept and
  *                declared once a link comes up, and nothing of a write is
@@ -702,7 +707,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
  * refused ZEXT_ERR_SESSION_NOT_STARTED, an armed task staying armed.
  * @arm-end
  * Since revision @abi-revision(open-start-later).
- * Requires: open-declared. Experimental. */
+ * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_start(const z_loaned_session_t *session);
 

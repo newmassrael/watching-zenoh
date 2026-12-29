@@ -72,7 +72,8 @@ where
                 self.give_chain_on(answer.generation, &others, 0);
             }
             let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
-                // The room the link makes is that of a send ahead of this one in its line.
+                // The room the link makes is that of what goes ahead of this one in its line: another's
+                // send, or the answers held for the link before it.
                 #[cfg(wz_replies_in_line)]
                 {
                     let keeps = || {
