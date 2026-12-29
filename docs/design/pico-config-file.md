@@ -102,7 +102,10 @@ written to a key by either door: an insert after the file replaces the file's va
 after an insert replaces it for the keys the file states and no other. A second document writes the
 keys it states; a key only the first stated keeps its value. The `zext` layer keeps its order-free
 layering (`zext_config_set_policy` and `zext_config_set_profile` over the document, whatever the order; a
-second document replaces the first's layer).
+second document replaces the first's layer whole, whether or not it has a `zext` member). What a member beside
+`zext` states that no key holds, the waits of `congestion_control` and the keys of `scouting/gossip`, stands as
+a key's value does, until a document states it again; the entries of `zext/listen-entries` go with the listen
+list they name.
 Reason: pico's config is one flat map of numbered keys whose values `zp_config_get` lends back,
 with no record of which door wrote a value; a layer under the inserts would need the open and
 `zp_config_get` to read two places. The order is zenoh-c's own: `zc_config_from_file` makes the

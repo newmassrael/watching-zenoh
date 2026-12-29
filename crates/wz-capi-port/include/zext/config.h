@@ -112,7 +112,9 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * place of the one the document names. zext_config_apply_document hands the
  * config a zenoh JSON5 document, so the document a zenoh-c program opens with
  * configures these sessions alike; a second call replaces what the first's
- * zext member stated. Since revision
+ * zext member stated, all of it, whether or not the second document has the
+ * member, and leaves every other value the first stated and the second does
+ * not. Since revision
  * @abi-revision(cfgfile-1207-document-members) its other members are read
  * too, where before every one was stepped over: its mode, the endpoints and
  * timeouts of connect and listen, its scouting and its timestamping are

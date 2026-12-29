@@ -95,6 +95,13 @@ fn each_unicast_locator_is_written_then_its_entrys_binds() {
             Some("tcp/192.0.2.1:7447"),
             "the key's one value is its first address"
         );
+        let held = (listens(&config), shares(&config, 4));
+        assert_eq!(config.document("{ zext: { version: 1 } }"), Z_OK);
+        assert_eq!(
+            (listens(&config), shares(&config, 4)),
+            held,
+            "an entry goes with the list, not with the member of the document"
+        );
     }
     let zenohs = r#"{ listen: { endpoints: ["tcp/192.0.2.1:7447", "tcp/192.0.2.1:7448"] } }"#;
     let mut config = Config::new();
