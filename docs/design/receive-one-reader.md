@@ -804,8 +804,8 @@ the door's process-wide table (`ffi::callback_table`, a table of one entry in a 
   its room and its count of refusals. The set's tests run two threads beside the owner, each
   nesting, out of the middle of the list and off its head, and a section that unwinds; the
   interpreter's lane reads them (`os::`, the unit `host-os`). Not moved: the answer heads of the
-  engine's queries (`Heads<CALLBACK_THREADS>`), a value per thread rather than a set, which
-  `CALLBACK_THREADS` now bounds alone.
+  engine's queries, a value per thread rather than a set. The limit that counted the threads,
+  `CALLBACK_THREADS`, is retired: nothing of the build bounds them.
 
 **Expected bytes** (estimates before the code, on the 12-02 ruler): api (`pico-api-coop-nostd`,
 `threads`) -1.0 to -2.5 KB, client (`pico-client-coop-nostd`) -0.3 to -0.8 KB.
