@@ -23524,8 +23524,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The turn of a droppable leg on `row`, the row at place `at` of a face or a group, whose
     /// send place it found held: waited for in the place's own line, which its holder's let go
-    /// rings, within the put's wait before a drop (`wait_before_drop`, and no more than the link
-    /// states). A turn is no want of room: whatever holds a link's place (another put, a chain, a
+    /// rings, within what is left of the put's one wait before a drop (`Self::turn_left_us`). A turn
+    /// is no want of room: whatever holds a link's place (another put, a chain, a
     /// declaration, an answer, a read's look) lets go once its write is done, since a send that
     /// waits for its link's room waits with no place held (`Session::until_room`). A group's send
     /// alone waits for its socket with the place held, and a leg behind it that got no turn within
@@ -23552,8 +23552,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.transmit_is_kept() {
             return Err(self.held_drop.tells());
         }
-        let wait_us = self.at_most_stated(Some(at), self.wait_before_drop_us);
         let turn = || {
+            #[cfg(wz_behind_waiters)]
+            let wait_us = self.turn_left_us(at, wait);
+            #[cfg(not(wz_behind_waiters))]
+            let wait_us = self.at_most_stated(Some(at), self.wait_before_drop_us);
             if wait_us == 0 {
                 return Err(self.held_drop.tells());
             }

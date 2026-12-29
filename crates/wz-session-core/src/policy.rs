@@ -1615,9 +1615,9 @@ mod tests {
 
     /// Every policy defaults to zenoh-pico's own value, or to the one it promises where its value
     /// breaks its promise, the core's default, but `held-publish-drop` and, in a build that carries
-    /// its code, `keep-alive-pace`, which default to zenoh's (`owner_default` in
-    /// deploy/wz-config.toml); zenoh and zenoh-c state theirs in `original_default` and their ABIs
-    /// open at it. A build whose environment
+    /// their code, `keep-alive-pace` and `tx-held-wait`, which default to zenoh's (`owner_default`
+    /// in deploy/wz-config.toml); zenoh and zenoh-c state theirs in `original_default` and their
+    /// ABIs open at it. A build whose environment
     /// states a policy holds that instead, and one built for zenoh's or zenoh-c's ABI alone builds
     /// a policy only the build decides at that original's value. The TLS refusal is `on` only
     /// where the build carries its code, and folds to `off` where it does not. Turned red by a
@@ -1669,6 +1669,15 @@ mod tests {
         assert!(
             KeepAlivePace::STATED || KeepAlivePace::DEFAULT == pace,
             "keep-alive-pace: the build default is an interval after the last send"
+        );
+        let waits = if cfg!(feature = "carries-tx-held-wait") {
+            TxHeldWait::On
+        } else {
+            TxHeldWait::Off
+        };
+        assert!(
+            TxHeldWait::STATED || TxHeldWait::DEFAULT == waits,
+            "tx-held-wait: a droppable message waits behind another's wait"
         );
         let tls = if cfg!(feature = "carries-tls-empty-roots-refused") {
             TlsEmptyRootsRefused::On
