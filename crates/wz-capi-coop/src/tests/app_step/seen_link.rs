@@ -83,6 +83,24 @@ fn holds(bytes: &[u8], part: &[u8]) -> bool {
     bytes.windows(part.len()).any(|window| window == part)
 }
 
+/// How many peers `engine` lists, and how many links it counts up.
+fn shown_by(engine: &Engine) -> (usize, usize) {
+    let mut from = 0;
+    let mut peers = 0;
+    while let Some((at, _)) = engine.next_peer(from) {
+        peers += 1;
+        from = at + 1;
+    }
+    #[cfg(feature = "link-facts")]
+    let links = {
+        let counts = engine.session_link_counts();
+        counts.accepted + counts.dialled
+    };
+    #[cfg(not(feature = "link-facts"))]
+    let links = peers;
+    (peers, links)
+}
+
 /// Put [`FIRST`] to every link of `engine`'s.
 fn puts_first(engine: &Engine) {
     let remote = PublishOptions::put().with_locality(Locality::Remote);
@@ -98,20 +116,7 @@ fn puts_as_it_sees(engine: &EngineHold<Engine>, sees: Sees) -> Arc<Mutex<Vec<(us
     let session = EngineHold::downgrade(engine);
     let puts = move || {
         let engine = session.upgrade().expect("the session that calls");
-        let mut from = 0;
-        let mut peers = 0;
-        while let Some((at, _)) = engine.next_peer(from) {
-            peers += 1;
-            from = at + 1;
-        }
-        #[cfg(feature = "link-facts")]
-        let links = {
-            let counts = engine.session_link_counts();
-            counts.accepted + counts.dialled
-        };
-        #[cfg(not(feature = "link-facts"))]
-        let links = peers;
-        into.lock().unwrap().push((peers, links));
+        into.lock().unwrap().push(shown_by(&engine));
         puts_first(&engine);
     };
     match sees {
@@ -238,8 +243,8 @@ fn each_went(went: &[(Sees, Went)]) {
 /// Whichever way the program of a session that listens comes to see a peer's link first, the put it
 /// makes there and then is written to that link, and the peers and the links it asks for beside the
 /// put are that one. The peer's put, or its subscription, lies right behind its OpenSyn. The CONTROL
-/// is that the program saw the link once. Turned red by a link shown, or its input handed out,
-/// before a put goes to it (`DirectSink::opens`).
+/// is that the program saw the link once. Turned red by a read that hands out what lies behind the
+/// OpenSyn before the link came up.
 #[test]
 fn a_put_made_as_a_taken_link_is_first_seen_is_written_to_it() {
     let mut went = Vec::new();
@@ -265,8 +270,8 @@ fn a_put_made_as_a_taken_link_is_first_seen_is_written_to_it() {
 }
 
 /// As [`a_put_made_as_a_taken_link_is_first_seen_is_written_to_it`], of a link the session dialled:
-/// what the peer sent lies right behind the OpenAck that ends the handshake there. Turned red by the
-/// input behind an OpenAck handed out before a put goes to the link (`DirectSink::opens`).
+/// what the peer sent lies right behind the OpenAck that ends the handshake there. Turned red by a
+/// read that hands out what lies behind the OpenAck before the link came up.
 #[test]
 fn a_put_made_as_a_dialled_link_is_first_seen_is_written_to_it() {
     /// The session that dials, the first peer of the world.
@@ -294,4 +299,51 @@ fn a_put_made_as_a_dialled_link_is_first_seen_is_written_to_it() {
         went.push((sees, put_went(&world, (DIALLER, link), &shown)));
     }
     each_went(&went);
+}
+
+/// A put made while the OpenAck of a taken link is written, by a program that is shown the link by
+/// then, is on that link or refused, and never answered as sent with nothing of it anywhere: the
+/// peer's open returns by that message, so the link is one of the session's from before it goes. The
+/// CONTROL is that the program is shown the one peer and the one link there. Turned red by a link
+/// shown ahead of the put that goes to it (`DirectSink::opens`).
+#[cfg(all(feature = "query", feature = "queryable"))]
+#[test]
+fn a_put_made_inside_the_write_of_an_open_ack_is_sent_or_refused() {
+    let world = alone();
+    let link = world.net.dials_by_hand("tcp/198.51.100.3:50000");
+    let transport = world.net.transport(SUBJECT);
+    transport
+        .received(link, INIT_SYN, None)
+        .expect("the link takes the InitSyn");
+    world.settles("the InitAck", |world| {
+        !world.net.by_hand(SUBJECT, link).is_empty()
+    });
+    let open_syn = open_syn(&world.net.by_hand(SUBJECT, link));
+    // The next write of the session's is the OpenAck.
+    let seen: Arc<Mutex<Vec<((usize, usize), bool)>>> = Arc::default();
+    let into = Arc::clone(&seen);
+    let session = EngineHold::downgrade(&world.subject.engine);
+    world.net.calls_inside(SUBJECT, move || {
+        let engine = session.upgrade().expect("the session that writes");
+        let shown = shown_by(&engine);
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        let sent = engine.publish_on_wire_all(TO_PEER, &WireKey::literal(), FIRST, &remote);
+        into.lock().unwrap().push((shown, sent.is_ok()));
+    });
+    transport
+        .received(link, &open_syn, None)
+        .expect("the link takes the OpenSyn");
+    world.settles("the put inside the write", |_| {
+        !seen.lock().unwrap().is_empty()
+    });
+    let seen = seen.lock().unwrap().clone();
+    let on_link = holds(&world.net.by_hand(SUBJECT, link), FIRST);
+    let [(shown, told_sent)] = seen[..] else {
+        panic!("one put is made: {seen:?}");
+    };
+    assert_eq!(shown, (1, 1), "CONTROL: the peers and the links shown");
+    assert_eq!(
+        told_sent, on_link,
+        "whether the put is told sent, and whether it is on the link"
+    );
 }
