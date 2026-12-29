@@ -270,8 +270,9 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                and in one the library drives; each put made on that link
  *                after it leaves behind it. Its bytes are copied, and the
  *                caller's are not read after the call. It waits then for the
- *                link's room as an answer the link is owed does, for
- *                wait_before_close; one that found none, or whose link ended
+ *                link's room as an answer the link is owed does, until the
+ *                peer's host took no byte for wait_before_close
+ *                (zext/config.h); one that found none, or whose link ended
  *                first, is counted in messages_lost_every_life
  *                (zext/links.h). z_close sends the puts kept first. A link
  *                keeps 64 of them and 65535 bytes: one past that finds no
@@ -817,7 +818,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
  * be started before the node it dials. A Z_CONFIG_CONNECT_TIMEOUT_KEY stated is
  * each endpoint's at its first dial, as under at-open: past it a client, or a
  * peer that states Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY true, that reached none
- * closes, and another peer dials on; one of 0 dials each endpoint once.
+ * closes, and another peer dials on, each endpoint given that time again at
+ * each dial until it reached one; one of 0 dials each endpoint once.
  * @arm(multi-threaded)
  * The library's read task makes them on its thread, zext_session_task_run on
  * the program's, or, for a session no task reads, zext_session_step.

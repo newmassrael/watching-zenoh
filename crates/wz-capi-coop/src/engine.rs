@@ -356,9 +356,8 @@ pub(crate) use owed::STORE_BYTES as REPLY_STORE_BYTES;
 mod parked;
 #[cfg(wz_owes_answers)]
 pub(crate) use parked::KEPT_REQUEST_BYTES;
-// Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the forms
-// a build lays out at the open.
-#[cfg(feature = "queryable")]
+// Read where the rows of the Finals and refusals lie apart (`table_rows`).
+#[cfg(all(feature = "queryable", wz_rows_apart))]
 pub(crate) use query::{FinalHold, RefusedReplies};
 
 #[cfg(feature = "group")]
@@ -2406,7 +2405,7 @@ fn outer_layer_of(
             },
             pace: policy.keep_alive_pace(),
             #[cfg(feature = "link-capacity")]
-            max_links: None,
+            session_links: None,
         },
         None => OuterLayer {
             sn_resolution: config.sn_resolution,
@@ -2415,7 +2414,7 @@ fn outer_layer_of(
             max_members: None,
             pace: policy.keep_alive_pace(),
             #[cfg(feature = "link-capacity")]
-            max_links: matches!(at, Some(EndpointAt::Listen(_))).then_some(config.max_faces),
+            session_links: matches!(at, Some(EndpointAt::Listen(_))).then_some(config.max_faces),
         },
     }
 }
@@ -3836,6 +3835,11 @@ pub struct Session<
     /// (`direct::Session::tell_sorted_behind`, `direct::Session::turn_sorted`).
     #[cfg(all(feature = "threads", feature = "udp-listen"))]
     sort_told: crate::atomic::Tell,
+    /// Whether a port's stack may keep a timer of its own, a handshake's flight to send again: left
+    /// where the ports are asked for a connection, which is what sends one, so a step's report reads
+    /// the ports only then (`direct::Session::ports_left_us`).
+    #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+    ports_timed: AtomicBool,
     /// Where the read's walk of the rows stands in the pass under way, for a read of a `udp/` link
     /// that sorts another link's input off the socket they share (`direct::Session::walk_reaches`):
     /// the rows below it passed, `u32::MAX` once the walk is over, 0 from the next wait's start.
@@ -10675,9 +10679,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     }
 
     fn answers_anew(&self) -> bool {
-        self.actions
-            .handshake_loss()
-            .is_some_and(|loss| loss.answers_anew())
+        self.actions.answers_anew()
     }
 
     // Asked where the runtime asks it, whichever crate of the graph turned the runtime's on.
@@ -16651,7 +16653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(
             feature = "transport-shm",
             feature = "multicast-declarations",
-            feature = "shared-key-ids"
+            all(feature = "shared-key-ids", feature = "group")
         )))]
         let _ = of;
         let answer = self.engine.policy.query_unanswerable_final();
@@ -19719,6 +19721,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).send_told).write(crate::atomic::Tell::new());
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
             addr_of_mut!((*at).sort_told).write(crate::atomic::Tell::new());
+            #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+            addr_of_mut!((*at).ports_timed).write(AtomicBool::new(false));
             #[cfg(all(feature = "threads", feature = "udp-listen"))]
             addr_of_mut!((*at).walk_at).write(crate::atomic::AtomicU32::new(0));
             addr_of_mut!((*at).links_held).write(AtomicU8::new(links_held));
@@ -19952,6 +19956,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     send_told: _,
                 #[cfg(all(feature = "threads", feature = "udp-listen"))]
                     sort_told: _,
+                #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+                    ports_timed: _,
                 #[cfg(all(feature = "threads", feature = "udp-listen"))]
                     walk_at: _,
                 links_held: _,
@@ -28605,7 +28611,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have the calling thread stand for one of the program's that runs the session's read task, until
     /// what this returns is let go of: the task is told as running and steps nothing, and no thread of
     /// the library's is made for it, whose looks would come beside the test's own.
-    #[cfg(all(test, feature = "threads", feature = "replay-cache"))]
+    #[cfg(all(
+        test,
+        wz_owes_answers,
+        feature = "listen",
+        feature = "model",
+        feature = "query",
+        feature = "replay-cache",
+        feature = "threads"
+    ))]
     pub(crate) fn stands_for_the_reader(&self) -> impl Drop + '_ {
         struct Stands<F: Fn()>(F);
         impl<F: Fn()> Drop for Stands<F> {

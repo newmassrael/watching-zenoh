@@ -925,15 +925,17 @@ typedef struct zext_advanced_subscriber_options_t {
   uint8_t reserved_link_history[7]; /* zero */
 } zext_advanced_subscriber_options_t;
 
-/* What an advanced subscriber lost that no miss listener could be told of,
- * as zext_advanced_subscriber_get_losses writes it. */
+/* What an advanced subscriber lost that no miss listener was told of yet, as
+ * zext_advanced_subscriber_get_losses writes it. */
 typedef struct zext_advanced_subscriber_losses_t {
   size_t struct_size;    /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
   uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
 #endif
   uint64_t unattributed; /* samples of no source lost since the subscriber
-                            was declared; saturates */
+                            was declared, and of holes no miss listener was
+                            told of yet; saturates. The holes since revision
+                            @abi-revision(history-kept-beside-live). */
 } zext_advanced_subscriber_losses_t;
 
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
@@ -1032,6 +1034,9 @@ ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
  * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the oldest
  * wait: the hole that the source holding the most waits on is told to the miss
  * listeners and what follows it is delivered, in order, until there is room.
+ * A source whose history is still on its way gives up its newest samples
+ * instead, but for the last, so none of the history is left behind: they are
+ * holes, recovered or told as any other, or counted for a timestamped source.
  * Under ZEXT_HISTORY_REFUSE_NEW it is
  * neither held nor delivered and what is held stays: a sequenced source's
  * sample is then a hole its recovery asks for again, or tells the miss
@@ -1066,12 +1071,15 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
     const zext_advanced_subscriber_options_t *ext);
 #endif /* ZEXT_FEATURE_ADVANCED_LENT_STORAGE */
 
-/* The samples sub lost that no miss listener could be told of: a sample of
- * no source (a timestamped publisher's, or one with neither a sequence
- * number nor a time) that it had no room to hold back or that could no
- * longer be handed on. A miss listener is told a hole by its source, which
- * these have none of; a sequenced source's loss is such a hole and is not
- * counted here.
+/* The samples sub lost that no miss listener was told of yet: a sample of no
+ * source (a timestamped publisher's, or one with neither a sequence number
+ * nor a time) that it had no room to hold back or that could no longer be
+ * handed on, and each sample of a sequenced source's hole
+ * met while no miss listener stood, as one met before the declaration of sub
+ * returned. A miss listener is told a hole by its source, which the former
+ * have none of, so they stay counted. The latter are told to the first
+ * listener declared after, one miss a source, before its declaration
+ * returns, and are then counted here no more.
  *
  * Z_OK and the count; ZEXT_ERR_NULL for a NULL out or sub; Z_EINVAL for a
  * struct_size short of the struct. A refusal writes nothing.

@@ -389,6 +389,158 @@ fn a_member_whose_address_went_and_came_keeps_its_tokens() {
     });
 }
 
+/// A member that dies and comes back within its lease under another id, as a program started again
+/// is, is another member: where it takes the address it had, the member that died is told gone as the
+/// new one says its first JOIN, before it is told come, with its token, and what it declared matches
+/// no more; where it comes from a port of its own, the one that died goes at its lease, and the key
+/// both said a token on is told gone of neither. Where the one
+/// that died is heard at a second address too, it stands there and its token with it. The CONTROL is
+/// the member that comes back under the id it had, told of neither way, nor its token. Turned red by
+/// a row that goes on under another id (`MulticastDispatcher::meet_join_seated`). Run under each seed
+/// of `SEEDS`.
+#[cfg(all(
+    feature = "connectivity",
+    feature = "filter-listeners",
+    feature = "push"
+))]
+#[test]
+fn a_member_that_comes_back_under_another_id_is_another_member() {
+    use wz_capi_port::FilterPlane;
+    use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+    use wz_session_core::frame_encode::encode_frame_with_declare;
+    use wz_session_core::locality::Locality;
+    use wz_session_core_test_support as fx;
+
+    use super::group_wire::hand_in_from;
+
+    const DIED: u8 = 9;
+    const CAME: u8 = 8;
+    const AT: &str = "udp/192.0.2.9:7447";
+    const BESIDE: &str = "udp/192.0.2.9:7448";
+    const TOKEN: &str = "demo/alive/program";
+    const LEASE_MS: u64 = 10_000;
+    each_seed(|seed| {
+        for (came, from, stands) in [
+            (CAME, AT, false),
+            (CAME, AT, true),
+            (CAME, BESIDE, false),
+            (DIED, AT, false),
+        ] {
+            let case = format!("id {came} from {from}, stands {stands}, seed {seed:#x}");
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let session = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the member joins");
+            // What is told, of tokens and of members, in one order: whether it came, and whose.
+            let told: Arc<Mutex<Vec<(bool, String)>>> = Arc::default();
+            let into = Arc::clone(&told);
+            let sink = LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                let alive = sample.kind == LivelinessSampleKind::Put;
+                into.lock().unwrap().push((alive, "token".to_owned()));
+            });
+            session
+                .declare_entity_on_wire(
+                    "demo/alive/**",
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::liveliness_subscriber(false, sink),
+                )
+                .expect("the engine has liveliness");
+            let into = Arc::clone(&told);
+            session
+                .watch_faces(FaceEventSink::of_arc(Arc::new(
+                    move |kind: FaceEventKind, face: &FaceSnapshot| {
+                        let up = kind == FaceEventKind::Up;
+                        into.lock().unwrap().push((up, face.zid[0].to_string()));
+                    },
+                )))
+                .expect("an open session watches its faces");
+            let filter = session
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/values",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            let matches: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let into = Arc::clone(&matches);
+            session
+                .declare_filter_matching_listener(
+                    filter,
+                    wz_capi_port::MatchingSink::shared(move |matching: bool| {
+                        into.lock().unwrap().push(matching);
+                    }),
+                )
+                .expect("a row is free");
+            turns.for_ms(50);
+            // A program that starts: its JOIN, its token, and a subscriber where `subscribes`.
+            let starts = |member: u8, from: &str, subscribes: bool| {
+                hand_in_from(&network, 1, from, &beacon(member));
+                turns.for_ms(5);
+                let token = fx::decl_token(4, 0, Some(TOKEN));
+                let subscriber = fx::decl_subscriber(5, 0, Some("demo/values"));
+                let said = [
+                    fx::declare_envelope_decl_token(token),
+                    fx::declare(subscriber),
+                ];
+                let count = if subscribes { 2 } else { 1 };
+                for (frame, said) in (0..).zip(said).take(count) {
+                    let datagram = encode_frame_with_declare(frame, fx::stamped(said), true);
+                    hand_in_from(&network, 1, from, &datagram);
+                    turns.for_ms(5);
+                }
+            };
+            let taken = || core::mem::take(&mut *told.lock().unwrap());
+            let of = |came: bool, whose: &str| (came, whose.to_owned());
+            let (died, back) = (DIED.to_string(), came.to_string());
+            starts(DIED, AT, true);
+            assert_eq!(taken(), [of(true, &died), of(true, "token")], "{case}");
+            assert_eq!(matches.lock().unwrap().last(), Some(&true), "{case}");
+            if stands {
+                starts(DIED, BESIDE, true);
+                assert_eq!(taken(), [of(true, &died)], "{case}");
+            }
+            turns.for_ms(1_000);
+            starts(came, from, false);
+            let anew = came != DIED;
+            let mut expected = Vec::new();
+            if anew && from == AT {
+                if !stands {
+                    expected.push(of(false, "token"));
+                }
+                expected.push(of(false, &died));
+            }
+            if anew {
+                expected.extend([of(true, &back), of(true, "token")]);
+            }
+            let mut now = taken();
+            // The token of a member that goes and the member are told in either order.
+            let gone = now.iter().take_while(|(came, _)| !came).count();
+            now[..gone].sort();
+            let goes = expected.iter().take_while(|(came, _)| !came).count();
+            expected[..goes].sort();
+            assert_eq!(now, expected, "{case}");
+            let ended = anew && from == AT && !stands;
+            assert_eq!(matches.lock().unwrap().last(), Some(&!ended), "{case}");
+            if from == BESIDE {
+                for _ in 0..6 {
+                    turns.for_ms(LEASE_MS / 5);
+                    hand_in_from(&network, 1, from, &super::group_wire::beacon_at(came, 1));
+                }
+                // The other says a token on the key still, which is alive while one does.
+                assert_eq!(taken(), [of(false, &died)], "at the lease, {case}");
+                assert_eq!(matches.lock().unwrap().last(), Some(&false), "{case}");
+            }
+            SessionDrive::close(&*session);
+        }
+    });
+}
+
 /// A node that comes to stand at a second address of the group beside its first, as one with two
 /// interfaces does, is heard at each: every value it puts from either is delivered in its order on
 /// the key its number names at that address, before the first address says a JOIN again and past the
@@ -436,7 +588,7 @@ fn a_node_that_stands_at_two_addresses_is_heard_at_both() {
             let session = turns
                 .open(&network, 1, member_config(1, GROUP))
                 .expect("the member joins");
-            let values: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+            let values = Arc::new(Mutex::new(Vec::new()));
             let into = Arc::clone(&values);
             let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 let put = (sample.keyexpr.to_owned(), sample.payload.to_vec());

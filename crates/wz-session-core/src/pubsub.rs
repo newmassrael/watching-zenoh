@@ -4737,6 +4737,30 @@ impl<P: Storage> SubscriberPeer<P> {
             .map(|row| String::from(&**row.key()))
     }
 
+    /// [`PeerTables::key_declared`](crate::peer_tables::PeerTables::key_declared), over the keys the
+    /// set lends.
+    #[cfg(all(feature = "shared-key-ids", feature = "codec-declare", wz_lent_records))]
+    pub(crate) fn key_declared<U>(
+        &self,
+        keys: &P::Keys,
+        declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
+        read: impl FnOnce(crate::wire_id::ExprId, &str) -> U,
+    ) -> Option<U> {
+        let wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(declared) =
+            &declare.view().body
+        else {
+            return None;
+        };
+        let id = crate::wire_id::declared_expr_id(declared.id);
+        if let Some(whole) = crate::wireexpr_resolve::spelt_out(&declared.keyexpr.body) {
+            return whole.map(|key| read(id, key));
+        }
+        self.naming
+            .aliases_ref(keys)
+            .find(crate::wire_id::peer_key(id))
+            .map(|row| read(id, row.key()))
+    }
+
     /// The delivery plan of the key the peer declared under `id`, none where it declared none or
     /// the tables planned none.
     #[cfg(all(

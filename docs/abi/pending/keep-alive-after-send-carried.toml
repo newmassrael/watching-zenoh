@@ -1,0 +1,7 @@
+summary = '''
+The libraries built from the profiles `host-peer-ext-admin` and `host-peer-all`, and from the
+single-threaded arm of each, carry `keep-alive-after-send`, so a session of one of them can run its
+`keep-alive-pace` at `after-last-send`: `ZEXT_FEATURE_KEEP_ALIVE_AFTER_SEND` is 1 in their headers.
+'''
+change = "addition"
+turns_on = ["keep-alive-after-send"]

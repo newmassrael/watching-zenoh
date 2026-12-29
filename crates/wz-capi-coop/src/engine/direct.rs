@@ -448,6 +448,17 @@ pub(crate) trait RecordActions {
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>);
 
+    /// Take the peer's declaration of `key` under `id` as its word on the shared dictionary
+    /// (`SessionLinkActions::hear_key_declared`): how the face's tables read its ids from the next
+    /// record on, `None` where nothing moved. A group's form is stated for all its members, and no
+    /// one of them moves it.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(
+        &self,
+        id: ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading>;
+
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
     #[cfg(feature = "interceptors")]
@@ -521,6 +532,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         self.note_request(record);
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(
+        &self,
+        id: ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        LinkActions::hear_key_declared(self, id, key)
     }
 
     #[cfg(feature = "interceptors")]
@@ -627,6 +647,18 @@ where
     fn keep_request_key(&self, record: &InPlaceRecord<'_, '_>) {
         if let FaceSink::Link(link) = self {
             link.keep_request_key(record);
+        }
+    }
+
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(
+        &self,
+        id: ExprId,
+        key: &str,
+    ) -> Option<wz_session_core::driver_loop::KeyTableReading> {
+        match self {
+            FaceSink::Link(link) => link.hear_key_declared(id, key),
+            _ => None,
         }
     }
 
@@ -3276,7 +3308,33 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             .control()
             .dispatch_key_declare(self.records.face, declare);
         self.tell_refused(core, declare, came.refused());
+        #[cfg(feature = "shared-key-ids")]
+        let came = came | self.hear_key_declared(core, declare);
         came.moved()
+    }
+
+    /// What a key the peer of a link declared says of the dictionary its link is read in
+    /// (`RecordActions::hear_key_declared`): where it says that the peer numbers keys of its own, the
+    /// face's tables read the records after it so, and the puts kept with a key named by the
+    /// dictionary are forgotten, as every put kept is by a write of the faces' tables.
+    #[cfg(all(feature = "declare", feature = "shared-key-ids"))]
+    fn hear_key_declared(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> wz_session_core::declare::remote::DeclareCame {
+        use wz_session_core::declare::remote::DeclareCame;
+        if declare.sender() != 0 {
+            return DeclareCame::NOTHING;
+        }
+        let answer = &self.records.answer;
+        let moved =
+            core.hand()
+                .control()
+                .read_key_declared(self.records.face, declare, &mut |id, key| {
+                    answer.hear_key_declared(id, key)
+                });
+        DeclareCame::moving(moved)
     }
 
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
@@ -7670,7 +7728,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && loss == Some(wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer);
         told.refused_answer = loss.is_some_and(|loss| loss.is_refusal());
-        told.answers_anew = loss.is_some_and(|loss| loss.answers_anew());
+        told.answers_anew = actions.answers_anew();
         if left.waits_room {
             told.waits_for_room = true;
         }
@@ -10960,6 +11018,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_group() {
             self.end_join(state, at);
             return Refusal::GroupLinkDidNotOpen;
+        }
+        if let Some(records) = records_of(self.slot) {
+            records.actions.tell_answer_given_up();
         }
         // How the handshake ended is read off the session's one record of why its link ended,
         // which the session keeps and the face's view of the link does not; a link no session was
@@ -18665,10 +18726,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 now_us
             };
-            self.due_left_us(self.rows_due_us(), now_us)
+            let due_us = self.due_left_us(self.rows_due_us(), now_us);
+            #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+            let due_us = due_us.min(self.ports_left_us());
+            due_us
         };
         // The program reads it in milliseconds: the one conversion, rounded up.
         (wz_runtime_coop::session_drive::wait_ms(due_us), Some(links))
+    }
+
+    /// How long until a port's stack is due by a timer of its own, in microseconds, `u64::MAX` for
+    /// none: a wait reads it as it is gathered (`Self::seat_wait`), but a step that turned a row or
+    /// asked a port is reported by what stands after it. One load where no port was asked since none
+    /// kept a timer, else one hold of the session, under which the ports are asked.
+    #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+    #[inline(always)]
+    fn ports_left_us(&self) -> u64 {
+        if !self.ports_timed.load(Ordering::Relaxed) {
+            return u64::MAX;
+        }
+        cold_path();
+        self.ports_left_us_held()
+    }
+
+    /// [`Self::ports_left_us`] read under the session's lock.
+    #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+    #[inline(never)]
+    fn ports_left_us_held(&self) -> u64 {
+        let Some(held) = self.live() else {
+            return u64::MAX;
+        };
+        held.0
+            .engine
+            .transport
+            .links
+            .ports_due_us()
+            .unwrap_or_else(|| {
+                self.ports_timed.store(false, Ordering::Relaxed);
+                u64::MAX
+            })
     }
 
     /// What a step's report reads of the session after the step, under one hold of it:
@@ -23402,6 +23498,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut held) = self.live() else {
             return Ok(());
         };
+        #[cfg(all(feature = "listen", any(feature = "link-dtls", feature = "quic")))]
+        self.ports_timed.store(true, Ordering::Relaxed);
         let core = &mut held.0;
         #[cfg(feature = "listen-in-background")]
         if core.listen_again(now_us).is_err() {
