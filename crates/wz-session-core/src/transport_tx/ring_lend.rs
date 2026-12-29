@@ -89,6 +89,8 @@ impl RingLend {
         let Some(record) = self.claim.take() else {
             return PlaceOffer::Failed;
         };
+        #[cfg(feature = "link-loss-count")]
+        let record = record.carrying(wire.carried.get());
         let link = wire.route.own;
         let Some(driver) = link.hold() else {
             return PlaceOffer::Failed;

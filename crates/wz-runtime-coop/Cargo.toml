@@ -468,7 +468,7 @@ resource-snapshot = ["dep:wz-session-core", "wz-session-core/resource-snapshot"]
 # (`faces::FaceSession::link_loss`), and a handle on the place of a link's parts reads them through
 # the count it keeps, with no lend of the place (`faces::FaceAt::counted_by`). Without it no face
 # says, and a handle keeps no count for it.
-link-loss-count = []
+link-loss-count = ["wz-session-core?/link-loss-count"]
 # What each link of a session counted over its life, kept past it (`faces::LinkTotals`): its loss
 # (`link-loss-count`) and its transport counters (`wz-session-core`'s `transport-stats`), read
 # through the count its record keeps and retired into the supervisor's totals when the link is let

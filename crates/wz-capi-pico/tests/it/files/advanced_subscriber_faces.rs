@@ -122,14 +122,17 @@ unsafe extern "C" fn on_heard(sample: *const z_loaned_sample_t, ctx: *mut c_void
 unsafe fn config_with_limits(limits: &std::ffi::CStr) -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            ZEXT_CONFIG_LIMITS_KEY,
-            limits.as_ptr()
-        ),
-        Z_OK
-    );
+    // A build that does not read the key gives every session the build's bound.
+    if cfg!(feature = "config-limits") {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                ZEXT_CONFIG_LIMITS_KEY,
+                limits.as_ptr()
+            ),
+            Z_OK
+        );
+    }
     cfg
 }
 

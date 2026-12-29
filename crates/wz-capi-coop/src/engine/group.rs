@@ -1042,6 +1042,12 @@ pub(super) struct RowCells {
     took: Cell<bool>,
     /// Whether the group's session is to stop at its next step ([`GroupFace::stop`]).
     stop: Cell<bool>,
+    /// Whether the group's link keeps a datagram for its program's room as the session's last step
+    /// left it: written as the row's due is made (`GroupPump::due_us`), and what the wait for the
+    /// group's input waits for beside it ([`GroupFace::input`]). A send that has the link keep one
+    /// after that leaves the row due at once (`GroupTx::send_on_link`), so no wait is made on it.
+    #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+    for_room: Cell<bool>,
     /// How the group's session ended, written by the step that ended it (`GroupPlace::walk_ends`,
     /// or its begin where the member table is gone, `GroupPlace::walk_begins`) and
     /// taken once by the face (`GroupFace::take_end`): `None` while it
@@ -1126,6 +1132,8 @@ impl RowCells {
         Self {
             took: Cell::new(false),
             stop: Cell::new(false),
+            #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+            for_room: Cell::new(false),
             ended: Cell::new(None),
             end_read: Cell::new(false),
             #[cfg(wz_group_senders)]
@@ -1161,6 +1169,8 @@ impl RowCells {
     fn renew(&mut self) {
         self.took.set(false);
         self.stop.set(false);
+        #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+        self.for_room.set(false);
         self.ended.set(None);
         self.end_read.set(false);
         *self.join_asked.get_mut() = false;
@@ -2280,6 +2290,13 @@ impl<
             .saturating_add(u64::try_from(dropped).unwrap_or(u64::MAX))
     }
 
+    /// Count one message for the group that the session dropped before it reached the group's send
+    /// part, among those the group's link told it it dropped.
+    #[cfg(all(feature = "link-facts", any(wz_behind_waiters, wz_face_writes)))]
+    pub(super) fn count_dropped(&self) {
+        self.cells().count_told_drop();
+    }
+
     /// What the group's join counted (`transport-stats`): what its link sent and dropped, the
     /// replies it dropped charged to the transport's dropped as the tokio engine's group charges
     /// them, and the bytes and messages of the datagrams its session received.
@@ -2624,12 +2641,18 @@ impl<
     }
 
     /// What a read waits on for the group socket's next datagram, while the group's session runs
-    /// and its stack gives one.
+    /// and its stack gives one; and for the program's room beside it while the group's link keeps a
+    /// datagram for that (`RowCells::for_room`), both sides of the one link the program opened.
     pub(super) fn input(&self) -> Option<LinkWait> {
         if self.has_ended() {
             return None;
         }
-        self.facts().input.map(LinkWait::input)
+        let on = self.facts().input?;
+        #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+        if self.cells().for_room.get() {
+            return Some(LinkWait::input_or_room(on));
+        }
+        Some(LinkWait::input(on))
     }
 
     /// Whether a read may wait in the group's receive itself for what it would wait on as `wait`
@@ -5192,7 +5215,9 @@ impl<
     /// member the rest of an answer (`RowCells::owed`) or its members what it had no room for
     /// (`RowCells::untold`), which the row's next walk goes on with, or while a
     /// frame a message left open is owed a step whose try of the row's place found it held
-    /// (`RowCells::owes_drive`).
+    /// (`RowCells::owes_drive`). A link that keeps its frame for its program's room asks for no
+    /// time, nor does what waits behind that frame: the wait for the group's input ends at the room
+    /// (`RowCells::for_room`).
     pub(super) fn due_us(&self) -> u64 {
         if self.came == Came::Ended {
             return 0;
@@ -5206,17 +5231,29 @@ impl<
             .us_at_ms(0)
             .saturating_add(due_ms.saturating_mul(1000));
         #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
-        let due_us = self
+        let kept_us = self
             .place()
             .transport
             .as_ref()
             .and_then(|transport| transport.actions.link_pace_due_ms())
-            .map_or(due_us, |kept_ms| due_us.min(kept_ms.saturating_mul(1000)));
+            .map(|kept_ms| kept_ms.saturating_mul(1000));
+        #[cfg(any(feature = "fragment-pacing", feature = "multicast-send-hold"))]
+        let due_us = kept_us.map_or(due_us, |kept_us| due_us.min(kept_us));
+        // What the group had no room for goes behind what its link keeps, so the program's room is
+        // what both wait for.
+        #[cfg(all(feature = "app-transport", feature = "multicast-send-hold"))]
+        let for_room = {
+            let for_room = kept_us == Some(wz_session_core::due_word::NO_DUE);
+            self.row.slot.row().cells().for_room.set(for_room);
+            for_room
+        };
+        #[cfg(not(all(feature = "app-transport", feature = "multicast-send-hold")))]
+        let for_room = false;
         #[cfg(wz_tx_coalesce)]
         let drive_owed = self.row.slot.row().cells().owes_drive();
         #[cfg(not(wz_tx_coalesce))]
         let drive_owed = false;
-        if !(self.owes_members() || drive_owed) {
+        if !(self.owes_members() && !for_room || drive_owed) {
             return due_us;
         }
         due_us.min(self.clock().now_us().saturating_add(GROUP_TICK_US))

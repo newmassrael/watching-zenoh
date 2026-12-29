@@ -191,6 +191,92 @@ fn a_keep_alive_the_socket_refuses_leaves_as_a_join_by_the_next_step() {
     });
 }
 
+/// A group whose program's stack has no room for a datagram keeps it, and its row is due when it
+/// would be with nothing kept: what the read waits for is the stack's room beside the group's
+/// input, and the program's word that it takes datagrams again is what the next step sends the kept
+/// one by, once. The CONTROLS are the wait and the due with nothing kept, which the group is back at once
+/// the datagram left. Turned red by a row due again a
+/// tick after each step (`GroupPump::due_us`), by a wait for the group's input alone
+/// (`GroupFace::input`), or by a step that waits for nothing left to stand though the room it names
+/// has no mark (`Session::look_stands`). Run under each seed of `SEEDS`, on the simulated world's
+/// clock.
+#[cfg(all(feature = "push", any(feature = "listen", feature = "threads")))]
+#[test]
+fn a_group_whose_stack_is_full_is_due_no_step_until_it_has_room() {
+    use crate::tests::group_stack::Turns;
+    use wz_capi_port::WireKey;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+
+    crate::tests::sim::each_seed(|seed| {
+        let network = Arc::new(Network::default());
+        let gate = Arc::new(Gate::default());
+        let transport = refusing(&network, &gate);
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 600_000;
+        config.groups[0].profile.join_interval_ms = 600_000;
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_multicast_send_hold(MulticastSendHold::On)
+            .expect("the build carries the hold");
+        let turns = Turns::new(seed);
+        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+        let member = turns
+            .open_links_under(links, config, policy)
+            .expect("the member joins");
+        for _ in 0..2 {
+            turns.turn();
+        }
+        let sent = || network.datagrams.lock().unwrap().len();
+        let waits_room = || {
+            let waits = member.group_waits();
+            assert_eq!(waits.len(), 1, "the one group's wait");
+            assert!(waits[0].input, "the group is read meanwhile");
+            waits[0].room
+        };
+        // Whether the group's row is due no sooner than with nothing kept, half a minute aside: a
+        // send may move the group's own due, and moves it by less.
+        let row_due = || member.group_row_due_us().expect("the group's row");
+        let quiet_us = row_due();
+        let rests = || row_due().saturating_add(30_000_000) > quiet_us;
+        let before = sent();
+        assert!(
+            quiet_us > turns.now_us().saturating_add(60_000_000),
+            "CONTROL: nothing is due for a minute"
+        );
+        assert!(!waits_room(), "CONTROL: nothing kept");
+
+        gate.full.store(true, SeqCst);
+        member
+            .publish_on_wire_all(
+                "demo/group/kept",
+                &WireKey::literal(),
+                b"kept",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a put the group's link keeps");
+        for _ in 0..3 {
+            turns.turn();
+            assert!(
+                rests(),
+                "seed {seed:#x}: nothing more is due for the kept datagram: {} against {quiet_us}",
+                row_due()
+            );
+            assert!(waits_room(), "seed {seed:#x}: its room is waited for");
+        }
+        assert_eq!(sent(), before, "CONTROL: the stack took nothing");
+
+        writable(&gate, &transport);
+        turns.turn();
+        assert_eq!(sent(), before + 1, "seed {seed:#x}: sent by the next step");
+        turns.turn();
+        assert_eq!(sent(), before + 1, "seed {seed:#x}: once");
+        assert!(rests(), "seed {seed:#x}: {} against {quiet_us}", row_due());
+        assert!(!waits_room(), "seed {seed:#x}: nothing is kept");
+        SessionDrive::close(&*member);
+    });
+}
+
 /// A member's Interest whose second declaration the socket refuses is owed, with no Final
 /// sent; once the socket takes datagrams again, the refused declaration leaves from where
 /// the group kept it, and the next walk goes on with the answer from where it stopped, as

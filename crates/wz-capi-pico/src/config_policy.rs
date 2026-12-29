@@ -5644,17 +5644,19 @@ mod tests {
 mod build_default_tests {
     use super::PolicyStatements;
     use wz_session_core::policy::{
-        ConcurrentReads, HandshakeCookie, KeepAlivePace, Original, RedeclaredKeyAnnounce,
-        SessionPolicy, TxExpiryKeepsSession, ORIGINAL_DEFAULTS, ORIGINAL_PROFILES, POLICIES,
+        ConcurrentReads, HandshakeCookie, HeldPublishDrop, KeepAlivePace, Original,
+        RedeclaredKeyAnnounce, SessionPolicy, TxExpiryKeepsSession, TxHeldWait, ORIGINAL_DEFAULTS,
+        ORIGINAL_PROFILES, POLICIES,
     };
     use wz_session_core::policy_binding::PolicyValue;
     use wz_session_core::policy_document::{resolve_under, Overrides, Profile};
 
     /// A caller that names the profile of zenoh-pico opens at the policies a config that states
     /// nothing opens at, whatever snapshot it starts from: this ABI's build holds the profile, and
-    /// the profile states zenoh-pico's own value of every policy a document may state. The one
-    /// policy whose default is not zenoh-pico's, `keep-alive-pace`, is at zenoh-pico's under the
-    /// profile and at the default where nothing is stated.
+    /// the profile states zenoh-pico's own value of every policy a document may state. The three
+    /// policies whose default is not zenoh-pico's, `held-publish-drop`, `keep-alive-pace` and
+    /// `tx-held-wait`, are at zenoh-pico's under the profile and at the default where nothing is
+    /// stated.
     #[test]
     fn naming_zenoh_picos_profile_opens_as_a_config_that_states_nothing() {
         let held = ORIGINAL_PROFILES
@@ -5663,10 +5665,16 @@ mod build_default_tests {
             .expect("a profile of each original");
         assert_eq!(held.departure, None);
         let opened = SessionPolicy::of_original(Original::ZenohPico);
+        assert_eq!(opened.held_publish_drop(), HeldPublishDrop::DEFAULT);
         assert_eq!(opened.keep_alive_pace(), KeepAlivePace::DEFAULT);
         let mut own = opened;
+        own.select_held_publish_drop(HeldPublishDrop::EveryFace)
+            .expect("a build that holds zenoh-pico's profile holds its drop");
         own.select_keep_alive_pace(KeepAlivePace::Tick)
             .expect("a build that holds zenoh-pico's profile holds its pace");
+        assert_eq!(opened.tx_held_wait(), TxHeldWait::DEFAULT.is_on());
+        own.select_tx_held_wait(TxHeldWait::Off)
+            .expect("a build that holds zenoh-pico's profile holds its drop at once");
         for base in [SessionPolicy::defaults(), opened] {
             let overrides = Overrides {
                 profile: Some(Profile::find("zenoh-pico").expect("held by this ABI's build")),
