@@ -13199,10 +13199,11 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         // (`Session::on_dial`, `GetSend::waits`).
         #[cfg(all(wz_one_link, not(wz_in_place)))]
         actions.set_room_ask(wz_session_core::session_actions::RoomAsk::Tries);
-        // A session its program drives is one sender, which drops nothing for room: the link's
-        // own sends (an answer its reads make) are made under the program's name, so a chain the
-        // program comes back for is let go of by them rather than holding them back, and a message
-        // that may be dropped is refused as one that may not be, as every put of it is.
+        // A session its program drives is one sender, whose links cut no chain for want of room: the
+        // link's own sends (an answer its reads make) are made under the program's name, so a chain
+        // the program comes back for is let go of by them rather than holding them back, and a
+        // message that may be dropped is refused as one that may not be. The session answers its
+        // caller, and counts it (`Session::passes_until_room`).
         if let Some(program) = self.program_sender {
             actions.set_chain_sender(program);
             actions.set_drops_for_room(false);
@@ -21486,7 +21487,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the session read as one the library drives: over the program's transport too, a publish
-    /// that may be dropped is dropped there rather than waited for (`Self::drops_for_room`).
+    /// that may be dropped is told as its queue profile tells one (`Self::tells_drop`).
     #[cfg(all(
         test,
         feature = "std",
@@ -25606,7 +25607,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cold]
     #[inline(never)]
     fn refused_reply_lost(&self, answer: &query::Answer, parts: &ReplyParts<'_>, unsaid: bool) {
-        let unsaid = unsaid && !self.keeps_refused();
+        let unsaid = unsaid && !self.keeps_refused(false);
         let (generation, rid) = (answer.generation, answer.rid);
         let lost = self
             .plane

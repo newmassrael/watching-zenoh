@@ -23759,7 +23759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.puts_found_held.fetch_add(1, Ordering::Relaxed);
         #[cfg(wz_transmit_hold)]
         if self.transmit_is_kept() {
-            return Err(self.held_drop.tells());
+            return Err(self.tells_drop());
         }
         let turn = || {
             #[cfg(wz_behind_waiters)]
@@ -23767,12 +23767,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_behind_waiters))]
             let wait_us = self.at_most_stated(Some(at), self.wait_before_drop_us);
             if wait_us == 0 {
-                return Err(self.held_drop.tells());
+                return Err(self.tells_drop());
             }
             match row.site.hold_send_within(wait_us.saturating_mul(1_000)) {
                 Lend::Lent(send) => Ok(Some(send)),
                 Lend::Empty => Ok(None),
-                Lend::Held => Err(self.held_drop.tells()),
+                Lend::Held => Err(self.tells_drop()),
             }
         };
         let held = turn()?;
@@ -23904,7 +23904,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(wait_us) = behind(&mut send) {
                 if self.waits_for_no_room() || self.is_in_program_call() {
                     let refused = if drops.is_some() {
-                        self.dropped_on_face(at, self.held_drop.tells())
+                        self.dropped_on_face(at, self.tells_drop())
                     } else {
                         Some(FanoutError::NoRoom)
                     };
@@ -24631,12 +24631,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A sender that waits for no room (`Self::waits_for_no_room`) asks once (`RoomAsk::Tries`),
     /// and a refusal is its caller's to settle. A place that holds no link is handed to `put` as
     /// one whose link has no wire, which decides the put and sends it nowhere. The place is taken by
-    /// the caller (`Self::place_for_door`), which answers for one not to be waited for.
+    /// the caller (`Self::place_for_door`), which answers for one not to be waited for. A refusal is
+    /// counted lost on the link unless its sender keeps the put, by whether it is `droppable`
+    /// (`Self::keeps_refused`).
     #[cfg(all(feature = "push", wz_one_link))]
     #[inline(always)]
     pub(super) fn on_dial<U>(
         &self,
         mut held: Option<DirectSend<'_, L, C, Abi>>,
+        droppable: bool,
         put: impl FnOnce(LinkTxOf<'_, C, L>) -> U,
     ) -> (U, bool) {
         use wz_session_core::session_actions::RoomAsk;
@@ -24683,9 +24686,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let refused = cfg!(not(wz_in_place)) && actions.take_room_refused();
         // The refused put has no later pass to count it on its link.
         #[cfg(all(feature = "link-facts", not(wz_in_place)))]
-        if refused && !self.keeps_refused() {
+        if refused && !self.keeps_refused(droppable) {
             actions.count_refused_lost(1);
         }
+        #[cfg(not(all(feature = "link-facts", not(wz_in_place))))]
+        let _ = droppable;
         actions.set_room_ask(before);
         (answered, refused)
     }
@@ -24807,7 +24812,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 at,
                 self.at_most_stated(Some(at), self.wait_before_drop_us),
             )
-            .behind(self.held_drop.tells())
+            .behind(self.tells_drop())
     }
 
     /// What a droppable publish's leg answers once it is dropped on the face at place `at`, whose
@@ -25745,7 +25750,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(wz_one_link)]
         if let Ok(held) = self.place_for_door(self.direct.dial()) {
-            let _ = self.on_dial(held, leg);
+            let _ = self.on_dial(held, false, leg);
         }
         (legs.get(), reached.get())
     }
