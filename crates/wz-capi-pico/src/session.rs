@@ -8799,9 +8799,14 @@ pub(crate) fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // could not judge before the open knew its ports and groups.
         #[cfg(feature = "peer-slots")]
         OpenError::PeerSlots(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
-        OpenError::Arena(
-            ArenaRefused::TooLarge | ArenaRefused::NoMemory { .. } | ArenaRefused::Lend(_),
-        )
+        OpenError::Arena(ArenaRefused::NoMemory { bytes }) => {
+            wz_session_core::diag_warn!(
+                "z_open: the system gave no {bytes} bytes for the session's block, which its \
+                 limits size"
+            );
+            crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
+        }
+        OpenError::Arena(ArenaRefused::TooLarge | ArenaRefused::Lend(_))
         | OpenError::NoTask(_)
         | OpenError::NoEngineRow
         | OpenError::HeapRefused => crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
