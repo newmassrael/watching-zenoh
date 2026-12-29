@@ -9974,6 +9974,9 @@ build without reader-never-waits, which ends in its call.
 # (`io/zenoh-transport/src/common/pipeline.rs` @ `pub(crate) fn push_network_message(`).
 zenoh-pico = "on"
 
+[policy.basis]
+off = "use: A program whose callbacks must return at once has a reply that a slow peer left no room for refused where it is made, its thread held by no peer."
+
 [[policy]]
 id = "send-without-link"
 kind = "choice"
