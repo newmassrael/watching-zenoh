@@ -132,9 +132,12 @@ pub enum Refusal {
     /// The group's cap on its members (`transport/multicast/max_sessions`) is more than its
     /// member table's fixed rows hold, and the table does not grow: refused before the group is
     /// joined.
-    // Named and not counted: the cap is the config's, which the refusal is read beside, and the
-    // rows the build's, so the refusal stays a value of a few bytes in every build that moves one.
-    GroupCapBeyondTable,
+    // The cap is the config's, which the refusal is read beside.
+    GroupCapBeyondTable {
+        /// The rows the table holds: `MAX_GROUP_MEMBERS`, or the fewer of a table that is memory
+        /// from the session's open on (`caps::INLINE_GROUP_MEMBERS`).
+        rows: u32,
+    },
 }
 
 /// How a handshake ended ([`Refusal::HandshakeEnded`]): one this end did not close, or one it
@@ -202,7 +205,7 @@ impl Refusal {
             Refusal::TextTooLong => "text_too_long",
             Refusal::KeyUnread => "key_unread",
             Refusal::GroupEndpoint(why) => why.as_str(),
-            Refusal::GroupCapBeyondTable => "group_cap_beyond_table",
+            Refusal::GroupCapBeyondTable { .. } => "group_cap_beyond_table",
         }
     }
 }
@@ -335,11 +338,10 @@ impl core::fmt::Display for Refusal {
             ),
             Refusal::KeyUnread => f.write_str("its config states a key its link does not read"),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
-            Refusal::GroupCapBeyondTable => write!(
+            Refusal::GroupCapBeyondTable { rows } => write!(
                 f,
-                "transport/multicast/max_sessions asks more members than a group table of \
-                 MAX_GROUP_MEMBERS = {} rows holds, which this build does not grow",
-                caps::MAX_GROUP_MEMBERS
+                "transport/multicast/max_sessions asks more members than the {rows} rows of a \
+                 group's table (MAX_GROUP_MEMBERS) hold, which this build does not grow"
             ),
         }
     }
@@ -644,7 +646,7 @@ mod tests {
             Refusal::FacesFull,
             Refusal::TextTooLong,
             Refusal::KeyUnread,
-            Refusal::GroupCapBeyondTable,
+            Refusal::GroupCapBeyondTable { rows: 32 },
             Refusal::GroupEndpoint(GroupLocatorError::TooLong),
             Refusal::GroupEndpoint(GroupLocatorError::NotAGroup),
             Refusal::GroupEndpoint(GroupLocatorError::BadValue("ttl")),
@@ -746,18 +748,21 @@ mod tests {
         assert_eq!(Refusal::Link(refused).told().to_string(), "link_refused");
     }
 
-    /// A group refused for its cap names the key and the build's rows, and the refusal widens no
-    /// refusal: every build moves one as wide as the group endpoint's, whether it joins groups or
-    /// not. Turned red by a refusal that reads as another one, or one that carries its counts.
+    /// A group refused for its cap names the key and the rows its table holds, which may be fewer
+    /// than the build's bound, and the refusal widens no refusal: every build moves one as wide as
+    /// the group endpoint's, whether it joins groups or not. Turned red by a refusal that reads as
+    /// another one, that names the build's bound for the table's rows, or that carries more than a
+    /// refusal's bytes hold.
     #[test]
     fn a_group_refused_for_its_cap_names_the_key_and_widens_no_refusal() {
-        let refused = EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupCapBeyondTable);
+        let rows = caps::MAX_GROUP_MEMBERS as u32 + 1;
+        let refused =
+            EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupCapBeyondTable { rows });
         assert_eq!(
             refused.to_string(),
             std::format!(
-                "group 0: transport/multicast/max_sessions asks more members than a group table \
-                 of MAX_GROUP_MEMBERS = {} rows holds, which this build does not grow",
-                caps::MAX_GROUP_MEMBERS
+                "group 0: transport/multicast/max_sessions asks more members than the {rows} rows \
+                 of a group's table (MAX_GROUP_MEMBERS) hold, which this build does not grow"
             )
         );
         assert_eq!(

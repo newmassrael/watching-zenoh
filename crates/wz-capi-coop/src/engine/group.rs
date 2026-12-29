@@ -2136,14 +2136,15 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         }
         // A cap the member table cannot hold is refused by its name before the stack is asked to
         // join, as the table built from the same config would refuse to bring the group up.
-        if MulticastConfig::of_group(params, true)
-            .cap_fits::<crate::PeerGrowth>(MADE_MEMBERS)
-            .is_err()
+        if let Err(beyond) =
+            MulticastConfig::of_group(params, true).cap_fits::<crate::PeerGrowth>(MADE_MEMBERS)
         {
             *place = None;
             return Err(TransportRefusal::Group(EndpointRefusal::new(
                 EndpointAt::Group(row),
-                Refusal::GroupCapBeyondTable,
+                Refusal::GroupCapBeyondTable {
+                    rows: beyond.rows as u32,
+                },
             )));
         }
         Ok(())
