@@ -324,14 +324,20 @@ fn a_set_declared_into_a_prepared_session_is_ruled_by_its_policy() {
 }
 
 /// The allocator as a memory of pages, which gives its blocks zero and is asked for one ahead of an
-/// open's config, with room for one block at a time.
+/// open's config, with room for as many blocks at a time as it is made with.
 #[cfg(wz_open_ahead)]
-pub(crate) struct Paged(Counted);
+pub(crate) struct Paged(Counted, usize);
 
 #[cfg(wz_open_ahead)]
 impl Paged {
+    /// With room for one block.
     pub(crate) const fn new() -> Self {
-        Self(Counted::new())
+        Self::of_room(1)
+    }
+
+    /// With room for `blocks`.
+    const fn of_room(blocks: usize) -> Self {
+        Self(Counted::new(), blocks)
     }
 
     /// The reservations and the releases so far.
@@ -350,7 +356,7 @@ impl Paged {
 impl ArenaMemory for Paged {
     fn reserve(&self, layout: core::alloc::Layout) -> Option<core::ptr::NonNull<u8>> {
         let (given, back) = self.0.counts();
-        if given != back {
+        if given - back >= self.1 {
             return None;
         }
         let base = self.0.reserve(layout)?;
@@ -457,7 +463,7 @@ fn what_an_open_holds_beside_its_config_lies_where_its_first_link_reads() {
     use crate::open_ahead::{read_into, OpenAhead, ReadPlaces};
     use core::mem::MaybeUninit;
 
-    static PAGES: Paged = Paged(Counted::new());
+    static PAGES: Paged = Paged::new();
     /// Whether the room of an open of what `tune` makes of a client's config lay in its block, and
     /// whether its bytes were zero once the open was assembled; none where it took no block ahead.
     /// The session then opens where it `dials`.
@@ -618,14 +624,14 @@ fn a_session_of_another_shape_than_its_region_asks_for_one_block() {
     assert_eq!(PAGES.counts(), (2, 2));
 }
 
-/// An open that names no link, refused before it takes a block for the session, and one whose dial
-/// is refused, once the session lies in its block, answer as one read apart does and give back the
-/// block taken ahead. Turned red by a refusal that leaves the block out, or that is
-/// another where the config was read into it.
+/// An open that names no link, whose session is of another shape than the block taken for it, and one
+/// whose dial is refused, once the session lies in its block, answer as one read apart does and give
+/// back the block taken ahead. Turned red by a refusal that leaves the block out, or that is
+/// another where the config was read into it, for want of memory among them.
 #[cfg(wz_open_ahead)]
 #[test]
 fn an_open_refused_gives_back_the_block_it_took_ahead() {
-    static PAGES: Paged = Paged::new();
+    static PAGES: Paged = Paged::of_room(2);
     let sim = Sim::new(0x5eed_9e66);
     // Nothing of the simulated network listens at the second's address.
     for dials in [&[][..], &["tcp/10.0.0.77:7447"]] {
