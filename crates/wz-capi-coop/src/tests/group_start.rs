@@ -64,6 +64,13 @@ fn open_members(
         .collect()
 }
 
+/// Declare a token on `key` of `session`.
+fn says(session: &WorldMember, key: &str) {
+    session
+        .declare_entity_on_wire(key, WireKey::literal(), None, ListenerAsk::token(()))
+        .expect("the engine has liveliness");
+}
+
 /// The keys a liveliness subscriber of `session` with history is told, in order.
 fn watch(session: &WorldMember) -> (EntityRow, Arc<Mutex<Vec<String>>>) {
     watch_with(session, true)
@@ -437,9 +444,9 @@ fn a_member_whose_address_went_and_came_keeps_its_tokens() {
 /// is, is another member: where it takes the address it had, the member that died is told gone as the
 /// new one says its first JOIN, before it is told come, with its token, and what it declared matches
 /// no more; where it comes from a port of its own, the one that died goes at its lease, and the key
-/// both said a token on is told gone of neither. Where the one
-/// that died is heard at a second address too, it stands there and its token with it, neither told gone. The CONTROL is
-/// the member that comes back under the id it had, told of neither way, nor its token. Turned red by
+/// both said a token on is told gone of neither. Where the one that died is heard at a second address
+/// too, it stands there and its token with it, neither told gone. The CONTROL is the member that comes
+/// back under the id it had, told of neither way, nor its token. Turned red by
 /// a row that goes on under another id (`MulticastDispatcher::meet_join_seated`). Run under each seed
 /// of `SEEDS`.
 #[cfg(all(
@@ -812,6 +819,118 @@ fn what_a_node_declared_stands_while_the_node_does_at_any_address() {
                 SessionDrive::close(&*first);
             }
         }
+    });
+}
+
+/// A token whose one datagram the group loses is told at its member's next JOIN, which states a
+/// number past it, and once: the member is asked for what it declared, by the key of the subscriber.
+/// It is so right after the two opened and once they stood, whether or not the subscriber asked for
+/// history, and at a JOIN each second and at zenoh-pico's interval alike. The CONTROL is nothing told
+/// before that JOIN. Turned red by a JOIN's number read past
+/// (`MulticastDispatcher::meet_join_seated`), by an ask that names no token
+/// (`Return::owes_tokens`), or by one lost before the member answered read as one that stood before
+/// the session joined (`Return::lost`). Run under each seed of `SEEDS`.
+#[test]
+fn a_token_whose_datagram_is_lost_is_told_at_the_next_join() {
+    const LOST: &str = "demo/alive/lost";
+    each_seed(|seed| {
+        for (join_ms, stands, history) in [1_000, 2_500].into_iter().flat_map(|join_ms| {
+            [(false, false), (false, true), (true, false), (true, true)]
+                .map(|(stands, history)| (join_ms, stands, history))
+        }) {
+            let stood_ms = if stands { 3 * join_ms + 300 } else { 0 };
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let members = open_members(&turns, &network, 2, 0, join_ms);
+            turns.for_ms(stood_ms);
+            let (_, heard) = watch_with(&members[0], history);
+            turns.for_ms(50);
+            heard.lock().unwrap().clear();
+            network.unheard.lock().unwrap().push((2, 1));
+            members[1]
+                .declare_entity_on_wire(LOST, WireKey::literal(), None, ListenerAsk::token(()))
+                .expect("the engine has liveliness");
+            turns.for_ms(5);
+            network.unheard.lock().unwrap().clear();
+            let case = format!("JOINs each {join_ms} ms, stood {stood_ms} ms, history {history}");
+            assert_eq!(*heard.lock().unwrap(), [""; 0], "CONTROL: {case}");
+            turns.for_ms(join_ms + 100);
+            assert_eq!(*heard.lock().unwrap(), [LOST], "{case}");
+            turns.for_ms(8 * join_ms);
+            assert_eq!(*heard.lock().unwrap(), [LOST], "once, {case}");
+            for session in &members {
+                SessionDrive::close(&**session);
+            }
+        }
+    });
+}
+
+/// A session that joins a group a member stands in, and is not heard by it for some of its JOINs,
+/// tells a subscriber that asked for no history nothing of the token that stood, however late the
+/// member answers, and each token declared since once. Where one of these was lost before that
+/// answer, both it and the one that stood are told, once: the answer names the two alike, and
+/// zenoh-pico tells either so of every token it did not know. The group is asked no more for the loss.
+/// The CONTROL is the member that lost nothing. Turned red by a loss that leaves the answer a
+/// history's (`Return::lost`), or by an answer that is news with nothing lost (`Return::news`). Run
+/// under each seed of `SEEDS`.
+#[test]
+fn what_stood_is_told_late_where_its_member_lost_something_alone() {
+    const JOIN_MS: u64 = 1_000;
+    const FRESH: &str = "demo/alive/fresh";
+    const LOST: &str = "demo/alive/lost";
+    each_seed(|seed| {
+        let mut asks = Vec::new();
+        for lost in [false, true] {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let mut opened = Vec::new();
+            for member in 1..=2 {
+                let mut config = member_config(member, GROUP);
+                config.groups[0].profile.join_interval_ms = JOIN_MS;
+                config.groups[0].profile.lease_ms = JOIN_MS * 4;
+                let session = turns
+                    .open(&network, member, config)
+                    .expect("the member joins");
+                opened.push(session);
+                if member == 1 {
+                    says(&opened[0], &key_of(1));
+                    turns.for_ms(3 * JOIN_MS);
+                    // The one that stands hears nothing of the one that opens.
+                    network.unheard.lock().unwrap().push((2, 1));
+                }
+            }
+            let (_, heard) = watch_with(&opened[1], false);
+            // The member that stands says a JOIN, and none hears the session's ask.
+            turns.for_ms(JOIN_MS + 100);
+            says(&opened[0], FRESH);
+            turns.for_ms(5);
+            if lost {
+                network.unheard.lock().unwrap().push((1, 2));
+                says(&opened[0], LOST);
+                turns.for_ms(5);
+            }
+            *network.unheard.lock().unwrap() = vec![(2, 1)];
+            assert_eq!(*heard.lock().unwrap(), [FRESH], "CONTROL: lost {lost}");
+            turns.for_ms(JOIN_MS + 100);
+            network.unheard.lock().unwrap().clear();
+            turns.for_ms(12 * JOIN_MS);
+            let mut told = heard.lock().unwrap().clone();
+            told.sort_unstable();
+            let mut expected = vec![FRESH.to_owned()];
+            if lost {
+                expected.extend([key_of(1), LOST.to_owned()]);
+            }
+            expected.sort_unstable();
+            assert_eq!(told, expected, "lost {lost}");
+            asks.push(asks_of(&network, 2));
+            for session in &opened {
+                SessionDrive::close(&**session);
+            }
+        }
+        assert!(
+            asks[1] <= asks[0],
+            "asks with nothing lost, and with: {asks:?}"
+        );
     });
 }
 
