@@ -4,11 +4,10 @@
 //! Two sessions, through the C doors, that hold one dictionary of key ids and state the key-wire
 //! form `shared` for the endpoint between them: a put by a key's own id, a put by an id and the
 //! rest of the key, and a get by an id and the rest, none of which a declaration precedes, reach
-//! the other end. The CONTROL of the puts is a listener that holds no dictionary: it drops what
-//! is named by an id it was never declared, and hears the put that the dictionary does not cover,
-//! which goes as the literal. A get by an id the answering session's dictionary does not hold
-//! reaches none of its queryables, where a get of a key no dictionary covers, over the same link
-//! after it, is answered. The ids and keys are synthetic.
+//! the other end. A listener that holds no dictionary is declared each entry before the first put
+//! that names a key by it, so it hears every put too, and one that holds another dictionary is
+//! declared each key as upstream declares it, so its queryables answer a get of a key its own does not
+//! hold. The ids and keys are synthetic.
 //!
 //! The file names no threading arm: the legs the non-default table names for it run it.
 //!
@@ -240,14 +239,11 @@ fn puts_by_a_shared_id_and_by_an_id_and_the_rest_reach_a_session_that_holds_the_
 }
 
 #[test]
-fn a_session_without_the_dictionary_drops_what_an_id_names_and_hears_the_literal() {
+fn a_session_without_the_dictionary_hears_every_put_by_the_entries_it_is_declared() {
     let _program = crate::programs::admit();
     let heard = heard_by_a_listener(false);
-    assert_eq!(
-        heard,
-        BTreeSet::from(["lab/mark".to_owned()]),
-        "CONTROL: only the key the dictionary does not cover went as the literal"
-    );
+    let every = ["lab/mark", "lab/rig/alpha", "lab/rig/gamma"].map(str::to_owned);
+    assert_eq!(heard, BTreeSet::from(every));
 }
 
 /// The keys a queryable was asked under.
@@ -421,18 +417,14 @@ fn a_get_by_an_id_and_the_rest_is_answered_by_a_session_that_holds_the_dictionar
 }
 
 #[test]
-fn a_get_by_an_id_the_answering_session_does_not_hold_reaches_none_of_its_queryables() {
+fn a_get_of_a_key_the_answering_sessions_dictionary_does_not_hold_is_answered() {
     let _program = crate::programs::admit();
     let (answered, queried) =
         asked_of_a_listener(&WIDER, c"lab/**", &[c"lab/far/x", c"lab/open/x"]);
-    assert!(
-        !answered[0].iter().any(|reply| reply == "answer"),
-        "an id the listener's dictionary does not hold names nothing: {answered:?}"
-    );
+    assert_eq!(answered, [["answer"], ["answer"]]);
     assert_eq!(
-        answered[1],
-        ["answer"],
-        "CONTROL: a key no dictionary covers goes as the literal over the same link"
+        queried,
+        ["lab/far/x", "lab/open/x"],
+        "each asked under its key"
     );
-    assert_eq!(queried, ["lab/open/x"]);
 }
