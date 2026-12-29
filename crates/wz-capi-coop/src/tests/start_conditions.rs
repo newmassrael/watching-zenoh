@@ -393,3 +393,46 @@ fn the_end_of_a_peers_declarations_meets_the_conditions_without_a_list() {
         }
     });
 }
+
+/// The Final of an answer ends the get it answers and nothing of the initial declarations, whichever
+/// comes first: a peer that answers before it told the end of those leaves the get whole, each token
+/// handed once, and the start conditions waiting for that end, which meets them as it comes. zenoh
+/// reads each Final by its id (`zenoh/src/net/routing/hat/peer/interests.rs` @
+/// `.get_mut(&interest_id)`) and sends a peer whose initial one has not come every message meanwhile
+/// (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `dst.has_unfinalized_initial_interest = true`), and
+/// zenoh-pico hands one to the Interest of its id alone (`vendor/zenoh-pico/src/session/interest.c` @
+/// `_z_session_interest_rc_t *intr = __unsafe_z_get_interest_by_id(zn, id);`). Turned red by an
+/// answer's Final read as the initial one.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn an_answers_final_before_the_initial_one_ends_the_get_alone() {
+    use super::snapshot::{ask, keys};
+
+    const HELD: [&str; 2] = ["held/a", "held/b"];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let far = sim.tcp_stand_in_announcing(STAND_IN_AT, 0xd4, WhatAmI::Peer, CatchAll::None);
+        let session = sim.hand(sim.open_ip_on(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)),
+            node(WhatAmI::Peer, 0xc3, Some(&format!("tcp/{STAND_IN_AT}"))),
+        ));
+        for (id, key) in (1..).zip(HELD) {
+            far.send(Command::HoldToken(id, key));
+        }
+        sim.turns_until("the stand-in to be reached", || session.faces_up() == 1);
+        sim.turns_to_rest();
+        let ended = || StartWindow::of_a_peer(true).started(&*session);
+        assert!(!ended(), "CONTROL: the stand-in ended nothing");
+
+        let (issued, leg) = ask(&*session, "held/*", 0, None);
+        assert!(issued.is_ok(), "{issued:?}");
+        sim.turns_to_rest();
+        assert!(leg.lock().unwrap().ended, "the get's own Final");
+        assert_eq!(keys(&leg), HELD, "each token answers the get once");
+        assert!(!ended(), "the initial Final is waited for still");
+
+        far.send(Command::EndDeclarations);
+        sim.turns_to_rest();
+        assert!(ended(), "and meets the conditions as it comes");
+    });
+}
