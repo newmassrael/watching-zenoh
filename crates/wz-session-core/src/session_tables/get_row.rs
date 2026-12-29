@@ -63,6 +63,11 @@ impl GetsOwner {
         })
     }
 
+    /// Whether the owner is the column at `place`, however long it waits.
+    pub fn is_column_at<T: ?Sized>(self, place: *const T) -> bool {
+        matches!(self.0, Owner::Column { place: at, .. } if at == place.cast::<u8>() as usize)
+    }
+
     /// Whether the owner asks once more for what a link that had no room for its get was not asked.
     pub const fn asks_again(self) -> bool {
         self.patience_ms().is_some()
