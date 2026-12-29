@@ -602,7 +602,7 @@ fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
         assert!(holds.arrive(1, 7, 3));
         assert!(holds.arrive(1, 8, 4));
         for _ in 0..refusals {
-            holds.refuse_reply(1, 7);
+            holds.refuse_reply(1, 7, true);
         }
         #[cfg(feature = "replay-cache")]
         for _ in 0..asks {
@@ -642,15 +642,39 @@ fn a_refused_reply_leaves_its_query_short_until_it_is_made_again() {
         assert!(ends(2, 1) && ends(2, 2), "the other was not");
         let mut holds = holds(1);
         assert!(holds.arrive(1, 7, 3));
-        holds.refuse_reply(1, 7);
+        holds.refuse_reply(1, 7, true);
         holds.give_up(1, 7);
-        holds.refuse_reply(1, 7);
+        holds.refuse_reply(1, 7, true);
         holds.makes_again(1, 7);
         assert!(holds.answer_of(1, 7).expect("the row").short, "CONTROL");
     }
     let mut none = holds(1);
-    none.refuse_reply(1, 7);
+    none.refuse_reply(1, 7, true);
     assert!(none.is_empty(), "a query of no row");
+}
+
+/// A query one reply of which was refused for its size takes others, and its Final leaves behind an
+/// Err whoever waits for room after it, as no room lets that reply go: whether the one refused for room
+/// came before it, after it or not at all. The CONTROL is that one alone, which its maker's wait takes
+/// back. Turned red by a refusal for size read as one for room, or by one that ends the query's replies.
+#[test]
+fn a_reply_refused_for_its_size_leaves_its_query_short() {
+    let ends = |refusals: &[bool]| {
+        let mut holds = holds(1);
+        assert!(holds.arrive(1, 7, 3));
+        for &for_room in refusals {
+            holds.refuse_reply(1, 7, for_room);
+        }
+        #[cfg(feature = "replay-cache")]
+        holds.makes_again(1, 7);
+        assert!(
+            !holds.answer_of(1, 7).expect("the row").short,
+            "it takes others"
+        );
+        holds.is_cut(1, 7)
+    };
+    assert!(ends(&[false]) && ends(&[true, false]) && ends(&[false, true]));
+    assert_eq!(ends(&[true]), !cfg!(feature = "replay-cache"), "CONTROL");
 }
 
 /// A Final no row holds names its query by its link, its place and its request id, and its link by

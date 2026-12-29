@@ -39,15 +39,14 @@ otherwise, so the path stays unmerged as it would with no driver; it never ends 
 `.gitattributes` names the driver `wz-kconfig-fragment` for the profiles; git config keeps a
 driver's command, so each clone registers it once
 with `python3 scripts/lib/merge_drivers.py --install`, which registers each merge bx.toml
-declares: its command, then
-`|| { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }`.
+declares: its command, then the second half `merge_drivers.py` states.
 
 %L is the size of the conflict markers git asks the merge for: two more than the outer merge's
 where git first merges a history's two merge bases into one, so that inner merge's conflicts stay
 inside the outer conflict's ancestor part. The text merge is made, and its conflicts read, at that
 size. git runs the program of our side's tree, and a tree from before this module has none that
-takes the arguments: python ends 2 and writes nothing, and the second half gives that merge git's
-text merge. The landing queue's integrator installs the driver from
+takes the arguments: python ends 2 and writes nothing, and the second half leaves git's text merge
+there with the path unmerged. The landing queue's integrator installs the driver from
 `[land.merge.kconfig-fragment]` of bx.toml.
 
 ## Interface

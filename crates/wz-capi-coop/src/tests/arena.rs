@@ -230,7 +230,7 @@ pub(super) fn plan_into<
 
 /// The open lays the queues of the program's links past the first out as its last row: a memory that
 /// gives each of them its own takes the arena's end off (`ArenaPlan::reserved_over`), and the first
-/// link's queue and the wake stand inside what the open reserves. Turned red by a row laid out after
+/// link's queue, the room it is placed in and the wake stand inside what the open reserves. Turned red by a row laid out after
 /// those queues.
 #[cfg(wz_queues_parted)]
 #[test]
@@ -261,16 +261,15 @@ fn the_queues_of_the_further_links_stay_the_last_row() {
         "the wake is a row"
     );
     let last: Vec<_> = plan.rows().map(|row| row.name).collect();
+    let mut queues = vec![crate::arena::ArenaPart::FirstLinkQueue];
+    if crate::arena::ROWS_BESIDE {
+        queues.push(crate::arena::ArenaPart::FirstQueueRoom);
+    }
     // A build whose session takes no link beside the one it dials has no further link.
-    let queues: &[_] = if BESIDE_DIAL != 0 {
-        &[
-            crate::arena::ArenaPart::FirstLinkQueue,
-            crate::arena::ArenaPart::FurtherLinkQueues,
-        ]
-    } else {
-        &[crate::arena::ArenaPart::FirstLinkQueue]
-    };
-    assert!(last.ends_with(queues), "{last:?}");
+    if BESIDE_DIAL != 0 {
+        queues.push(crate::arena::ArenaPart::FurtherLinkQueues);
+    }
+    assert!(last.ends_with(&queues), "{last:?}");
 }
 
 /// An open lays out what the stack its config chose asks, by that stack's shape alone: the wake's
@@ -1809,7 +1808,7 @@ fn a_listener_lays_out_the_tables_of_each_face_it_admits() {
             .expect("the build's own")
             .pending_gets,
         if cfg!(feature = "query") {
-            caps::MAX_PENDING_QUERIES_UNRAISED
+            caps::MAX_PENDING_QUERIES
         } else {
             0
         },
@@ -2766,7 +2765,7 @@ fn the_tables_hold_a_row_for_each_get_and_each_held_reply() {
     let tables = table_rows(&SessionLimits::defaults()).expect("the build's own");
     assert_eq!(
         tables.pending_gets,
-        caps::MAX_PENDING_QUERIES_UNRAISED,
+        caps::MAX_PENDING_QUERIES,
         "a row of the tables for each get pending at once, a query or a snapshot"
     );
     assert_eq!(tables.held_replies, caps::MAX_PENDING_REPLIES);
@@ -3324,11 +3323,7 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
     // The region holds the rows the preset lowers at the build's bound, which a session's preset
     // does not lower: each row the arena still lends is no larger than the build's, and so is
     // the arena.
-    // One face's room beside its link's buffers has no row in a region of many.
-    for laid in plan
-        .rows()
-        .filter(|row| row.part() != "places beside link buffers")
-    {
+    for laid in plan.rows() {
         let of_build = built.rows().find(|row| row.name == laid.name);
         assert!(
             of_build.is_some_and(|row| laid.span() <= row.span()),
@@ -3550,14 +3545,16 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         KEPT_PARTS.len() * usize::from(keeps)
     );
     let mut of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
-    // The client's one face lays a room beside its link's buffers where they are placed in a page.
-    let beside = |row: &crate::arena::ArenaRow| row.part() == "places beside link buffers";
-    assert_eq!(peer.rows().filter(beside).count(), 0);
-    assert_eq!(
-        client.rows().filter(beside).count(),
-        usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent))
-    );
-    let mut of_client: Vec<_> = client.rows().filter(|row| !beside(row)).collect();
+    let mut of_client: Vec<_> = client.rows().collect();
+    // Each lays a room beside its links' buffers where they are placed in a page.
+    for rows in [&of_peer, &of_client] {
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.part() == "places beside link buffers")
+                .count(),
+            usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent))
+        );
+    }
     assert_eq!(of_peer.len(), of_client.len());
     // The peer's links' buffers lie past its pools there, and the client's before.
     if crate::arena::ROWS_BESIDE {
@@ -3809,15 +3806,12 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         plan.lay_program_rows(wz_session_core::app_link_table::QueueRows::of(2, 1, queue));
     }
     #[cfg(wz_queues_parted)]
-    plan.lay_program_queues();
+    plan.lay_program_queues(0);
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
     let laid = plan.rows().count();
-    // The room beside the links' buffers is a session's of one face, which these are not.
-    let of_one_face =
-        usize::from(crate::arena::ROWS_BESIDE && cfg!(wz_links_lent) && plan.peers().tables > 1);
     assert_eq!(
-        laid + of_one_face,
+        laid,
         crate::arena::ARENA_ROWS,
         "the rows laid out: {:?}",
         plan.rows().map(|row| row.part()).collect::<Vec<_>>()
@@ -4727,7 +4721,9 @@ fn an_open_by_a_region_asks_the_block_the_engine_sizes_for_it() {
 fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, StaticBlocks};
 
-    static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
+    // Where the application's rows lie beside one another over the system's pages, a block holds the
+    // places of the build's bounds, the keys' the most of them, whatever the session states.
+    static BLOCKS: StaticBlocks<1, { 1 << 23 }> = StaticBlocks::new();
     // The dial role's one face, an image's room for keys and for those its peer names by id, and the
     // declarations of a peer a build of such blocks lays rows out for: a block an image holds is
     // sized by the sessions it opens, and what a host reserves in addresses is no session's here.
@@ -5458,17 +5454,16 @@ fn a_plan_taken_on_is_the_laid_plan_whatever_it_held() {
 }
 
 /// The bytes a session's plan gives its advanced caches are `ADVANCED_CACHE_BYTES` in whole
-/// granules and a share for each advanced subscriber the session holds at once, as an ABI's
-/// place for them is counted, and the plan itself lays no row out for them. Turned red by a count
-/// that leaves a subscriber's share out, or a row of the engine's own for the caches.
+/// granules, as an ABI's place for them is counted, and the plan itself lays no row out for them.
+/// Turned red by a count that adds what a subscriber holds back, or a row of the engine's own for
+/// the caches.
 #[cfg(feature = "advanced")]
 #[test]
 fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
-    use wz_session_core::cache_arena::{table_bytes, HOLD_BACK_BYTES};
+    use wz_session_core::cache_arena::table_bytes;
     let limits = SessionLimits::defaults();
     let plan = client_config().plan(&limits).expect("a plan");
-    let bytes =
-        table_bytes(caps::ADVANCED_CACHE_BYTES) + caps::MAX_ADVANCED_SUBSCRIBERS * HOLD_BACK_BYTES;
+    let bytes = table_bytes(caps::ADVANCED_CACHE_BYTES);
     assert!(bytes != 0, "the build's default holds a sample");
     let counted = crate::arena::CountedRows::of(crate::arena::LaidLimits::of(&limits))
         .expect("the build's own");
@@ -5504,6 +5499,47 @@ fn a_plan_leaves_the_caches_memory_past_its_first_pages_waiting() {
     let kept = 24 + first_bytes(bytes);
     assert_eq!(cache, Some(crate::image::CacheSpan { at, bytes, kept }));
     assert_eq!(waits(1632).1, None);
+}
+
+/// A plan leaves every place of each of the ABI's tables waiting, named by where the table's first
+/// place lies past its links, and none of a table of no place. Turned
+/// red by a table committed whole at the open, or by one said to start on its links.
+#[cfg(all(feature = "advanced", wz_rows_late))]
+#[test]
+fn a_plan_leaves_the_places_of_the_abis_tables_waiting() {
+    use crate::image::WaitingSlots;
+    use wz_capi_port::{KindRows, PlaceRow};
+    use wz_session_core::byte_cells::LentByteCells;
+    use wz_session_core::session_tables::EntityKind;
+    let layout = |bytes| core::alloc::Layout::from_size_align(bytes, 8).expect("a layout");
+    let rows = [
+        PlaceRow::row_of(EntityKind::AdvancedPublisher, layout(280)),
+        PlaceRow::row_of(EntityKind::AdvancedSubscriber, layout(9_000)),
+    ];
+    let limits = SessionLimits::defaults();
+    let waits = |publishers: usize, subscribers: usize| {
+        let mut plan = client_config().plan(&limits).expect("a plan");
+        let kinds = KindRows::NONE
+            .with(EntityKind::AdvancedPublisher, publishers)
+            .with(EntityKind::AdvancedSubscriber, subscribers);
+        plan.holding_places(&rows, &kinds).expect("the places fit");
+        let at = plan.head_bytes() + plan.places().kept_places_at().offset();
+        let waits = plan.waits(false).expect("places wait");
+        (at, [waits.publishers, waits.subscribers])
+    };
+    let slots = |at: usize, stride: usize, room: usize| {
+        Some(WaitingSlots {
+            at: at + LentByteCells::links_bytes(room),
+            stride,
+            room,
+            kept: 0,
+        })
+    };
+    let (at, tables) = waits(20, 3);
+    let second = (at + LentByteCells::links_bytes(20) + 20 * 280).next_multiple_of(16);
+    assert_eq!(tables, [slots(at, 280, 20), slots(second, 9_000, 3)]);
+    let (at, tables) = waits(0, 3);
+    assert_eq!(tables, [None, slots(at, 9_000, 3)]);
 }
 
 /// An open laid out from its config refuses one whose links' handles are past the address space,

@@ -162,10 +162,7 @@ fn a_declaration_past_the_rows_is_told_with_its_kind() {
             settle(&sim, &router, &engine, declares(1, "demo/held"));
             assert_eq!(warnings::take(), [""; 0], "CONTROL: {named}, held");
             settle(&sim, &router, &engine, declares(2, "demo/past"));
-            told(
-                false,
-                &format!("kept no row of a {named} the peer declared"),
-            );
+            told(false, &format!("kept no row of a peer's {named} ("));
             settle(&sim, &router, &engine, declares(3, "demo/past/more"));
             told(false, "; 2 so far");
             settle(&sim, &router, &engine, declares(4, "demo/past/again"));
@@ -288,8 +285,8 @@ fn a_key_past_the_shared_rows_is_told_with_its_limits() {
         assert!(past > OWN_ROWS, "key {past} is refused a row kept for it");
         assert_eq!(warned.len(), 1, "{warned:?}");
         for named in [
-            "kept no row of a key the peer declared by an id",
-            "(SESSION_MAX_PEER_KEYEXPR_ALIASES)",
+            "kept no row of a peer's key id (",
+            " SESSION_MAX_PEER_KEYEXPR_ALIASES, ",
         ] {
             assert!(warned[0].contains(named), "{warned:?}");
         }
@@ -301,6 +298,169 @@ fn a_key_past_the_shared_rows_is_told_with_its_limits() {
         assert_eq!(declares(past + 2), [""; 0], "between two doublings");
         assert_eq!(warnings::take_errors(), [""; 0]);
         answers_on(&sim, &engine);
+    });
+}
+
+/// A key of `len` bytes under `demo/long/`, and what follows it in the whole key where a message
+/// names the first by an id and carries the rest.
+#[cfg(feature = "push")]
+fn long_key(len: usize) -> (&'static str, &'static str) {
+    const UNDER: &str = "demo/long/";
+    let whole = format!("{UNDER}{}/x", "k".repeat(len - UNDER.len() - "/x".len()));
+    let whole: &'static str = Box::leak(whole.into_boxed_str());
+    whole.split_at(len - "/x".len())
+}
+
+/// The lengths of a peer's key about each bound a session reads one by, or none in a build whose two
+/// bounds are one: those a session with one row for them reads, then those past it, then the first
+/// it reads none of.
+#[cfg(feature = "push")]
+fn long_lengths() -> Vec<usize> {
+    use wz_session_core::caps::{MAX_KEYEXPR_BYTES, PEER_KEYEXPR_BYTES};
+    if PEER_KEYEXPR_BYTES == MAX_KEYEXPR_BYTES {
+        return Vec::new();
+    }
+    vec![
+        MAX_KEYEXPR_BYTES,
+        MAX_KEYEXPR_BYTES + 1,
+        PEER_KEYEXPR_BYTES - 1,
+        PEER_KEYEXPR_BYTES,
+        PEER_KEYEXPR_BYTES + 1,
+    ]
+}
+
+/// What the log says of a message on a key past the longest a session composes.
+#[cfg(feature = "push")]
+const PAST_THE_KEY: &str = "dropped a put or a query on a key of ";
+
+/// A put a peer names by the id of a key it declared, alone or with the rest of the key after it, is
+/// heard under its whole key up to the longest a session reads of a peer; one byte past that it is
+/// told as a warning, in a build that composes the key in a row, and is heard in one that projects
+/// it. The peer's key itself past that bound is told as a key kept no row of. Turned red by a push's
+/// hand that drops a key past its first row (`Session::hand_long_push_held`), by an alias kept to
+/// that row's length (`alias_text`), or by a put dropped with no word.
+#[cfg(feature = "push")]
+#[test]
+fn a_put_on_a_long_key_named_by_an_id_is_heard_or_told() {
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::{SubscriberSink, WireKey};
+    use wz_session_core::caps::PEER_KEYEXPR_BYTES;
+    use wz_session_core::driver_loop::OwedToProjection;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::sink::SampleRef;
+    each_seed(|seed| {
+        for len in long_lengths() {
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+            let into = heard.clone();
+            engine
+                .declare_entity_on_wire(
+                    "demo/long/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.keyexpr.to_owned());
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.rest(&engine);
+            let (base, rest) = long_key(len);
+            settle(&sim, &router, &engine, Command::DeclareKeyexpr(7, base));
+            assert_eq!(warnings::take(), [""; 0], "{len}: the key declared is kept");
+            let push = Command::PushById(7, Some(rest), b"v");
+            settle(&sim, &router, &engine, push);
+            let whole = format!("{base}{rest}");
+            if len <= PEER_KEYEXPR_BYTES || OwedToProjection::BUILT {
+                assert_eq!(*heard.lock().unwrap(), [whole.as_str()], "{len}");
+                assert_eq!(warnings::take(), [""; 0], "{len}: told of nowhere");
+            } else {
+                assert_eq!(*heard.lock().unwrap(), [""; 0], "{len}");
+                told(false, &format!("{PAST_THE_KEY}{len} bytes"));
+            }
+
+            heard.lock().unwrap().clear();
+            let whole: &'static str = Box::leak(whole.into_boxed_str());
+            settle(&sim, &router, &engine, Command::DeclareKeyexpr(8, whole));
+            if len > PEER_KEYEXPR_BYTES {
+                told(false, "kept no row of a peer's key id");
+            }
+            settle(&sim, &router, &engine, Command::PushById(8, None, b"v"));
+            let expected = if len <= PEER_KEYEXPR_BYTES {
+                vec![whole]
+            } else {
+                vec![]
+            };
+            assert_eq!(*heard.lock().unwrap(), expected, "{len}: by its id alone");
+            answers_on(&sim, &engine);
+        }
+    });
+}
+
+/// A query a peer names by the id of a key it declared, alone or with the rest of the key after it,
+/// is asked of the queryable under its whole key up to the longest a session reads of a peer; one byte
+/// past that it is told as a warning and answered an Err that says why before its Final, in a build
+/// that composes the key in a row, and is asked in one that projects it. Turned red by a query ended
+/// by its Final alone (`DirectSink::request_long`), which reads as an answer of nothing, or by one
+/// whose key is composed in the first row alone.
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_query_on_a_long_key_named_by_an_id_is_asked_or_refused_with_an_err() {
+    use super::queryable::declare;
+    use std::sync::{Arc, Mutex};
+    use wz_session_core::caps::PEER_KEYEXPR_BYTES;
+    use wz_session_core::driver_loop::OwedToProjection;
+    use wz_session_core::wireexpr_resolve::KEYEXPR_BUF_IS_FIXED;
+    each_seed(|seed| {
+        for len in long_lengths() {
+            let sim = Sim::new(seed);
+            let (router, engine) = opened(&sim);
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let into = asked.clone();
+            declare(&engine, "demo/long/**", move |_engine, query, _row| {
+                into.lock().unwrap().push(query.keyexpr.to_owned());
+            });
+            sim.rest(&engine);
+            let (base, rest) = long_key(len);
+            settle(&sim, &router, &engine, Command::DeclareKeyexpr(7, base));
+            assert_eq!(warnings::take(), [""; 0], "{len}: the key declared is kept");
+            let query = Command::QueryById(1, 7, Some(rest));
+            settle(&sim, &router, &engine, query);
+            let whole = format!("{base}{rest}");
+            let answers = router.seen(|s| s.answers.clone());
+            let past = len > PEER_KEYEXPR_BYTES;
+            if past && KEYEXPR_BUF_IS_FIXED && !OwedToProjection::BUILT {
+                assert_eq!(*asked.lock().unwrap(), [""; 0], "{len}");
+                assert_eq!(answers, ["reply", "final"], "{len}");
+                assert_eq!(
+                    router.seen(|s| s.responses.clone()),
+                    [Some(b"query past the limits".to_vec())],
+                    "{len}: the Err says why"
+                );
+                told(false, &format!("{PAST_THE_KEY}{len} bytes"));
+            } else {
+                assert_eq!(*asked.lock().unwrap(), [whole.as_str()], "{len}");
+                assert_eq!(answers, ["final"], "{len}");
+                assert_eq!(warnings::take(), [""; 0], "{len}: told of nowhere");
+            }
+
+            if !past {
+                asked.lock().unwrap().clear();
+                let whole: &'static str = Box::leak(whole.into_boxed_str());
+                settle(&sim, &router, &engine, Command::DeclareKeyexpr(8, whole));
+                settle(&sim, &router, &engine, Command::QueryById(2, 8, None));
+                assert_eq!(*asked.lock().unwrap(), [whole], "{len}: by its id alone");
+                assert_eq!(
+                    router.seen(|s| s.answers.clone()),
+                    ["final"; 2],
+                    "{len}: by its id alone"
+                );
+            }
+            answers_on(&sim, &engine);
+        }
     });
 }
 
@@ -406,13 +566,17 @@ fn a_put_past_the_longest_rejoined_is_told_and_counted_and_one_within_is_heard()
     });
 }
 
-/// A reply longer than the longest the session rejoins is told and counted as a put is, and its get
-/// ends with none; one just within it answers its get. Turned red by a reply dropped in silence.
-#[test]
-fn a_reply_past_the_longest_rejoined_is_told_and_its_get_ends_with_none() {
+/// What the get of a session `opened` is told of a reply just within [`LONGEST`] and of one past it,
+/// which `said` checks was said and counted: the first alone answers its get, and the get of the
+/// second is told that a reply is missing, once, before its end.
+fn told_of_a_long_reply(
+    opened: impl Fn(&Sim) -> (StandIn, EngineHold<SimEngine>),
+    said: impl Fn(&EngineHold<SimEngine>),
+) {
+    use wz_session_core::reply_sink::ReplyKind;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened_with(&sim, bounded);
+        let (router, engine) = opened(&sim);
         for (key, value) in [("demo/within", &WITHIN[..]), ("demo/past", &PAST[..])] {
             settle(&sim, &router, &engine, Command::Answer(key, value));
         }
@@ -420,16 +584,55 @@ fn a_reply_past_the_longest_rejoined_is_told_and_its_get_ends_with_none() {
             let (issued, leg) = ask(&engine, key, &remote_get(), None);
             assert_eq!(issued, Ok(1), "one leg: the link's peer");
             sim.reads_until(&engine, "the get to end", || leg.lock().unwrap().ended);
-            let replies = leg.lock().unwrap().replies.len();
+            let replies = core::mem::take(&mut leg.lock().unwrap().replies);
             replies
         };
-        assert_eq!(answers("demo/within"), 1, "CONTROL: rejoined");
+        let whole = answers("demo/within");
+        assert!(
+            matches!(&whole[..], [(ReplyKind::Put, _, value)] if value[..] == WITHIN),
+            "CONTROL: rejoined"
+        );
         assert_eq!(warnings::take(), [""; 0], "CONTROL: told of nowhere");
         counted(&engine, 0);
-        assert_eq!(answers("demo/past"), 0, "the reply dropped");
-        told_overlong(&engine, 1);
+        assert_eq!(
+            answers("demo/past"),
+            [(ReplyKind::Err, String::new(), b"Reply lost".to_vec())]
+        );
+        said(&engine);
         answers_on(&sim, &engine);
     });
+}
+
+/// A reply longer than the longest the session rejoins is told in the log and counted as a put is,
+/// and its get is told that a reply was lost before it ends; one just within it answers its get.
+/// Turned red by a reply dropped in silence (`PeerRejoin::fragment` reading nothing of what it
+/// drops), or a get told of nothing (`DirectSink::answer_lost`).
+#[test]
+fn a_reply_past_the_longest_rejoined_is_told_to_its_get_and_in_the_log() {
+    told_of_a_long_reply(
+        |sim| opened_with(sim, bounded),
+        |engine| told_overlong(engine, 1),
+    );
+}
+
+/// [`told_of_a_long_reply`] where the session's faces rejoin in Routers, which end the message at the
+/// fragment that takes it past the bound. Turned red by a Router that hands nothing of what it ends
+/// (`ReassemblyDispatcher::overrun`).
+#[cfg(feature = "reassembly-router")]
+#[test]
+fn a_reply_past_the_longest_a_router_rejoins_is_told_to_its_get() {
+    told_of_a_long_reply(
+        |sim| {
+            let mut config = sim.config();
+            bounded(&mut config);
+            let policy = super::in_routers(crate::engine::resolve_policy(&config));
+            opened_under(sim, config, policy)
+        },
+        |engine| {
+            assert_eq!(warnings::take().len(), 1, "the Router's own line");
+            counted(engine, 1);
+        },
+    );
 }
 
 /// A get of a peer whose request is longer than the longest the session rejoins asks no queryable and

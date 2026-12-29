@@ -941,6 +941,18 @@ pub(crate) struct WriteStatements {
     /// (`ZEXT_AFTER_ANSWER_LEFT`).
     #[cfg(feature = "replay-cache")]
     left_to_nodes: Option<wz_capi_port::LeftPut>,
+    /// Whether the node it goes to is the library's own choice ([`put_alone`]), which
+    /// `targeted-publication` is not asked of.
+    #[cfg(all(
+        not(wz_additional_apart),
+        feature = "publication-options",
+        feature = "transfer-endpoint",
+        feature = "publication-fallback",
+        feature = "face-send-places",
+        feature = "link-peer",
+        feature = "connectivity"
+    ))]
+    alone: bool,
 }
 
 impl WriteStatements {
@@ -1017,6 +1029,16 @@ impl WriteStatements {
             refused: Ok(()),
             #[cfg(feature = "replay-cache")]
             left_to_nodes: None,
+            #[cfg(all(
+                not(wz_additional_apart),
+                feature = "publication-options",
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer",
+                feature = "connectivity"
+            ))]
+            alone: false,
         }
     }
 
@@ -1243,6 +1265,17 @@ impl WriteStatements {
             let stated = self.stated.as_ref().map_err(|code| *code)?;
             if self.attachment.is_some() && attaches {
                 return Err(Z_EINVAL);
+            }
+            #[cfg(all(
+                not(wz_additional_apart),
+                feature = "transfer-endpoint",
+                feature = "publication-fallback",
+                feature = "face-send-places",
+                feature = "link-peer",
+                feature = "connectivity"
+            ))]
+            if self.alone {
+                return Ok(());
             }
             if let Some(node) = &stated.destination {
                 let policy = policy.ok_or(ZEXT_ERR_UNSUPPORTED)?;
@@ -1803,6 +1836,52 @@ pub unsafe extern "C" fn zext_put(
         unsafe {
             let mut stated = WriteStatements::none();
             stated.read_options(ext);
+            write_stated((zs, keyexpr), payload, WriteOf::put(options), stated)
+        }
+    })
+}
+
+/// Whether [`put_alone`] asks no policy. The core alone holds no endpoint, whose library is the
+/// other one and puts by [`zext_put`].
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "publication-options",
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+pub(crate) const ALONE_ASKS_NO_POLICY: bool = true;
+
+/// [`zext_put`] to the destination `ext` states, which the library chose itself: what it put to
+/// the key, on the one link that had no room for it. `targeted-publication` says whether a program
+/// may name a node, and none did.
+///
+/// # Safety
+/// As [`zext_put`]'s.
+#[cfg(all(
+    not(wz_additional_apart),
+    feature = "publication-options",
+    feature = "transfer-endpoint",
+    feature = "publication-fallback",
+    feature = "face-send-places",
+    feature = "link-peer",
+    feature = "connectivity"
+))]
+pub(crate) unsafe extern "C" fn put_alone(
+    zs: *const crate::session::z_loaned_session_t,
+    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    payload: *mut z_moved_bytes_t,
+    options: *const crate::pubsub::z_put_options_t,
+    ext: *const zext_put_options_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe {
+            let mut stated = WriteStatements::none();
+            stated.read_options(ext);
+            stated.alone = true;
             write_stated((zs, keyexpr), payload, WriteOf::put(options), stated)
         }
     })

@@ -5,7 +5,7 @@
 
 use core::net::IpAddr;
 
-use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
+use wz_session_core::ext_admit::ScoutingExtRule;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_zid::SessionZid;
 
@@ -39,9 +39,6 @@ pub struct ScoutAsk {
     /// `scouting-ext-read-past` policy (`ScoutingExtRule::under`); off, as zenoh-pico's scout,
     /// such a Hello is refused.
     pub chains: ScoutingExtRule,
-    /// The rules a Hello's extension chain is judged by: C33's as well under the session's
-    /// `ext-body-rules` policy (`ChainRules::under`); off, as zenoh-pico's scout, zenoh-pico's.
-    pub chain_rules: ChainRules,
     /// Whether a window whose interface walk found no interface asks on the family wildcard: the
     /// session's `scout-wildcard-ask` policy. Off, as zenoh-pico's scout, such a window asks
     /// nobody; on, as zenoh's, it asks on `[::]`. A build that cannot walk the interfaces asks
@@ -58,8 +55,7 @@ impl ScoutAsk {
     /// `policy`: a window that reads the scouting group's own socket beside its ask sockets only
     /// under the session's `scout-group-socket` policy, a datagram it does not take for its
     /// verdict only under its `scout-rx-verdicts` policy, a Hello past an unknown mandatory
-    /// extension only under its `scouting-ext-read-past` policy, and a Hello's chain by C33's rules
-    /// only under its `ext-body-rules` policy, on the family wildcard with no interface to ask
+    /// extension only under its `scouting-ext-read-past` policy, on the family wildcard with no interface to ask
     /// on only under its `scout-wildcard-ask` policy, and on the interfaces that carry multicast
     /// alone only under its `scout-multicast-interfaces` policy, each of which zenoh-pico's scout
     /// leaves off. zenoh-pico's scout takes the ask this makes on every engine, so its windows read one
@@ -80,7 +76,6 @@ impl ScoutAsk {
             on_group: policy.scout_group_socket(),
             rx_verdicts: policy.scout_rx_verdicts(),
             chains: ScoutingExtRule::under(policy),
-            chain_rules: ChainRules::under(policy),
             wildcard: policy.scout_wildcard_ask(),
             multicast_interfaces: policy.scout_multicast_interfaces(),
         }
@@ -92,8 +87,7 @@ mod tests {
     use super::*;
 
     /// A scout under the policies a session states nothing of asks as zenoh-pico's scout: no
-    /// group socket, no verdicts, a Hello refused at an unknown mandatory extension and its chain
-    /// judged by zenoh-pico's rules; and it asks of the group, for the roles, as the asker and for
+    /// group socket, no verdicts, a Hello refused at an unknown mandatory extension; and it asks of the group, for the roles, as the asker and for
     /// the budget it is handed. Turned red by an ask that reads the build rather than the policy
     /// (`ScoutAsk::under`).
     #[test]
@@ -108,7 +102,6 @@ mod tests {
         assert!(!ask.on_group);
         assert!(!ask.rx_verdicts);
         assert_eq!(ask.chains, ScoutingExtRule::Refuse);
-        assert!(!ask.chain_rules.adds_body_rules());
         assert_eq!(ask.wildcard, SessionPolicy::defaults().scout_wildcard_ask());
         assert_eq!(
             ask.multicast_interfaces,
