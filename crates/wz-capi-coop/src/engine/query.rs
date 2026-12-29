@@ -135,6 +135,10 @@ pub(super) struct Answer {
     /// (`RowAnswer::short`).
     #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
     pub(super) short: bool,
+    /// Whether a call of the query's own runs, the callback the reply is made in where the calling
+    /// thread is the session's reader (`RowAnswer::in_call`).
+    #[cfg(wz_replies_wait)]
+    pub(super) in_call: bool,
     /// Whether the turn holds the link's replies: raised by an earlier reply of the call the reply
     /// joins, or by this one, which the turn's end lets go of.
     pub(super) raised: Cell<bool>,
@@ -253,21 +257,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// How many arrivals at a queryable were refused for want of a row to hold their Final, or
-    /// of room among the Requests the reader keeps for a link it owes answers (`parked`).
+    /// How many arrivals at a queryable were refused for want of a row to hold their Final.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn queries_refused(&self) -> u64 {
-        #[cfg(wz_owes_answers)]
-        let kept = self.requests_refused();
-        #[cfg(not(wz_owes_answers))]
-        let kept = 0;
-        self.plane.refused().saturating_add(kept)
-    }
-
-    /// How many Requests were refused for want of room among those the reader keeps.
-    #[cfg(all(test, feature = "std", wz_owes_answers))]
-    fn requests_refused(&self) -> u64 {
-        self.requests_kept.refused()
+        self.plane.refused()
     }
 
     /// How many replies and Finals were dropped for a place that holds another session than their
@@ -372,6 +365,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             at: found.at,
             #[cfg(any(wz_holds_in_call, wz_owes_answers, feature = "replay-cache"))]
             short: found.short,
+            #[cfg(wz_replies_wait)]
+            in_call: found.in_call,
             raised: Cell::new(found.in_call && found.raised),
         };
         let of = AnswerOf {

@@ -2500,6 +2500,12 @@
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 queryable" = ""
 "wz-capi-coop:tests::close_told::a_close_waits_for_a_holder:5ee69570 time-base" = ""
 
+# A close beside the drop of a declaration watch another thread undeclares, which only a build that
+# hears its peers' declarations (`remote-declaration-watch`) compiles.
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580" = "wz-capi-coop|hook|tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch|"
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580 model" = ""
+"wz-capi-coop:tests::closure_drops::searches::a_close_waits_for_the_drop_of_a_watch:33518580 remote-declaration-watch" = ""
+
 # A start of a read team refused a thread inside a callback, which joins the thread it made: the
 # team leads and follows only in a build that takes no faces, whose threads are the session's own.
 "wz-capi-coop:tests::closure_drops::searches::a_start_inside_a_callback:ad837d68" = "wz-capi-coop|hook|tests::closure_drops::searches::a_start_inside_a_callback|"
@@ -3072,6 +3078,13 @@
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d std" = ""
 "wz-capi-coop:tests::group::a_put_kept_for_the_groups:7932563d threads" = ""
 
+# A group whose place a send holds, met by the keep-alives an ABI's own thread sends beside the
+# read (`paced-window`): that thread is woken as the place is let go of.
+"wz-capi-coop:tests::group::a_turn_beside_the_read_that_finds_a_group_held:fbbaf4b6" = "wz-capi-coop|hook|tests::group::a_turn_beside_the_read_that_finds_a_group_held|"
+"wz-capi-coop:tests::group::a_turn_beside_the_read_that_finds_a_group_held:fbbaf4b6 app-transport" = ""
+"wz-capi-coop:tests::group::a_turn_beside_the_read_that_finds_a_group_held:fbbaf4b6 group" = ""
+"wz-capi-coop:tests::group::a_turn_beside_the_read_that_finds_a_group_held:fbbaf4b6 paced-window" = ""
+
 # The history of an advanced subscriber (`advanced`) on a group no member of which came yet, asked of
 # the first that comes.
 "wz-capi-coop:tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes:e4423cf1" = "wz-capi-coop|hook|tests::group::alive::a_history_asked_of_no_member_is_asked_of_the_first_that_comes|"
@@ -3238,8 +3251,9 @@
 
 # A group kept alive while the callbacks of a read hold its step (`tests::group_beside::`), by the
 # read between two callbacks and by the lease task beside it (`lease-beside-read`), searched
-# (`model`): 53 s.
+# (`model`): 53 s. A group's place is held as a program's send to it holds it (`app-transport`).
 "wz-capi-coop:tests::group_beside:::8c1bae2e" = "wz-capi-coop|lane|tests::group_beside::|"
+"wz-capi-coop:tests::group_beside:::8c1bae2e app-transport" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e declare" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e group" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e lease-beside-read" = ""
@@ -3249,6 +3263,26 @@
 "wz-capi-coop:tests::group_beside:::8c1bae2e push" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e query" = ""
 "wz-capi-coop:tests::group_beside:::8c1bae2e queryable" = ""
+
+# The same lease task where the session's faces share one send lock, which a turn of its takes
+# before a group's place as a send does: a build without `face-send-places`, searched: 42 s.
+"wz-capi-coop:tests::group_beside:::ad18c37f" = "wz-capi-coop|lane|tests::group_beside::|"
+"wz-capi-coop:tests::group_beside:::ad18c37f -default" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f app-transport" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f declare" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f group" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f keep-alive-after-send" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f lease-beside-read" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f listen" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f model" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f push" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f query" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f query-replies-with-final" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f queryable" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f reader-never-waits" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f std" = ""
+"wz-capi-coop:tests::group_beside:::ad18c37f threads" = ""
 
 # The same module in a build of one thread, which only a build without the defaults is: the read
 # between two callbacks alone keeps the group.
@@ -3378,6 +3412,19 @@
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a query" = ""
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a queryable" = ""
 "wz-capi-coop:tests::group_congested::turns:::8b62d60a transport-stats" = ""
+
+# What a full group had no room for, told it again, in a build of one thread, whose calls tell the
+# group themselves: the crate's other forms write it from a plan's leg.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738" = "wz-capi-coop|hook|tests::group_congested::untold::|"
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 -default" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 app-transport" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 group" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 liveliness" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 push" = ""
+"wz-capi-coop:tests::group_congested::untold:::6a6e6738 std" = ""
 
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes
@@ -4622,6 +4669,7 @@
 # The same answers under the limits a zenoh preset opens with (`wz-session-core/limits-zenoh`, a
 # batch of 65,535 bytes), beside the chains that grow with the peers, which those presets name too.
 "wz-capi-coop:tests::queryable:::f29c92aa" = "wz-capi-coop|hook|tests::queryable::|"
+"wz-capi-coop:tests::queryable:::f29c92aa driven-reader" = ""
 "wz-capi-coop:tests::queryable:::f29c92aa grow-with-peers" = ""
 "wz-capi-coop:tests::queryable:::f29c92aa listen" = ""
 "wz-capi-coop:tests::queryable:::f29c92aa push" = ""
@@ -10796,6 +10844,11 @@
 
 # What a key arena says of its room to the read of a face that owes an answer
 # (`carries-interest-answer`).
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest|"
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 carries-interest-answer" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 declare-subscriber" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 declare-undeclare" = ""
+"wz-session-core:key_arena::tests::an_arena_that_holds_any_key_has_room_for_a_peers_longest:211b4742 interest-future" = ""
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742" = "wz-session-core|hook|key_arena::tests::an_arena_that_holds_any_key_refuses_none|"
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742 carries-interest-answer" = ""
 "wz-session-core:key_arena::tests::an_arena_that_holds_any_key_refuses_none:211b4742 declare-subscriber" = ""
@@ -12157,6 +12210,11 @@
 # A get narrowed to one node takes that member's replies and Final alone (`addressed-gets`).
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742" = "wz-session-core|hook|session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends|"
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 carries-interest-answer" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 declare-subscriber" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 declare-undeclare" = ""
+"wz-session-core:session_tables::tests::a_row_keeps_the_key_of_an_answer_under_way_until_it_ends:211b4742 interest-future" = ""
 
 # A write filter's verdict read while its row's slot is taken again, under the model checker's
 # every schedule and its memory-order model (`model`); the build of the prepared puts' row.

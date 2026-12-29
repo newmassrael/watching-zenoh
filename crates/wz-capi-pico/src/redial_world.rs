@@ -1782,3 +1782,62 @@ fn a_session_whose_first_handshake_goes_unanswered_dials_again() {
         }
     }
 }
+
+/// An open that waits for its link and whose handshake loses its OpenAck dials the node once more
+/// when it reads, where that OpenAck was due, what only a standing session sends, and answers with
+/// its link up at both ends: a client as a peer, over a stream and over datagrams. A second OpenAck
+/// lost is answered as the message zenoh-pico's open does not expect
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `_Z_ERROR_RETURN(_Z_ERR_MESSAGE_UNEXPECTED);`), with no third dial. The CONTROL is the open that
+/// loses nothing, which dials once. Turned red by an open that ends at the first
+/// (`UnicastLink::dial_once_more`), and by one that dials for as long as OpenAcks are lost.
+#[cfg(feature = "config-policy")]
+#[test]
+fn an_open_that_waits_dials_once_more_where_its_open_ack_was_lost() {
+    type Carries = fn() -> std::sync::Arc<World>;
+    let worlds: &[(&str, Carries)] = &[
+        ("streams", World::new),
+        #[cfg(feature = "udp-listen")]
+        ("datagrams", World::datagram),
+    ];
+    for (carried, world_of) in worlds {
+        for (peer, lost) in [
+            (false, 0),
+            (false, 1),
+            (false, 2),
+            (true, 0),
+            (true, 1),
+            (true, 2),
+        ] {
+            let cell = format!("{carried}, peer {peer}, {lost} lost");
+            let world = world_of();
+            let listening = world.listening();
+            if peer {
+                world.peer_next_open();
+            }
+            world.lose_open_acks(lost);
+            let opened = world.try_dialling_by(|session, config, options| {
+                // SAFETY: the open's own arguments, handed on whole.
+                unsafe { crate::z_open(session, config, options) }
+            });
+            assert_eq!(world.dials(), if lost == 0 { 1 } else { 2 }, "{cell}");
+            match opened {
+                Ok(dialling) => {
+                    assert!(lost < 2, "{cell}: opened");
+                    world.turns_until(&format!("the link: {cell}"), || {
+                        faces_up(&dialling) == 1 && faces_up(&listening) == 1
+                    });
+                    world.end([dialling, listening]);
+                }
+                Err(code) => {
+                    assert_eq!(
+                        (lost, code),
+                        (2, crate::result::Z_ERR_MESSAGE_UNEXPECTED),
+                        "{cell}"
+                    );
+                    world.end([listening]);
+                }
+            }
+        }
+    }
+}

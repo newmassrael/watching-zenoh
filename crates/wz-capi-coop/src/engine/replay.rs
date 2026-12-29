@@ -3513,6 +3513,38 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
     }
 }
 
+/// Tell the group `group` names again, through `tell`, which answers whether it had room for one,
+/// what stands of the session's declarations and asks that its links reach, from the place `from`
+/// on in the order of the one walk of what a peer is told (`SessionTables::next_declared`): the
+/// place of the first there was no room for, which is told first as the walk goes on, or `None`
+/// once each was told.
+#[cfg(feature = "group")]
+#[inline(never)]
+pub(super) fn tell_group_again<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    group: super::group::NthGroup,
+    from: usize,
+    tell: &mut dyn FnMut(&Delta<'_>) -> bool,
+) -> Option<usize> {
+    let reach = AnswerReach::Group(group);
+    let mut at = from;
+    loop {
+        let here = at;
+        let mut said: Option<Delta<'_>> = None;
+        tables.next_declared(
+            &mut at,
+            ToldPasses::EVERY,
+            |on| reach.reaches(on.links()),
+            Telling::AsMade,
+            |_, _| true,
+            &mut said,
+        )?;
+        if said.is_some_and(|change| !tell(&change)) {
+            return Some(here);
+        }
+    }
+}
+
 #[cfg(feature = "group")]
 wz_session_core::thin_fn! {
     /// Where a group member's answer is written (`answer_member`): each reply offered to the group
@@ -3738,16 +3770,12 @@ pub(super) fn answer_link_from<
     sink: Option<&S>,
     owed: &mut Option<OwedAnswer>,
 ) -> KeptTold {
-    let Some(sink) = sink else {
-        OwedAnswer::keep_link(owed, asked, start);
-        return KeptTold::default();
+    let (mut told_kept, stopped) = match sink {
+        Some(sink) => answer_link(tables, asked, start, link, sink),
+        None => (KeptTold::default(), Some(start)),
     };
-    let (told_kept, stopped) = answer_link(tables, asked, start, link, sink);
     match stopped {
-        // A key the session composed fits the buffer it is kept in.
-        Some(progress) => {
-            OwedAnswer::keep_link(owed, asked, progress);
-        }
+        Some(progress) => told_kept.keeps_key = OwedAnswer::keep_link(owed, asked, progress),
         None => *owed = None,
     }
     told_kept
@@ -3829,6 +3857,18 @@ const TOLD_QUERYABLES: u8 = 2;
 #[cfg(all(feature = "interest-answer", feature = "liveliness"))]
 const TOLD_TOKENS: u8 = 4;
 
+/// Where the key of an owed answer's Interest lies ([`OwedAnswer::key`]).
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyAt {
+    /// In `OwedAnswer::key_text`.
+    Here,
+    /// In a row of the peer's side (`TableViewMut::under_way_key`): a linked peer's, longer than the
+    /// text's place.
+    #[cfg(feature = "interest-answer")]
+    Row,
+}
+
 /// An Interest whose answer stopped where its face had no room, a linked peer's or a group
 /// member's, kept past the frame it came in, its key copied, with how far its answer went: what
 /// a link's records owe (`OwedAnswers::head`), or a group's row (`group::RowCells`). One
@@ -3847,11 +3887,11 @@ pub(super) struct OwedAnswer {
     #[cfg(feature = "interest-answer")]
     aggregate: bool,
     /// The key its Interest restricts it to, a member's `Option` among them, its text in
-    /// `key_text`. A member's key past the bound asks no kind (`MemberAsk::reaching_nothing`) and
+    /// `key_text` or in a row ([`KeyAt`]). A member's key past the bound asks no kind (`MemberAsk::reaching_nothing`) and
     /// is kept as every key.
-    key: LinkKey<()>,
-    /// The key's text when `key` is [`LinkKey::Key`], empty otherwise: the row's one place for
-    /// it, in a buffer of the build's longest key (`MAX_KEYEXPR_BYTES`).
+    key: LinkKey<KeyAt>,
+    /// The key's text when `key` says it lies here, empty otherwise, in a buffer of the build's
+    /// longest key of its own (`MAX_KEYEXPR_BYTES`).
     key_text: KeyexprBuf,
     #[cfg(feature = "interest-answer")]
     by: AggregateBy,
@@ -3959,7 +3999,7 @@ impl OwedAnswer {
                 *owed = None;
                 return false;
             }
-            kept.key = LinkKey::Key(());
+            kept.key = LinkKey::Key(KeyAt::Here);
         }
         true
     }
@@ -3988,7 +4028,7 @@ impl OwedAnswer {
             queryables: *queryables,
             tokens: *tokens,
             key: match key {
-                LinkKey::Key(()) => Some(key_text.as_str()),
+                LinkKey::Key(_) => Some(key_text.as_str()),
                 _ => None,
             },
         };
@@ -4012,7 +4052,7 @@ impl OwedAnswer {
     #[cfg(feature = "group")]
     pub(super) fn asks_as_member(&self, ask: &MemberAsk<'_>) -> bool {
         let key = match self.key {
-            LinkKey::Key(()) => Some(self.key_text.as_str()),
+            LinkKey::Key(_) => Some(self.key_text.as_str()),
             _ => None,
         };
         self.keyexprs == ask.keyexprs
@@ -4032,7 +4072,7 @@ impl OwedAnswer {
             queryables: self.queryables,
             tokens: self.tokens,
             key: match self.key {
-                LinkKey::Key(()) => Some(self.key_text.as_str()),
+                LinkKey::Key(_) => Some(self.key_text.as_str()),
                 _ => None,
             },
         }
@@ -4058,9 +4098,9 @@ impl OwedAnswer {
     }
 
     /// Keep `asked`, a linked peer's Interest whose answer stopped where `progress` says, in
-    /// `owed`, written where it is kept, as the key's buffer is the row's largest part: whether it
-    /// is kept, which one with a key longer than the session composes one, which no Interest's
-    /// resolved key is, is not, `owed` left empty.
+    /// `owed`, written where it is kept, as the key's buffer is the row's largest part. Whether its
+    /// key is longer than that buffer, as one lent where its frame lies or from the peer's names may be:
+    /// a row of the peer's side is to keep it then (`KeptTold::keeps_key`).
     pub(super) fn keep_link(
         owed: &mut Option<Self>,
         asked: &LinkInterest<'_>,
@@ -4085,18 +4125,25 @@ impl OwedAnswer {
             LinkKey::Every => {}
             LinkKey::Key(key) => {
                 if kept.key_text.push_str(key).is_err() {
-                    *owed = None;
-                    return false;
+                    kept.key = LinkKey::Key(KeyAt::Row);
+                    return true;
                 }
-                kept.key = LinkKey::Key(());
+                kept.key = LinkKey::Key(KeyAt::Here);
             }
             LinkKey::PastBound => kept.key = LinkKey::PastBound,
         }
-        true
+        false
     }
 
-    /// The Interest it keeps, as it was asked.
-    pub(super) fn asked(&self) -> LinkInterest<'_> {
+    /// Whether a row of the peer's side keeps its Interest's key ([`Self::keep_link`]).
+    pub(super) fn key_in_row(&self) -> bool {
+        self.key == LinkKey::Key(KeyAt::Row)
+    }
+
+    /// The Interest it keeps, as it was asked, `in_row` the key a row of the peer's side keeps for it
+    /// ([`Self::key_in_row`]). One no row could keep is asked as one past the bound: what it
+    /// asks after is lost with it, and its answer ends.
+    pub(super) fn asked<'a>(&'a self, in_row: Option<&'a str>) -> LinkInterest<'a> {
         LinkInterest {
             id: self.id,
             subscribers: self.subscribers,
@@ -4105,7 +4152,8 @@ impl OwedAnswer {
             aggregate: self.aggregate,
             key: match self.key {
                 LinkKey::Every => LinkKey::Every,
-                LinkKey::Key(()) => LinkKey::Key(self.key_text.as_str()),
+                LinkKey::Key(KeyAt::Here) => LinkKey::Key(self.key_text.as_str()),
+                LinkKey::Key(KeyAt::Row) => in_row.map_or(LinkKey::PastBound, LinkKey::Key),
                 LinkKey::PastBound => LinkKey::PastBound,
             },
             by: self.by,
@@ -5237,9 +5285,10 @@ mod tests {
     }
 
     /// An owed answer keeps its Interest's key in the row's one place for it and gives each form
-    /// of the key back as it was asked; a key longer than the build composes one is not kept.
+    /// of the key back as it was asked; one with a key longer than that place is kept too, and gives
+    /// back the key it is handed from the row that keeps it, or, handed none, one past the bound.
     /// Turned red by an arm of `asked` that reads the row's text for another form, by `keep_link`
-    /// keeping no text for a key, or by one that leaves a refused key's answer in `owed`.
+    /// keeping no text for a key, or by one that keeps nothing of an answer whose key is long.
     #[cfg(feature = "interest-answer")]
     #[test]
     fn an_owed_answer_gives_back_the_key_it_was_asked_under() {
@@ -5265,20 +5314,21 @@ mod tests {
         // Each form written over the one before it, where an owed answer is kept.
         let mut owed = None;
         for key in [LinkKey::Key("demo/**"), LinkKey::Every, LinkKey::PastBound] {
-            assert!(OwedAnswer::keep_link(&mut owed, &asked(key), progress));
-            let kept = owed.as_ref().expect("a key within the bound");
-            assert_eq!(kept.asked().key, key);
-            assert_eq!(kept.asked().id, 7);
+            assert!(!OwedAnswer::keep_link(&mut owed, &asked(key), progress));
+            let kept = owed.as_ref().expect("it is kept");
+            assert_eq!(kept.asked(None).key, key);
+            assert_eq!(kept.asked(None).id, 7);
         }
-        // Past the bound: kept exactly where the build's buffer holds it (the growable backing),
-        // and not kept where it refuses it (the fixed one), which leaves nothing owed.
+        // Past the buffer of a build whose buffer is fixed; a growable one holds it here.
         let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
         let held = KeyexprBuf::new().push_str(&long).is_ok();
-        let kept = OwedAnswer::keep_link(&mut owed, &asked(LinkKey::Key(&long)), progress);
-        assert_eq!(kept, held);
-        assert_eq!(owed.is_some(), held);
-        if let Some(owed) = owed {
-            assert_eq!(owed.asked().key, LinkKey::Key(long.as_str()));
+        let in_row = OwedAnswer::keep_link(&mut owed, &asked(LinkKey::Key(&long)), progress);
+        assert_eq!(in_row, !held);
+        let owed = owed.expect("kept whatever its key's length");
+        assert_eq!(owed.key_in_row(), !held);
+        assert_eq!(owed.asked(Some(&long)).key, LinkKey::Key(long.as_str()));
+        if !held {
+            assert_eq!(owed.asked(None).key, LinkKey::PastBound);
         }
     }
 

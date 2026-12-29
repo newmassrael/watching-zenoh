@@ -2803,7 +2803,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         keeps: bool,
         sink: Option<&S>,
     ) -> bool {
-        use super::replay::{answer_link_from, AnswerProgress, OwedAnswers, PutOff};
+        use super::replay::{answer_link_from, AnswerProgress, OwedAnswer, OwedAnswers, PutOff};
         use wz_session_core::pubsub::{OnLinkInterest, OnOwedInterest};
         use wz_session_core::wireexpr_resolve::ComposeRoom;
         let SessionState {
@@ -2832,8 +2832,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             None => {
                 if let Some(under_way) = head.as_mut() {
                     if let Some(sink) = sink {
-                        let asked = under_way.asked();
-                        let id = asked.id;
+                        let id = under_way.id();
+                        let in_row = under_way.key_in_row();
                         // What the kept row holds of the aggregated subscribers now decides
                         // whether the end tells them: a subscriber declared meanwhile told them
                         // by the row's id, and one gone meanwhile may have left none for them to
@@ -2846,12 +2846,20 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                             Some(tell) => under_way.progress().aggregated_subscribers(tell),
                             None => under_way.progress(),
                         };
+                        let mut side = set.peer.subscribers_mut();
+                        let key = if in_row { side.under_way_key(id) } else { None };
+                        let asked = under_way.asked(key);
                         let (told, stopped) =
                             super::replay::answer_link(&app.tables, &asked, progress, link, sink);
-                        set.peer.subscribers_mut().hold_link_interest_told(id, told);
+                        side.hold_link_interest_told(id, told);
                         match stopped {
                             Some(progress) => under_way.went(progress),
-                            None => *head = None,
+                            None => {
+                                *head = None;
+                                if in_row {
+                                    side.end_under_way(id);
+                                }
+                            }
                         }
                     }
                 }
@@ -2875,6 +2883,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             // The answer under way of this Interest's id, if any, is let go of: its end or its
             // asking again ends it.
             Some((record, Some(interest))) => {
+                if head.as_ref().is_some_and(OwedAnswer::key_in_row) {
+                    set.peer
+                        .subscribers_mut()
+                        .end_under_way(interest.interest_id);
+                }
                 *head = None;
                 set.peer.subscribers_mut().take_link_interest(
                     &mut app.tables,
@@ -2971,7 +2984,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             record.sender(),
             keeps,
             made_from,
-            owed.head.as_ref().map(super::replay::OwedAnswer::asked),
+            owed.head
+                .as_ref()
+                .filter(|head| !head.key_in_row())
+                .map(|head| head.asked(None)),
             app.room.buffer(&mut Default::default()),
         );
         match read {
@@ -3109,7 +3125,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
-        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        key: wz_session_core::wireexpr_resolve::KeyexprOut<'r>,
         came: &mut PushCame,
     ) -> LentPush<'r> {
         let Some((set, tables)) = self.push_face(face, came) else {
@@ -3197,7 +3213,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &'s mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'r, 'f>,
-        room: Option<&'s mut wz_session_core::wireexpr_resolve::KeyexprBuf>,
+        room: Option<wz_session_core::wireexpr_resolve::KeyexprOut<'s>>,
         finals: &mut impl RequestFinals,
     ) -> Result<
         Option<wz_session_core::query::pinned::PinnedQuery<'s>>,
@@ -3240,6 +3256,28 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             face,
         )?;
         rows.next_in(&looked.peer)
+    }
+
+    /// The bytes of the key `parts` name in the record `sender` sent on face `face`, read as that
+    /// record's dispatch reads it and composed nowhere: what the hand of a record whose key is past
+    /// the row it is composed in asks. `None` for a key that does not resolve, and a face the face
+    /// table no longer holds.
+    #[cfg(any(feature = "push", feature = "queryable"))]
+    pub(super) fn composed_key_len(
+        &mut self,
+        face: HeldFace,
+        sender: u64,
+        parts: &wz_session_core::wireexpr_resolve::ViewedParts<'_>,
+    ) -> Option<usize> {
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &mut self.state.faces,
+            face,
+        )?;
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
+        let spaces = looked.peer.subscribers().mapping_spaces_over(own);
+        parts.composed_len(&spaces.from_sender(sender))
     }
 
     /// The key the Request of face `face` that `record` lends names, read over the aliases of the
@@ -4523,7 +4561,11 @@ mod tests {
     ) -> Result<Held, LendRefused> {
         let limits = SessionLimits::defaults();
         let block = RegionMemory::zeroed();
-        let room = (1 << 20) + limits.key_arena_bytes();
+        // The rows of the application's half and the keys take what the build's limits say; the
+        // tables of a few faces, one row of each, fit the rest.
+        let room = (1 << 20)
+            + placed::app_row_bytes::<wz_capi_port::PortCallbacks>()
+            + limits.key_arena_bytes();
         let mut arena = SessionArena::of_bytes(room, AnyMemory::of(&AllocatorMemory))
             .expect("the host has the memory");
         let peers = test_peers(faces, pools);
@@ -5519,6 +5561,7 @@ mod tests {
                     subscribers: true,
                     queryables: None,
                     whole: true,
+                    keeps_key: false,
                 }
             }),
             (&mut wz_session_core::wireexpr_resolve::KeyexprBuf::new()).into(),

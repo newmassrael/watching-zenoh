@@ -224,7 +224,8 @@ impl PortPlace {
         self.call(PortCall::Drain(buffer, taker));
     }
 
-    fn gone(&self) -> bool {
+    /// Whether no socket is left to read ([`LookupSockets::gone`]).
+    pub(crate) fn gone(&self) -> bool {
         self.call(PortCall::Gone)
     }
 

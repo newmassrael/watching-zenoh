@@ -401,6 +401,7 @@ fn the_rows_the_peers_share_are_committed_as_a_peer_first_reaches_them() {
     feature = "listen",
     feature = "query",
     feature = "queryable",
+    feature = "threads",
     wz_links_lent
 ))]
 #[test]

@@ -78,7 +78,7 @@ use alloc::sync::Arc;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::{size_of, ManuallyDrop};
-use core::ptr::{addr_of, addr_of_mut};
+use core::ptr::{addr_of, addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::lent::Lent;
@@ -88,7 +88,7 @@ use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     each_answer, Answer, AnswerLine, AnswerPlace, Arrives, CreateRefused, Dispatch, EveryFrameWent,
     Lanes, LinedUp, Next, NextAnswer, OfLink, Owed, Phase, RecordRefused, ReplayPublisher,
-    SendKind, Shape, Within, MOST_ANSWERS,
+    SendKind, Shape, Waits, Within, MOST_ANSWERS,
 };
 
 use crate::abi::{
@@ -116,6 +116,7 @@ use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
     z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
     z_query_loan, z_query_move, z_query_reply, z_queryable_move, z_undeclare_queryable,
+    QueryMarshal,
 };
 use crate::refusal_slot::tell_refusal;
 use crate::replay_subscriber::quota_of_count;
@@ -520,9 +521,53 @@ impl Kept {
         unsafe { z_query_loan(&self.0) }
     }
 
+    /// The kept query `handle` names, whose hold this is from here on.
+    fn at(handle: NonNull<c_void>) -> Self {
+        // All zero is the gravestone, whose first word is the handle's.
+        let mut kept: z_owned_query_t = unsafe { core::mem::zeroed() };
+        kept.handle = handle.as_ptr();
+        Self(kept)
+    }
+
+    fn handle(&self) -> *mut c_void {
+        self.0.handle
+    }
+
     fn let_go(mut self, _settled: Settled) {
         // SAFETY: a query this holds, let go of once.
         unsafe { z_query_drop(z_query_move(&mut self.0)) };
+    }
+}
+
+impl Waits for Kept {
+    fn behind(self, last: Option<Self>) -> Self {
+        let own = NonNull::new(self.handle());
+        let first = match last {
+            // SAFETY: a kept query, copied as it came from the one its callback was lent, so this
+            // line holds it alone; the new one is another such.
+            Some(last) => unsafe {
+                core::mem::replace(&mut *QueryMarshal::next_in_line(last.handle()), own)
+            },
+            None => own,
+        };
+        // SAFETY: as above.
+        unsafe { QueryMarshal::next_in_line(self.handle()).write(first) };
+        self
+    }
+
+    fn first_of(last: Self) -> (Self, Option<Self>) {
+        // SAFETY: the last names the first, and that the second or, alone, itself: each of them lined up
+        // by `behind`, so held by its line alone.
+        unsafe {
+            let first = (*QueryMarshal::next_in_line(last.handle())).take();
+            let Some(first) = first.filter(|first| first.as_ptr() != last.handle()) else {
+                return (last, None);
+            };
+            let first = Self::at(first);
+            let second = (*QueryMarshal::next_in_line(first.handle())).take();
+            QueryMarshal::next_in_line(last.handle()).write(second);
+            (first, Some(last))
+        }
     }
 }
 

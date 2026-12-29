@@ -1755,8 +1755,17 @@ impl Net {
     /// A wait on `on` with a bound of `us` that found no room: it spends the clock to the first
     /// room given on the clock to the peer of a stream end it waits on, where one falls within its
     /// bound, and its whole bound where none does, as a host's wait ends on the room it waits for
-    /// or at its bound. Whether such a room ended it.
+    /// or at its bound. Whether such a room ended it. Where the peer of one of them acts behind its
+    /// full stack, it does so beside the wait (`Self::wait_beside_its_peer`).
     fn spend_waiting(&self, on: &[WaitOn], us: u64) -> bool {
+        #[cfg(wz_owes_answers)]
+        {
+            let mut of = on.iter().copied();
+            let beside = of.find(|on| self.state().peer_acts_behind_a_stack(*on));
+            if let Some(on) = beside {
+                return self.wait_beside_its_peer(on, us);
+            }
+        }
         let first = uncounted(|| {
             let state = self.state();
             let until = state.clock.now_us().saturating_add(us);
@@ -2653,10 +2662,6 @@ impl LinkWaits for SimWaits {
                 if state.has_room(on) || state.fails_writes(on) {
                     return true;
                 }
-            }
-            #[cfg(wz_owes_answers)]
-            if self.net.state().peer_acts_behind_a_stack(on) {
-                return self.net.wait_beside_its_peer(on, timeout_us);
             }
             return self.net.spend_waiting(&[on], timeout_us);
         }

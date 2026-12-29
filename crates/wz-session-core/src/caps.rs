@@ -120,6 +120,22 @@ const fn limit(stated: Option<&str>, default: usize) -> usize {
 /// rather than silently truncated.
 pub const MAX_KEYEXPR_BYTES: usize = generated::MAX_KEYEXPR_BYTES;
 
+/// The longest key, in bytes, a session reads of a peer that names it by an id: the key the peer
+/// declared under the id, and that key with what a message says after the id. Four times
+/// [`MAX_KEYEXPR_BYTES`] in a host's build, which keeps the first in its key arena at its own length
+/// and composes the second in a frame no shorter key enters; [`MAX_KEYEXPR_BYTES`] itself in an
+/// image with no operating system and on the fixed backing, whose rows are that long.
+pub const PEER_KEYEXPR_BYTES: usize = if cfg!(any(target_os = "none", feature = "bounded-heapless"))
+{
+    MAX_KEYEXPR_BYTES
+} else {
+    MAX_KEYEXPR_BYTES.saturating_mul(4)
+};
+
+/// Whether this build reads a peer's key longer than its own keys are: false where one row holds
+/// either, which then asks nothing of the longer bound.
+pub const PEER_KEYS_RUN_LONGER: bool = PEER_KEYEXPR_BYTES > MAX_KEYEXPR_BYTES;
+
 /// The integer a row that keeps a key's length beside it keeps it in: the narrowest that holds
 /// [`MAX_KEYEXPR_BYTES`], chosen when the build is made, so a build of the default bound keeps a
 /// declaration's row head as small as its fields allow and one whose bound was raised past
@@ -1101,13 +1117,6 @@ pub const PICO_CONNECT_TIMEOUT_MS: usize = generated::PICO_CONNECT_TIMEOUT_MS;
 /// `if ((_z_wbuf_len(dbuf) + msg->_payload.len) > Z_FRAG_MAX_SIZE) {`), so it is the
 /// `LinkRxConf` those sessions are given.
 pub const PICO_FRAG_MAX_BYTES: usize = generated::PICO_FRAG_MAX_BYTES;
-
-/// Whether a link may rejoin a message longer than a store sized by the build's bounds keeps, its
-/// length in 16 bits: one whose chains grow to the session's own bound (`growing-chains`), or a
-/// build that rejoins more than those bits count. A host that keeps such a Request nowhere leaves
-/// it unread instead ([`crate::driver_loop::EventSink::leaves_long_request`]).
-pub const REJOINS_PAST_A_STORE: bool =
-    cfg!(feature = "growing-chains") || PICO_FRAG_MAX_BYTES > u16::MAX as usize;
 
 /// How long, in milliseconds, a session that dials a lost endpoint again waits between rounds of
 /// dials, and before the first under the reconnect policy fixed-interval: zenoh-pico's reopen,

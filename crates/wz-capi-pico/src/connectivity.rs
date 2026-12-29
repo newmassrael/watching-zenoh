@@ -2342,8 +2342,7 @@ unsafe fn release_listener(block: *mut u8) -> ZResult {
     let handle = unsafe { block.cast::<ListenerHandle>().read() };
     if let Some(engine) = handle.engine.hold() {
         crate::session::EngineHold::as_ref(&engine)
-            .face_listeners()
-            .undeclare(handle.id);
+            .stop_face_listener(|listeners| listeners.undeclare(handle.id));
     }
     Z_OK
 }
