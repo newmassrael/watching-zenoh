@@ -7,8 +7,8 @@
 //!
 //! An advanced publisher's cache keeps whole samples (key, payload, encoding, attachment, time,
 //! source, kind) and answers zenoh's cache queries with them, on its own reply QoS. By default it
-//! keeps them in a queue of its own in its session's cache memory, which every cache
-//! of the session takes from and in which a cache lets go of its own oldest samples alone. Lent
+//! keeps them in a queue of its own in its session's cache memory, which the caches of the session
+//! share evenly, the one furthest past its share letting its oldest samples go where it is full. Lent
 //! bytes are the same queue in the program's own memory, sized for the publisher's own depth: no
 //! other cache takes them, and under
 //! `ZEXT_HISTORY_REFUSE_NEW` a put the cache could keep only by letting a kept sample go is
