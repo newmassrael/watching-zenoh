@@ -63,8 +63,10 @@ use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
 use crate::image::{ImageState, Taken};
 use crate::RowPolicy;
 use wz_runtime_coop::kept::SharedClaim;
+use wz_session_core::bounded::left_empty;
+#[cfg(any(wz_told_at_once, test))]
+use wz_session_core::bounded::KeyBacking;
 use wz_session_core::bounded::KeyUnkept;
-use wz_session_core::bounded::{left_empty, KeyBacking};
 use wz_session_core::caps;
 use wz_session_core::face_table::FaceKind;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -156,11 +158,13 @@ use wz_session_core::session_state::SessionParts;
 use wz_session_core::session_tables::own_key::{Asking, DeclareSide, FilterAsk, KeyStated, RowAsk};
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
+#[cfg(any(wz_told_at_once, test))]
+use wz_session_core::session_tables::Retracting;
 use wz_session_core::session_tables::{
     kind, DeclaredEntity, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, Going,
     InterestKind, KeyGoes, KeyexprDeclared, KeyexprHandle, KeyexprRef, ListenerAsk,
-    MatchingListenerHandle, MatchingOn, Plane, Retracting, RowCallbacks, SessionTables, StaleWord,
-    Undone, WriteFilterHandle, RETIRES, WRITE_FILTERS_KEEP_PEERS,
+    MatchingListenerHandle, MatchingOn, Plane, RowCallbacks, SessionTables, StaleWord, Undone,
+    WriteFilterHandle, RETIRES, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -551,7 +555,9 @@ pub(crate) use registry::FACES_ASKED;
     not(wz_told_at_once)
 ))]
 pub(crate) use replay::rows_read_for_groups;
-use replay::{Delta, Legs, Replay, Replays, SendTo, TurnEnd};
+#[cfg(any(wz_told_at_once, test))]
+use replay::Delta;
+use replay::{Legs, Replay, Replays, SendTo, TurnEnd};
 // The messages an operation sends of its own, as the one closed list the writes of its legs take.
 mod own_msg;
 #[cfg(wz_owes_answers)]
@@ -7599,6 +7605,7 @@ fn change_refusal(stale: StaleWord) -> wz_capi_port::ChangeRefusal {
 /// from the facts its row handed as it went (`facts`): its kind's retraction, naming its key as
 /// the facts say, a liveliness subscriber's being its Interest's Final, which ends its ask of the
 /// groups too. Nothing for a table that keeps no entity.
+#[cfg(any(wz_told_at_once, test))]
 fn retraction_of<K: KeyBacking>(
     table: DeclaredTable,
     id: EntityId,
@@ -14164,6 +14171,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         let Some(group) = group_at(&self.faces, at) else {
             return;
         };
+        #[cfg(not(wz_told_at_once))]
+        let nth = group.nth();
         if group.declarations().declares_keyexprs() {
             if let Some(interest_id) = tables_mut(&mut self.app).take_entity_id() {
                 group.ask_keyexprs(push, u64::from(interest_id));
@@ -14171,6 +14180,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         #[cfg(feature = "liveliness")]
         self.ask_liveliness_of(group, push);
+        #[cfg(not(wz_told_at_once))]
+        self.hold_on_group(at, nth);
     }
 
     #[cfg(feature = "group")]
@@ -14940,9 +14951,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         {
             gone.tells &= left == aggregation::Left::Alone;
         }
-        // The groups were asked by the id a write filter spent, the links' Interest's where it
+        // Where a peer is owed the end, the row that went says it. The groups were asked by the id a write filter spent, the links' Interest's where it
         // held one, so one id ends both. An entity's retraction names the key as the row named it,
         // from the facts the row handed as it went, which hold its key past the row.
+        #[cfg(wz_told_at_once)]
         let retraction = if gone.row.table == DeclaredTable::Interests {
             (gone.tells || (cfg!(feature = "group") && gone.asked_groups)).then(|| {
                 Delta::InterestEnds {
@@ -14958,6 +14970,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         } else {
             None
         };
+        #[cfg(wz_told_at_once)]
         if retraction.is_some() {
             self.retract(gone.row, retraction, gone.links.into(), legs);
         }
@@ -14987,6 +15000,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let row = DeclaredRow::of(key.handle);
         #[cfg(not(wz_told_at_once))]
         self.hand_gone(row, legs);
+        #[cfg(wz_told_at_once)]
         if key.told {
             self.retract(row, Some(Delta::KeyexprGone(key.id)), key.on, legs);
         }
@@ -21010,6 +21024,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let decided = decide(core, &mut legs);
             #[cfg(not(wz_told_at_once))]
             let refused = self.tell_faces_owed(core, &mut legs);
+            #[cfg(all(feature = "group", not(wz_told_at_once)))]
+            self.tell_groups_ends(core);
             // Each change was told as it was made, its refusal the decision's to take back.
             #[cfg(wz_told_at_once)]
             let refused = false;
@@ -28462,15 +28478,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         core.announce_again(declared, false, legs);
                     }
                     ToldChange::Withdrawn(facts) => {
-                        let gone = retraction_of(declared.table, changed.id, Some(&facts));
-                        core.retract(declared, gone, changed.links.into(), legs);
-                        // The faces' writer finds the retraction each face it was told to is owed;
-                        // the router speaks for the session on the faces where it is made.
+                        #[cfg(wz_told_at_once)]
+                        {
+                            let gone = retraction_of(declared.table, changed.id, Some(&facts));
+                            core.retract(declared, gone, changed.links.into(), legs);
+                        }
+                        // The faces' writer finds the retraction each face it was told to is owed,
+                        // and so does a group's; the router speaks for the session on the faces
+                        // where it is made, and on no group.
                         #[cfg(feature = "router")]
-                        let tells_faces = core.engine.speaks_on_faces();
+                        let tells = core.engine.speaks_on_faces()
+                            || cfg!(feature = "group") && replay::joins_a_group(&core.faces);
                         #[cfg(not(feature = "router"))]
-                        let tells_faces = true;
-                        if tells_faces {
+                        let tells = true;
+                        if tells {
                             tables_mut(&mut core.app).owe_withdrawals();
                         }
                         // One of the session's keys, let go of under the lock.

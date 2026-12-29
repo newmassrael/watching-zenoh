@@ -16216,13 +16216,80 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         notes.hold_row(
             key,
             super::group::LendTx::new(&mut |tx| {
-                if let Some(held) = session.live() {
-                    let tables = super::tables(&held.0.app);
-                    let _ = notes.answer_owed(tx, tables);
-                    notes.tell_untold(tx, tables);
+                if let Some(mut held) = session.live() {
+                    let _ = notes.answer_owed(tx, super::tables(&held.0.app));
+                    if self.group_is_written(notes.at()) {
+                        notes.tell_untold(tx, super::tables_mut(&mut held.0.app));
+                    }
                 }
             }),
         );
+    }
+
+    /// Whether each telling decided for the group whose row lies at `at` was written it, so what it is
+    /// told now goes behind them: an end told ahead of a declaration of its row decided before it
+    /// would leave the members with the row for good. One left unwritten is its writer's, which waits
+    /// for the row's place, so the group is told on the row's next tick. Under the session's lock.
+    #[cfg(feature = "group")]
+    #[inline(always)]
+    fn group_is_written(&self, at: usize) -> bool {
+        #[cfg(wz_plans)]
+        {
+            self.direct
+                .get(at)
+                .is_none_or(|face| face.words.legs.written_all())
+        }
+        #[cfg(not(wz_plans))]
+        {
+            let _ = at;
+            true
+        }
+    }
+
+    /// Tell each group the ends of the rows it was told that an operation let go of, under the take
+    /// it decided in, as its faces are told theirs: by a try of the group's row's send place and
+    /// offered at once, so the operation waits for neither the place nor the group's room. What is
+    /// left stays owed by the rows themselves, and the group's row is due at once for it
+    /// (`group::GroupNotes::tell_untold`). A group whose session ended is told nothing and owed
+    /// nothing.
+    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+    #[inline]
+    pub(super) fn tell_groups_ends(&self, core: &mut EngineState<L, C, Abi>) {
+        if tables(&core.app).owes_retractions() {
+            self.tell_owed_ends(core);
+        }
+    }
+
+    /// [`Self::tell_groups_ends`] of a session some row of which went owing its end.
+    #[cfg(all(feature = "group", not(wz_told_at_once)))]
+    #[inline(never)]
+    fn tell_owed_ends(&self, core: &mut EngineState<L, C, Abi>) {
+        for group in groups_of(&core.faces).joins() {
+            let at = group.at();
+            let tables = tables_mut(&mut core.app);
+            let owed = tables.next_retraction(at, &mut None::<super::replay::Delta<'_>>);
+            if owed.is_none() {
+                continue;
+            }
+            if group.has_ended() {
+                let _ = super::replay::tell_group_ends(tables, at, &mut |_| true);
+                continue;
+            }
+            let mut told = false;
+            if self.group_is_written(at) {
+                // SAFETY: the session's lock is held for as long as `core` is lent, past this try.
+                let key = unsafe { PlaceKey::held() };
+                group.tell_now(key, |tx| told = group.tell_ends(tx, tables));
+            }
+            if told {
+                continue;
+            }
+            tables.owe_face(at);
+            group.owe_ends();
+            if let Some(face) = self.direct.get(at) {
+                self.wake_face(face);
+            }
+        }
     }
 
     /// Leave the group whose session `face`'s row holds, `slot` its read slot, which the caller
@@ -21830,6 +21897,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut waits = super::ToldFaces::NONE;
         let whole = made.as_ref().and_then(|made| made.whole);
         let mut refused = made.is_some_and(|made| self.write_made(core, made, key));
+        #[cfg(feature = "group")]
+        self.tell_groups_ends(core);
         #[cfg(test)]
         core.assert_goings_handed();
         if !self.owes_no_face(core) {
@@ -22449,6 +22518,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(wz_owes_answers, any(feature = "replay-cache", wz_holds_chains)),
         feature = "session-close-ingress",
         feature = "listen",
+        all(feature = "group", not(wz_told_at_once)),
         wz_leaves_answers
     ))]
     fn wake_face(&self, face: &DirectFace<L, C, Abi>) {
@@ -25605,6 +25675,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 group.owe_telling();
             }
         }
+    }
+
+    /// Whether a row that went stays in its slot for a peer still owed its end.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "liveliness",
+        feature = "multicast-send-hold",
+        not(wz_told_at_once)
+    ))]
+    pub(crate) fn owes_retractions(&self) -> bool {
+        self.live()
+            .is_some_and(|held| super::tables(&held.0.app).owes_retractions())
     }
 
     /// The replies the session's groups dropped, summed (`GroupFace::reply_drops`): what a test of a
