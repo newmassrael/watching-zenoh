@@ -293,7 +293,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_replies_wait)");
     println!("cargo:rustc-check-cfg=cfg(wz_peer_progress)");
     println!("cargo:rustc-check-cfg=cfg(wz_links_end_apart)");
-    println!("cargo:rustc-check-cfg=cfg(wz_drop_rests)");
+    println!("cargo:rustc-check-cfg=cfg(wz_drop_marks)");
     println!("cargo:rustc-check-cfg=cfg(wz_holds_in_call)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaves_answers)");
@@ -781,9 +781,11 @@ fn main() {
     if peer_progress || set("CARGO_FEATURE_LINK_SETTINGS") {
         println!("cargo:rustc-cfg=wz_links_end_apart");
     }
-    // The rest of a peer that a message that may be dropped waits through (`DropRest`).
-    if peer_progress && pushes {
-        println!("cargo:rustc-cfg=wz_drop_rests");
+    // A link that a message that may be dropped waited for in vain keeps what its peer had still to
+    // take then, until which no such message waits for it again (`PeerProgress::falls_behind`): read
+    // under a send place held apart from what the session's lock and a lock of every send hold.
+    if peer_progress && pushes && links_owe && (plans || !threads) {
+        println!("cargo:rustc-cfg=wz_drop_marks");
     }
     // A reply waits as such a send does: one its link has no room for and the session no place to
     // hold, made in its query's callback or, where its write is made in the take that decided it, by

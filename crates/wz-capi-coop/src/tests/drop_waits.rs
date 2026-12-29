@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A droppable put to two peers, one of which reads slowly, stops, or stops for a while: the put
-//! waits for that one for as long as it goes on taking what it was sent, and loses its share alone
-//! once it rested as long as the session states (`DropRest`). The session listens and both peers
-//! dial it, in the simulated world, under each seed of its list.
+//! Droppable puts to two peers, one of which reads slowly, stops, or stops for a while: a put waits
+//! for that one once, within `wait_before_drop` in all, and loses its share alone; the puts behind it
+//! wait for it again only once it took what it was behind with then. The session listens and both
+//! peers dial it, in the simulated world, under each seed of its list.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -19,10 +19,13 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST};
 use super::{client_config, config_zid, CatchAll};
-use crate::{CoopConfig, DropRest, EngineHold, OpenKeyIds};
+use crate::{CoopConfig, EngineHold, OpenKeyIds};
 
-/// How long a peer may rest, in microseconds.
-const REST_US: u64 = 100_000;
+/// How long a put waits in all, in microseconds.
+const WAIT_US: u64 = 100_000;
+
+/// What a put may take past its wait: a look at a link that owes bytes.
+const LOOK_US: u64 = 1_000;
 
 /// The bytes of each put.
 const PUT: usize = 512;
@@ -43,7 +46,7 @@ struct World {
 }
 
 impl World {
-    fn new(seed: u64, rest_us: u64) -> Self {
+    fn new(seed: u64, wait_us: u64) -> Self {
         let sim = Sim::new(seed);
         let to = SocketAddr::new(SESSION_HOST, 7447);
         let config = client_config()
@@ -51,9 +54,9 @@ impl World {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(0xa1),
                 max_faces: 2,
-                drop_rest: DropRest::of_us(rest_us),
                 tx_queue: TxQueueConf {
                     held_drop: HeldDrop::WaitThenTell,
+                    wait_before_drop_us: wait_us,
                     ..config.tx_queue
                 },
                 ..config
@@ -113,6 +116,13 @@ impl World {
             .expect("CONTROL: the full link loses one")
     }
 
+    /// Put once: how long the caller was held.
+    fn held_us(&self) -> u64 {
+        let from_us = self.now_us();
+        self.put();
+        self.now_us() - from_us
+    }
+
     fn lost(&self) -> u64 {
         wz_capi_port::SessionApi::session_link_counts(&*self.engine).messages_lost_this_life
     }
@@ -138,21 +148,21 @@ impl World {
     }
 }
 
-/// A peer that takes nothing holds the caller for its rest once, whatever is put after: each later
-/// put is lost on its link at once, counted there, and reaches the other peer. Once it takes what
-/// it was sent again it is waited for again, and hears the puts from then on. Turned red by a wait
-/// of each put's own, by a put dropped for both peers, or by a peer never waited for again.
+/// A peer that takes nothing holds the caller for one put's wait once, whatever is put after: each
+/// later put is lost on its link at once, counted there, and reaches the other peer. Once it takes
+/// what it was sent again it hears the puts from then on. Turned red by a wait of each put's own, by
+/// a put dropped for both peers, or by a peer lost for good.
 #[test]
 fn a_peer_that_stopped_holds_the_caller_once_and_loses_its_own_share() {
     each_seed(|seed| {
-        let world = World::new(seed, REST_US);
+        let world = World::new(seed, WAIT_US);
         world.sim.fill_stack_of(world.slow_at, None);
         let from_us = world.now_us();
         let first = world.put_until_lost();
         (0..PUTS).for_each(|_| world.put());
         let held_us = world.now_us() - from_us;
         assert!(
-            (REST_US..=2 * REST_US).contains(&held_us),
+            (WAIT_US..=WAIT_US + LOOK_US).contains(&held_us),
             "seed {seed:#x}: held {held_us} us"
         );
         assert_eq!(world.lost(), 1 + PUTS as u64, "seed {seed:#x}");
@@ -167,72 +177,80 @@ fn a_peer_that_stopped_holds_the_caller_once_and_loses_its_own_share() {
     });
 }
 
-/// A peer that takes what it was sent, slower than the puts are made, loses none of them, though
-/// they wait for it far longer than it may rest. Turned red by a bound of the whole wait.
+/// A peer that reads slower than it is put to, 100 kB in each second, is waited for once in the time
+/// it takes to read what it was behind with as a put gave it up, and no put is held longer than its
+/// wait: what comes meanwhile is sent where its link has room and lost there at once where it has
+/// none, the other peer hearing all. Turned red by a wait at each want of room, by a wait made whole
+/// again as the peer goes on taking, or by a peer waited for once and never again.
 #[test]
-fn a_slow_peer_that_goes_on_taking_loses_nothing() {
+fn a_slow_peer_is_waited_for_once_in_what_it_is_behind_with() {
     each_seed(|seed| {
-        let world = World::new(seed, REST_US);
-        world.sim.fill_stack_of(world.slow_at, Some(20));
+        const US_A_BYTE: u64 = 10;
+        /// The least the peer is behind with as its link has no room: what its stack holds, but for
+        /// what a write past it may take (`FullStack::HOLDS`).
+        const BEHIND_US: u64 = 250_000 * US_A_BYTE;
+        let world = World::new(seed, WAIT_US);
+        world.sim.fill_stack_of(world.slow_at, Some(US_A_BYTE));
         let from_us = world.now_us();
-        let mut puts = 0;
-        while world.now_us() - from_us < 10 * REST_US {
-            world.put();
+        let (mut puts, mut waits) = (0, Vec::new());
+        while world.now_us() - from_us < 3 * BEHIND_US {
+            let at_us = world.now_us();
+            let held_us = world.held_us();
             puts += 1;
-            assert!(puts < MOST, "CONTROL: seed {seed:#x}: a put waits for it");
+            assert!(
+                held_us <= WAIT_US + LOOK_US,
+                "seed {seed:#x}: put {puts} held {held_us} us"
+            );
+            if held_us != 0 {
+                waits.push((at_us, held_us));
+            }
+            let next_us = world.now_us() + 1_000;
+            world
+                .sim
+                .steps_with_time(&world.engine, 1, "the next put's time", || {
+                    world.now_us() >= next_us
+                });
         }
-        (0..PUTS).for_each(|_| world.put());
-        assert_eq!(world.lost(), 0, "seed {seed:#x}");
-        world.heard(&world.slow, puts + PUTS);
-        world.heard(&world.taking, puts + PUTS);
+        // The puts that waited in vain, each a backlog of the peer's away from the one before.
+        let vain: Vec<u64> = waits
+            .iter()
+            .filter(|(_, held_us)| *held_us >= WAIT_US)
+            .map(|(at_us, _)| *at_us)
+            .collect();
+        assert!(vain.len() >= 2, "seed {seed:#x}: waited {waits:?}");
+        for pair in vain.windows(2) {
+            assert!(
+                pair[1] - pair[0] >= BEHIND_US,
+                "seed {seed:#x}: waited in vain {vain:?}"
+            );
+        }
+        let lost = world.lost() as usize;
+        assert!(lost > vain.len(), "CONTROL: seed {seed:#x}: {lost} lost");
+        world.heard(&world.taking, puts);
+        world.heard(&world.slow, puts - lost);
     });
 }
 
-/// The session closes behind puts that found a slow peer's link full: the peer's host was handed
-/// every one of them. Turned red by a put that does not wait for a peer that goes on taking.
+/// A peer that takes nothing for 300 ms and then goes on loses none of the puts where each waits 500
+/// ms. CONTROL: where each waits 100 ms it loses some. Turned red by a wait that is not the one the
+/// config states.
 #[test]
-fn puts_a_slow_peer_is_behind_with_outlive_the_close() {
+fn a_peer_that_goes_on_within_the_wait_loses_nothing() {
     each_seed(|seed| {
-        let world = World::new(seed, REST_US);
-        world.sim.fill_stack_of(world.slow_at, Some(5));
-        let from_us = world.now_us();
-        let mut puts = 0;
-        while world.now_us() == from_us {
-            world.put();
-            puts += 1;
-            assert!(puts < MOST, "CONTROL: seed {seed:#x}: a put waits for it");
-        }
-        (0..PUTS).for_each(|_| world.put());
-        assert_eq!(world.lost(), 0, "seed {seed:#x}");
-        world.engine.close();
-        let took = world.sim.full_stack_took();
-        assert!(
-            took > (puts + PUTS) * PUT,
-            "seed {seed:#x}: the peer's host took {took} bytes"
-        );
-    });
-}
-
-/// A peer that takes nothing for 300 ms and then goes on loses none of the puts where it may rest
-/// for 500 ms. CONTROL: under a rest of 100 ms it loses some. Turned red by a rest that is not the
-/// one the config states.
-#[test]
-fn a_peer_that_goes_on_within_its_rest_loses_nothing() {
-    each_seed(|seed| {
-        for rest_us in [5 * REST_US, REST_US] {
-            let case = format!("seed {seed:#x}, rest {rest_us} us");
-            let world = World::new(seed, rest_us);
+        for wait_us in [5 * WAIT_US, WAIT_US] {
+            let case = format!("seed {seed:#x}, wait {wait_us} us");
+            let world = World::new(seed, wait_us);
             world.sim.fill_stack_of(world.slow_at, Some(1));
-            world.sim.rest_full_stack_for(3 * REST_US);
+            world.sim.rest_full_stack_for(3 * WAIT_US);
             let from_us = world.now_us();
             let mut puts = 0;
-            while world.now_us() - from_us < 3 * REST_US && world.lost() == 0 {
+            while world.now_us() - from_us < 3 * WAIT_US && world.lost() == 0 {
                 world.put();
                 puts += 1;
                 assert!(puts < MOST, "CONTROL: {case}: a put waits for it");
             }
             (0..PUTS).for_each(|_| world.put());
-            if rest_us == REST_US {
+            if wait_us == WAIT_US {
                 assert_ne!(world.lost(), 0, "CONTROL: {case}");
                 continue;
             }
@@ -242,15 +260,14 @@ fn a_peer_that_goes_on_within_its_rest_loses_nothing() {
     });
 }
 
-/// A put behind another send's wait for the room of the peer that takes nothing waits for that
-/// peer's rest once, whatever is put after, and each is lost on that link, counted there, and
-/// reaches the other peer. Turned red by a wait of each put's own behind the line, or by a drop
-/// there that no link counts.
+/// Puts behind another send's wait for the room of the peer that takes nothing wait there once,
+/// whatever is put after, and each is lost on that link, counted there, and reaches the other peer.
+/// Turned red by a wait of each put's own behind the line, or by a drop there that no link counts.
 #[cfg(wz_behind_waiters)]
 #[test]
 fn a_put_behind_a_wait_on_a_peer_that_stopped_is_lost_there_alone_and_counted() {
     each_seed(|seed| {
-        let world = World::new(seed, REST_US);
+        let world = World::new(seed, WAIT_US);
         world.sim.fill_stack_of(world.slow_at, None);
         let place = (0..)
             .find(|&at| world.engine.face_link_facts_at(at).is_some())
@@ -261,11 +278,30 @@ fn a_put_behind_a_wait_on_a_peer_that_stopped_is_lost_there_alone_and_counted() 
         let held_us = world.now_us() - from_us;
         drop(ahead);
         assert!(
-            (REST_US..=2 * REST_US).contains(&held_us),
+            (WAIT_US..=WAIT_US + LOOK_US).contains(&held_us),
             "seed {seed:#x}: held {held_us} us"
         );
         assert_eq!(world.lost(), PUTS as u64, "seed {seed:#x}");
         world.heard(&world.taking, PUTS);
         assert_eq!(world.slow.seen(|seen| seen.samples.len()), 0);
+    });
+}
+
+/// A put while another send waits in a link's line, the link having room by then, is sent there and
+/// refused to no one. Turned red by a put dropped for a wait alone.
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_put_beside_a_wait_on_a_link_that_has_room_is_sent_there() {
+    each_seed(|seed| {
+        let world = World::new(seed, WAIT_US);
+        let place = (0..)
+            .find(|&at| world.engine.face_link_facts_at(at).is_some())
+            .expect("the first peer's face");
+        let ahead = world.engine.waits_in_line(place);
+        (0..PUTS).for_each(|_| world.put());
+        drop(ahead);
+        assert_eq!(world.lost(), 0, "seed {seed:#x}");
+        world.heard(&world.slow, PUTS);
+        world.heard(&world.taking, PUTS);
     });
 }

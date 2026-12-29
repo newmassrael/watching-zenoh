@@ -3632,7 +3632,6 @@ pub(crate) fn client_config() -> Stated {
         reconnect: crate::Reconnect::AT_ONCE,
         dial_from: crate::DialFrom::Listed,
         idle_wait_ms: 100,
-        drop_rest: crate::DropRest::NONE,
         listen: crate::open_source::Counted::default(),
         accept_pending: crate::arena::admitted_handshakes(
             &wz_session_core::limits::SessionLimits::defaults(),
@@ -9065,15 +9064,15 @@ mod ends_in_the_call;
     feature = "queryable"
 ))]
 mod unasked;
-// The rest of a peer that a message that may be dropped waits through.
+// The one wait of a message that may be dropped for a peer that takes nothing or little.
 #[cfg(all(
     feature = "listen",
     feature = "push",
     feature = "link-facts",
-    wz_drop_rests,
+    wz_drop_marks,
     wz_owes_answers
 ))]
-mod drop_rests;
+mod drop_waits;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;

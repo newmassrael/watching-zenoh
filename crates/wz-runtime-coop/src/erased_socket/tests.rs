@@ -124,7 +124,11 @@ impl StreamSocket for Probe {
     }
 
     fn peer_counts(&self) -> Option<crate::session_drive::PeerCounts> {
-        Some(crate::session_drive::PeerCounts { acked: 7, came: 9 })
+        Some(crate::session_drive::PeerCounts {
+            acked: 7,
+            came: 9,
+            held: 5,
+        })
     }
 }
 
@@ -398,7 +402,11 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     assert_eq!(
         (a.peer_counts(), p.peer_counts()),
         (
-            Some(crate::session_drive::PeerCounts { acked: 7, came: 9 }),
+            Some(crate::session_drive::PeerCounts {
+                acked: 7,
+                came: 9,
+                held: 5
+            }),
             None
         ),
         "a stream says what its stack counts of its peer as its type says"

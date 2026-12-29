@@ -4345,9 +4345,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // or a wait stands ahead of it there, as its queue profile drops it
         // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
         // one's is, and takes the place as one does.
-        let first_droppable = legs.droppable && again.is_none();
+        let first_drops = (legs.droppable && again.is_none()).then(|| legs.wait.began());
         let pass = self.walk_face_legs(
-            first_droppable,
+            first_drops,
             whole,
             legs.reached,
             again.map(Again::faces),
@@ -4460,7 +4460,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wait.offered(again.len());
             }
             let pass = self.offer_face_legs(
-                droppable,
+                droppable.then(|| wait.began()),
                 reached,
                 again.as_ref().map(|again| (again, wait)),
                 &mut no_room,
@@ -4555,7 +4555,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     leg,
                     reached,
                     (&mut verdicts, promises),
-                    (false, None),
+                    (None, None),
                     None,
                 );
                 pass?;
@@ -4713,7 +4713,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// One pass of a put sent under promises (`Self::atomic_on_faces`, `Self::nodes_on_faces`):
     /// each face the take that read `reached` found up is asked, under its send place, for its
     /// promise of room for its own Push (`LinkLeg::promise_on`), the place dropped where
-    /// `dropping` and another sender holds it. A face with no link of its own takes no part. The
+    /// `drops` and another sender holds it. A face with no link of its own takes no part. The
     /// all-or-none form ends the pass at the first face short of room; a set asks every face, one
     /// a wait ahead of it stands on (`Self::passes_over` of `again`) short of room as one with
     /// none, and puts each face short of room in `no_room`. Each promise is kept in `promises`.
@@ -4725,7 +4725,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
         (verdicts, promises): (&mut atomic::Verdicts, &mut atomic::Promises),
-        (dropping, again): (bool, Option<&Again>),
+        (drops, again): (Option<&crate::engine::room_wait::DropWait>, Option<&Again>),
         mut no_room: Option<&mut DroppedOn>,
     ) -> (Result<usize, FanoutError>, Result<Rooms, FanoutError>) {
         let mut asked = Rooms::default();
@@ -4754,7 +4754,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             None
         };
-        let pass = self.walk_lent_legs(dropping, false, reached, None, &mut reserve);
+        let pass = self.walk_lent_legs(drops, false, reached, None, &mut reserve);
         (pass.map_or(Ok(0), Err), refused.map_or(Ok(asked), Err))
     }
 
@@ -4790,7 +4790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             leg.send_under_promise_at(actions, at, promises, pass, rest, false)
                 .err()
         };
-        self.walk_lent_legs(false, false, reached, Some(on), &mut send)
+        self.walk_lent_legs(None, false, reached, Some(on), &mut send)
             .map_or(Ok(0), Err)
     }
 
@@ -4898,7 +4898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     leg,
                     reached,
                     (&mut verdicts, &mut promises),
-                    (first_droppable, again),
+                    (first_droppable.then(|| wait.began()), again),
                     Some(no_room),
                 );
                 let unsent = match asked {
@@ -4969,7 +4969,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(in crate::engine) fn nodes_dropped_whole(&self, droppable: bool) -> bool {
         let dropped = droppable
             && self.drops_whole()
-            && BehindWaiters::new(true, self.wait_before_drop_us).judges_whole(&self.rooms);
+            && BehindWaiters::new(true, None).judges_whole(&self.rooms);
         if dropped {
             self.count_unsent_drop();
         }
@@ -6378,7 +6378,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // by a droppable put, as each face's leg is where the places are held apart: the room the
         // wait is for is not given to the droppable send that happens to look first.
         #[cfg(wz_one_lock)]
-        let mut behind = BehindWaiters::new(fan.droppable, self.wait_before_drop_us);
+        let mut behind = BehindWaiters::new(fan.droppable, fan.wait.map(SendWait::began));
         #[cfg(not(wz_one_lock))]
         let _ = fan.droppable;
         // Under `every-face` a put that may be dropped is judged once before any face is sent,
@@ -6438,10 +6438,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 &self.rooms,
                 self.held_drop,
                 at,
-                |left_us| self.at_most_stated(Some(at), left_us),
-                // The rest of a peer is read under its link's place, which goes before the session
-                // held here.
-                |_| u64::MAX,
+                |wait| {
+                    let whole_us = self.wait_before_drop_us;
+                    let left_us =
+                        wait.map_or(whole_us, |wait| wait.left_us(whole_us, core.now_us()));
+                    self.at_most_stated(Some(at), left_us)
+                },
+                |_| {},
             ) {
                 #[cfg(feature = "link-facts")]
                 crate::engine::room_wait::count_dropped_in(core, at);
