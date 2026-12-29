@@ -5571,14 +5571,14 @@ mod tests {
         let plan = BUILT.as_ref().expect("the build's counts make pools");
         let (mut reserved, _) = on_host_pages(plan);
         let pools = reserved.pools_mut().expect("laid");
-        for (at, kind) in [
-            (0, Some(Kind::Sample)),
+        let kinds: &[(usize, Kind)] = &[
+            (0, Kind::Sample),
             #[cfg(feature = "query")]
-            (1, Some(Kind::Reply)),
+            (1, Kind::Reply),
             #[cfg(feature = "queryable")]
-            (2, Some(Kind::Query)),
-        ] {
-            let kind = kind.expect("a kind");
+            (2, Kind::Query),
+        ];
+        for &(at, kind) in kinds {
             let size = pools.table.size(kind as usize);
             for held in 0..HELD_ROWS[at].build {
                 assert!(pools.take(kind, size).is_some(), "{kind:?} {held}");
