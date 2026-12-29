@@ -371,6 +371,16 @@ pub unsafe extern "C" fn z_reply_err_drop(err: *mut z_moved_reply_err_t) {
     crate::abi::obj_drop(err.cast(), <z_owned_reply_err_t>::facts());
 }
 
+/// What a take of an error out of a loan reads of it.
+#[cfg(feature = "query")]
+const TAKE: crate::abi::TakeFacts = crate::abi::TakeFacts {
+    size: core::mem::size_of::<z_owned_reply_err_t>(),
+    cell: core::mem::size_of::<crate::abi::Cell<()>>(),
+    holding: crate::get::reply_err_holding,
+    keep: keep_reply_err,
+    channel: None,
+};
+
 /// Move the error a loan names into an owned one (pico `z_reply_err_take_from_loaned`), the loan
 /// left empty: an owned error's cell is moved whole; the error cell of a reply is a copy kept, one
 /// owner of the reply more, with the cell left empty, or left as it is where several owned replies
@@ -386,14 +396,7 @@ pub unsafe extern "C" fn z_reply_err_take_from_loaned(
     src: *mut z_loaned_reply_err_t,
 ) -> ZResult {
     #[cfg(feature = "query")]
-    return crate::abi::element_take_into(
-        dst.cast(),
-        src.cast(),
-        <z_owned_reply_err_t>::facts(),
-        core::mem::size_of::<crate::abi::Cell<()>>(),
-        crate::get::reply_err_holding,
-        keep_reply_err,
-    );
+    return crate::abi::element_take_into(dst.cast(), src.cast(), &TAKE);
     #[cfg(not(feature = "query"))]
     return copy_reply_err(dst, src.cast_const());
 }

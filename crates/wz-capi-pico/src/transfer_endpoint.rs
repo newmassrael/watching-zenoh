@@ -160,7 +160,11 @@ mod port {
     use crate::result::{ZResult, Z_OK};
     use crate::zid::z_id_t;
 
-    /// Declare `subscriber` on `key`, handing it `closure`.
+    /// Whether the subscribers of a binding are handed the samples of other nodes alone: a build
+    /// whose options state no locality has no word for it.
+    pub(super) const HEARS_OTHERS_ALONE: bool = cfg!(feature = "locality-options-sub");
+
+    /// Declare `subscriber` on `key`, handing it `closure` ([`HEARS_OTHERS_ALONE`]).
     ///
     /// # Safety
     /// `session` is a loaned session; `key` a view of a live key.
@@ -170,12 +174,18 @@ mod port {
         key: &z_view_keyexpr_t,
         closure: &mut z_owned_closure_sample_t,
     ) -> ZResult {
+        #[cfg(feature = "locality-options-sub")]
+        let stated = &crate::session::z_subscriber_options_t {
+            allowed_origin: crate::locality::Z_LOCALITY_REMOTE,
+        };
+        #[cfg(not(feature = "locality-options-sub"))]
+        let stated = core::ptr::null();
         z_declare_subscriber(
             session,
             subscriber,
             z_view_keyexpr_loan(key),
             z_closure_sample_move(closure),
-            core::ptr::null(),
+            stated,
         )
     }
 
@@ -250,8 +260,8 @@ mod port {
         drop(Box::from_raw(context.cast::<F>()));
     }
 
-    /// The node at the far end of the link `sample` came over; `None` for a sample of the
-    /// session's own, which came over no link.
+    /// The node at the far end of the link `sample` came over; `None` for one that came over a
+    /// group, and for a sample of the session's own, which came over no link.
     ///
     /// # Safety
     /// `sample` is a loaned sample of this ABI's.
@@ -1317,11 +1327,7 @@ mod tests {
             r#""id":"id","last":"last"}}}}},"pieces":{"order":"arrival"}}}"#,
             "\0"
         );
-        let lease_ms = 1_000;
-        let options = zext_transfer_endpoint_options_t {
-            lease_ms,
-            ..options(2)
-        };
+        let options = options(2);
         let mut storage = vec![0; PLACE_BYTES];
         // SAFETY: the endpoint is the test's own over storage that outlives it, dropped below, and
         // the rest are live locals.
@@ -1337,13 +1343,20 @@ mod tests {
                 assert_eq!(code, Z_OK);
             };
             let mut event = zext_transfer_endpoint_event_t::default();
-            let late_ms = u64::from(lease_ms) + 1;
+            let late_ms = u64::from(options.lease_ms) + 1;
             hand(0, b"drive, ", 0);
             assert_eq!(zext_transfer_endpoint_poll(this, late_ms), Z_OK);
             let told = zext_transfer_endpoint_next_event(this, &mut event);
             assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
             assert_eq!(event.failure, ZEXT_TRANSFER_FAILURE_LEASE);
             hand(1, b"ready", late_ms);
+            // Told once more, as what was passed over may have been another message.
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
+            assert_eq!(
+                (event.failure, event.bytes),
+                (ZEXT_TRANSFER_FAILURE_LEASE, 0)
+            );
             let told = zext_transfer_endpoint_next_event(this, &mut event);
             assert_ne!(told, Z_OK, "{:?}", event.kind);
             hand(1, b"stop", late_ms);

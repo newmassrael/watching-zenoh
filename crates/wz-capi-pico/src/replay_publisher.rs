@@ -78,7 +78,9 @@ use alloc::sync::Arc;
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::{size_of, ManuallyDrop};
-use core::ptr::{addr_of, addr_of_mut, NonNull};
+#[cfg(not(wz_additional_library))]
+use core::ptr::NonNull;
+use core::ptr::{addr_of, addr_of_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::lent::Lent;
@@ -112,11 +114,12 @@ use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::piece_put::PiecePuts;
 use crate::publication::zext_send_report_t;
 use crate::pubsub::z_loaned_publisher_t;
+#[cfg(not(wz_additional_library))]
+use crate::query::QueryMarshal;
 use crate::query::{
     z_closure_query, z_closure_query_move, z_loaned_query_t, z_owned_closure_query_t,
     z_owned_query_t, z_owned_queryable_t, z_query_clone, z_query_drop, z_query_keyexpr,
     z_query_loan, z_query_move, z_query_reply, z_queryable_move, z_undeclare_queryable,
-    QueryMarshal,
 };
 use crate::refusal_slot::tell_refusal;
 use crate::replay_subscriber::quota_of_count;
@@ -521,7 +524,24 @@ impl Kept {
         unsafe { z_query_loan(&self.0) }
     }
 
+    /// [`Self::settled`], for a line of others behind one another ([`Waits`]): `None` too in a library
+    /// of its own beside the core, to which a kept query is storage it cannot read, so that none
+    /// waits there and each is told at once that there is no place.
+    ///
+    /// # Safety
+    /// As [`Self::of`]'s.
+    unsafe fn lined_up(query: *const z_loaned_query_t) -> Option<(Self, Settled)> {
+        #[cfg(wz_additional_library)]
+        {
+            let _ = query;
+            None
+        }
+        #[cfg(not(wz_additional_library))]
+        Self::settled(query)
+    }
+
     /// The kept query `handle` names, whose hold this is from here on.
+    #[cfg(not(wz_additional_library))]
     fn at(handle: NonNull<c_void>) -> Self {
         // All zero is the gravestone, whose first word is the handle's.
         let mut kept: z_owned_query_t = unsafe { core::mem::zeroed() };
@@ -529,6 +549,7 @@ impl Kept {
         Self(kept)
     }
 
+    #[cfg(not(wz_additional_library))]
     fn handle(&self) -> *mut c_void {
         self.0.handle
     }
@@ -539,6 +560,20 @@ impl Kept {
     }
 }
 
+/// No query waits in a line here ([`Kept::lined_up`]).
+#[cfg(wz_additional_library)]
+impl Waits for Kept {
+    fn behind(self, last: Option<Self>) -> Self {
+        debug_assert!(last.is_none(), "a query waits behind none");
+        self
+    }
+
+    fn first_of(last: Self) -> (Self, Option<Self>) {
+        (last, None)
+    }
+}
+
+#[cfg(not(wz_additional_library))]
 impl Waits for Kept {
     fn behind(self, last: Option<Self>) -> Self {
         let own = NonNull::new(self.handle());
@@ -1532,7 +1567,7 @@ impl Shared {
     /// # Safety
     /// `query` is the loaned query the queryable's callback was handed.
     unsafe fn answer(self: &Arc<Self>, query: *const z_loaned_query_t) -> Settled {
-        let arrives = locked(&self.line).arrives(|| self.place(), || Kept::settled(query));
+        let arrives = locked(&self.line).arrives(|| self.place(), || Kept::lined_up(query));
         let answer = match arrives {
             Arrives::Begins(answer) => answer,
             Arrives::Waits(settled) => return settled,

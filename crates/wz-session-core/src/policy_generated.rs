@@ -277,26 +277,31 @@ impl Default for SendWithoutLink {
 /// unicast link, one it dialled to a peer or one a listener accepted, arrives with a
 /// sequence number that jumped forward, which means frames were lost on the way. `off`
 /// accepts the jump, which is upstream's behaviour. `until-declarations-synced` treats the
-/// jump as a lost link only while the peer has not yet sent the end of its initial
-/// declarations, so a session whose declaration sync was cut short is reopened and the sync
-/// is redone, and a jump after that is accepted. `always` treats every forward jump on the
-/// reliable channel as a lost link. The frame that showed the jump is dropped, and the
-/// supervisor of a reconnecting session opens the session again and redoes the declaration
-/// sync. One number left out before a fragment that carries nothing is no loss under any
-/// value: a sender that dropped the rest of a message for want of room tells its peer so. A
-/// frame that does not advance the number is dropped as before, and the best-effort
-/// channels are not affected. Only the tokio engine reconnects, so another engine ends the
-/// link and leaves it to the application. The tokio and cooperative engines report the end
-/// of the peer's declarations; for any other engine `until-declarations-synced` is
-/// `always`. The end is awaited on a link this node accepted and on one it dialled to a
-/// peer; a link it dialled to a router or a client is settled from its start, and no jump
-/// on it ends it. `until-declarations-synced-when-begun` is `until-declarations-synced` on
-/// a link this node dialled; on a link it accepted, a peer that lets
+/// jump as a lost link only while the peer's initial declarations are not over, so a
+/// session whose declaration sync was cut short is reopened and the sync is redone, and a
+/// jump after that is accepted. They are over once the peer sent their end, or went
+/// DECLARATION_SYNC_FINAL_TIMEOUT_MS with no declaration, counted from the establishment
+/// and again from each of them: a peer need not send that end, as zenoh-pico sends its
+/// first transport none. A router and a client send none ever, so the declarations of
+/// either are over from the start of its link, whichever side dialled. On a link that may
+/// lose what it carries, a datagram or a serial one, every jump is accepted: a new link
+/// would lose as this one does. What was lost may be a declaration, so from then on, while
+/// that link stands, the peer is read as one that may have declared any key: it is sent
+/// every put, delete and query, and a matching listener is told that something may match.
+/// `always` treats every forward jump on the reliable channel as a lost link. The frame
+/// that showed the jump is dropped, and the supervisor of a reconnecting session opens the
+/// session again and redoes the declaration sync. One number left out before a fragment
+/// that carries nothing is no loss under any value: a sender that dropped the rest of a
+/// message for want of room tells its peer so. A frame that does not advance the number is
+/// dropped as before, and the best-effort channels are not affected. A jump that ends no
+/// link is told in the log, at the first one and at each doubling of the numbers jumped
+/// over. `until-declarations-synced-when-begun` is `until-declarations-synced` on a link
+/// this node dialled; on a link it accepted, a peer that lets
 /// DECLARATION_SYNC_RX_NO_PROGRESS_MS pass without sending any declaration of its initial
-/// interest is taken to have none to send, which settles the sync, while a peer that began
-/// them is held to their end as under `until-declarations-synced`. With that limit at 0
-/// nothing settles an accepted link early. A multicast group has no link to reopen: under
-/// every value a member whose reliable channel jumps is kept, the gap is skipped to the new
+/// interest is taken to have none to send, which ends its sync then, while a peer that
+/// began them is waited for as under `until-declarations-synced`. With that limit at 0
+/// there is no such shorter wait. A multicast group has no link to reopen: under every
+/// value a member whose reliable channel jumps is kept, the gap is skipped to the new
 /// number and the member's later samples are delivered.
 /// Upstream: Accepts a forward jump of the reliable channel's sequence number without a
 /// word: the frames in between are lost, the session stays open and nothing is repaired, so
@@ -1464,10 +1469,9 @@ impl Default for KeyWireForm {
 /// one with no progress: it is counted from the link's establishment, and each declaration
 /// of the peer's, its end among them, restarts it, so a peer that goes on declaring keeps
 /// its link however long its sync takes. The sync is awaited where the
-/// reliable-gap-reconnect policy awaits it: on a link this node accepted and on one it
-/// dialled to a peer; a link it dialled to a router or a client is settled from its start
-/// and never lost this way. A build without the declaration-sync-lose-link capability has
-/// only `give-up-interest`.
+/// reliable-gap-reconnect policy awaits it: on a link to a peer, whichever side dialled; a
+/// link to a router or a client is settled from its start and never lost this way. A build
+/// without the declaration-sync-lose-link capability has only `give-up-interest`.
 /// Upstream: zenoh gives up on an Interest its peer has not answered once
 /// routing/interests/timeout passes, ends it as answered and goes on with the link
 /// (`zenoh/src/net/routing/dispatcher/interests.rs` @

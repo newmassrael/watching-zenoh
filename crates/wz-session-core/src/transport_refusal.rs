@@ -641,6 +641,7 @@ mod tests {
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::SizesRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::MessageRefused).retries());
         assert!(!Refusal::HandshakeEnded(HandshakeLoss::PatchRefused).retries());
+        assert!(!Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost).retries());
         for why in [
             Refusal::HandshakeClosed(CloseReason::Generic),
             Refusal::Link(LinkOpenError::Exhausted),
@@ -669,6 +670,7 @@ mod tests {
             Refusal::HandshakeEnded(HandshakeLoss::SizesRefused),
             Refusal::HandshakeEnded(HandshakeLoss::MessageRefused),
             Refusal::HandshakeEnded(HandshakeLoss::PatchRefused),
+            Refusal::HandshakeEnded(HandshakeLoss::OpenAckLost),
             Refusal::NoAnswerInTime,
             Refusal::NoNodeFound,
             Refusal::ScoutNotSent,

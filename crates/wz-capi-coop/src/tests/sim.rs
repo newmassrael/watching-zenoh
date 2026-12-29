@@ -496,6 +496,9 @@ struct NetState {
     clock: SetClock,
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
+    /// The most datagrams each end holds, one past them lost (`Sim::hold_at_most`).
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    rooms: BTreeMap<SocketAddr, usize>,
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
     /// The sockets that send to a group (`SimUdpSocket::send_to_group_of`), by handle.
@@ -1229,9 +1232,13 @@ impl NetState {
     }
 
     /// Queue `bytes` from `from` at the end bound at `to`, ahead of at most `ahead` datagrams
-    /// queued there. A datagram for an end nobody bound is lost.
+    /// queued there. A datagram for an end nobody bound is lost, as one for an end that is full is.
     fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
         if let Some(queue) = self.queues.get_mut(&to) {
+            #[cfg(all(feature = "push", feature = "udp-listen"))]
+            if self.rooms.get(&to).is_some_and(|room| queue.len() >= *room) {
+                return;
+            }
             let at = queue
                 .len()
                 .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
@@ -1766,8 +1773,17 @@ impl Net {
     /// A wait on `on` with a bound of `us` that found no room: it spends the clock to the first
     /// room given on the clock to the peer of a stream end it waits on, where one falls within its
     /// bound, and its whole bound where none does, as a host's wait ends on the room it waits for
-    /// or at its bound. Whether such a room ended it.
+    /// or at its bound. Whether such a room ended it. Where the peer of one of them acts behind its
+    /// full stack, it does so beside the wait (`Self::wait_beside_its_peer`).
     fn spend_waiting(&self, on: &[WaitOn], us: u64) -> bool {
+        #[cfg(wz_owes_answers)]
+        {
+            let mut of = on.iter().copied();
+            let beside = of.find(|on| self.state().peer_acts_behind_a_stack(*on));
+            if let Some(on) = beside {
+                return self.wait_beside_its_peer(on, us);
+            }
+        }
         let first = uncounted(|| {
             let state = self.state();
             let until = state.clock.now_us().saturating_add(us);
@@ -2664,10 +2680,6 @@ impl LinkWaits for SimWaits {
                 if state.has_room(on) || state.fails_writes(on) {
                     return true;
                 }
-            }
-            #[cfg(wz_owes_answers)]
-            if self.net.state().peer_acts_behind_a_stack(on) {
-                return self.net.wait_beside_its_peer(on, timeout_us);
             }
             return self.net.spend_waiting(&[on], timeout_us);
         }
@@ -6432,6 +6444,13 @@ impl Sim {
     ))]
     pub(super) fn owes_a_refusal(&self, host: IpAddr) -> bool {
         self.net.state().refused.contains_key(&host)
+    }
+
+    /// The end bound at `at` holds at most `datagrams` unread, and what comes past them is lost, as
+    /// a host's socket whose receive buffer is full loses it, its sender told nothing.
+    #[cfg(all(feature = "push", feature = "udp-listen"))]
+    pub(super) fn hold_at_most(&self, at: SocketAddr, datagrams: usize) {
+        self.net.state().rooms.insert(at, datagrams);
     }
 
     /// No datagram socket of `host` has room for a datagram until [`Self::drain_datagrams_of`], as
