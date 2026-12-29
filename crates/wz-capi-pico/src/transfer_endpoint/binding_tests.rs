@@ -217,16 +217,27 @@ struct Statement {
     peer: bool,
 }
 
-unsafe extern "C-unwind" fn state(context: *mut c_void, config: *mut z_loaned_config_t) {
-    let statement = &*context.cast_const().cast::<Statement>();
+/// State in `config` the `limits` of its session, a C string.
+#[cfg(feature = "config-limits")]
+unsafe fn state_limits(config: *mut z_loaned_config_t, limits: &str) {
     assert_eq!(
         zp_config_insert(
             config,
             crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-            statement.limits.as_ptr().cast(),
+            limits.as_ptr().cast(),
         ),
         Z_OK
     );
+}
+
+/// See the form of this function with `config-limits`: a build no config states a limit in opens
+/// every session at its own, which hold as many subscribers as these tests declare.
+#[cfg(not(feature = "config-limits"))]
+unsafe fn state_limits(_config: *mut z_loaned_config_t, _limits: &str) {}
+
+unsafe extern "C-unwind" fn state(context: *mut c_void, config: *mut z_loaned_config_t) {
+    let statement = &*context.cast_const().cast::<Statement>();
+    state_limits(config, &statement.limits);
     assert_eq!(
         zext_config_set_policy(
             config,
