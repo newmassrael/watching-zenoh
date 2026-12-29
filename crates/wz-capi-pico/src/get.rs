@@ -237,12 +237,7 @@ impl Holders {
     fn let_go_once(&self) -> bool {
         #[cfg(not(feature = "single-thread"))]
         {
-            use core::sync::atomic::{fence, Ordering};
-            if self.0.fetch_sub(1, Ordering::Release) != 1 {
-                return false;
-            }
-            fence(Ordering::Acquire);
-            true
+            self.0.fetch_sub(1, core::sync::atomic::Ordering::AcqRel) == 1
         }
         #[cfg(feature = "single-thread")]
         {
@@ -570,6 +565,7 @@ crate::abi::impl_boxed_element!(
     free_reply_marshal,
     keep_reply,
     reply_holding,
+    crate::handlers::ChannelElement::Reply,
     z_internal_reply_null,
     z_internal_reply_check,
     z_reply_loan,

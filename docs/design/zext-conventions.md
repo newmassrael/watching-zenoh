@@ -258,9 +258,14 @@ library's entries, name another file than the one it is named as. The symbols
 keep the name the link wrote (`<name>.pdb`). The split form, whose
 additional library imports the core by its link name, keeps `<name>.dll`.
 
+Before unloading a library, drop every value and close every session. The
+memory an undropped value holds stays until the process ends.
+
 On ELF the norm is: SONAME `lib<name>.so.<major>`, the file itself
 `lib<name>.so.<major>.<revision>`, and the development link `lib<name>.so`
-pointing at it. The in-tree build keeps the SONAME `lib<name>.so`
+pointing at it. `dlclose` does not unload the library (it is linked
+`-z nodelete`): to replace the file, restart the process. The in-tree build
+keeps the SONAME `lib<name>.so`
 (`wz_cdylib_build::emit_soname`): no package links a Linux `.so`, and the
 link that first does sets the SONAME, as the package's link sets the DLL's
 name.

@@ -15,6 +15,16 @@
 use super::*;
 use crate::future_interest::FutureInterestStore;
 
+/// What a face told all it can be told, with nothing asked, is held as having asked for, under
+/// [`INITIAL_INTEREST_ID`]. The face's row says that it is held so, and no store keeps it.
+pub(super) fn everything() -> FaceAsk {
+    FaceAsk {
+        kinds: InterestKinds::SUBSCRIBERS | InterestKinds::QUERYABLES | InterestKinds::TOKENS,
+        aggregate: false,
+        target: None,
+    }
+}
+
 impl<T, F, L, C> OnTables<'_, T, F, L, C>
 where
     T: std::ops::Deref<Target = Tables<F, L>>,
@@ -70,28 +80,12 @@ where
         } else {
             return;
         };
-        self.tables
-            .future_subs_mut()
-            .0
-            .ask_for_everything(face, origin);
-        self.tables
-            .future_qabls_mut()
-            .0
-            .ask_for_everything(face, origin);
-        #[cfg(feature = "routing-token-tables")]
-        self.tables
-            .future_tokens_mut()
-            .0
-            .ask_for_everything(face, origin);
+        if let Some(state) = self.tables.face_mut(face) {
+            state.told_unasked = Some(origin);
+        }
         let everything = AskedNow {
             interest_id: INITIAL_INTEREST_ID,
-            ask: FaceAsk {
-                kinds: InterestKinds::SUBSCRIBERS
-                    | InterestKinds::QUERYABLES
-                    | InterestKinds::TOKENS,
-                aggregate: false,
-                target: None,
-            },
+            ask: everything(),
             future: true,
         };
         if self.tell_asked(face, &everything) && !ended {
