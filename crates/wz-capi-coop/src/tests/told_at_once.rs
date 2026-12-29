@@ -418,7 +418,6 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
         sim.rest(&client);
         sim.cut_the_next_write(STAND_IN_AT, 5);
         let since = sim.clock().now_us();
-        sim.room_again_at(STAND_IN_AT, since + READS_AGAIN_US);
         assert_eq!(
             put(&client),
             Ok(0),
@@ -431,6 +430,9 @@ fn a_put_its_peer_reads_the_rest_of_after_the_lease_left_no_wait_is_whole_and_it
         );
         assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
         while sim.clock().now_us() - since < 2 * READS_AGAIN_US {
+            if sim.clock().now_us() - since >= READS_AGAIN_US {
+                sim.give_room(STAND_IN_AT);
+            }
             super::sim::speak_beside(STAND_IN_AT);
             let stepped = SessionDrive::step_once(&*client, 100);
             let at_us = sim.clock().now_us() - since;

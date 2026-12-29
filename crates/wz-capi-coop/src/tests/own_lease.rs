@@ -694,7 +694,10 @@ fn a_frame_begun_ends_no_link_in_a_long_callback_and_the_lease_alone_ends_one() 
         {
             let (clock, over) = (sim.clock(), over.clone());
             subscribe(&engine, move || {
-                for _ in 0..HELD_TICKS {
+                for tick in 1..=HELD_TICKS {
+                    if tick == HELD_TICKS {
+                        super::sim::room_again(STAND_IN_AT);
+                    }
                     a_tick_passes(&clock);
                     super::sim::speak_beside(STAND_IN_AT);
                     turn_beside();
@@ -704,8 +707,6 @@ fn a_frame_begun_ends_no_link_in_a_long_callback_and_the_lease_alone_ends_one() 
         }
         sim.turns_to_rest();
         sim.cut_the_next_write(STAND_IN_AT, 5);
-        let room_after_us = (HELD_TICKS as u64 - 1) * TICK_MS * 1_000;
-        sim.room_again_at(STAND_IN_AT, sim.clock().now_us() + room_after_us);
         put(b"first").expect("a frame begun is answered as sent");
         assert_eq!(sim.cut_writes().len(), 1, "CONTROL: a part went first");
         assert!(heard().is_empty(), "CONTROL: the peer has a part");
