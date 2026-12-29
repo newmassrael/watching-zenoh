@@ -34,6 +34,24 @@ const CONTROL: &CStr = c"demo/transfer/control";
 const PIECES: &CStr = c"demo/transfer/pieces";
 const READY: &CStr = c"demo/transfer/ready";
 
+/// What an endpoint of these tests is made of: its protocol, the key of each of its channels, and
+/// how long a piece and the longest message it receives are.
+struct Kind {
+    protocol: &'static str,
+    keys: &'static [&'static CStr],
+    piece_bytes: u32,
+    place_bytes: usize,
+}
+
+/// The protocol of the doors' tests: a message offered, answered and ended, its pieces put to
+/// its receiver's node.
+const ASKED: Kind = Kind {
+    protocol: PROTOCOL,
+    keys: &[CONTROL, PIECES],
+    piece_bytes: 10,
+    place_bytes: PLACE_BYTES,
+};
+
 /// A peer of `world` on its first locator, listening or dialling it, its `targeted-publication`
 /// stated `targeted`.
 fn peer(world: &Arc<World>, listening: bool, targeted: &str) -> Node {
@@ -57,16 +75,25 @@ fn peer(world: &Arc<World>, listening: bool, targeted: &str) -> Node {
 
 /// An endpoint of the test protocol known by `me`, receiving one message at once.
 unsafe fn endpoint(me: u64, storage: &mut [u8]) -> wz_capi_c_owned_transfer_endpoint_t {
+    endpoint_of(&ASKED, me, storage)
+}
+
+/// [`endpoint`] of `kind`.
+unsafe fn endpoint_of(
+    kind: &Kind,
+    me: u64,
+    storage: &mut [u8],
+) -> wz_capi_c_owned_transfer_endpoint_t {
     let shape = wz_capi_c_transfer_endpoint_shape_t {
         messages: 1,
         receivers: 1,
         places: 1,
-        place_bytes: PLACE_BYTES,
+        place_bytes: kind.place_bytes,
         ..wz_capi_c_transfer_endpoint_shape_t::default()
     };
     let options = wz_capi_c_transfer_endpoint_options_t {
         me,
-        piece_bytes: 10,
+        piece_bytes: kind.piece_bytes,
         continues: 1,
         ..wz_capi_c_transfer_endpoint_options_t::default()
     };
@@ -77,7 +104,7 @@ unsafe fn endpoint(me: u64, storage: &mut [u8]) -> wz_capi_c_owned_transfer_endp
             storage.as_mut_ptr(),
             storage.len(),
             &shape,
-            PROTOCOL.as_ptr().cast(),
+            kind.protocol.as_ptr().cast(),
             &options,
             core::ptr::null_mut(),
         ),
@@ -113,7 +140,8 @@ fn defaults() -> wz_capi_c_transfer_binding_options_t {
     options
 }
 
-/// A node of the world with an endpoint bound to its session on the host's clock.
+/// A node of the world with an endpoint bound to its session, on the host's clock where its test
+/// names none.
 struct End {
     node: Node,
     this: wz_capi_c_owned_transfer_endpoint_t,
@@ -122,14 +150,20 @@ struct End {
 
 impl End {
     unsafe fn bound(node: Node, me: u64) -> Self {
-        let mut storage = vec![0u8; PLACE_BYTES];
-        let this = endpoint(me, &mut storage);
-        let (code, said) = bind(
-            &this,
-            z_session_loan(&*node),
-            &[CONTROL.as_ptr(), PIECES.as_ptr()],
-            &defaults(),
-        );
+        Self::of(&ASKED, node, me, &defaults())
+    }
+
+    /// [`Self::bound`], its endpoint of `kind` and bound with `options`.
+    unsafe fn of(
+        kind: &Kind,
+        node: Node,
+        me: u64,
+        options: &wz_capi_c_transfer_binding_options_t,
+    ) -> Self {
+        let mut storage = vec![0u8; kind.place_bytes];
+        let this = endpoint_of(kind, me, &mut storage);
+        let keys: Vec<*const c_char> = kind.keys.iter().map(|key| key.as_ptr()).collect();
+        let (code, said) = bind(&this, z_session_loan(&*node), &keys, options);
         assert_eq!(code, Z_OK, "{said}");
         Self {
             node,
@@ -589,6 +623,161 @@ fn a_bound_receiver_of_a_peer_whose_only_link_ended_ends_gone_at_once() {
             );
             world.end([sender.unbind(), receiver.unbind()]);
         }
+    }
+}
+
+/// A message put to the key over a link to each of two receivers, on the world's time.
+#[cfg(feature = "time-base")]
+mod two_links {
+    use super::*;
+
+    /// A protocol of pieces alone, put to the key, that say their place.
+    const STREAMED: Kind = Kind {
+        protocol: concat!(
+            r#"{"name":"streamed","transfer":{"layouts":{"part":{"record":["#,
+            r#"{"name":"id","bytes":1},{"name":"bytes","bytes":4},{"name":"from","bytes":4}]}},"#,
+            r#""channels":{"parts":{"layout":"part","classes":{"#,
+            r#""piece":{"roles":{"id":"id","total":"bytes","offset":"from"}}}}}}}"#,
+            "\0"
+        ),
+        keys: &[PIECES],
+        piece_bytes: 1_024,
+        place_bytes: 1 << 20,
+    };
+
+    /// [`STREAMED`], its pieces in the order they arrive and the last of them saying so, with no
+    /// length of the message stated.
+    const ARRIVED: Kind = Kind {
+        protocol: concat!(
+            r#"{"name":"arrived","transfer":{"layouts":{"part":{"record":["#,
+            r#"{"name":"id","bytes":1},{"name":"end","bytes":1}]}},"#,
+            r#""channels":{"parts":{"layout":"part","classes":{"#,
+            r#""piece":{"roles":{"id":"id","last":"end"}}}}},"pieces":{"order":"arrival"}}}"#,
+            "\0"
+        ),
+        ..STREAMED
+    };
+
+    /// The bytes of a message that outlasts what a link holds and the looks one is unread for.
+    const LONG: usize = 256 * 1_024;
+
+    /// The looks at the scene before it is over as it stands: the world makes one a turn at least.
+    const LOOKS: u32 = 1_000;
+
+    /// Until when the second of the two receivers' programs reads nothing of its link.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Unread {
+        /// It reads all along.
+        Never,
+        /// The first looks.
+        Looks(u32),
+        /// The sender is told how the message came out.
+        Told,
+    }
+
+    /// The bytes of each message each of two receivers was handed, all of them `LONG` as sent, and
+    /// what the sender was told: a message of `kind` put to the key, over a link to each. The
+    /// sender's session states its `targeted-publication` as `targeted`.
+    fn moved(kind: &Kind, targeted: &str, unread: Unread) -> ([Vec<usize>; 2], Vec<u8>) {
+        let whole: Vec<u8> = (0..LONG).map(|at| (at % 251) as u8).collect();
+        let world = World::new();
+        let options = wz_capi_c_transfer_binding_options_t {
+            time_base: world.time_base(),
+            ..defaults()
+        };
+        let told = RefCell::new(Vec::new());
+        let handed = RefCell::new([Vec::new(), Vec::new()]);
+        let over = RefCell::new([false; 2]);
+        let looks = Cell::new(0);
+        // SAFETY: every endpoint is dropped before its session, and every session before the
+        // world ends.
+        unsafe {
+            let sender = End::of(kind, peer(&world, true, targeted), 1, &options);
+            let ends = [2, 3].map(|me| End::of(kind, peer(&world, false, "on"), me, &options));
+            for end in &ends {
+                ready(&world, &sender, end);
+            }
+            if unread != Unread::Never {
+                world.stop_reading(&ends[1].node);
+            }
+            sender.send_to(&whole, z_id_t { id: [0; 16] });
+            world.turns_until("each receiver's message over", || {
+                looks.set(looks.get() + 1);
+                sender.drive();
+                let ended = |(event, _): &(wz_capi_c_transfer_endpoint_event_t, Vec<u8>)| {
+                    event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED
+                };
+                told.borrow_mut().extend(
+                    sender
+                        .events()
+                        .iter()
+                        .filter(|event| ended(event))
+                        .map(|(event, _)| event.end),
+                );
+                let is_told = !told.borrow().is_empty();
+                match unread {
+                    Unread::Looks(unread) if looks.get() == unread => world.read_again(),
+                    Unread::Told if is_told => world.read_again(),
+                    _ => {}
+                }
+                // A node that reads is waited for, and one that does not is given up in time.
+                if unread == Unread::Told || is_told {
+                    world.advance_ms(50);
+                }
+                for (at, end) in ends.iter().enumerate() {
+                    end.drive();
+                    for (event, bytes) in end.events() {
+                        match event.kind {
+                            ZEXT_TRANSFER_EVENT_FAILED => over.borrow_mut()[at] = true,
+                            ZEXT_TRANSFER_EVENT_RECEIVED => {
+                                assert!(bytes == whole, "a message with a hole is handed on");
+                                handed.borrow_mut()[at].push(bytes.len());
+                                over.borrow_mut()[at] = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                looks.get() >= LOOKS || (is_told && *over.borrow() == [true; 2])
+            });
+            let [first, second] = ends;
+            world.end([sender.unbind(), first.unbind(), second.unbind()]);
+        }
+        (handed.into_inner(), told.into_inner())
+    }
+
+    /// What `unread` comes to is `handed` and `told`, of either kind and with either word on
+    /// whether a program of the sender's may name a node.
+    fn comes_to(unread: Unread, handed: [&[usize]; 2], told: u8) {
+        for (kind, named) in [(&STREAMED, "streamed"), (&ARRIVED, "arrived")] {
+            for targeted in ["on", "off"] {
+                let (each, said) = moved(kind, targeted, unread);
+                assert_eq!(each, handed, "{named}, targeted-publication {targeted}");
+                assert_eq!(said, [told], "{named}, targeted-publication {targeted}");
+            }
+        }
+    }
+
+    /// CONTROL of the tests below: with both links read, both receivers have the message.
+    #[test]
+    fn a_message_put_to_the_key_reaches_both_receivers() {
+        comes_to(Unread::Never, [&[LONG], &[LONG]], ZEXT_TRANSFER_END_SENT);
+    }
+
+    /// A piece put to the key that one of two links had no room for is put again to the node that
+    /// missed it. Turned red by a put some links took read as one all of them did, or, with the
+    /// policy off, by a put the endpoint chose the node of (`alone`) asking it.
+    #[test]
+    fn a_piece_one_of_two_links_had_no_room_for_reaches_both_receivers() {
+        comes_to(Unread::Looks(8), [&[LONG], &[LONG]], ZEXT_TRANSFER_END_SENT);
+    }
+
+    /// A node whose link has no room for a piece for the stall time is given up: it is handed
+    /// nothing, though it reads again after, the other has the message, and the sender is told.
+    /// Turned red by the pieces that follow put to it, or as the test above is.
+    #[test]
+    fn a_node_that_reads_nothing_is_handed_nothing_and_is_told_of() {
+        comes_to(Unread::Told, [&[LONG], &[]], ZEXT_TRANSFER_END_STALLED);
     }
 }
 
