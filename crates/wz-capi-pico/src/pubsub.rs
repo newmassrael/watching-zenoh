@@ -217,12 +217,7 @@ pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
     let life = engine.life();
     #[cfg(feature = "app-transport")]
     if life.is_in_program_call() {
-        #[cfg(feature = "call-cause")]
-        crate::call_cause::because(
-            Z_ERR_TRANSPORT_TX_FAILED,
-            crate::call_cause::Why::of(wz_session_core::link::LinkCauseKind::WrongState),
-        );
-        return Z_ERR_TRANSPORT_TX_FAILED;
+        return crate::session::refused_in_call();
     }
     if life.is_closed() {
         Z_ERR_SESSION_CLOSED
