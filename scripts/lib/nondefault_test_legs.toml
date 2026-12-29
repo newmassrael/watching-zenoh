@@ -6288,11 +6288,12 @@
 
 # The library's own log handed to a sink through its doors (`tests/log_sink.rs`): the level, the
 # sink replaced and refused from inside its write, a message cut at the bound, an open refused by
-# its endpoint, an advanced entity past its session's limit, and the records of sessions the
-# application drives handed on their drive thread.
+# its endpoint, an advanced entity past its session's limit, what of a document no session reads,
+# and the records of sessions the application drives handed on their drive thread.
 "wz-capi-pico:--test=log_sink:16d8302e" = "wz-capi-pico|hook|--test=log_sink|"
 "wz-capi-pico:--test=log_sink:16d8302e advanced" = ""
 "wz-capi-pico:--test=log_sink:16d8302e app-transport" = ""
+"wz-capi-pico:--test=log_sink:16d8302e config-document" = ""
 "wz-capi-pico:--test=log_sink:16d8302e config-drive" = ""
 "wz-capi-pico:--test=log_sink:16d8302e log-sink" = ""
 "wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
@@ -6762,6 +6763,11 @@
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e os-host" = ""
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e peer" = ""
 
+# What a document names that no session reads, told to the library's log.
+"wz-capi-pico:config_members::tests:::0f8a3017" = "wz-capi-pico|hook|config_members::tests::|"
+"wz-capi-pico:config_members::tests:::0f8a3017 config-document" = ""
+"wz-capi-pico:config_members::tests:::0f8a3017 log-sink" = ""
+
 # The document's keys in the build with groups, where the listen list keeps one locator for the
 # key and hands each other group on as a row (`config_members::tests::`).
 "wz-capi-pico:config_members::tests:::8437c704" = "wz-capi-pico|hook|config_members::tests::|"
@@ -6847,6 +6853,11 @@
 # entry's share, and what the door refuses (`config_policy::tests::listen_entries`).
 "wz-capi-pico:config_policy::tests::listen_entries:::cb16041a" = "wz-capi-pico|hook|config_policy::tests::listen_entries::|"
 "wz-capi-pico:config_policy::tests::listen_entries:::cb16041a listen-set" = ""
+
+# The protections a document asks for, in a build whose listener has TLS.
+"wz-capi-pico:config_policy::tests::protections:::94a4f08d" = "wz-capi-pico|hook|config_policy::tests::protections::|"
+"wz-capi-pico:config_policy::tests::protections:::94a4f08d config-document" = ""
+"wz-capi-pico:config_policy::tests::protections:::94a4f08d tls-mbedtls" = ""
 
 # The document door reads `zext/e2e` and answers each refusal by its kind (`config-e2e`), and a
 # build without the capability refuses the member.
@@ -8835,6 +8846,11 @@
 "wz-capi-pico:token_state::tests::sessions:::b21f7880 switch-doors" = ""
 "wz-capi-pico:token_state::tests::sessions:::b21f7880 time-base" = ""
 "wz-capi-pico:token_state::tests::sessions:::b21f7880 token-state" = ""
+
+# The names of a setting no reader reads, cut at the log's bound (`told_names`).
+"wz-capi-pico:told_names:::0f8a3017" = "wz-capi-pico|hook|told_names::|"
+"wz-capi-pico:told_names:::0f8a3017 config-document" = ""
+"wz-capi-pico:told_names:::0f8a3017 log-sink" = ""
 
 # The transfer endpoint driven from C (`zext_transfer_endpoint_*`): the module's unit tests, two
 # endpoints over the doors on a loopback the test carries, and every door's refusals.
