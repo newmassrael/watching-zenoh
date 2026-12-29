@@ -469,7 +469,8 @@ mod tests {
         let lost = |frames, messages| LostFrames {
             frames,
             messages,
-            ..LostFrames::NONE
+            #[cfg(feature = "link-loss-detail")]
+            framed_data: 0,
         };
         for (index, messages) in [(0, 3), (1, 5), (2, 7)] {
             assert_eq!(book.reserve(16, 4), Some((index, index * 4)));

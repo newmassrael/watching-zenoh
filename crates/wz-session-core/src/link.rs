@@ -2142,7 +2142,8 @@ impl Carried {
     #[cfg(feature = "link-loss-count")]
     pub const ANSWERED: Self = Self {
         messages: u16::MAX,
-        ..Self::NONE
+        #[cfg(feature = "link-loss-detail")]
+        framed_data: 0,
     };
 
     /// `messages` network messages: no batch holds as many as bound the count.
@@ -2151,7 +2152,8 @@ impl Carried {
         const MOST: u32 = u16::MAX as u32 - 1;
         Self {
             messages: if messages < MOST { messages } else { MOST } as u16,
-            ..Self::NONE
+            #[cfg(feature = "link-loss-detail")]
+            framed_data: 0,
         }
     }
 
