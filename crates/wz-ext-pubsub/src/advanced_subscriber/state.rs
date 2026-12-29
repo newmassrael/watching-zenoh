@@ -2430,8 +2430,8 @@ impl State {
     }
 
     /// The recovery of the next source, from the slot `from` on, whose hole no get asked for, read
-    /// once the history's end handed on what it lets go ([`How::Asked`]), as
-    /// [`Self::recovery_after`] reads one source's: `None` past the last, while a history get is
+    /// once the history's end handed on what it lets go (`How::Asked`), as
+    /// `Self::recovery_after` reads one source's: `None` past the last, while a history get is
     /// still out, or where the subscriber recovers no hole.
     #[cfg(feature = "advanced-history")]
     pub fn next_hole(&mut self, from: &mut usize) -> Option<RecoveryRequest> {
