@@ -427,6 +427,17 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
             })
     }
 
+    /// How far every channel's count is on in all, wrapping: another where a frame was numbered on any
+    /// of them. Compiled where its reader is, a unicast session's link.
+    #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
+    pub(crate) fn numbered(&self) -> Sn {
+        self.counts
+            .as_ref()
+            .iter()
+            .flatten()
+            .fold(0, |sum: Sn, count| sum.wrapping_add(*count))
+    }
+
     /// The number the next frame of `(priority, reliable)` takes, read and not taken.
     #[inline(always)]
     pub fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {

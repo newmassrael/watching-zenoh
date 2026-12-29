@@ -430,9 +430,9 @@ fn telling_as_asked(sim: &Sim) -> (HandedSession, SocketAddr) {
 }
 
 /// A node answers a reply whose own bytes cannot be written as its session's `unwritable-reply`
-/// says, though its router writes it: under `refuse` its queryable is refused it and the client is
-/// sent nothing in its place, under `answer-err` the queryable is answered as sent and the client
-/// reads an Err. The CONTROL is the reply made before it. Turned red by a router that drops the
+/// says, though its router writes it: under `refuse` its queryable is refused it and the client reads
+/// an Err that says the answer was cut, under `answer-err` the queryable is answered as sent and the
+/// client reads the Err of the reply. The CONTROL is the reply made before it. Turned red by a router that drops the
 /// reply and answers its queryable as sent whatever the policy
 /// (`OnTables::send_queryable_reply`).
 #[cfg(feature = "queryable")]
@@ -451,7 +451,10 @@ fn a_node_answers_an_unwritable_reply_as_its_policy_says() {
                     .expect("the test build holds both values");
             });
             let (answered, sent) = match value {
-                UnwritableReply::Refuse => (Err(ReplyError::Unwritable), vec![None]),
+                UnwritableReply::Refuse => (
+                    Err(ReplyError::Unwritable),
+                    vec![None, Some(ReplyParts::CUT_PAYLOAD.to_vec())],
+                ),
                 UnwritableReply::AnswerErr => (
                     Ok(()),
                     vec![None, Some(ReplyParts::UNWRITABLE_PAYLOAD.to_vec())],
@@ -1035,10 +1038,34 @@ fn asking(hub: &IpEngine, key: &str, what: wz_capi_port::GetOf<'_>) -> Answered 
 #[cfg(feature = "query")]
 #[test]
 fn a_query_out_as_the_first_client_comes_is_answered_and_ends() {
+    a_query_out_is_answered_as_the_first_client_comes(becoming_config);
+}
+
+/// The same of a hub whose links agree on request ids of eight bits, where a query's id is not the
+/// one its row makes. Turned red by a router told the row's (`Session::move_gets` by
+/// `request_of`): A's reply reaches no get.
+#[cfg(all(feature = "query", feature = "handshake-offer"))]
+#[test]
+fn a_query_out_under_a_narrow_id_as_the_first_client_comes_is_answered_and_ends() {
+    a_query_out_is_answered_as_the_first_client_comes(|| {
+        becoming_config().with(|config| CoopConfig {
+            handshake_offer: Some(
+                crate::SessionHandshakeOffer::new()
+                    .with_req_id_res(0)
+                    .expect("a level the build carries"),
+            ),
+            ..config
+        })
+    });
+}
+
+/// A query a hub on `config` asked A before its first client came, answered and ended after it.
+#[cfg(feature = "query")]
+fn a_query_out_is_answered_as_the_first_client_comes(config: impl Fn() -> crate::tests::Stated) {
     use wz_session_core::query_options::QueryOptions;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (hub, at) = becoming_hub(&sim);
+        let (hub, at) = answering_hub(&sim, config());
         let a = peer_beside(&sim, &hub, at);
         a.send(Command::Silence);
         sim.turns_to_rest();
