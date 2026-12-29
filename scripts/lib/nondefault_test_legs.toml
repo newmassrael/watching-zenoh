@@ -4806,6 +4806,14 @@
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
 
+# A peer that restarts at the address its old link stands on, over `udp/` (`udp-listen`) and over TCP,
+# and a node that dials from the address of its session of before.
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1" = "wz-capi-coop|hook|tests::restarted_peer::|"
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 connectivity" = ""
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 query" = ""
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 queryable" = ""
+"wz-capi-coop:tests::restarted_peer:::7e57a4d1 udp-listen" = ""
+
 # How long an open that tries again goes on, by a stated schedule's rule and by zenoh-pico's
 # (`tests::retry_budget::`): its dials and its ports, the ports named by a host the world's
 # resolver answers late, retried in the open and behind it.
