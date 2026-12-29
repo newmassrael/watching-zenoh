@@ -240,6 +240,9 @@ pub(crate) fn app_links<E: wz_session_core::entropy::EntropyHolding + Send + 'st
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
+/// The group the tests of an open name in its config.
+const A_GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
+
 /// The identity of the advanced publisher the router stands in for, and the key its cache and its
 /// liveliness token share (`<base>/@adv/pub/<zid in hex>/<eid>/_`).
 #[cfg(all(
@@ -1292,6 +1295,22 @@ struct Seen {
         feature = "queryable"
     ))]
     subscriber_wire: Vec<(bool, wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// How each subscriber, queryable and token declared or retracted named its key on the wire, with
+    /// its kind, in the order they arrived; a retraction that names none is not recorded
+    /// (`tests::vouched_peer` reads it).
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "push",
+        feature = "listen",
+        feature = "declare",
+        feature = "query",
+        feature = "queryable",
+        feature = "liveliness-get"
+    ))]
+    entity_wire: Vec<(
+        &'static str,
+        (wz_session_core::wire_id::ExprId, Option<String>),
+    )>,
     /// How each entity declared in answer to an Interest of the stand-in's named its key on the
     /// wire: the Interest, the entity's id, the key's id and the rest after it, in the order they
     /// arrived (the key tests' module reads it).
@@ -2182,6 +2201,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 seen.answer_keys
                                     .push((asked, entity, id, rest.map(str::to_owned)));
                             }
+                        }
+                        #[cfg(all(
+                            feature = "shared-key-ids",
+                            feature = "push",
+                            feature = "listen",
+                            feature = "declare",
+                            feature = "query",
+                            feature = "queryable",
+                            feature = "liveliness-get"
+                        ))]
+                        if let Some(named) = vouched_peer::named_by(&declare.body) {
+                            seen.entity_wire.push(named);
                         }
                         #[cfg(feature = "keyexpr-declare-on-use")]
                         if let Some(told) = declare_on_use::named_by(&declare.body) {
@@ -8178,7 +8209,7 @@ fn a_group_whose_keepalives_a_tick_spends_the_lease_with_is_refused_at_the_open(
             .select_keep_alive_pace(KeepAlivePace::Tick)
             .expect("every build holds the tick");
         let mut config = client_config().joining(vec![GroupJoin {
-            endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+            endpoint: A_GROUP.to_owned(),
             profile: GroupProfile {
                 lease_ms: 10_000,
                 join_interval_ms: 2_500,
@@ -8238,7 +8269,7 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
             client_config()
                 .with(|config| CoopConfig { ..config })
                 .joining(vec![GroupJoin {
-                    endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+                    endpoint: A_GROUP.to_owned(),
                     profile: GroupProfile {
                         lease_ms: 10_000,
                         join_interval_ms: 2_500,
@@ -8286,7 +8317,7 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
         client_config()
             .with(|config| CoopConfig { ..config })
             .joining(vec![GroupJoin {
-                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+                endpoint: A_GROUP.to_owned(),
                 profile: GroupProfile {
                     lease_ms: 10_000,
                     join_interval_ms: 2_500,
@@ -8704,6 +8735,9 @@ mod redial_step;
 // When the answers an open waits for come.
 #[cfg(all(feature = "push", feature = "listen"))]
 mod open_answer;
+// What an open over datagrams makes of a handshake message that is lost or comes twice.
+#[cfg(all(feature = "push", feature = "udp-listen"))]
+mod handshake_faults;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
 // A session whose open returned before its links, which its steps open.
@@ -9607,6 +9641,17 @@ mod final_first;
     feature = "threads"
 ))]
 mod shared_key_ids;
+// A peer that announces no dictionary of key ids on a link by which the deployment vouches for it.
+#[cfg(all(
+    feature = "shared-key-ids",
+    feature = "push",
+    feature = "listen",
+    feature = "declare",
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness-get"
+))]
+mod vouched_peer;
 // The simulated world the unit tests of a session step through: an in-memory network, a clock
 // the test moves and a router stand-in on the test's own thread.
 // A peer's autoconnect finding a peer that answers its scouting group.

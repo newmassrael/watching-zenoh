@@ -1653,6 +1653,10 @@ where
         self.port.hold(held);
     }
 
+    fn link_beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        self.port.beside(opening)
+    }
+
     // A source a wait on the socket finds is taken once the wait found it; one in the book is
     // asked for at every step until a take finds none. An accept that took a source is followed
     // by another while the wait's find stands, so a source past it is taken as well, and no
@@ -1863,6 +1867,10 @@ where
 
     fn hold(&self, held: bool) {
         on_port!(self, port => port.hold(held));
+    }
+
+    fn link_beside(&self, opening: &core::task::Waker) -> Option<core::task::Waker> {
+        on_port!(self, port => port.link_beside(opening))
     }
 
     fn asked_when_ready(&self) -> bool {

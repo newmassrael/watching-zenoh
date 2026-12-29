@@ -224,7 +224,8 @@ pub enum DriverLoopOutcome {
     /// Close(INVALID), as upstream's establishment ends on any message but the one it reads next
     /// and its acceptor on an unknown cookie.
     HandshakeStrayRejected,
-    /// The same message under `handshake-stray-message = ignore` (or `ignore-and-replay`, for a
+    /// The Init the link's step took, brought again by a link that may bring a message twice, under
+    /// `fail`, or the message of [`Self::HandshakeStrayRejected`] under `handshake-stray-message = ignore` (or `ignore-and-replay`, for a
     /// message that repeats no answered step, or an Init other than the one answered), or an
     /// InitAck wider than the offer, which `fail` answers by its own name: dropped before it is
     /// admitted or merged, and the step goes on waiting for its own message under the deadline it
@@ -232,7 +233,8 @@ pub enum DriverLoopOutcome {
     HandshakeStrayIgnored,
     /// Under `handshake-stray-message = ignore-and-replay`, the peer repeated the step this
     /// side's last establishment answer answered, and the held answer went out again as it was
-    /// first sent; the step goes on waiting under the deadline it had.
+    /// first sent; or, under `fail`, an acceptor read the InitSyn it answered again over a link that may
+    /// bring a message twice, and wrote its InitAck again, the same bytes; the step goes on waiting under the deadline it had.
     HandshakeStrayReplayed,
     /// The same repeat, with no answer held to send again (it, or the Init it answers, was longer
     /// than the `HELD_ANSWER_MAX` a `session-slot` build holds, or the link took no slot for it):
@@ -480,14 +482,6 @@ pub enum IterationEvent<'a, 'f> {
     /// ended (`crate::multicast_dispatch::MulticastDispatcher::ends_ask`), no member owing it an
     /// answer. Ungated, as the others. `Copy`.
     MulticastPeerReturned,
-    /// A group's member was met at another address (`crate::multicast_dispatch::JoinOutcome::Moved`):
-    /// the host marks what the member of this tag declared unheard, and sends it the JOIN owed.
-    /// Ungated, as the others. `Copy`.
-    MulticastPeerMoved(u64),
-    /// The member of this tag did not say again, in a lease since it moved, what is marked of it
-    /// (`crate::multicast_dispatch::MulticastDispatcher::takes_unsaid`): the host lets go of that.
-    /// Ungated, as the others. `Copy`.
-    MulticastPeerUnsaid(u64),
     /// A node's JOIN was turned away for want of a row in the group's member table
     /// (`crate::multicast_dispatch::JoinRefuse::PeerTableFull`): nothing the node sends is heard
     /// until a member leaves and it announces itself again. Told only in a build whose log is

@@ -124,7 +124,8 @@ other member of the bundle must then be zero.
 - Overflow, for a sample the ring has no room for: `ZEXT_HISTORY_EVICT_OLDEST` gives up the oldest
   wait, as the build's span does: the hole that the source holding the most waits on is told as a miss
   and what follows it goes on, in order, until there is room; later holes wait on. An answer that
-  comes before all its source holds goes on at once. One that comes before the first sample delivered
+  comes before all its source holds goes on at once. A source whose history is still on its way gives up
+  its newest samples instead, but for the last, so its history is handed on whole. One that comes before the first sample delivered
   of its source, which left while the history was out, is told as a miss with what lies between.
   `ZEXT_HISTORY_REFUSE_NEW` neither holds nor delivers it and keeps what is held: the order of what
   is delivered is kept, and a sequenced source's refused sample is a hole its recovery asks for again, or a miss once given up; a timestamped source's is lost, as zenoh loses a

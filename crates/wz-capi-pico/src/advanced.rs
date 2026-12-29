@@ -457,7 +457,8 @@ unsafe fn end_answers(state: *mut AdvPubState, engine: &crate::session::Engine) 
 /// The block one C `ze_advanced_publisher_options_t` asks for, or the code of options that ask
 /// what no publisher is declared with: a heartbeat of no period, which would beacon in a tight
 /// loop, refused as zenoh-pico validates its options before it declares anything
-/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `// Validate options early`).
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `// Validate options early`), one of a mode
+/// its enum does not name, and a cache of no samples.
 ///
 /// `sample_miss_detection.is_enabled` selects the SEQUENCING mode, which is the
 /// one mapping worth stating: pico adds sequence numbers only when miss
@@ -497,16 +498,17 @@ unsafe fn advanced_publisher_options<'a>(
         // `Z_CONGESTION_CONTROL_BLOCK` is 1 where zenoh-c's is 0, so the sibling ABI's mapping
         // would invert the meaning. pico applies these per reply itself
         // (`vendor/zenoh-pico/src/collections/advanced_cache.c`). A value an enum does not name
-        // refuses the declaration, `Z_EINVAL`; both are read before one judgement, so the refusal
-        // is one path.
-        let (Ok(priority), Ok(congestion_control)) = (
+        // refuses the declaration, `Z_EINVAL`, as does a depth of no samples; all are read before
+        // one judgement, so the refusal is one path.
+        let (Ok(priority), Ok(congestion_control), max_samples @ 1..) = (
             crate::qos::priority_of((*options).cache.priority),
             crate::qos::congestion_of((*options).cache.congestion_control),
+            (*options).cache.max_samples,
         ) else {
-            return Err(crate::result::Z_EINVAL);
+            return Err(Z_EINVAL);
         };
         out.cache = Some(CacheConfig {
-            max_samples: (*options).cache.max_samples.max(1),
+            max_samples,
             replies_config: RepliesConfig {
                 priority,
                 congestion_control,
@@ -516,18 +518,17 @@ unsafe fn advanced_publisher_options<'a>(
     }
     if (*options).sample_miss_detection.is_enabled {
         out.sequencing = Sequencing::SequenceNumber;
-        let mode = (*options).sample_miss_detection.heartbeat_mode;
-        if mode != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE {
-            let period_ms = (*options).sample_miss_detection.heartbeat_period_ms;
-            if period_ms == 0 {
-                return Err(Z_EINVAL);
+        let period_ms = (*options).sample_miss_detection.heartbeat_period_ms;
+        out.heartbeat = match (*options).sample_miss_detection.heartbeat_mode {
+            ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE => None,
+            ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC if period_ms != 0 => {
+                Some((period_ms, false))
             }
-            out.heartbeat = match mode {
-                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC => Some((period_ms, false)),
-                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC => Some((period_ms, true)),
-                _ => None,
-            };
-        }
+            ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC if period_ms != 0 => {
+                Some((period_ms, true))
+            }
+            _ => return Err(Z_EINVAL),
+        };
     } else if (*options).cache.is_enabled {
         // R2485 — the middle arm of pico's chain: a cache without miss detection
         // selects Timestamp. `else if` and not a second `if`, because pico's own
@@ -2261,7 +2262,7 @@ pub unsafe extern "C" fn ze_sample_miss_listener_drop(
 
 // --- losses no listener is told of -------------------------------------------
 
-/// What an advanced subscriber lost that no miss listener could be told of, as
+/// What an advanced subscriber lost that no miss listener could be told of as it was lost, as
 /// `zext_advanced_subscriber_get_losses` writes it. Sized by the program (`struct_size` first); the
 /// whole struct is its base.
 #[repr(C)]
@@ -2272,8 +2273,8 @@ pub struct zext_advanced_subscriber_losses_t {
     /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
     /// on every target.
     pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
-    /// The samples of no source lost since the subscriber was declared: a hole is told to the
-    /// miss listeners by its source, which these have none of. Saturates.
+    /// The samples of no source, and of holes met while no miss listener stood, lost since the
+    /// subscriber was declared. Saturates.
     pub unattributed: u64,
 }
 
@@ -2289,10 +2290,10 @@ unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// The samples an advanced subscriber lost that no miss listener could be told of: a sample of no
-/// source (a timestamped source's, or one with neither) that it had no room to hold back or that
-/// the engine could no longer hand on. A sequenced source's loss is a hole told to the miss
-/// listeners, and is not counted here. wz's own door, declared in `zext.h`.
+/// The samples an advanced subscriber lost that no miss listener could be told of as they were: a
+/// sample of no source (a timestamped source's, or one with neither) that it had no room to hold back
+/// or that the engine could no longer hand on, and those of a sequenced source's hole met while no miss
+/// listener stood, which the first declared after is told too. wz's own door, declared in `zext.h`.
 ///
 /// `Z_OK` and the count; `Z_ERR_NULL` for a NULL `out` or subscriber; `Z_EINVAL` for a
 /// `struct_size` short of the struct; `Z_ERR_SESSION_CLOSED` for a subscriber whose session went,
@@ -2813,8 +2814,11 @@ mod tests {
     /// A heartbeat of no period is refused where miss detection asks one of either mode, and is
     /// nothing where no heartbeat is asked, where detection is off, and for NULL options; with a
     /// period each mode is read as its own. The door refuses it before it reads its session, as
-    /// zenoh-pico validates its options first. Turned red by an `advanced_publisher_options` that
-    /// reads a zero period as no heartbeat, or a door that reads the session before its options.
+    /// zenoh-pico validates its options first. A mode its enum does not name is refused where
+    /// detection is on, which zenoh-pico declares and beats nothing for: cell
+    /// `ze_declare_advanced_publisher 0 scene-unnamed-heartbeat-mode`. Turned red by an
+    /// `advanced_publisher_options` that reads a zero period or an unnamed mode as no heartbeat, or
+    /// a door that reads the session before its options.
     #[test]
     fn a_heartbeat_of_no_period_is_refused_before_the_session_is_read() {
         // SAFETY: a zeroed options struct is a valid writable target for the
@@ -2860,6 +2864,14 @@ mod tests {
                 7,
                 Ok(Some((7, true))),
             ),
+            (3, true, 7, Err(Z_EINVAL)),
+            (
+                ze_advanced_publisher_heartbeat_mode_t::MAX,
+                true,
+                7,
+                Err(Z_EINVAL),
+            ),
+            (3, false, 7, Ok(None)),
         ] {
             options.sample_miss_detection.is_enabled = enabled;
             options.sample_miss_detection.heartbeat_mode = mode;
@@ -2870,6 +2882,9 @@ mod tests {
                 "{mode} {enabled} {period_ms}"
             );
         }
+        options.sample_miss_detection.is_enabled = true;
+        options.sample_miss_detection.heartbeat_mode =
+            ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_SPORADIC;
         options.sample_miss_detection.heartbeat_period_ms = 0;
         let mut publisher = ze_owned_advanced_publisher_t::null_value();
         // SAFETY: the publisher's block and the options are live, and no session or key is.
@@ -2883,6 +2898,59 @@ mod tests {
         };
         assert_eq!(declared(&options), Z_EINVAL);
         assert_eq!(declared(core::ptr::null()), Z_ERR_NULL);
+    }
+
+    /// A cache of no samples is refused where a cache is asked, and is nothing where none is. The
+    /// door refuses it before it reads its session, so nothing was declared, leaves the handle null
+    /// whatever it held, and the thread's record tells the code. zenoh-pico refuses it too, once its
+    /// publisher was declared and as the generic error: cell
+    /// `ze_declare_advanced_publisher 0 scene-cache-of-no-samples`. Turned red by a depth of 0 read
+    /// as another depth, or a door that reads the session before its options.
+    #[test]
+    fn a_cache_of_no_samples_is_refused_before_the_session_is_read() {
+        // SAFETY: a zeroed options struct is a valid writable target for the
+        // default fill, which overwrites every field before any read.
+        let mut options: ze_advanced_publisher_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_publisher_options_default(&mut options) };
+        for (enabled, max_samples, expected) in [
+            (true, 0, Err(Z_EINVAL)),
+            (true, 1, Ok(Some(1))),
+            (true, 7, Ok(Some(7))),
+            (false, 0, Ok(None)),
+        ] {
+            options.cache.is_enabled = enabled;
+            options.cache.max_samples = max_samples;
+            // SAFETY: the options are live and initialised on this frame.
+            let depth = unsafe { advanced_publisher_options(&options) }
+                .map(|asked| asked.cache.map(|cache| cache.max_samples));
+            assert_eq!(depth, expected, "{enabled} {max_samples}");
+        }
+        options.cache.is_enabled = true;
+        #[cfg(feature = "call-cause")]
+        let failed_before = crate::call_cause::last().serial;
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        publisher.handle = core::ptr::NonNull::dangling().as_ptr();
+        // SAFETY: the publisher's block and the options are live, and no session or key is.
+        let code = unsafe {
+            ze_declare_advanced_publisher(
+                core::ptr::null(),
+                &mut publisher,
+                core::ptr::null(),
+                &options,
+            )
+        };
+        assert_eq!(code, Z_EINVAL);
+        assert!(
+            publisher.handle.is_null(),
+            "a refused publisher hands nothing back"
+        );
+        #[cfg(feature = "call-cause")]
+        {
+            let told = crate::call_cause::last();
+            assert_eq!(told.serial, failed_before.wrapping_add(1));
+            assert_eq!(told.result, Z_EINVAL);
+        }
     }
 
     /// R2596 — the cache's three reply-QoS fields REACH the config, through
@@ -4308,11 +4376,11 @@ mod tests {
     }
 
     /// Lent bytes the declaration refuses are released before the door answers: options with no
-    /// cache, a null handle, a session with every place held; options the size rule refuses are
-    /// not released, as their members are not read, and a storage of null bytes with a release
-    /// named lends nothing and is refused unreleased; null options declare as pico's door does,
-    /// releasing nothing. Turned red by a refusal path that returns with the program's bytes still
-    /// the library's, or a release called for bytes never lent.
+    /// cache or with one of no samples, a null handle, a session with every place held; options the
+    /// size rule refuses are not released, as their members are not read, and a storage of null
+    /// bytes with a release named lends nothing and is refused unreleased; null options declare as
+    /// pico's door does, releasing nothing. Turned red by a refusal path that returns with the
+    /// program's bytes still the library's, or a release called for bytes never lent.
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
@@ -4421,6 +4489,13 @@ mod tests {
             unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
         assert_eq!(code, Z_OK);
         assert_eq!(released.load(Ordering::SeqCst), 3);
+        cached.cache.max_samples = 0;
+        assert_eq!(declare(&mut publisher, &cached), Z_EINVAL);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            4,
+            "a cache of no samples keeps none in them"
+        );
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
