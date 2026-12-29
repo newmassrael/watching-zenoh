@@ -480,6 +480,8 @@ fn a_links_receive_buffer_is_committed_as_a_link_first_holds_it() {
                 whatami: wz_session_core::WhatAmI::Peer,
                 max_faces: links,
                 accept_pending: 1,
+                // A buffer of the longest batch fills a chunk of pages, so each takes a commit.
+                batch_size: u16::MAX,
                 ..config
             })
             .listen(vec![format!("tcp/{SESSION_HOST}:0")])
