@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{LivelinessSink, ReplyCallback, WireKey};
 use wz_codecs::vle::zint_len;
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
-use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+use wz_session_core::reply_sink::ReplyRef;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
 use super::{CatchAll, Command, ROUTER_ZID};
@@ -70,7 +70,7 @@ fn snapshot(engine: &EngineHold<IpEngine>) -> Arc<Mutex<Leg>> {
         &wz_capi_port::GetOrder::plain(
             ASKED_KEY,
             &WireKey::literal(),
-            wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
+            wz_capi_port::GetOf::tokens(0),
         ),
         None,
         callback,

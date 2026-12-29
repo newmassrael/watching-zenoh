@@ -121,9 +121,13 @@ unsafe fn token_state(
     // SAFETY: the caller's.
     let out = match unsafe { Out::of(out) } {
         Ok(out) => out,
-        Err(code) => return code,
+        Err(code) => {
+            core::hint::cold_path();
+            return code;
+        }
     };
     let Some(token) = token else {
+        core::hint::cold_path();
         return Z_ERR_NULL;
     };
     let row = token.row();

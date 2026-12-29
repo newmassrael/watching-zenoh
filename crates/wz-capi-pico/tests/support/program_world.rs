@@ -232,6 +232,48 @@ impl World {
         assert!(done(), "STALL: {what}, {TURNS} turns on");
     }
 
+    /// Step each session, the program's time standing, until none has anything due now
+    /// (`next_due_ms`), as a program that steps a session again at once while its report says so
+    /// does: what a session does over several steps is then done at one time. Past [`TURNS`] steps
+    /// a session never rests.
+    pub(crate) fn settle(&self) {
+        let stepped = self.stepped.borrow().clone();
+        for _ in 0..TURNS {
+            let mut rests = true;
+            for &session in &stepped {
+                let mut report = zext_session_step_report_t::default();
+                // SAFETY: a session of the world's, whose handle stands while it is stepped
+                // (`Node`), and a report of this frame.
+                let step = unsafe {
+                    zext_session_step(
+                        z_session_loan(session as *const z_owned_session_t),
+                        0,
+                        &mut report,
+                    )
+                };
+                assert_eq!(step, Z_OK, "a step of a session of the world");
+                rests &= report.next_due_ms > 0;
+            }
+            if rests {
+                return;
+            }
+        }
+        panic!("STALL: a session of the world has something due after {TURNS} steps");
+    }
+
+    /// [`Self::until`] with the world settled at each time it reaches ([`Self::settle`]): what the
+    /// test measures is the time a session kept and not how many steps it took.
+    pub(crate) fn until_settled(&self, what: &str, done: impl Fn() -> bool) {
+        for _ in 0..TURNS {
+            self.settle();
+            if done() {
+                return;
+            }
+            self.advance_ms(TURN_MS);
+        }
+        panic!("STALL: {what}, {TURNS} turns on");
+    }
+
     /// The program's time, in milliseconds.
     pub(crate) fn now_ms(&self) -> u64 {
         self.time.now_ms()

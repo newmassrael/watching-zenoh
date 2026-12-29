@@ -381,10 +381,17 @@ nothing stays a plain session, as no client comes to it.
 
 **What stays a plain session**, as its peers were told by then what a router cannot take back: one
 that joined more than one group, as a router holds one, and one that states a policy value its router
-does not do (`SessionPolicy::kept_from_node`): entities that name the links they are told on, or no answer to a
-peer's Interest, say. Each policy's declaration says who does it once a router speaks for the session
+does not do (`SessionPolicy::kept_from_node`): entities that name the links they are told on, say.
+Each policy's declaration says who does it once a router speaks for the session
 (`on_node`, `deploy/wz-config.toml`), so a new policy is judged as it is added. A client of such a
 peer reaches that peer alone, as before.
+
+**What a node does by the session's policies**, each read by its router from the policy the session
+opened under: an Interest whose id it answered already in the frame, a query's replies held for their
+Final, the name of a declaration it takes back, whom its own writes go to, which Interests it answers
+and which keys it takes messages on. Under `interest-answer` off a peer node ends no question, so it
+tells a client unasked what it would have answered, and still answers a liveliness get, which nothing
+told unasked ends. A node of the router's own role answers whatever the policy says.
 
 **What is not passed on.** The nodes the session heard of by its peers' gossip: the router hears them
 as the peers tell their lists again.
@@ -558,6 +565,11 @@ is built: between the two a session takes heap at its first client, less of it b
      already is not written, and the readings with `gossip` are the same. What is left is the peer
      mesh's: its lists, built and copied for each face, and the route memos a write of the tables
      makes again.
+
+     The readings of the table are those of a node that answers its faces' Interests. One that answers
+     none (`interest-answer` off) takes 5 blocks and 436 bytes more for its first client, 7 blocks with
+     `liveliness`: the client's place in the tables of what faces ask for, and the interest in every
+     key it is held as having. Those tables have no room made with the router.
 
      **Finished** is the heap test of section 7 at 0 for each count of peers, and the rows on the
      reservation: a peer no client comes to holds their addresses and touches none of their pages,

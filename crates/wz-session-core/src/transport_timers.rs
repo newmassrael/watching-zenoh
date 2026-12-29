@@ -107,7 +107,8 @@ impl TransportTimers {
     /// leaves the due to be read anew, for the turn to judge after the input the link holds
     /// ([`Self::due_ms`]). Outside a handshake a turn before the held due reads nothing. A request
     /// from outside the link's loop that stands (`SessionLinkActions::out_of_band_owed`) is due at
-    /// once, so it leaves the due to be read anew until the loop's service takes it.
+    /// once, so it leaves the due to be read anew until the loop's service takes it; so does a
+    /// waiter's read of a link that ended under its session (`SessionLinkActions::link_end_owed`).
     // Over no sink's type, so the turn and every waiter of every driver share one body. A hint and
     // not `inline(never)`: forced out of line, it moved the inlining of the record walk beside it.
     #[inline]
@@ -147,8 +148,9 @@ impl TransportTimers {
         let due_ms =
             check_link_deadlines(engine, actions, now_ms, handshake, judge).min(handshake_ms);
         // Asked after the reading began: a request staged before it re-armed the due the reading
-        // took, and one staged since takes the reading's mark away.
-        let due_ms = if actions.out_of_band_owed() {
+        // took, and one staged since takes the reading's mark away. A link that ended under its
+        // session is the next step's to read, not a wait's: the step that judges here read it.
+        let due_ms = if actions.out_of_band_owed() || (!judging && actions.link_end_owed()) {
             DUE_READ_ANEW
         } else {
             due_ms

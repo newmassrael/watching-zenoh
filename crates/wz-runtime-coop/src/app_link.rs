@@ -231,6 +231,18 @@ mod wait_parked {
             self.waiting.fetch_sub(1, Ordering::Relaxed);
         }
 
+        /// Sleep until the count is no longer `seen`, for at most `within_ms`, which the host counts:
+        /// whether that time ran out. It may end sooner with neither.
+        fn wait_once(&self, seen: u32, within_ms: u64) -> bool {
+            let guard = self.lock.lock();
+            self.waiting.fetch_add(1, O::RAISE);
+            // Read again once counted, as in `Self::wait_past`.
+            let ran_out = self.wakes.load(O::AGAIN) == seen
+                && self.changed.wait_timeout_ms(guard, within_ms).1;
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
+            ran_out
+        }
+
         /// Mark a wake beside named, for every wake from now on.
         fn name_beside(&self) {
             // What a wake that reads the mark wakes is read under the lock of the wake beside,
@@ -492,6 +504,21 @@ mod wait_parked {
                 .is_some_and(|(_, wake)| wake.woken.swap(false, Ordering::AcqRel))
         }
 
+        /// Wait for the stack's wake, for at most `within_ms` of the host's time: `false` once that
+        /// ran out with it quiet.
+        pub(super) fn wait_woken(&self, within_ms: u64) -> bool {
+            let Some((_, wake)) = self.lent() else {
+                return true;
+            };
+            let seen = wake.gate.seen();
+            if self.take_woken() {
+                return true;
+            }
+            let ran_out = wake.gate.wait_once(seen, within_ms);
+            // Taken however the wait ended, so the next one waits for the next wake.
+            self.take_woken() || !ran_out
+        }
+
         /// The waker every wait on these hands the program's calls.
         pub(super) fn waker(&self) -> Option<&Waker> {
             self.waker.as_ref()
@@ -648,6 +675,32 @@ mod wait_parked {
             });
         }
 
+        /// A wait for the stack's wake alone (`Waits::wait_woken`) ends at the wake with none of its
+        /// time gone and takes it, in whichever order the two threads come, and one no wake ends runs
+        /// out its time; neither reads the host's clock. Turned red by a wait that passes the wake
+        /// by or leaves it for the next one, or one bounded by a reading of the clock.
+        #[test]
+        fn the_stacks_wake_ends_a_wait_for_it_with_its_time_left() {
+            use wz_host_sync::model::{clock_reads, now_ns};
+            check(|| {
+                let waits = Waits::heap();
+                let stack = waits.stack_waker().expect("the stack's waker");
+                let before = now_ns();
+                scope(|threads| {
+                    threads.spawn(|| stack.wake_by_ref());
+                    assert!(waits.wait_woken(7), "the wake ends the wait");
+                });
+                assert_eq!(now_ns(), before, "none of its time went by");
+                while waits.wait_woken(7) {}
+                assert_eq!(
+                    now_ns() - before,
+                    7_000_000,
+                    "the quiet wake's wait ran out"
+                );
+                assert_eq!(clock_reads(), 0, "the host's clock is not read");
+            });
+        }
+
         struct CountRelaxed;
 
         impl Orders for CountRelaxed {
@@ -775,6 +828,11 @@ mod wait_turns {
             false
         }
 
+        /// Ended at once: an image has no thread that waits for a wake, and makes none.
+        pub(super) fn wait_woken(&self, _within_ms: u64) -> bool {
+            true
+        }
+
         /// None: an image's wait hands the program's calls no waker.
         pub(super) fn waker(&self) -> Option<&Waker> {
             None
@@ -853,12 +911,9 @@ const UNNAMED: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0
 
 /// The socket address a locator names, or [`UNNAMED`] when it names none.
 fn socket_of(locator: &str) -> SocketAddr {
-    let address = locator
-        .split_once('#')
-        .map_or(locator, |(address, _)| address);
-    let address = address
-        .split_once('/')
-        .map_or(address, |(_, address)| address);
+    use wz_session_core::locator_grammar::split_once_byte;
+    let address = split_once_byte(locator, b'#').map_or(locator, |(address, _)| address);
+    let address = split_once_byte(address, b'/').map_or(address, |(_, address)| address);
     wz_session_core::address_text::read_socket_addr(address.as_bytes()).unwrap_or(UNNAMED)
 }
 
@@ -1494,6 +1549,11 @@ impl LinkWaits for AppWaits {
     // A call is counted in a hold of the transport's table.
     fn between_calls(&self, write: &mut dyn FnMut()) {
         self.transport.with(|_| write());
+    }
+
+    // On the wake alone and the host's time, however the session's clock stands.
+    fn wait_wake(&self, _wake: WaitOn, within_us: u64) -> bool {
+        self.wake.wait_woken(within_us.div_ceil(1_000))
     }
 
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
@@ -4215,6 +4275,25 @@ mod tests {
             listener.accepted(),
             Err(LinkOpenError::Unsupported)
         ));
+    }
+
+    /// The remote end a locator names, read past its protocol and before its config, whose value
+    /// may hold a `/` of its own; one that names no address is [`UNNAMED`]. Turned red by a cut at
+    /// the config's `/` or by a text with neither part refused.
+    #[test]
+    fn a_locators_address_lies_between_its_protocol_and_its_config() {
+        let at = SocketAddr::from(([198, 51, 100, 3], 7447));
+        for text in [
+            "tcp/198.51.100.3:7447",
+            "udp/198.51.100.3:7447#iface=a/b",
+            "198.51.100.3:7447#iface=a/b",
+            "198.51.100.3:7447",
+        ] {
+            assert_eq!(socket_of(text), at, "{text}");
+        }
+        for text in ["", "tcp/", "tcp/host:7447", "#198.51.100.3:7447"] {
+            assert_eq!(socket_of(text), UNNAMED, "{text}");
+        }
     }
 
     /// A listener of the program's, of either kind, is asked for a link once a wait found the

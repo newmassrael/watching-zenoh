@@ -156,9 +156,13 @@ pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
     feature = "switch-doors"
 ))]
 pub const ZEXT_SEND_REFUSED: zext_send_outcome_t = 4;
-/// Sent to some of the nodes a list names and not to others whose links it was made for
-/// ([`ZEXT_TARGETS_REACHED`]); the code the door answers is the failure's where there was one.
-#[cfg(feature = "publication-reached-targets")]
+/// Some of the links it was made for took it and another did not: of a write to the nodes of a list
+/// that are reached (`ZEXT_TARGETS_REACHED`), and of any write that may not be dropped, whose
+/// other link stands. The code the door answers is the failure's where there was one.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publication-reached-targets"
+))]
 pub const ZEXT_SEND_PARTIAL: zext_send_outcome_t = 5;
 
 /// The congestion control member is stated.
@@ -933,18 +937,58 @@ pub(crate) struct WriteStatements {
         not(feature = "publication-options")
     ))]
     refused: Result<(), ZResult>,
+    /// The put the write is as one left to the nodes that stand for links of its publisher
+    /// (`ZEXT_AFTER_ANSWER_LEFT`).
+    #[cfg(feature = "replay-cache")]
+    left_to_nodes: Option<wz_capi_port::LeftPut>,
 }
 
 impl WriteStatements {
+    /// Nothing stated but that the write is left to the nodes (`ZEXT_AFTER_ANSWER_LEFT`) as `put`.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) const fn left_to_nodes(put: Option<wz_capi_port::LeftPut>) -> Self {
+        let mut stated = Self::none();
+        stated.left_to_nodes = put;
+        stated
+    }
+
+    /// Have what becomes of the write told in `report`, unless that is null; the code of one that is
+    /// too short.
+    ///
+    /// # Safety
+    /// `report` is null or as [`Out::of`] requires.
+    #[cfg(feature = "replay-cache")]
+    pub(crate) unsafe fn reports_to(
+        &mut self,
+        report: *mut zext_send_report_t,
+    ) -> Result<(), ZResult> {
+        if !report.is_null() {
+            // SAFETY: the caller's.
+            self.report = Some(unsafe { Out::of(report) }?);
+        }
+        Ok(())
+    }
+
     /// Nothing stated: a twin's NULL options.
     #[cfg(any(
         feature = "publication-options",
         feature = "publish-retry",
-        feature = "switch-doors"
+        feature = "switch-doors",
+        feature = "replay-cache"
     ))]
     const fn none() -> Self {
         Self {
+            #[cfg(any(
+                feature = "publication-options",
+                feature = "publish-retry",
+                feature = "switch-doors"
+            ))]
             links: zext_link_set_t { slots: 0 },
+            #[cfg(any(
+                feature = "publication-options",
+                feature = "publish-retry",
+                feature = "switch-doors"
+            ))]
             retry: zext_retry_t {
                 attempts: 0,
                 delay_us: 0,
@@ -971,6 +1015,8 @@ impl WriteStatements {
                 not(feature = "publication-options")
             ))]
             refused: Ok(()),
+            #[cfg(feature = "replay-cache")]
+            left_to_nodes: None,
         }
     }
 
@@ -1255,6 +1301,10 @@ impl WriteStatements {
     /// Lay what the write states over `opts`, where they lie: its QoS over theirs, its attachment,
     /// its destination or its set of nodes. Once [`Self::admitted`] admitted it.
     pub(crate) fn apply<'s>(&'s self, opts: &mut PublishOptions<'s>) {
+        #[cfg(feature = "replay-cache")]
+        {
+            opts.left_to_nodes = self.left_to_nodes;
+        }
         #[cfg(feature = "publication-options")]
         {
             if let Ok(stated) = &self.stated {
@@ -1341,8 +1391,8 @@ impl WriteStatements {
         }
     }
 
-    /// Whether the write states nothing but the levels it rides by, and none of it refused: a put
-    /// of a payload alone that does is asked of its publisher's plan before anything is made of it
+    /// Whether the write states nothing but the levels it rides by and that it is left to the nodes,
+    /// and none of it refused: a put of a payload alone that does is asked of its publisher's plan before anything is made of it
     /// (`crate::pubsub::publisher_door`).
     #[inline(always)]
     pub(crate) fn levels_alone(&self) -> bool {
@@ -1358,12 +1408,24 @@ impl WriteStatements {
             feature = "switch-doors"
         )))]
         let once = true;
-        once && self.goes_by_plan() && self.attachment().is_none() && self.asks().is_none()
+        #[cfg(feature = "replay-cache")]
+        let asks = self.asks().is_some_and(|asks| !asks.left_alone());
+        #[cfg(not(feature = "replay-cache"))]
+        let asks = self.asks().is_some();
+        once && self.goes_by_plan() && self.attachment().is_none() && !asks
     }
 
     /// What a write its publisher's plan sends asks of the faces it goes to ([`Self::goes_by_plan`]):
-    /// the report of its sends and the nodes it names. `None` for one that asks neither.
+    /// the report of its sends, the nodes it names and whether it is left to those that stand for
+    /// links. `None` for one that asks none of them.
     pub(crate) fn asks(&self) -> Option<WriteAsks<'_>> {
+        #[cfg(feature = "replay-cache")]
+        let left = self.left_to_nodes.is_some();
+        #[cfg(not(feature = "replay-cache"))]
+        let left = false;
+        let none = WriteAsks::NONE;
+        #[cfg(feature = "replay-cache")]
+        let none = none.with_left_to_nodes(self.left_to_nodes);
         #[cfg(feature = "publication-fallback")]
         {
             let nodes = (self.stated.as_ref().ok())
@@ -1371,16 +1433,15 @@ impl WriteStatements {
                 // SAFETY: the program's ids stand for the call, which `self` is made for.
                 .and_then(|targets| unsafe { targets.nodes() }.ok());
             let report = self.link_report.as_ref();
-            (nodes.is_some() || report.is_some()).then(|| {
-                WriteAsks::NONE
-                    .with_nodes(nodes)
+            (left || nodes.is_some() || report.is_some()).then(|| {
+                none.with_nodes(nodes)
                     .with_link_report(report.map(wz_session_core::link_report::ReportRef::of))
             })
         }
         #[cfg(not(feature = "publication-fallback"))]
         {
             let _ = self;
-            None
+            left.then_some(none)
         }
     }
 
@@ -1478,6 +1539,7 @@ impl WriteStatements {
             }
             Ok(_) => ZEXT_SEND_SENT,
             Err(FanoutError::HeldConduit) => ZEXT_SEND_DROPPED,
+            Err(FanoutError::TookInPart) => ZEXT_SEND_PARTIAL,
             // Its retry ended with no link having had room for it.
             #[cfg(feature = "publish-retry")]
             Err(FanoutError::RetrySpent) => ZEXT_SEND_DROPPED,
@@ -1501,7 +1563,7 @@ impl WriteStatements {
         feature = "publish-retry",
         feature = "switch-doors"
     ))]
-    fn finish(&self, code: ZResult) -> ZResult {
+    pub(crate) fn finish(&self, code: ZResult) -> ZResult {
         #[cfg(feature = "publication-options")]
         if let Some(report) = &self.report {
             let outcome = self.outcome.get().unwrap_or(if code == Z_OK {
@@ -3312,6 +3374,12 @@ mod tests {
             report.outcome
         };
         use LinkOutcome::{Dropped, NoRoute, Sent};
+        let missed = Err(FanoutError::TookInPart);
+        assert_eq!(
+            outcome(true, &[Sent, Dropped], missed),
+            ZEXT_SEND_PARTIAL,
+            "owed to each and taken by one"
+        );
         assert_eq!(outcome(true, &[], Ok(0)), ZEXT_SEND_NO_ROUTE);
         assert_eq!(outcome(true, &[NoRoute], Ok(0)), ZEXT_SEND_NO_ROUTE);
         assert_eq!(outcome(true, &[NoRoute, Sent], Ok(0)), ZEXT_SEND_SENT);
@@ -3955,6 +4023,22 @@ mod sessions {
         }
     }
 
+    /// Turn `world` until `publisher`, which nothing matches, holds back what it is given: its
+    /// peers ended their answers, before which its filter lets every write go.
+    ///
+    /// # Safety
+    /// `publisher` is a declared publisher of a session of `world`.
+    unsafe fn until_held_back(world: &World, publisher: &z_owned_publisher_t) {
+        // SAFETY: the caller's: the block's handle stands while the publisher does.
+        let handle =
+            unsafe { crate::write_filter::filtered_at(z_publisher_loan(publisher).cast()) }
+                .expect("a declared publisher");
+        let engine = handle.engine().expect("its session stands");
+        world.turns_until("the peers to end their answers", || {
+            engine.write_filter_holds_back(handle.entity().id())
+        });
+    }
+
     fn heard_on(heard: &Mutex<Vec<Heard>>, key: &str) -> Vec<Heard> {
         heard
             .lock()
@@ -4135,7 +4219,7 @@ mod sessions {
     /// A publisher whose declared encoding has a schema reads that schema from its filter's row once
     /// for each put it sends: the first, which no plan stands for, those a take sends until one
     /// does, and those its plan sends. One its filter holds back reads none: it is put before any
-    /// subscriber stands. Turned red by a put that is filled for a plan none is kept of, and filled
+    /// subscriber stands, its peer's answer ended. Turned red by a put that is filled for a plan none is kept of, and filled
     /// again by the family.
     // Of a build that counts the reads (`row_reads`).
     #[cfg(feature = "link-tcp")]
@@ -4177,6 +4261,7 @@ mod sessions {
                     row_reads() - reads,
                 )
             };
+            until_held_back(&world, &publisher);
             assert_eq!(put(), (Z_OK, 0, 0), "held back, nothing stands to match");
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
@@ -4386,6 +4471,7 @@ mod sessions {
                 z_declare_publisher(zs, &mut publisher, &lonely, core::ptr::null()),
                 Z_OK
             );
+            until_held_back(&world, &publisher);
             let mut bytes = payload();
             assert_eq!(
                 z_publisher_put(
@@ -5409,8 +5495,9 @@ mod sessions {
     /// A session two nodes dialled declares a publisher for one of them: every put of it reaches
     /// that node and not the other, which hears a plain put made after it on its own link (the
     /// CONTROL); its matching status counts that node's subscribers alone, so a publisher for it
-    /// on a key only the other node subscribes to matches nothing and its put is held back, while
-    /// a plain publisher on that key matches (the CONTROL). A write of it that names a node of its
+    /// on a key only the other node subscribes to matches nothing and its put does not reach that
+    /// other, while a plain publisher on that key matches and a plain put after it is heard (the
+    /// CONTROLs). A write of it that names a node of its
     /// own is refused, and so is a change of its locality, which reads back as remote. A session
     /// whose `targeted-publication` is off declares no such publisher, nor does an engine that
     /// cannot address one. Turned red by a declaration whose node does not reach the write filter
@@ -5544,22 +5631,28 @@ mod sessions {
                 !matching(&lonely),
                 "the node it is for subscribes to nothing there"
             );
-            let mut report = fresh_report();
-            let stated = zext_publisher_put_options_t {
-                report: &mut report,
-                ..zext_publisher_put_options_t::default()
-            };
             let mut bytes = payload();
             assert_eq!(
-                zext_publisher_put(
+                z_publisher_put(
                     z_publisher_loan(&lonely),
                     z_bytes_move(&mut bytes),
-                    core::ptr::null(),
-                    &stated
+                    core::ptr::null()
                 ),
                 Z_OK
             );
-            assert_eq!(report.outcome, ZEXT_SEND_HELD_BACK);
+            let after = key("demo/addr/y/after");
+            let mut bytes = payload();
+            assert_eq!(
+                z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
+                Z_OK
+            );
+            world.turns_until("the CONTROL after it", || {
+                !heard_on(&to_y, "demo/addr/y/after").is_empty()
+            });
+            assert!(
+                heard_on(&to_y, "demo/addr/y/only").is_empty(),
+                "a put for the first node reached the one that subscribes"
+            );
             z_publisher_drop(z_publisher_move(&mut lonely));
 
             for subscriber in &mut subscribers {

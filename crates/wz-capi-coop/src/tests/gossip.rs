@@ -827,7 +827,7 @@ fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
 /// holds A and a subscriber when C comes up, and M's stream to C names A before the subscriber's
 /// key. Turned red by a look that leaves the list for the session's next turn, past the replay it
 /// makes itself (`Session::carry_lists`), or by a replay written ahead of the list
-/// (`Replays::tell_owing`).
+/// (`Replays::tell_owed`).
 #[test]
 fn a_new_face_hears_the_list_before_the_sessions_declarations() {
     const A_ZID: u8 = 0xb2;
@@ -938,7 +938,7 @@ fn a_list_refused_for_room_holds_its_link_as_its_write_ends() {
 /// A write that ends at a list its link had no room for is counted as a reach of its face, as a
 /// declaration the link took is not: M declares while A, which takes no byte, is owed the list that
 /// names C. The CONTROL is what A hears once it reads again, the list and then the declaration.
-/// Turned red by a write that leaves at the list and counts nothing (`Replays::tell_owing`).
+/// Turned red by a write that leaves at the list and counts nothing (`Replays::tell_owed`).
 #[cfg(all(any(wz_send_waits, wz_plans, feature = "router"), not(wz_told_at_once)))]
 #[test]
 fn a_write_that_leaves_a_list_owed_is_counted_and_one_the_link_took_is_not() {

@@ -1303,8 +1303,8 @@ where
         if self.capacity_refusals == 0 {
             crate::diag_warn!(
                 "reassembly: a fragmented message reached {attempted} bytes, past this \
-                 node's bound of {} (transport/link/rx/max_message_size, capped by the \
-                 reassembly slot of {CAP}); the message is dropped, and later ones past \
+                 node's bound of {} (PICO_FRAG_MAX_BYTES or transport/link/rx/max_message_size, \
+                 capped by the reassembly slot of {CAP}); the message is dropped, and later ones past \
                  the bound are counted without a log",
                 self.max_message_bytes()
             );

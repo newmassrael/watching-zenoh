@@ -9,6 +9,14 @@ owner = "get-legs-1227"
 # the faces and no build counts the Finals alone. Measured against c9f8848a74f: nostd 0, pdef +496,
 # api +560, ship +724, RAM 0. By symbol, settle_leg +452 in each. An answered get of the library with
 # threads runs 130 instructions more, 89 of them the walk of every group a session may join.
-# LEG-face-1 takes that walk away and makes a Final and a loss one body; what it leaves is this row's.
+# LEG-face-1 takes that walk away and makes a Final and a loss one body; what it leaves is this row's:
+# pdef +368 by symbol, c9f8848a74f to 3939b785237.
+#   settle_leg +192: the leg found by its bit, and one body for a Final, a loss and a take-back
+#   ControlParts::lose_face +118: the walk of the open gets a lost link ends the legs of
+#   hold_group +70, group_owes_on +57: a group's count, taken and lowered
+#   admit_to +46: the bit of the face a reply came from
+#   hand_token +34, lend_token +31, answered_by_tables +28, hand_known_tokens +22: a liveliness get's
+#   tokens taken of the faces that owe it
+#   issue_order -137, next_known_token -64; the rest -29 with the padding between bodies
 estimate = [500, 700]
 after = ["LEG-face-1"]

@@ -363,10 +363,41 @@ fn an_endpoints_own_switches_are_its_links() {
     }
 }
 
+/// An endpoint of a secure link that states a key its link does not read refuses the open, to dial and
+/// to listen on, wherever the key stands beside the checks of its peer and where it is one of them
+/// misspelt, which upstream's links pass over without a word. Each dial states a check that would
+/// refuse it or none, and the CONTROL is the same dial with its keys alone. Turned red by an open
+/// that passes over the key.
+#[test]
+fn a_secure_endpoint_that_states_a_key_its_link_does_not_read_opens_nothing() {
+    let ours = Material::issued("unread-key");
+    let other = Material::issued("unread-key-other");
+    for (scheme, _, _) in SCHEMES {
+        let (listener, at) = listening(scheme, &ours.whole());
+        let dial = |own: &str| node("client", &[], &[&format!("{at}#{own}")], &ours.roots());
+        let dialler = opened(dial("verify_name_on_connect=true"));
+        assert_eq!(put_reaches(&dialler, &listener, scheme), *scheme);
+        let listen = |own: &str| {
+            let endpoint = format!("{scheme}/127.0.0.1:0#{own}");
+            node("peer", &[&endpoint], &[], &ours.whole())
+        };
+        for config in [
+            dial("none=lo;verify_name_on_connect=true"),
+            dial("verify_names_on_connect=true"),
+            dial(&format!("none=lo;{}", other.trusted())),
+            listen("none=lo;enable_mtls=true"),
+            listen("enable_mlts=true"),
+        ] {
+            let refused = refusal(config);
+            assert!(refused.contains("EndpointKeyUnread"), "{scheme}: {refused}");
+        }
+    }
+}
+
 /// A listener whose own endpoint states what does not make it is refused at its open with upstream's
 /// sentence, at its own address and not at that of the listener before it, which the document's
 /// material makes: each switch that is neither `true` nor `false`, a text that is not base64, a key
-/// file that is not there and a chain cut short. A key its link does not read refuses nothing (the
+/// file that is not there and a chain cut short. A switch a dial alone reads refuses nothing (the
 /// CONTROL), and a dial whose endpoint states one of them is refused as any that reaches nobody.
 /// Turned red by a value refused at the open in wz's words (`endpoint_material_of`), or a chain's
 /// error said at the first secure listener's address (`in_upstreams_words`).

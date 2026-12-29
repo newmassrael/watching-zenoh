@@ -217,7 +217,10 @@ fn steps_to_hear<L: CoopLinks + 'static>(
 ) -> usize {
     assert!(engine.holds_input(), "{case}: held behind the answer");
     let heard = stood.unwrap_or_else(|| heard_by(engine));
-    assert_eq!(*heard.lock().unwrap(), [], "{case}: handed out by the open");
+    assert!(
+        heard.lock().unwrap().is_empty(),
+        "{case}: handed out by the open"
+    );
     let mut steps = 0;
     while heard.lock().unwrap().len() < puts {
         steps += 1;

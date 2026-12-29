@@ -334,6 +334,25 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// An endpoint's `#retry_period_*` tail is layered over the global schedule field by field,
+    /// and a silent tail keeps the global one. Turned red by a tail read as a whole schedule, or
+    /// by one left unread.
+    #[test]
+    fn an_endpoint_tail_overrides_the_global_schedule() {
+        let global = RetryPolicy::ZENOH_DEFAULT;
+        assert_eq!(endpoint_schedule(global, "tcp/127.0.0.1:7447"), global);
+        let layered = endpoint_schedule(
+            global,
+            "tcp/127.0.0.1:7447#retry_period_init_ms=20;retry_period_max_ms=80",
+        );
+        assert_eq!(layered.period_init_ms, 20);
+        assert_eq!(layered.period_max_ms, 80);
+        assert_eq!(
+            layered.period_increase_factor, global.period_increase_factor,
+            "a field the tail is silent about keeps the global value"
+        );
+    }
+
     /// The three readings of one integer, including the two that both answer
     /// `None` to [`PhaseBudget::deadline`] and must still be told apart.
     #[test]

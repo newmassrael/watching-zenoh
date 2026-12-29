@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester of TP-INT-11, in CF-UC-LT-DIALS: the upper tester opens a session that listens and
+  declares a queryable on a/b and a subscriber on a/c. It dials that session, establishes it, and
+  sends the Interest 9 in the key expressions that match a/**, and in nothing else. The implementation
+  must end its answer with the final declaration under the id 9, and declare neither of the two under
+  it. What it declares under another id, or under none, is not judged, nor is an expression.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xi="http://www.w3.org/2001/XInclude"
+       version="1.0" sce:kind="test-component" name="tp_int_11_lt"
+       datamodel="sce-static" initial="greeting">
+  <sce:import kind="test-port-type" src="../ports/tmp_port.scxml" as="TmpPort"/>
+  <sce:import kind="test-port-type" src="../ports/wire_port.scxml" as="WirePort"/>
+  <sce:import kind="codec" src="../../codecs/wire/stream_batch.scxml" as="StreamBatch"/>
+  <sce:import kind="test-template" src="../templates/send_hello.scxml" as="SendHello"/>
+  <sce:import kind="test-template" src="../templates/hello_accepted.scxml" as="HelloAccepted"/>
+  <sce:import kind="test-template" src="../templates/send_open_peer.scxml" as="SendOpenPeer"/>
+  <sce:import kind="test-template" src="../templates/confirm_made_of.scxml" as="ConfirmMadeOf"/>
+  <sce:import kind="test-template" src="../templates/confirm_of.scxml" as="ConfirmOf"/>
+  <sce:import kind="test-template" src="../templates/send_reset.scxml" as="SendReset"/>
+  <sce:import kind="test-template" src="../templates/send_subscriber_declare.scxml" as="SendSubscriberDeclare"/>
+  <sce:import kind="test-template" src="../templates/send_queryable_declare.scxml" as="SendQueryableDeclare"/>
+  <sce:import kind="test-template" src="../templates/send_init_syn.scxml" as="SendInitSyn"/>
+  <sce:import kind="test-template" src="../templates/init_ack_any.scxml" as="InitAckAny"/>
+  <sce:import kind="test-template" src="../templates/send_open_syn.scxml" as="SendOpenSyn"/>
+  <sce:import kind="test-template" src="../templates/open_ack_any.scxml" as="OpenAckAny"/>
+  <sce:import kind="test-template" src="../templates/send_interest_keyexprs.scxml" as="SendInterestKeyexprs"/>
+  <sce:import kind="test-template" src="../templates/batch_any.scxml" as="BatchAny"/>
+  <sce:test-port id="ut" type="TmpPort"/>
+  <sce:test-port id="link" type="WirePort"/>
+  <sce:test-timer id="t_answer" duration="10s"/>
+  <sce:test-timer id="t_settle" duration="20s"/>
+  <datamodel>
+    <data id="X_IUT_LOCATORS" sce:type="string[255]" sce:module-parameter="true"/>
+    <data id="T_FSN_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_RID_RES" sce:type="uint8" sce:module-parameter="true"/>
+    <data id="T_BATCH_UNICAST" sce:type="uint16" sce:module-parameter="true"/>
+    <data id="seq" sce:type="uint64" expr="0"/>
+    <data id="zid" sce:type="bytes[16]" expr="'client-1'"/>
+    <data id="resolution" sce:type="uint8" expr="0"/>
+    <data id="session" sce:type="uint64" expr="1"/>
+    <data id="cookie" sce:type="bytes[1024]" expr="''"/>
+    <data id="queryable" sce:type="uint64" expr="2"/>
+    <data id="other_subscriber" sce:type="uint64" expr="3"/>
+    <data id="keyexpr" sce:type="string[1024]" expr="'a/b'"/>
+    <data id="other_keyexpr" sce:type="string[1024]" expr="'a/c'"/>
+    <data id="sn" sce:type="uint64" expr="1"/>
+    <data id="interest_id" sce:type="uint32" expr="9"/>
+    <data id="pattern" sce:type="string[256]" expr="'a/**'"/>
+    <data id="entities" sce:type="uint32" expr="0"/>
+    <data id="ended" sce:type="bool" expr="false"/>
+  </datamodel>
+  <xi:include href="../states/greeting_to_listen.scxml"/>
+  <xi:include href="../states/listening.scxml"/>
+  <state id="declaring">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendQueryableDeclare"
+            sce:template-args="seq session keyexpr"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq queryable"
+                target="declaring_other">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the declaration made no queryable'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <state id="declaring_other">
+    <onentry>
+      <assign location="seq" expr="seq + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="ut" sce:test-template="SendSubscriberDeclare"
+            sce:template-args="seq session other_keyexpr"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="ConfirmMadeOf" sce:template-args="seq other_subscriber"
+                target="initiating">
+      <sce:stop-timer timer="t_answer"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive" reason="'the declaration made no subscriber'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="settling">
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester did not confirm the request'"/>
+    </transition>
+  </state>
+  <xi:include href="../states/initiating.scxml"/>
+  <xi:include href="../states/establishing.scxml"/>
+  <state id="asking">
+    <onentry>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendInterestKeyexprs"
+            sce:template-args="sn interest_id pattern"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition cond="ended &amp;&amp; entities !== 0" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'an entity was declared under the id 9 of an Interest in key expressions alone'"/>
+    </transition>
+    <transition cond="ended" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition sce:receive="link" sce:test-template="BatchAny">
+      <foreach array="_event.data.batch.messages" item="transport">
+        <if cond="transport.arm.arm === transport_message_arm_tag.frame">
+          <foreach array="transport.arm.messages" item="network">
+            <if cond="network.arm.arm === network_message_arm_tag.declare">
+              <if cond="network.arm.interest_id !== null">
+                <if cond="network.arm.interest_id.value === interest_id">
+                  <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_subscriber || network.arm.declaration.arm.arm === declaration_arm_tag.decl_queryable">
+                    <assign location="entities" expr="entities + 1"/>
+                  </if>
+                  <if cond="network.arm.declaration.arm.arm === declaration_arm_tag.decl_final">
+                    <assign location="ended" expr="true"/>
+                  </if>
+                </if>
+              </if>
+            </if>
+          </foreach>
+        </if>
+      </foreach>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="fail" reason="'no final declaration under the id 9'"/>
+    </transition>
+  </state>
+  <xi:include href="../states/settling.scxml"/>
+  <xi:include href="../states/resetting.scxml"/>
+  <final id="done"/>
+</scxml>

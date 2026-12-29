@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The Push the implementation is to refuse, and a last one in a Frame of its own: the sample of the last
+  comes, or none does where the implementation ended the session over the other.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0">
+  <state id="refusing">
+    <onentry>
+      <assign location="sn" expr="sn + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendRefused"/>
+      <assign location="sn" expr="sn + 1"/>
+      <send type="http://sce.dev/ext/test-port" target="link" sce:test-template="SendPush"
+            sce:template-args="sn key last"/>
+      <sce:start-timer timer="t_answer"/>
+    </onentry>
+    <transition sce:receive="ut" sce:test-template="SampleOf" sce:template-args="subscriber keyexpr refused"
+                target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="fail"
+                      reason="'it took the Push it is to refuse'"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="SampleOf" sce:template-args="subscriber keyexpr last"
+                target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="pass"/>
+    </transition>
+    <transition sce:receive="ut" sce:test-template="ObservationsLost" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the upper tester lost observations'"/>
+    </transition>
+    <transition sce:receive="ut" target="resetting">
+      <sce:stop-timer timer="t_answer"/>
+      <sce:setverdict value="inconclusive"
+                      reason="'the indication is that of neither Push'"/>
+    </transition>
+    <transition sce:timeout="t_answer" target="resetting">
+      <sce:setverdict value="pass"/>
+    </transition>
+  </state>
+</scxml>

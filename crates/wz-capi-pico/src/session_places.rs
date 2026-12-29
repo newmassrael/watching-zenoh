@@ -20,6 +20,7 @@ use wz_capi_port::{AbiPlaces, KindRows, PlaceRow, PlacesAt, PlacesPer};
 use wz_ext_pubsub::advanced_cache::{CacheMemory, CacheMemoryAt};
 use wz_session_core::bounded::{At, Laid};
 use wz_session_core::byte_cells::LentByteCells;
+use wz_session_core::cache_arena::CacheLate;
 use wz_session_core::session_tables::EntityKind;
 
 /// The layout of the place of the session's value: of no bytes in a build whose sessions keep
@@ -105,6 +106,9 @@ pub(crate) struct PicoPlaces {
     /// gives them none.
     #[cfg(feature = "advanced")]
     cache_place: NonNull<[u8]>,
+    /// How far that place is committed.
+    #[cfg(feature = "advanced")]
+    cache_late: CacheLate,
     /// The memory of the session's advanced caches, once one was made in its place.
     #[cfg(feature = "advanced")]
     cache: Option<NonNull<CacheMemory>>,
@@ -228,9 +232,9 @@ impl PicoPlaces {
                     return None;
                 }
                 // SAFETY: the row's place is the memory's head and the caches' bytes after it,
-                // aligned as the head is, zero as the arena is at the open, and the memory's alone
-                // until the places drop it.
-                let memory = unsafe { CacheMemory::make_in(self.cache_place) };
+                // aligned as the head is, zero as the arena is at the open, committed as far as the
+                // open said, and the memory's alone until the places drop it.
+                let memory = unsafe { CacheMemory::make_in(self.cache_place, self.cache_late) };
                 self.cache = Some(memory);
                 memory
             }
@@ -270,9 +274,17 @@ impl AbiPlaces for PicoPlaces {
     }
 
     /// The session's value is made here, no time given yet.
-    fn laid(own: OwnPlaces, laid: &Laid, mut at: PlacesAt, rows: &KindRows) -> Self {
+    fn laid(
+        own: OwnPlaces,
+        laid: &Laid,
+        mut at: PlacesAt,
+        rows: &KindRows,
+        late: CacheLate,
+    ) -> Self {
         #[cfg(not(wz_session_value))]
         let _ = own;
+        #[cfg(not(feature = "advanced"))]
+        let _ = late;
         // SAFETY: the place is the session's, valid and aligned for one value, holding none, never
         // moved while these places stand, which drop the value once, as they go.
         #[cfg(wz_session_value)]
@@ -287,6 +299,8 @@ impl AbiPlaces for PicoPlaces {
             value: own.value,
             #[cfg(feature = "advanced")]
             cache_place: CACHE.place(laid, &mut at.kept, rows),
+            #[cfg(feature = "advanced")]
+            cache_late: late,
             #[cfg(feature = "advanced")]
             cache: None,
             #[cfg(feature = "advanced")]
@@ -403,7 +417,10 @@ mod tests {
             kept,
         };
         let own = PicoPlaces::own(&laid, At::BODY);
-        (own, PicoPlaces::laid(own, &laid, at, rows))
+        (
+            own,
+            PicoPlaces::laid(own, &laid, at, rows, CacheLate::WHOLE),
+        )
     }
 
     /// A session's places are as many as its rows say: one for its handle, aligned for it and apart

@@ -100,6 +100,39 @@ const WITH_TCP_PROXY: Build = Build {
     corrections: &[],
 };
 
+/// `z_api_advanced_pubsub_test`, built as [`WITH_TCP_PROXY`] is, with every wait of the five cases whose
+/// proxy drops the link's bytes a second long where upstream's is four; every other wait, every case
+/// and every assert is upstream's.
+///
+/// Each of those cases puts a sample, waits, drops the link's bytes for two waits, with puts between
+/// them, and expects the two peers to go on over the same link. With upstream's waits the last byte the
+/// subscriber heard is four seconds older than the drop, which lasts eight, and the KeepAlives after it
+/// skip each period another message was sent in, so the subscriber hears nothing for up to 12.7 s
+/// (measured) of the 10 s lease its peer said. wz ends a link at the lease; zenoh-pico looks once a
+/// lease and holds a silent peer for up to two (the cell `z_open 0 scene-dead-peer`), which is all
+/// that keeps the link up there. Neither library's peer dials a link it lost again (the cell
+/// `z_open 0 scene-lost-link-of-a-peer`), so past the lease the missed samples come from neither. With
+/// waits of a second the silence is at most the two seconds to the puts amid the drop and the two
+/// KeepAlive periods after them, 8.7 s.
+const ADVANCED_PUBSUB_WITHIN_THE_LEASE: Build = Build {
+    extra_sources: WITH_TCP_PROXY.extra_sources,
+    defines: WITH_TCP_PROXY.defines,
+    corrections: &[
+        (
+            r#"static void test_advanced_retransmission(void) {"#,
+            r#"#undef TEST_SLEEP_MS
+#define TEST_SLEEP_MS 1000
+static void test_advanced_retransmission(void) {"#,
+        ),
+        (
+            r#"static void test_advanced_local_pubsub(void) {"#,
+            r#"#undef TEST_SLEEP_MS
+#define TEST_SLEEP_MS 4000
+static void test_advanced_local_pubsub(void) {"#,
+        ),
+    ],
+};
+
 /// `z_api_timestamp_test` is the one target upstream builds with its test hooks on.
 const WITH_TEST_HOOKS: Build = Build {
     extra_sources: &[],
@@ -703,7 +736,11 @@ fn upstreams_advanced_pubsub_test_passes_on_wz_beside_a_zenohd() {
     {
         return;
     }
-    run_upstream_test("z_api_advanced_pubsub_test", &WITH_TCP_PROXY, true);
+    run_upstream_test(
+        "z_api_advanced_pubsub_test",
+        &ADVANCED_PUBSUB_WITHIN_THE_LEASE,
+        true,
+    );
 }
 
 // wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party

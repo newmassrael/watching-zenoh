@@ -29,9 +29,11 @@ const KEY: &str = "demo/untold/key";
 /// A key no peer declares anything on.
 const OTHER: &str = "demo/untold/other";
 
-/// Both planes a filter counts: the subscribers a put is for and the queryables a get is for.
-const PLANES: [FilterPlane; 2] = [
+/// Each plane the build has a filter count: the subscribers a put is for and, where it asks or
+/// answers, the queryables a get is for.
+const PLANES: &[FilterPlane] = &[
     FilterPlane::Subscribers,
+    #[cfg(any(feature = "query", feature = "queryable"))]
     FilterPlane::Queryables {
         complete_required: false,
     },
@@ -122,7 +124,7 @@ fn a_put_goes_to_a_peer_until_it_ended_its_answer() {
 /// end taken for that of every filter (`SessionTables::filter_answered`).
 #[test]
 fn only_the_end_of_a_filters_own_answer_has_it_hold_back() {
-    for plane in PLANES {
+    for &plane in PLANES {
         let sim = Sim::new(SEED);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
@@ -171,7 +173,7 @@ fn a_put_is_held_back_from_a_peer_that_ends_its_first_declarations_alone() {
 /// by a filter that waits for the end of an Interest it never asked (`SessionTables::told_all`).
 #[test]
 fn a_filter_that_asks_nothing_holds_back_once_the_first_declarations_ended() {
-    for plane in PLANES {
+    for &plane in PLANES {
         let sim = Sim::new(SEED);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
