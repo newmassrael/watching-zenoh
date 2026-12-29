@@ -36,7 +36,10 @@ impl<'h> PlaceKey<'h> {
     }
 
     /// A form whose places are taken with the session's lock held or not.
-    #[cfg(all(not(wz_one_lock), any(feature = "group", all(test, feature = "std"))))]
+    #[cfg(all(
+        not(wz_one_lock),
+        any(feature = "group", wz_lends_actions, all(test, feature = "std"))
+    ))]
     #[inline(always)]
     pub(in crate::engine) fn unlocked() -> Self {
         Self(PhantomData)
@@ -142,9 +145,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
         self.0.try_lend(f)
     }
 
+    /// [`FaceSite::lend`], what `f` left owed on the link told to the place as it lets go.
+    #[cfg(wz_lends_actions)]
+    #[inline(always)]
+    pub(super) fn lend_told_under<U>(
+        &self,
+        _key: PlaceKey<'_>,
+        f: impl FnOnce(&mut DirectParts<L, C, Abi>) -> U,
+    ) -> Option<U> {
+        let site = &self.0;
+        site.lend(|parts| {
+            #[cfg(wz_runtime_link_owes)]
+            let mark = site.facts().write_mark();
+            let lent = f(parts);
+            #[cfg(wz_runtime_link_owes)]
+            site.tell_written(mark, parts);
+            lent
+        })
+    }
+
     /// [`FaceSite::hold_send`], the send let go of before the hold `_key` names ends.
     #[cfg(any(
         feature = "group",
+        wz_replies_in_line,
         all(wz_owes_answers, any(not(wz_place_waits), feature = "replay-cache"))
     ))]
     #[inline(always)]

@@ -46,9 +46,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // No row keeps its link's number where nothing is asked by it: a link that waits itself is
         // then not waited for, so no two wait for each other.
         #[cfg(feature = "queryable")]
-        return older.generation() < face.generation();
+        let before = older.generation() < face.generation();
         #[cfg(not(feature = "queryable"))]
-        !older.words.owes.word().behind_older()
+        let before = !older.words.owes.word().behind_older();
+        before
     }
 
     /// Whether the step of `face` at `now_ms`, whose link is read behind an older one, takes none of

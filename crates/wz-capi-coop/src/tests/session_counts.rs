@@ -108,6 +108,10 @@ fn a_sessions_counts_keep_what_its_lost_links_counted() {
                 "seed {seed:#x}, life {life}: the link's handshake was read, written and counted"
             );
             assert_eq!(up.links_lost, life - 1, "seed {seed:#x}, life {life}");
+            assert!(
+                listener.transport_stats().rx.bytes > 0,
+                "seed {seed:#x}, life {life}: the live report reads the link that is up"
+            );
             SessionDrive::close(&*client);
             sim.turns_until("the listener to lose the link", || {
                 listener.face_link_facts_at(0).is_none()

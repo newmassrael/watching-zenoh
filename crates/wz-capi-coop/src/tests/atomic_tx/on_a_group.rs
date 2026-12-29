@@ -8,7 +8,10 @@
 //! (`multicast-send-hold`), or holds its sender until it has room.
 
 use std::net::{IpAddr, Ipv4Addr};
-#[cfg(feature = "multicast-send-hold")]
+#[cfg(any(
+    feature = "multicast-send-hold",
+    all(feature = "app-transport", feature = "multicast-beside-unicast")
+))]
 use std::sync::atomic::Ordering;
 
 #[cfg(any(feature = "multicast-send-hold", feature = "app-transport"))]

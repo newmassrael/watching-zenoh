@@ -703,15 +703,14 @@ pub(crate) const fn channel_element_bytes(cell: usize) -> usize {
 const _: () = {
     use core::mem::offset_of;
     const WORD: usize = size_of::<*mut u8>();
-    const BOTH: usize = channel_element_bytes(0);
     #[cfg(feature = "queryable")]
     assert!(offset_of!(crate::query::z_owned_query_t, _pad) == WORD);
     #[cfg(feature = "queryable")]
-    assert!(size_of::<crate::query::z_owned_query_t>() >= BOTH);
+    assert!(size_of::<crate::query::z_owned_query_t>() >= channel_element_bytes(0));
     #[cfg(feature = "query")]
     assert!(offset_of!(crate::get::z_owned_reply_t, _pad) == WORD);
     #[cfg(feature = "query")]
-    assert!(size_of::<crate::get::z_owned_reply_t>() >= BOTH);
+    assert!(size_of::<crate::get::z_owned_reply_t>() >= channel_element_bytes(0));
     assert!(offset_of!(crate::pubsub::SampleCell, shape) == WORD);
     assert!(offset_of!(crate::pubsub::SampleShape, payload) >= WORD);
 };

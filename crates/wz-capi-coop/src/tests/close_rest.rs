@@ -23,7 +23,7 @@ use wz_session_core::WhatAmI;
 use super::sim::{
     is_turning, turn_beside, Beside, IpEngine, SetClock, Sim, StandIn, SESSION_HOST, STAND_IN_AT,
 };
-use super::{client_config, config_zid, CatchAll, ROUTER_ZID};
+use super::{client_config, config_zid, warnings, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
 const KEY: &str = "demo/close/rest";
@@ -281,6 +281,53 @@ fn a_peer_that_reads_no_more_holds_a_full_links_close_for_its_lease() {
             (holds_ms..holds_ms + 10).contains(&took_ms),
             "lease {lease_ms}: closed in {took_ms} ms"
         );
+    }
+}
+
+/// A close that gives up on its peer says in the library's log how much never left: every byte of the
+/// puts its link took past what the peer's stack holds. One whose peer reads to its end says nothing.
+/// The CONTROL is the count of the puts, more than the peer's stack holds.
+/// Turned red by a warning that says no number, or by a close that says what its ring held after it
+/// let go of it (`StreamFlow::close_turn_by` in `wz-runtime-coop`).
+#[test]
+fn a_close_that_gives_up_says_how_much_never_left() {
+    const PUT: usize = 700;
+    for reads_again in [false, true] {
+        let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
+        warnings::keep();
+        let (router, engine) = dialled(&sim, 1_000);
+        sim.reset_takes_unread();
+        sim.bound_streams(WINDOW);
+        router.freeze();
+        let took = (0..MOST)
+            .take_while(|&n| put(&engine, n, PUT, &blocking()))
+            .count();
+        assert!(took * PUT > WINDOW, "CONTROL: {took} taken");
+        let reads = if reads_again {
+            vec![Rc::clone(&router)]
+        } else {
+            vec![]
+        };
+        let _beside = read_again(&sim, reads, 100);
+        let _ = warnings::take_of_links();
+        let took_ms = closed_in_ms(&sim.clock(), &engine);
+        let told = warnings::take_of_links();
+        if reads_again {
+            assert_eq!(told, Vec::<String>::new(), "a peer that read all");
+            continue;
+        }
+        let [told] = told.as_slice() else {
+            panic!("one warning for the one link, closed in {took_ms} ms: {told:?}");
+        };
+        let numbers: Vec<usize> = told
+            .split(' ')
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        let [frames, bytes] = numbers[..] else {
+            panic!("the frames and their bytes: {told}");
+        };
+        assert!(frames > 0, "{told}");
+        assert!(bytes + WINDOW >= took * PUT, "{took} puts taken: {told}");
     }
 }
 

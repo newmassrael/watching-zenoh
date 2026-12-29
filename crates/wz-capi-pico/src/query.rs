@@ -383,7 +383,8 @@ impl QueryMarshal {
     ///
     /// # Safety
     /// `handle` is a kept query's.
-    #[cfg(feature = "replay-cache")]
+    // Of the doors compiled into this library alone: one beside it reads no field of a kept query.
+    #[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
     pub(crate) unsafe fn next_in_line(
         handle: *mut c_void,
     ) -> *mut Option<core::ptr::NonNull<c_void>> {
