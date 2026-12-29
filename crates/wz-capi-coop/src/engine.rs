@@ -1821,10 +1821,12 @@ pub enum InterestTimeout {}
 pub struct GossipAsk {
     /// The policy the session gossips under.
     pub policy: wz_router_core::gossip::GossipPolicy,
-    /// How long the open waits for the faces it dials to the nodes its gossip names, in
+    /// How long the open waits for what each node it reached tells it first, the list of its gossip
+    /// or the end of its declarations, and for the faces it dials to the nodes those lists name, in
     /// milliseconds from when it begins to wait for its faces besides the dial role's: zenoh's
     /// `scouting/delay`, past which the open returns with them still under way. Zero waits for
-    /// none, as zenoh's open where `open/return_conditions/connect_scouted` is off.
+    /// none and reads no list, as zenoh's open where `open/return_conditions/connect_scouted` is
+    /// off: the reads after the open do.
     pub start_window_ms: u32,
 }
 

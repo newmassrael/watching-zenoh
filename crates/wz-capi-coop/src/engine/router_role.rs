@@ -2601,7 +2601,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `AddedFaces::connectors_told` of a session whose router reads its faces: the router holds
     /// what each peer declared and hears the gossip. `None` for a session with no router. Read
     /// with nothing of the session held, as the router's tables are taken.
-    #[cfg(feature = "open-plan")]
+    #[cfg(any(feature = "gossip", feature = "open-plan"))]
     pub(super) fn routed_connectors_told(&self, declares: bool) -> Option<bool> {
         let role = self.router.get()?;
         let (up, gossips) = self.live().map(|held| {

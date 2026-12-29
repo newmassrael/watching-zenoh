@@ -11223,7 +11223,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What a link took off its stack behind the last answer the open waited for stays held in it, for
     /// the reads after the open: no program could name yet who hears it, and one that opens without the
     /// read task has it handed out once that task runs, as zenoh-pico's session keeps it
-    /// (`vendor/zenoh-pico/src/api/api.c` @ `if (opts.auto_start_read_task) {`).
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `if (opts.auto_start_read_task) {`). An open that waits
+    /// for what its gossip names reads on until each node it reached told that
+    /// (`Self::besides_wait_us`), and leaves what comes behind it.
     #[cfg_attr(not(feature = "group"), inline(always))]
     fn read_until_open(
         &self,
@@ -11323,10 +11325,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How long the open's next read may wait for the endpoints the dial role's face left
     /// (`DialSet::Every`), dialled as faces of their own by the look that found that face up or held
     /// (`Self::look`): until each answered or was given up, as zenoh-pico's peer open adds each peer
-    /// before it returns; a face that is not reached is passed over. The faces dialled meanwhile to
-    /// the nodes the session's gossip names are waited for no longer than the gossip's window from the
-    /// first ask (`AddedFaces::told_until_us`), kept in `told_until_us`, and the open returns past it
-    /// with them still under way. `None` where it waits for none, `short` then told whether they are
+    /// before it returns; a face that is not reached is passed over. Then, of a session that gossips,
+    /// until each node it reached told it which others there are, or that it has told all it declared,
+    /// and the nodes so named were reached or given up (`Session::connectors_told`), no longer than
+    /// the gossip's window from the first ask (`AddedFaces::told_until_us`), kept in
+    /// `told_until_us`: the open returns past it with them still under way. `None` where it waits for none, `short` then told whether they are
     /// fewer than the open is to reach (`AddedFaces::besides_short`). The session is let go of before
     /// the read.
     #[cfg(feature = "listen")]
@@ -11344,14 +11347,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if live.0.besides_pending() {
             return Some(NO_STEP_BOUND_US);
         }
+        *short = live.0.besides_short();
+        // Asked with nothing of the session held, as a router's tables are read for it.
+        drop(live);
         #[cfg(feature = "gossip")]
         {
             let left_us = until_us.saturating_sub(now_us);
-            if left_us > 0 && live.0.told_pending() {
+            if left_us > 0 && !self.connectors_told(false) {
                 return Some(left_us);
             }
         }
-        *short = live.0.besides_short();
         None
     }
 

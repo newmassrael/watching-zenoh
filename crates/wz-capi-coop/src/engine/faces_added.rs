@@ -206,7 +206,7 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
 
     /// Whether a face the session dials to a node its gossip named (`LinkRole::Attached`) is
     /// still dialling or in its handshake: what an open waits for within its gossip's window
-    /// (`Self::told_until_us`), as zenoh's open adds each such node to the conditions it waits
+    /// (`Self::connectors_told`), as zenoh's open adds each such node to the conditions it waits
     /// for (`zenoh/src/net/protocol/gossip.rs` @
     /// `runtime.start_conditions().add_peer_connector_zid(zid);`).
     #[cfg(feature = "gossip")]
@@ -222,7 +222,7 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// The faces whose links are up of those the session dialled, its own endpoints' and those to
     /// the nodes its gossip named: the place of each, its id, and whether its peer ends its
     /// initial declarations (`UpFacts::peer_hat`).
-    #[cfg(feature = "open-plan")]
+    #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_;
 
     /// Whether every node a peer's open connected to told the session what the open waits for of
@@ -233,11 +233,12 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// `zenoh/src/net/routing/hat/peer/interests.rs` @
     /// `.terminate_peer_connector_zid(ctx.src_face.zid)`). A session that does not gossip hears no
     /// list and waits for none.
-    #[cfg(feature = "open-plan")]
+    #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn connectors_told(&self, declares: bool) -> bool;
 
     /// When an open that begins to wait for its faces besides the dial role's at `since_us`, on
-    /// the session's clock, stops waiting for those it dials to the nodes its gossip names: past
+    /// the session's clock, stops waiting for the lists of the nodes it reached and for the faces it
+    /// dials to the nodes they name: past
     /// its gossip's window (`GossipAsk::start_window_ms`), as zenoh's open waits for them no longer
     /// than `scouting/delay` (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`), and returns
@@ -377,7 +378,7 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn let_go_retracted(&mut self);
 }
 
-#[cfg(feature = "open-plan")]
+#[cfg(any(feature = "gossip", feature = "open-plan"))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
@@ -448,7 +449,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !self.faces.placed().any(|(_, place)| under_way(&place.life))
     }
 
-    #[cfg(feature = "open-plan")]
+    #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_ {
         self.faces
             .placed()
@@ -464,7 +465,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
     }
 
-    #[cfg(feature = "open-plan")]
+    #[cfg(any(feature = "gossip", feature = "open-plan"))]
     fn connectors_told(&self, declares: bool) -> bool {
         #[cfg(feature = "gossip")]
         let gossip = self.engine.gossip.as_ref();
