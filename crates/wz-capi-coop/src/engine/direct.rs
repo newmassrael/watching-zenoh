@@ -2727,8 +2727,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let asks = record
             .interest()
             .is_some_and(|asked| asked.c() || asked.f());
-        let awaits = asks && group.notes.awaits_join();
-        let joins = awaits && !KEEPS_ASKS;
+        #[cfg(feature = "threads")]
+        self.hold();
+        let mut joins = false;
+        let mut awaits = false;
+        if let Some(group) = self.group.as_ref().filter(|_| asks) {
+            joins = group.notes.take_owed_join();
+            awaits = !joins && group.notes.awaits_join();
+        }
+        joins |= awaits && !KEEPS_ASKS;
         #[cfg(feature = "threads")]
         self.let_go();
         let Some(group) = &self.group else {
@@ -2737,7 +2744,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let notes = &group.notes;
         let face = self.records.face;
         #[cfg(feature = "interest-answer")]
-        if awaits {
+        if awaits && KEEPS_ASKS {
             let mut turn = self.engine.place_turn();
             let (key, mut session) = turn.split();
             let mut waits = true;
