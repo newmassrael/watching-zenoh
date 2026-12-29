@@ -6105,6 +6105,69 @@ mod alive {
         });
     }
 
+    /// A node that is a member of the group and the peer of a link is handed once to a list of the
+    /// session's nodes, as the peer, and again as the member once the link went; a link whose node
+    /// announced itself a router is that of another list, which leaves the member. Turned red by a
+    /// walk that hands each member whatever the links are (`wz_capi_port::each_known_node`). Run
+    /// under each seed of `SEEDS`.
+    #[cfg(all(feature = "multicast-beside-unicast", feature = "listen"))]
+    #[test]
+    fn a_member_a_link_reaches_too_is_listed_once() {
+        use crate::tests::sim::{Sim, SESSION_HOST};
+        use crate::tests::world_group::open_member_under;
+        use crate::tests::Command;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use wz_capi_port::KnownNode;
+        use wz_session_core::WhatAmI;
+        const NODE: u8 = 0xc5;
+        const THIRD: u8 = 0xd6;
+        let host = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+        each_seed(|seed| {
+            for role in [WhatAmI::Peer, WhatAmI::Router] {
+                let sim = Sim::new(seed);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    0xa1,
+                    |config| {
+                        config.max_faces = 1;
+                        config.set_listen(vec![format!("tcp/{SESSION_HOST}:7450")]);
+                    },
+                    |_| {},
+                );
+                let member = open_member_under(&sim, host(5), NODE, |_| {}, |_| {});
+                let _member_turned = sim.beside(&member);
+                let third = open_member_under(&sim, host(6), THIRD, |_| {}, |_| {});
+                let _third_turned = sim.beside(&third);
+                let port = SocketAddr::new(SESSION_HOST, 7450);
+                let link = sim.tcp_stand_in_dialling(host(7), port, NODE, role);
+                sim.reads_until(&session, "CONTROL: a link and two members", || {
+                    session.faces_up() == 1 && session.group_member_zids().len() == 2
+                });
+                let listed = || {
+                    let (mut peers, mut members) = (Vec::new(), Vec::new());
+                    wz_capi_port::each_known_node(&*session, |node| match node {
+                        KnownNode::Peer(peer) => peers.push(peer.zid.as_slice()[0]),
+                        KnownNode::GroupMember(zid) => members.push(zid.as_slice()[0]),
+                    });
+                    members.sort_unstable();
+                    (peers, members)
+                };
+                let members = match role {
+                    WhatAmI::Peer => vec![THIRD],
+                    _ => vec![NODE, THIRD],
+                };
+                assert_eq!(listed(), (vec![NODE], members), "{role:?}");
+                link.send(Command::Close);
+                sim.reads_until(&session, "the link's end", || session.faces_up() == 0);
+                assert_eq!(listed(), (vec![], vec![NODE, THIRD]), "{role:?}: unlinked");
+                SessionDrive::close(&*third);
+                SessionDrive::close(&*member);
+                SessionDrive::close(&*session);
+            }
+        });
+    }
+
     /// A token a node says over the group and over a link to it is told alive once and gone once,
     /// whichever of the two takes it back first. The node is two sessions of one zid, one in the
     /// group and one at the end of the link, whose first entity is the token. The CONTROLs are the
