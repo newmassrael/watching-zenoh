@@ -2666,12 +2666,12 @@ impl PlaceState {
             sns.take(lane.priority, lane.reliable, span.sn);
             // From its first fragment that left until its last does, so no way out of the chain
             // between the two has it to say, and one out before the first owes the peer nothing.
+            // What leads a chain carries nothing, and tells the peer the end of the one before it:
+            // nothing is owed behind one the link took.
             let channel = sns.channel(lane.priority, lane.reliable);
-            if !leads {
+            if span.end != 0 {
                 self.broken |= channel;
             } else if !self.lost {
-                let _ = sns.mint(lane.priority, lane.reliable);
-                let _ = sns.mint(lane.priority, lane.reliable);
                 self.broken &= !channel;
             }
             if self.lost {
@@ -2945,17 +2945,18 @@ impl PlaceState {
         }
         // A stop that did not leave takes no number, so the channel's next frame follows the
         // fragment that left with no gap in its sequence, and the next chain tells the peer.
-        let told = owed || self.send_stop(io, stop);
+        let told = owed || self.send_empty(io, stop, false);
         if told {
             sns.take(lane.priority, lane.reliable, stop.sn);
         }
         told
     }
 
-    /// Write the stop fragment `stop` names into the empty batch and send it without waiting:
-    /// kept where the socket refuses it and the place keeps, as a fragment is. One that does not
-    /// encode is lost, as one a link lends no slot for and one given up for want of room; whether
-    /// the link was handed it, or the place keeps it, is the answer.
+    /// Write the fragment that carries nothing `head` names into the empty batch, a First where
+    /// `first` says so and else a stop, and send it without waiting: kept where the socket refuses
+    /// it and the place keeps, as a fragment is. Whether its peer is told by it, sent or kept: one
+    /// that does not encode, that the link lends no slot for, or that it fails or has no room for,
+    /// leaves the end untold and its number not taken.
     #[cfg(all(
         any(feature = "tx-fragment-credit", wz_tells_cut),
         feature = "transport-fragmentation",
@@ -2991,19 +2992,38 @@ impl PlaceState {
             );
             Ok(())
         });
-        match written {
-            Ok(written) => {
-                self.len = written;
-                self.head = Some(stop);
-                self.open = false;
-                #[cfg(any(not(wz_ring_place), test))]
-                io.lend.began();
-                !self.send_batch(io, false, 0)
-            }
-            Err(_) => {
-                self.release(io);
-                false
-            }
+        let Ok(written) = written else {
+            self.release(io);
+            return false;
+        };
+        self.len = written;
+        self.head = Some(head);
+        self.open = false;
+        #[cfg(any(not(wz_ring_place), test))]
+        io.lend.began();
+        !self.send_batch(io, false, 0) && !self.lost
+    }
+
+    /// Tell the peer of the chain on `lane` that ended before its last fragment with no stop, by
+    /// the First that would lead the next one, with nothing behind it.
+    #[cfg(wz_tells_cut)]
+    fn tell_end<
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+        sns: &mut PlaceSn<S>,
+        lane: Lane,
+    ) {
+        let head = FrameHead {
+            lane,
+            sn: crate::sn::increment(sns.ring(), sns.next(lane.priority, lane.reliable)),
+        };
+        if self.send_empty(io, head, true) {
+            sns.take(lane.priority, lane.reliable, head.sn);
+            self.broken &= !sns.channel(lane.priority, lane.reliable);
         }
     }
 
@@ -4617,7 +4637,7 @@ mod tests {
     /// the chains behind it follow with no number missing. A chain that finds no room for that
     /// end is answered as any message with no room is and changes nothing: no number is taken and
     /// the end is told once still. Turned red by an end told ahead of every chain from there on
-    /// (`PlaceState::chain_from` that leaves the channel owed), or by a chain that begins on
+    /// (`PlaceState::chain` that leaves the channel owed), or by a chain that begins on
     /// the wire before that end.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
@@ -4674,7 +4694,7 @@ mod tests {
     /// own first fragment, is kept for its sender, and the room its links were promised is owed it.
     /// The end was told, so none is told meanwhile, and the sender back sends the chain from its
     /// first fragment behind it, no number missing. Turned red by an end still owed once it left
-    /// (`PlaceState::chain_from`), or by a chain given up there.
+    /// (`PlaceState::chain`), or by a chain given up there.
     #[cfg(all(wz_chain_to_end, wz_tells_cut))]
     #[test]
     fn a_chain_to_its_end_behind_a_told_end_is_kept_whole() {

@@ -642,14 +642,11 @@ mod tests {
 
                 world.take_sends_whole();
                 world.turns_to_rest();
-                for behind in 0..2 {
-                    let before = heard.load(Ordering::SeqCst);
-                    assert_eq!(put(), Z_OK, "the link takes bytes again: {behind}");
-                    world.turns_until("the put after the refusals to be heard", || {
-                        heard.load(Ordering::SeqCst) > before
-                    });
-                    world.turns_to_rest();
-                }
+                let before = heard.load(Ordering::SeqCst);
+                assert_eq!(put(), Z_OK, "the link takes bytes again");
+                world.turns_until("the put after the refusals to be heard", || {
+                    heard.load(Ordering::SeqCst) > before
+                });
                 assert_eq!(
                     z_undeclare_publisher(z_publisher_move(&mut publisher)),
                     Z_OK

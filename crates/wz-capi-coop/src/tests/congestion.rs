@@ -4249,9 +4249,8 @@ mod stalled_link {
     /// A chain cut on a full link ends for its peer once: with one fragment that carries nothing,
     /// one number left out before it, and with no publish made after it. The link with room again,
     /// the two publishes of a chain behind it are each answered as sent and rejoined whole, and no
-    /// other number is left out. Turned red by an end told ahead
-    /// of every chain from there on (`PlaceState::chain_from` that leaves it owed), or by one
-    /// no step tells (`TxRoute::offer_kept`).
+    /// other number is left out. Turned red by an end told ahead of every chain from there on
+    /// (`PlaceState::chain` that leaves it owed), or by one no step tells (`TxRoute::offer_kept`).
     #[cfg(feature = "listen")]
     #[test]
     fn the_end_of_a_chain_cut_on_a_full_link_is_told_once() {

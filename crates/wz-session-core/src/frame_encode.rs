@@ -2300,9 +2300,10 @@ mod fragment_tests {
         assert!(!plan.cuts(99) && !plan.cuts(101));
     }
 
-    /// The stop fragment's writer writes the bytes the heap composes for one, on both channels,
-    /// with and without `ext_qos`, at numbers that take one VLE byte and more. Turned red by a
-    /// stop fragment whose head differs from the composed one's in any marker or flag.
+    /// The writer of a fragment that carries nothing writes the bytes the heap composes for a stop,
+    /// and for a First with no payload, on both channels, with and without `ext_qos`, at numbers
+    /// that take one VLE byte and more. Turned red by a head that differs from the composed one's
+    /// in any marker or flag.
     #[test]
     fn a_stop_laid_out_is_the_stop_the_heap_composes() {
         for sn in [0, 1, 0x7f, 0x80, 0x3fff] {
