@@ -6756,6 +6756,7 @@ impl Sim {
             wz_place_waits,
             not(wz_dial_alone),
             wz_runtime_link_owes,
+            any(wz_send_lock, wz_put_marks),
             feature = "push"
         ),
         all(feature = "push", feature = "listen")
@@ -6784,6 +6785,7 @@ impl Sim {
             wz_place_waits,
             not(wz_dial_alone),
             wz_runtime_link_owes,
+            any(wz_send_lock, wz_put_marks),
             feature = "push"
         ),
         all(feature = "push", feature = "listen")

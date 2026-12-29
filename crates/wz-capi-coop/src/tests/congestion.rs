@@ -4999,8 +4999,10 @@ mod stalled_link {
         });
     }
 
-    /// A put that may be dropped, made while another put writes the link and so holds what the sends
-    /// share, reaches no link; whether the session's own subscriber is handed it is the session's
+    /// A put that may be dropped, made while another put holds the session's link, reaches no link: one
+    /// that writes it, where a put drops behind a write, and one that waits for the link's room where
+    /// each face has a send place of its own, whose turn a put waits for behind a write
+    /// (`Session::place_in_turn`). Whether the session's own subscriber is handed it is the session's
     /// `send-without-link`, whether the put is named by its caller or by its publisher's write
     /// filter. Under `accept` it is handed both and each is answered as sent, as zenoh's put
     /// collects the session's own subscribers before it sends and hands them the sample whatever
@@ -5069,10 +5071,7 @@ mod stalled_link {
                 let made = Rc::new(RefCell::new(None));
                 let (kept, beside) = (Rc::clone(&made), EngineHold::clone(&publisher));
                 let counted = Arc::clone(&heard);
-                sim.beside_stream_writes(move || {
-                    if kept.borrow().is_some() {
-                        return;
-                    }
+                let puts = move || {
                     let options =
                         PublishOptions::put().with_congestion_control(CongestionControl::Drop);
                     let named = beside.publish_on_wire_all(
@@ -5085,21 +5084,40 @@ mod stalled_link {
                     let (filtered, _) =
                         crate::tests::put_by_door(&*beside, filter, b"by its filter", &options);
                     *kept.borrow_mut() = Some((named, after_named, filtered, heard_now(&counted)));
-                });
-                publisher
-                    .publish_on_wire_all(
+                };
+                #[cfg(any(wz_send_lock, wz_put_marks))]
+                {
+                    let mut puts = Some(puts);
+                    sim.beside_stream_writes(move || {
+                        if let Some(puts) = puts.take() {
+                            puts();
+                        }
+                    });
+                }
+                #[cfg(not(any(wz_send_lock, wz_put_marks)))]
+                {
+                    sim.withhold_room(STAND_IN_AT);
+                    sim.beside_withheld_room(puts);
+                }
+                for _ in 0..FILL_AT_MOST {
+                    // The one that waits its room out is refused.
+                    let _ = publisher.publish_on_wire_all(
                         "demo/other",
                         &WireKey::literal(),
-                        b"the put that writes",
+                        b"the put that holds the link",
                         &publish(CongestionControl::Block),
-                    )
-                    .expect("the link has room");
+                    );
+                    if made.borrow().is_some() {
+                        break;
+                    }
+                }
+                #[cfg(any(wz_send_lock, wz_put_marks))]
                 sim.stop_beside_stream_writes();
 
                 let (named, after_named, filtered, after_filtered) = made
                     .borrow_mut()
                     .take()
-                    .expect("CONTROL: the puts were made inside the other's write");
+                    .expect("CONTROL: the puts were made while the other held the link");
                 if without_link == SendWithoutLink::Refuse {
                     assert_eq!(named, Err(FanoutError::HeldConduit));
                     assert_eq!(filtered, FilteredPut::Sent(Err(FanoutError::HeldConduit)));
