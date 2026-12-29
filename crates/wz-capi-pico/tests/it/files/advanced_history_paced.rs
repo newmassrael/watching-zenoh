@@ -129,6 +129,9 @@ enum Meet {
     /// The subscriber's node dials the publisher's, and declares its subscriber some time after its
     /// open.
     Dials(u64),
+    /// As `Dials`, its open long done, and the link is lost this many turns after the subscriber was
+    /// declared and dialled again.
+    Lost(u32),
     /// The publisher's node dials the subscriber's, which declares its subscriber this many turns
     /// after that node's open, or before it for none.
     Dialled(Option<u32>),
@@ -264,6 +267,21 @@ unsafe fn joined_late(case: Case) -> Vec<u32> {
             put_on(&publisher, case.puts);
             nodes = vec![hears, writes];
         }
+        Meet::Lost(turns) => {
+            let writes = streams.open_listening(&world, &mut config(case.writes));
+            (held, publisher) = begun(&writes);
+            let hears = streams.open_dialling(&world, &mut config(case.hears));
+            world.for_ms(1_000);
+            let joined = joins(&hears);
+            held.extend(joined.0);
+            subscriber = joined.1;
+            for _ in 0..turns {
+                world.turn();
+            }
+            streams.lose();
+            put_on(&publisher, case.puts);
+            nodes = vec![hears, writes];
+        }
         Meet::Dialled(turns) => {
             let hears = streams.open_listening(&world, &mut config(case.hears));
             let before = turns.is_none().then(|| joins(&hears));
@@ -379,6 +397,21 @@ fn a_late_subscriber_is_handed_the_cache_at_any_pace() {
         for puts in [0, 10] {
             for detects in [false, true] {
                 forms.push((Meet::Dials(after_ms), puts, detects));
+            }
+        }
+    }
+    all_whole(&forms);
+}
+
+/// A subscriber whose link goes while its history is on its way is handed the whole of it once the
+/// link is up again.
+#[test]
+fn a_history_whose_link_is_lost_is_handed_on_once_it_is_up_again() {
+    let mut forms = Vec::new();
+    for turns in 0..8 {
+        for puts in [0, 10] {
+            for detects in [false, true] {
+                forms.push((Meet::Lost(turns), puts, detects));
             }
         }
     }
