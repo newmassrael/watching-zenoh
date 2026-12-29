@@ -741,7 +741,8 @@ fn a_queryable_undeclared_beside_its_own_waiting_reply_answers_to_its_end() {
 /// hold, each wait for the other to read: the wait of each reads its own link on, which is the room the
 /// other waits for, so every reply of both is told sent and comes whole, with no wait spent. Answers
 /// longer than what each may keep of the other's stand still, and end at the bound of a wait: some are
-/// refused, both gets end, and the link stays. The CONTROL is that both callbacks were under way at once.
+/// refused, both gets end, and the link stays. Alike whichever callback begins first. The CONTROL is that
+/// both callbacks were under way at once.
 /// Turned red by a wait that reads nothing of its link (`Session::read_on`), after which each waits for a
 /// peer that waits for it.
 #[cfg(all(feature = "listen", feature = "query", wz_reads_on))]
@@ -775,7 +776,7 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
         }
     }
     let far = std::net::IpAddr::from([10, 0, 0, 3]);
-    let answers = |replies: u8| {
+    let answers = |replies: u8, far_first: bool| {
         move |seed: u64| {
             let sim = Sim::new(seed);
             let at = std::net::SocketAddr::new(super::sim::SESSION_HOST, 7447);
@@ -841,9 +842,13 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
                 asked.expect("the get is sent");
                 leg
             });
-            // Each in its turn, and neither from inside a step of its own.
+            // Each in its turn, and never handed to the world, whose turns come inside the socket wait of
+            // the one stepped: that one could read nothing until the other's callback was over, where a
+            // reader asleep on its socket wakes with the first byte that callback sends.
             let ended = || legs.iter().all(|leg| leg.lock().unwrap().ended);
-            for engine in [&near, &far].into_iter().cycle().take(STEPS) {
+            let mut turns = [&near, &far];
+            turns.rotate_left(usize::from(far_first));
+            for engine in turns.into_iter().cycle().take(STEPS) {
                 if ended() {
                     break;
                 }
@@ -868,8 +873,10 @@ fn two_sessions_that_answer_each_other_in_their_callbacks_make_each_others_room(
             }
         }
     };
-    each_seed(answers(FIT));
-    each_seed(answers(PAST));
+    for far_first in [false, true] {
+        each_seed(answers(FIT, far_first));
+        each_seed(answers(PAST, far_first));
+    }
 }
 
 /// Replies whose peer reads slowly wait in their callback for as long as it reads, past the lease and
