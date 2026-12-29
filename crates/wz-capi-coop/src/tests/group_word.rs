@@ -82,6 +82,11 @@ struct Node {
     loses: bool,
     /// Whether its address ended while it stood, and nothing of it was heard since.
     unheard: bool,
+    /// Whether the session heard a JOIN of it once.
+    met: bool,
+    /// Whether it opened where it stood, by a JOIN the session did not hear, and none was since: the
+    /// session reads each number it says again as one more copy of the datagram that bore it.
+    hidden: bool,
 }
 
 struct Group {
@@ -165,6 +170,8 @@ impl Group {
         if !self.nodes[node].loses {
             self.whose[self.nodes[node].at.expect("it stands")] = Some(node);
             self.nodes[node].unheard = false;
+            self.nodes[node].hidden = false;
+            self.nodes[node].met = true;
         }
         self.sends(node, &join);
     }
@@ -181,6 +188,29 @@ impl Group {
         self.sends(node, &frame);
     }
 
+    /// The next number of the reliable channel the session waits for from the address `at`.
+    fn waits_for(&self, at: usize) -> u64 {
+        let (rows, _, _) = self.session.group_print();
+        let port = |row: &u16| AT[at].ends_with(&format!(":{row}"));
+        rows.iter().find(|row| port(&row.0)).map_or(0, |row| row.6)
+    }
+
+    /// Whether the session cannot tell a node that opens at `at` anew, silent of what it holds, from
+    /// one that joins or beats: its JOIN of the number 0 is the first heard of it, or is what the
+    /// last said there.
+    fn opens_untold(&self, node: usize, at: usize) -> bool {
+        let opens = &self.nodes[node];
+        !self.replays
+            && !opens.tokens.is_empty()
+            && (!opens.met || self.whose[at] == Some(node) && self.waits_for(at) == 0)
+    }
+
+    /// Whether a JOIN of `node` lost as it opens at `at` leaves the session with the numbers it said
+    /// there before.
+    fn opens_hidden(&self, node: usize, at: usize) -> bool {
+        self.nodes[node].loses && self.whose[at] == Some(node) && self.waits_for(at) != 0
+    }
+
     /// Whether `does` can happen now.
     fn can(&self, does: Does) -> bool {
         let up = |node: usize| self.nodes[node].at.is_some();
@@ -191,6 +221,9 @@ impl Group {
                     // The JOIN of a node lost at another's address: what it says after is heard of
                     // that one, which nothing on the wire tells apart.
                     && !(self.nodes[node].loses && self.whose[at].is_some_and(|whose| whose != node))
+                    && (again || !self.opens_untold(node, at))
+                    && !(!again && self.replays && !self.nodes[node].tokens.is_empty()
+                        && self.opens_hidden(node, at))
                     // The first of the addresses that nothing tells apart.
                     && (self.whose[at].is_some()
                         || (0..at).all(|before| self.whose[before].is_some()))
@@ -202,6 +235,11 @@ impl Group {
             }
             Does::Loses(node) => !self.nodes[node].loses,
             Does::Goes(node) => up(node),
+            Does::Says(node, _) | Does::Unsays(node, _) | Does::Answers(node)
+                if self.nodes[node].hidden =>
+            {
+                false
+            }
             Does::Answers(node) => up(node) && !self.nodes[node].asked.is_empty(),
             Does::Ignores(node) => up(node) && !self.nodes[node].asked.is_empty(),
             Does::Says(node, key) => up(node) && self.nodes[node].tokens.iter().all(|t| t.1 != key),
@@ -222,7 +260,9 @@ impl Group {
         let mut own = [0; 2];
         match does {
             Does::Opens { node, at, again } => {
+                let hidden = self.opens_hidden(node, at);
                 let opened = &mut self.nodes[node];
+                opened.hidden = hidden;
                 opened.at = Some(at);
                 opened.next = 0;
                 opened.knows = false;
@@ -460,6 +500,8 @@ impl Group {
                 asked,
                 node.loses,
                 node.unheard,
+                node.met,
+                node.hidden,
             )
                 .hash(&mut into);
         }
