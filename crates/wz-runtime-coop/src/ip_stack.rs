@@ -1593,26 +1593,34 @@ where
     /// buffer for a connection is: UDP has no connection to lose, and a datagram the next read
     /// takes is sorted as any other.
     fn accept_in(&self, place: &mut dyn BodyPlace<IpLink<N, P, X>>) -> Taken {
-        let share = match UdpPort::take_fresh(&self.port) {
-            Ok(Some(share)) => share,
+        // The port told this source apart from the others, so the link's remote end is known from
+        // the start, as a dialled link's is; the session over it still runs as the acceptor.
+        let peer = match self.port.next_fresh() {
+            Ok(Some(peer)) => peer,
             Ok(None) => return Taken::Nothing,
             Err(_) => return Taken::NoRoom,
         };
-        // The port told this source apart from the others, so the link's remote end is known from
-        // the start, as a dialled link's is; the session over it still runs as the acceptor.
-        let peer = share.peer();
-        // Held as the stack's own socket is (`over_own`), so every datagram link is one driver.
-        let share = LinkSocket::<U, N::Shared>::Port(share);
-        // As a stream port's: the source is off the port before the buffers are claimed, so one
-        // the session's tables have none left for is let go of, not left waiting.
+        // The buffers are claimed before the source is taken: a peer says its `InitSyn` once and
+        // reads no end of a link let go of, so one the session's tables have none left for waits
+        // in the book, asked for again at the next step.
         let (rx, tx) = match self.shape.datagram_buffers::<U>() {
             Ok(buffers) => buffers,
-            Err(refused) => return Taken::of(refused),
+            Err(refused) => {
+                self.port.keep_links_room();
+                return Taken::of(refused);
+            }
         };
-        Taken::written(
-            Opening::datagram(share, Some(peer))
-                .and_then(|opening| self.shape.place.link::<P, X>(opening, rx, tx, place)),
-        )
+        let Some(share) = UdpPort::take_peer(&self.port, peer) else {
+            return Taken::Nothing;
+        };
+        // Held as the stack's own socket is (`over_own`), so every datagram link is one driver.
+        let share = LinkSocket::<U, N::Shared>::Port(share);
+        let made = Opening::datagram(share, Some(peer))
+            .and_then(|opening| self.shape.place.link::<P, X>(opening, rx, tx, place));
+        if made.is_err() {
+            self.port.tell_let_go(peer, "its link was not made");
+        }
+        Taken::written(made)
     }
 
     fn link_cells(&self) -> N::Cells {
@@ -6074,8 +6082,10 @@ mod tests {
         }
 
         /// A listener whose session lent the stack its tables claims each link's buffers there: a
-        /// source past the tables' one link is let go of with the tables exhausted, and the next
-        /// `InitSyn` of that source opens a link once the first link's buffers are back.
+        /// source past the tables' one link waits in the port's book with the tables exhausted, and
+        /// its one `InitSyn` opens a link once the first link's buffers are back. Turned red by an
+        /// accept that takes the source off the book before it claims the buffers
+        /// (`DatagramPort::accept_in`).
         #[test]
         fn a_listened_link_claims_its_buffers_from_the_sessions_tables() {
             use wz_session_core::bounded::{Arena, ARENA_ALIGN};
@@ -6114,15 +6124,19 @@ mod tests {
             assert_eq!(a.sink().link_rx_capacity(), rx_len, "the tables' buffer");
             assert_eq!(tables.in_use(), 1);
             assert!(matches!(listener.accepted(), Err(LinkOpenError::Exhausted)));
+            assert!(
+                !listener.asked_when_ready(),
+                "the source waits, asked for at each step"
+            );
             drop(a);
             assert_eq!(tables.in_use(), 0);
-            queued.borrow_mut().push_back((SYN.to_vec(), PEER_B));
             let b = listener
                 .accepted()
                 .expect("a readable port")
                 .expect("B's link once the buffers are back");
             assert_eq!(b.sink().link_rx_capacity(), rx_len);
             assert_eq!(tables.in_use(), 1);
+            assert_eq!(read_all(&b), [SYN.to_vec()], "the InitSyn it waited with");
         }
 
         /// A stack whose session lent its ports rows and a table of slots opens each port over

@@ -21733,7 +21733,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         Some(Ok((opened, endpoint, row))) => {
                             // The link goes with its owner, unread, out of the row it was written
                             // in where the table gives it no face.
-                            if let Ok(at) = core.take_face(place, row) {
+                            let taken = core.take_face(place, row);
+                            if let Err(untaken) = taken {
+                                close_unplaced(core, &opened, untaken);
+                            }
+                            if let Ok(at) = taken {
                                 // Read anew: the turn's callbacks ran since its reading, and the
                                 // peer's handshake is timed from here.
                                 let now_us = core.now_us();
@@ -21801,21 +21805,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(taken) => taken,
             Err(refused) => return Some(Err(refused)),
         };
-        let ends = core.engine.policy.link_refusal() == wz_session_core::policy::LinkRefusal::Fin;
-        // A port of a build with none of these features gives streams alone, each with an end.
-        let endless = cfg!(any(
-            feature = "udp-listen",
-            feature = "quic-datagram",
-            feature = "app-transport"
-        ));
-        if untaken == faces_added::Untaken::Full {
-            if let Some(so_far) = core.engine.links_unplaced.count() {
-                tell_unplaced(&opened, core.engine.config.max_faces, so_far);
-            }
-            if !ends || endless {
-                refuse_with_reason(&opened, ends);
-            }
-        }
+        close_unplaced(core, &opened, untaken);
         Some(Ok(()))
     }
 
@@ -26583,26 +26573,71 @@ mod hold_tests {
     }
 }
 
+/// Tell of `opened`, a link taken off a port that the session gives no face (`untaken`), before it
+/// goes: the log at the first such link and at each doubling (`tell_unplaced`), and its peer where
+/// the session holds as many links as it may and its `link-refusal` policy says so or the link's
+/// peer reads no end of it (`refuse_with_reason`).
+#[cfg(feature = "listen")]
+#[cold]
+#[inline(never)]
+fn close_unplaced<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+    B: LinkBody<N>,
+    N: wz_runtime_coop::link_cells::CountKind,
+>(
+    core: &mut EngineState<L, C, Abi>,
+    opened: &PlacedBody<B, N>,
+    untaken: faces_added::Untaken,
+) {
+    let full = untaken == faces_added::Untaken::Full;
+    if let Some(so_far) = core.engine.links_unplaced.count() {
+        let most = full.then_some(core.engine.config.max_faces);
+        tell_unplaced(opened, most, so_far);
+    }
+    if full {
+        let ends = core.engine.policy.link_refusal() == wz_session_core::policy::LinkRefusal::Fin;
+        // A port of a build with none of these features gives streams alone, each with an end.
+        let endless = cfg!(any(
+            feature = "udp-listen",
+            feature = "quic-datagram",
+            feature = "app-transport"
+        ));
+        if !ends || endless {
+            refuse_with_reason(opened, ends);
+        }
+    }
+}
+
 /// Say in the log that `opened`, a link taken off a port, is closed because the session, which holds
-/// at most `max_faces` faces, has none free for it: the `so_far`th so, named by its peer's locator.
+/// at most `max_faces` faces, has none free for it, or, for `None`, has as many handshakes under way
+/// as it takes at once: the `so_far`th so, named by its peer's locator.
 #[cfg(feature = "listen")]
 #[cold]
 #[inline(never)]
 fn tell_unplaced<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>(
     opened: &PlacedBody<B, N>,
-    max_faces: usize,
+    max_faces: Option<usize>,
     so_far: u32,
 ) {
     use wz_session_core::link::BoxedLinkDriver as _;
     let what = "the session does not take it";
-    let why = format_args!("none of its max_faces {max_faces} is free; {so_far} so far");
-    match opened.sink().link_ends() {
+    let tell = |why: core::fmt::Arguments<'_>| match opened.sink().link_ends() {
         Some(ends) => crate::host_refusal::tell(
             format_args!("link from {}", ends.kind.locator_text(ends.dst)),
             what,
             why,
         ),
         None => crate::host_refusal::tell(format_args!("a link"), what, why),
+    };
+    match max_faces {
+        Some(most) => tell(format_args!(
+            "none of its max_faces {most} is free; {so_far} so far"
+        )),
+        None => tell(format_args!(
+            "as many handshakes as its accept_pending admits are under way; {so_far} so far"
+        )),
     }
 }
 
