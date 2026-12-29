@@ -6731,7 +6731,13 @@ fn stated_attributes_are_those_of_every_thread_that_runs_a_callback() {
     let by_owners = |had: &[ThreadHas], when: &str| {
         assert_eq!(had.len(), 2, "{when}");
         for has in had {
-            assert!(has.name.starts_with(b"zext-owner"), "{when}: {has:?}");
+            // A build that names no thread leaves each the name of the one that started it.
+            let named = if cfg!(feature = "thread-names") {
+                has.name.starts_with(b"zext-owner")
+            } else {
+                has.name == here.name
+            };
+            assert!(named, "{when}: {has:?}");
             assert_eq!(has.nice, here.nice, "{when}");
             assert_eq!(has.cpus, here.cpus, "{when}");
         }
