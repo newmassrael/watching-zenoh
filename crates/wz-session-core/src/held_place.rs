@@ -721,11 +721,16 @@ mod tests {
         assert!(hold(0));
         let of_holders: usize = recorded::taken().iter().map(|(_, bytes)| bytes).sum();
         assert!(of_holders <= 2 * (PLACE.first_bytes().next_multiple_of(PAGE) + PAGE));
-        const SAMPLE: usize = 10_000;
+        // Many to a place, however few bytes the build's places hold.
+        const SAMPLE: usize = (HOLD_BACK_BYTES / 16).next_multiple_of(GRANULE);
         let mut taken = 0;
         while !arena.is_borrowing() {
             let free = arena.free_bytes();
-            recorded::refuse_after((free < SAMPLE).then_some(0));
+            if free < SAMPLE {
+                // The last of its own bytes is committed, so the page refused is the place's.
+                assert!(arena.take_unborrowed(SAMPLE).is_none());
+                recorded::refuse_after(Some(0));
+            }
             match arena.take(SAMPLE) {
                 Some(_) => taken += 1,
                 None => {
