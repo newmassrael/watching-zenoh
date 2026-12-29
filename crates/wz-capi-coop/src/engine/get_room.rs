@@ -23,6 +23,11 @@ pub(super) struct GetRoom {
     nodes: u32,
     /// Whether a column waits for a node to ask.
     awaits_node: bool,
+    /// Whether what an open that waits for its links waits for has not come yet, whether or not
+    /// this session's open waited for it ([`Self::opened`]). Once it came it never stands again:
+    /// a dial made anew is not of the opening.
+    #[cfg(feature = "listen")]
+    opening: bool,
 }
 
 impl GetRoom {
@@ -36,7 +41,41 @@ impl GetRoom {
             due_us: Self::NONE,
             nodes: 0,
             awaits_node: false,
+            #[cfg(feature = "listen")]
+            opening: true,
         }
+    }
+
+    /// Whether the session's opening stands.
+    #[cfg(feature = "listen")]
+    pub(super) fn opens(&self) -> bool {
+        self.opening
+    }
+
+    /// The session's opening is over: each of its first dials came to a link or to none.
+    #[cfg(feature = "listen")]
+    pub(super) fn opened(&mut self) {
+        self.opening = false;
+    }
+
+    /// The number a face keeps of the node its link just came to ([`Self::node_came`]), by which
+    /// the nodes of the session's opening are asked in the order they came: zero for one that came
+    /// once that was over, and for the one node in a word's count that is numbered so.
+    #[cfg(feature = "listen")]
+    pub(super) fn number_in_opening(&self) -> u32 {
+        if self.opening {
+            self.nodes
+        } else {
+            0
+        }
+    }
+
+    /// A column that was answered every node of the opening that came asks for the next: whether
+    /// one may come still, told as it comes.
+    #[cfg(feature = "listen")]
+    pub(super) fn awaits_opening(&mut self) -> bool {
+        self.awaits_node |= self.opening;
+        self.opening
     }
 
     /// A column has no node to ask: it is told once there is one.
@@ -188,5 +227,23 @@ mod tests {
         assert!(room.node_came());
         assert_eq!(room.due_us(), Some(0));
         assert!(!room.awaits_node_after(since));
+    }
+
+    /// A node that comes while the opening stands is numbered by its coming and one that comes
+    /// after is not, and a column waits for the next while it stands alone. Turned red by a number
+    /// given past the opening, or by a wait that outlives it.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_node_is_numbered_while_the_opening_stands() {
+        let mut room = GetRoom::new();
+        assert!(!room.node_came(), "CONTROL: nobody waits");
+        assert_eq!(room.number_in_opening(), 1);
+        assert!(room.awaits_opening());
+        assert!(room.node_came());
+        assert_eq!(room.number_in_opening(), 2);
+        room.opened();
+        assert!(!room.awaits_opening());
+        assert!(!room.node_came(), "a column answered no waits for nothing");
+        assert_eq!(room.number_in_opening(), 0);
     }
 }

@@ -11165,6 +11165,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "listen")]
                 core.engine.config.initial_final.past_a_listener(true);
                 self.dial_opened.store(true, Ordering::Release);
+                #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+                core.engine.get_room.opened();
                 // What the open moved (each group's face placed and first stepped) is settled
                 // here, as the open's end settles it once a dialled link came up: a count the open
                 // left moved would bound the first read's wait at nothing (`Self::seat_wait`).
@@ -17064,6 +17066,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         if !ended && self.begins_dials() {
             self.seat_besides(core);
+        }
+        // The opening is over at the first look that finds what a waiting open would return at,
+        // read as that open reads it (`Self::besides_wait_us`), whether or not this one waited: a
+        // face that dials again after it is under way as one that dials first is.
+        #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+        if core.engine.get_room.opens()
+            && (self.dial_opened.load(Ordering::Relaxed)
+                || core
+                    .faces
+                    .face(0)
+                    .is_none_or(|place| place.life.open_settled()))
+            && !core.besides_pending()
+        {
+            core.engine.get_room.opened();
         }
         // A life standing by is not at rest: it dials again once no other face holds its
         // node, which only a look at it reads.

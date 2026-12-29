@@ -16020,6 +16020,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.links_so_far = LinksSoFar::CameUp;
         #[cfg(all(feature = "advanced", feature = "query"))]
         self.engine.node_came();
+        #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+        {
+            let opened = self.engine.get_room.number_in_opening();
+            if let Some(place) = self.engine.transport.links.face_mut(&mut self.faces, at) {
+                place.facts.number(opened);
+            }
+        }
         // The count of the faces' changes its coming up made is the link's alone: a link that
         // comes up later at the same place moves the count on, so the row this link is told by
         // names its facts and no other link's. Truncated to a word, it names another link only
@@ -29333,6 +29340,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|mut held| held.0.engine.get_room.awaits_node_after(since))
     }
 
+    /// The session's [`SessionApi::opening_node_after`]: the first of the faces whose links came up
+    /// while the session's opening stood, past the `since`th node, that is up still. A node that
+    /// went meanwhile has nothing to ask.
+    // Read and noted under the lock a link comes up under.
+    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn opening_node_after(&self, since: u32) -> wz_capi_port::OpeningNode {
+        use wz_capi_port::OpeningNode;
+        let Some(mut held) = self.live() else {
+            return OpeningNode::Over;
+        };
+        let core = &mut held.0;
+        let next = core
+            .faces
+            .placed()
+            .filter_map(|(_, place)| {
+                let count = place.facts.opened();
+                // The count wraps, so a node came after another where it is less than half of it on.
+                let after = count.wrapping_sub(since);
+                let comes = count != 0 && after != 0 && after <= u32::MAX / 2;
+                let facts = FaceRec::facts(place).filter(|_| comes)?;
+                Some((after, count, facts.peer))
+            })
+            .min_by_key(|(after, ..)| *after);
+        match next {
+            Some((_, count, peer)) => OpeningNode::Came {
+                count,
+                // A build that asks no one node by name asks every node it reaches again.
+                node: peer.filter(|_| cfg!(feature = "get-to-peer")),
+            },
+            None if core.engine.get_room.awaits_opening() => OpeningNode::Awaited,
+            None => OpeningNode::Over,
+        }
+    }
+
     /// The session's [`SessionApi::links_moved`].
     #[cfg(all(
         feature = "advanced",
@@ -30664,6 +30707,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn awaits_node_after(&self, since: u32) -> bool {
         Session::awaits_node_after(self, since)
+    }
+
+    #[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+    #[inline(always)]
+    fn opening_node_after(&self, since: u32) -> wz_capi_port::OpeningNode {
+        Session::opening_node_after(self, since)
     }
 
     #[cfg(all(

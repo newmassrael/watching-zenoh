@@ -499,6 +499,63 @@ fn a_required_endpoint_the_steps_do_not_reach_is_partial_connectivity() {
     });
 }
 
+/// The nodes of a session's opening are told by their coming while an endpoint's first dial has no
+/// result, whether its steps open it or its open began the dial; once each has one the opening is
+/// over, as it is for an open that waited, and a node that came in it is told still. Turned red by
+/// an opening that ends with the first link (`Session::look_held`), or by a node told by no number.
+#[cfg(all(feature = "advanced", feature = "query", feature = "listen"))]
+#[test]
+fn a_node_that_comes_while_an_endpoint_is_dialled_is_of_the_opening() {
+    use wz_capi_port::OpeningNode;
+    each_seed(|seed| {
+        for by_steps in [false, true] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let config = sim
+                .config()
+                .with(|config| CoopConfig {
+                    dial_set: crate::DialSet::Every,
+                    whatami: wz_session_core::WhatAmI::Peer,
+                    open_timeout_ms: 300,
+                    persistence: OpenPersistence {
+                        connect: OpenRetry::Once,
+                        ..config.persistence
+                    },
+                    ..config
+                })
+                .dial(vec![
+                    format!("udp/{STAND_IN_AT}"),
+                    "udp/10.0.0.77:7447".to_owned(),
+                ]);
+            let engine = if by_steps {
+                returned(&sim, config)
+            } else {
+                sim.open_begun(config)
+            };
+            let come = |after: u32| match SessionApi::opening_node_after(&*engine, after) {
+                OpeningNode::Came { count, .. } => Some(count),
+                _ => None,
+            };
+            let told = |after: u32| SessionApi::opening_node_after(&*engine, after);
+            assert_eq!(told(0), OpeningNode::Awaited, "seed {seed:#x}: {by_steps}");
+            sim.reads_until(&engine, "the first link", || {
+                !engine.peer_identities().is_empty()
+            });
+            assert_eq!(come(0), Some(1), "seed {seed:#x}: {by_steps}");
+            assert_eq!(told(1), OpeningNode::Awaited, "seed {seed:#x}: {by_steps}");
+            for _ in 0..200 {
+                SessionDrive::step_once(&*engine, 0).expect("the session goes on");
+                sim.turn();
+                sim.advance_ms(10);
+            }
+            assert_eq!(told(1), OpeningNode::Over, "seed {seed:#x}: {by_steps}");
+            assert_eq!(come(0), Some(1), "seed {seed:#x}: {by_steps}");
+            SessionDrive::close(&*engine);
+            assert_eq!(told(0), OpeningNode::Over, "seed {seed:#x}: closed");
+        }
+    });
+}
+
 /// A close before the first step ends a session that has no link: nothing is ever sent, and a step
 /// after it answers closed. A close with the handshake under way lets the dial go and sends no
 /// Close, as no link of it came up. Neither is a failed opening. The CONTROL is the close of the

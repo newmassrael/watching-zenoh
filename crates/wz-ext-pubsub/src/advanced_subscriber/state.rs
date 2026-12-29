@@ -1860,6 +1860,10 @@ pub struct State {
     /// then, as what is live meanwhile is of the nodes that answered or this node's own.
     #[cfg(feature = "engine-host")]
     history_awaits_node: bool,
+    /// Whether a node the links of the session's opening come to may be one to ask still
+    /// ([`Self::await_opening`]).
+    #[cfg(feature = "engine-host")]
+    awaits_opening: bool,
     /// The nodes its engine had come to reach as that get was last asked ([`Self::note_nodes`]).
     #[cfg(feature = "engine-host")]
     nodes_at_ask: u32,
@@ -1969,6 +1973,8 @@ impl State {
             #[cfg(feature = "engine-host")]
             history_awaits_node: false,
             #[cfg(feature = "engine-host")]
+            awaits_opening: false,
+            #[cfg(feature = "engine-host")]
             nodes_at_ask: 0,
             #[cfg(feature = "engine-host")]
             stops_at_first: false,
@@ -2069,6 +2075,7 @@ impl State {
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
             left_empty(core::ptr::addr_of_mut!((*at).history_owed));
             left_empty(core::ptr::addr_of_mut!((*at).history_awaits_node));
+            left_empty(core::ptr::addr_of_mut!((*at).awaits_opening));
             left_empty(core::ptr::addr_of_mut!((*at).nodes_at_ask));
             left_empty(core::ptr::addr_of_mut!((*at).stops_at_first));
             left_empty(core::ptr::addr_of_mut!((*at).links_at_first));
@@ -2098,6 +2105,7 @@ impl State {
                 global_pending_queries: _,
                 history_owed: _,
                 history_awaits_node: _,
+                awaits_opening: _,
                 nodes_at_ask: _,
                 stops_at_first: _,
                 links_at_first: _,
@@ -3206,6 +3214,19 @@ impl State {
     #[cfg(feature = "engine-host")]
     pub(super) fn await_node(&mut self) {
         self.history_awaits_node = true;
+    }
+
+    /// Whether a node the links of the session's opening come to is still to be asked its history as
+    /// it comes: nothing is held back for it until then, as the nodes reached are asked already.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn await_opening(&mut self, awaited: bool) {
+        self.awaits_opening = awaited;
+    }
+
+    /// What [`Self::await_opening`] last noted.
+    #[cfg(feature = "engine-host")]
+    pub(super) fn awaits_opening(&self) -> bool {
+        self.awaits_opening
     }
 
     /// Whether a history waits for a node to ask ([`Self::await_node`]).

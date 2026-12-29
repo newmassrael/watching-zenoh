@@ -18,8 +18,8 @@ use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::{
     BatchStep, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    GetOutcome, ListenerAsk, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback,
-    SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
+    GetOutcome, ListenerAsk, LivelinessSink, MatchId, MatchingSink, OpeningNode, Refusal,
+    ReplyCallback, SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::cache_arena::{table_bytes, CacheTable, HOLD_BACK_BYTES};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -114,7 +114,6 @@ struct GetRecord {
     #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     destination: Locality,
     /// The node the get was addressed to and where it was asked.
-    #[cfg(feature = "link-history-gate")]
     addressed: (Option<SessionZid>, Locality),
     legs: Vec<Arc<Mutex<Option<Arc<GetCallback>>>>>,
     owner: Option<wz_capi_port::GetsOwner>,
@@ -165,6 +164,9 @@ pub(crate) struct Script {
     lone: AtomicBool,
     /// The nodes the session came to reach past the first, which it reaches while not `lone`.
     came: AtomicU32,
+    /// The nodes the links of the session's opening came to, each with the count it came as and its
+    /// name where the script tells one, and whether that opening stands.
+    opening: Mutex<(Vec<(u32, Option<SessionZid>)>, bool)>,
     /// Whether a peer of the session is still telling what it declares.
     telling: AtomicBool,
     /// Whether each cancellation of an owner's gets was asked to wait, in order.
@@ -770,7 +772,6 @@ impl wz_capi_port::SessionApi for Script {
                 .expect("parameters are text"),
             #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
             destination: query.allowed_destination,
-            #[cfg(feature = "link-history-gate")]
             addressed: (query.target_peer, query.allowed_destination),
             legs,
             owner,
@@ -790,6 +791,15 @@ impl wz_capi_port::SessionApi for Script {
 
     fn nodes_came(&self) -> u32 {
         self.came.load(Ordering::SeqCst) + u32::from(!self.lone.load(Ordering::SeqCst))
+    }
+
+    fn opening_node_after(&self, since: u32) -> OpeningNode {
+        let opening = self.opening.lock().unwrap();
+        match opening.0.iter().find(|(count, _)| *count > since) {
+            Some(&(count, node)) => OpeningNode::Came { count, node },
+            None if opening.1 => OpeningNode::Awaited,
+            None => OpeningNode::Over,
+        }
     }
 
     fn links_moved(&self) -> u64 {
@@ -3890,6 +3900,90 @@ fn a_node_back_before_the_cut_gets_end_is_asked_at_once() {
     script.came.fetch_add(1, Ordering::SeqCst);
     tell_room(&script, false);
     assert_eq!(of_every(), 3, "nothing is owed any more");
+}
+
+/// A subscriber of the history that detects no late publisher, declared while its session's
+/// opening stands on `script`, its startup get answered.
+fn declared_in_opening(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Recorded {
+    script.tells_room.store(true, Ordering::SeqCst);
+    script.opening.lock().unwrap().1 = true;
+    let recorded = recording(script, options.with_history(HistoryConfig::new()));
+    assert_eq!(keys_asked(script), ["demo/data/@adv/**"], "the startup get");
+    script.end_leg(0, 0);
+    recorded
+}
+
+/// Each node a link of the session's opening comes to is asked its history once, of it alone, and
+/// what is live is held for the answer, whichever of the two the engine tells the column of first;
+/// a node that comes once the opening is over is not asked. Turned red by an opening not asked of
+/// at the walk's start or at the startup get (`ask_opening`), or by a get of it asked of every node.
+#[test]
+fn a_node_of_the_opening_is_asked_its_history_as_it_comes() {
+    let script = Script::new(1);
+    let node = |byte: u8| SessionZid::new(&[byte]).unwrap();
+    let options = AdvancedSubscriberOptions::new();
+    let (_subscriber, delivered, _misses) = declared_in_opening(&script, options);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), 1, "CONTROL: no node came");
+    let comes = |count: u32| {
+        let came = (count, Some(node(count as u8)));
+        script.opening.lock().unwrap().0.push(came);
+        script.came.fetch_add(1, Ordering::SeqCst);
+    };
+    let addressed = |get: usize| {
+        let gets = script.gets.lock().unwrap();
+        (gets[get].keyexpr.clone(), gets[get].addressed)
+    };
+    let asked = |byte: u8| {
+        (
+            "demo/data/@adv/**".to_owned(),
+            (Some(node(byte)), Locality::Remote),
+        )
+    };
+    comes(2);
+    tell_room(&script, false);
+    assert_eq!((script.get_count(), addressed(1)), (2, asked(2)));
+    script.callback(0)(&sample(5, 15).record());
+    assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+    script.reply(1, 0, &reply(4, 14));
+    for get in script.gets_out().collect::<Vec<_>>() {
+        script.end_leg(get, 0);
+    }
+    assert_eq!(*delivered.lock().unwrap(), [14, 15]);
+    let before = script.get_count();
+    comes(3);
+    script.callback(0)(&sample(6, 16).record());
+    assert_eq!(addressed(before), asked(3), "asked ahead of the sample");
+    script.opening.lock().unwrap().1 = false;
+    for get in script.gets_out().collect::<Vec<_>>() {
+        script.end_leg(get, 0);
+    }
+    let before = script.get_count();
+    script.came.fetch_add(1, Ordering::SeqCst);
+    tell_room(&script, false);
+    assert_eq!(script.get_count(), before, "one that comes late");
+}
+
+/// An engine that names no node is asked for every node's history again, and a subscriber that asks
+/// its own session alone asks nothing. Turned red by a node of no name passed over, or by a get
+/// asked past the subscriber's locality (`asks_nodes`).
+#[test]
+fn a_node_of_the_opening_without_a_name_has_every_node_asked() {
+    for (locality, gets) in [(Locality::Any, 2), (Locality::SessionLocal, 1)] {
+        let script = Script::new(1);
+        let options = AdvancedSubscriberOptions::new().with_get_locality(locality);
+        let _recorded = declared_in_opening(&script, options);
+        script.opening.lock().unwrap().0.push((2, None));
+        tell_room(&script, false);
+        tell_room(&script, false);
+        assert_eq!(script.get_count(), gets, "{locality:?}");
+        assert!(script
+            .gets
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|get| get.addressed == (None, locality)));
+    }
 }
 
 /// A live sample that comes before the engine told of its node asks the history itself and is held
