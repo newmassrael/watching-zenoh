@@ -63,7 +63,7 @@ key, the form of its value and how the value is written.
 | `timestamping/enabled` | `Z_CONFIG_ADD_TIMESTAMP_KEY` 0x4A | boolean (*) | `true` / `false` |
 | `transport/link/tx/queue/congestion_control/drop/wait_before_drop` | none: the session's | whole number of microseconds, a negative one no end | how long a message that may be dropped waits, for all of its peers together; 0 waits for nothing, another thread's put that is writing among them (***); the session's limit `WAIT_BEFORE_DROP_US` where the document states none (its `zext/limits`, else its profile, else the build) |
 | `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments` | none: the session's | as `wait_before_drop` | how much longer the fragments of such a message may have it wait |
-| `transport/link/tx/queue/congestion_control/block/wait_before_close` | none: the session's | as `wait_before_drop` | how long a peer may take nothing before a message that may not be dropped is given up on its link; 0 gives it up at once where the link has no room; the session's limit `WAIT_BEFORE_CLOSE_US` where the document states none, as above |
+| `transport/link/tx/queue/congestion_control/block/wait_before_close` | none: the session's | as `wait_before_drop` | how long a peer may take nothing before a message that may not be dropped is given up on its link, but a reply made outside its query's callback, whose wait `zext/links.h` states; 0 gives it up at once where the link has no room; the session's limit `WAIT_BEFORE_CLOSE_US` where the document states none, as above |
 | `zext` | none: the `zext` layer | as `zext_config_apply_document` reads it today | the layer |
 
 (*) zenoh's mode-dependent form is read too: the value itself, or an object of `router`, `peer`
@@ -79,11 +79,15 @@ by the config's rows (`CONFIG_ENTRIES`) and nothing else.
 
 (***) A peer waited for in vain loses that message alone, counted in its link's
 `messages_lost_this_life`; the messages after it are dropped there at once while the link has no
-room, until the peer took all it was behind with then. At a `wait_before_drop` of 0 a message is
-dropped behind another thread's put that is writing to the same peer though the peer has room, as
-zenoh-pico's is in a client and on a group (`src/transport/common/tx.c`, its try of the transmit
-lock); a zenoh-pico peer's put takes the lock of its peers first and waits there with no bound. A
-program that does not want the drop states a short wait, as 10000.
+room, until the peer took one message more, and from then on one is waited for again: a peer slower
+than its sender holds it for one wait at most for each message it takes. While another thread's put
+waits for a peer's room, a droppable one is dropped there at once and counted, whatever wait is
+stated: only a build with `tx-held-wait`, under that policy, has it wait out of its own
+`wait_before_drop`. At a `wait_before_drop` of 0 a message is dropped behind another thread's put
+that is writing to the same peer though the peer has room, as zenoh-pico's is in a client and on a
+group (`src/transport/common/tx.c`, its try of the transmit lock); a zenoh-pico peer's put takes the
+lock of its peers first and waits there with no bound. A program that does not want the drop states a
+short wait, as 10000.
 
 Refused, not stepped over, because a session would open on something other than what the document
 states: a value of a form zenoh's config does not take, `null` for an object member (`connect`,

@@ -323,31 +323,61 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             last = Some(at);
-            #[cfg(feature = "liveliness-by-key")]
-            let holders = core.news_holders(&news, at);
-            #[cfg(not(feature = "liveliness-by-key"))]
-            let holders = KeyHolders::default();
-            #[cfg(wz_counts_others)]
-            let holders = still_said(core, &news, at, holders);
-            #[cfg(not(wz_counts_others))]
-            let _ = at;
-            // Every row hears every link in a build that keeps no set.
-            #[cfg(not(feature = "link-sets"))]
-            if holders.any() {
-                continue;
-            }
-            self.hand_peer_token(
-                held,
-                &news,
-                #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
-                holders,
-                #[cfg(feature = "link-sets")]
-                false,
-                #[cfg(feature = "advanced")]
-                false,
-                true,
-            );
+            self.hand_gone_token(held, &news, at);
         }
+    }
+
+    /// Hand the liveliness subscribers the tokens of the face at `at` its peer did not say again as
+    /// it answered an ask for all it declares, as [`Self::hand_lost_tokens`] hands a lost link's: the
+    /// link lost their retractions.
+    #[cfg(feature = "liveliness")]
+    #[cold]
+    #[inline(never)]
+    pub(super) fn hand_unheard_tokens(&self, at: usize) {
+        let mut news = TokenNews::default();
+        while let Some(mut held) = self.live() {
+            let core = &mut held.0;
+            let Some(place) = core.faces.face_mut(at) else {
+                return;
+            };
+            if !place.row.peer.tokens_mut().take_unheard(&mut news) {
+                return;
+            }
+            core.matching.wrote();
+            self.hand_gone_token(held, &news, at);
+        }
+    }
+
+    /// Hand the `Delete` `news` tells of, of a token let go of under `held` with no word of its node
+    /// over the link of the face at `at`: nothing of one on a key another link still says it over.
+    #[cfg(feature = "liveliness")]
+    #[inline]
+    fn hand_gone_token(&self, mut held: LiveCore<'_, L, C, Abi>, news: &TokenNews, at: usize) {
+        let core = &mut held.0;
+        #[cfg(feature = "liveliness-by-key")]
+        let holders = core.news_holders(news, at);
+        #[cfg(not(feature = "liveliness-by-key"))]
+        let holders = KeyHolders::default();
+        #[cfg(wz_counts_others)]
+        let holders = still_said(core, news, at, holders);
+        #[cfg(not(wz_counts_others))]
+        let _ = (core, at);
+        // Every row hears every link in a build that keeps no set.
+        #[cfg(not(feature = "link-sets"))]
+        if holders.any() {
+            return;
+        }
+        self.hand_peer_token(
+            held,
+            news,
+            #[cfg(any(feature = "liveliness-by-key", feature = "link-sets"))]
+            holders,
+            #[cfg(feature = "link-sets")]
+            false,
+            #[cfg(feature = "advanced")]
+            false,
+            true,
+        );
     }
 
     /// Hand the peer token `news` tells of to each liveliness subscriber it reaches, by the one

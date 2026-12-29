@@ -188,6 +188,12 @@ struct wz_tls_psk {
 	size_t key_len;
 	const unsigned char *identity;
 	size_t identity_len;
+#if defined(WZ_TLS_PSK_LEGACY)
+	/** Of a stream session: whether it takes TLS 1.2 and TLS_PSK_WITH_AES_128_GCM_SHA256
+	 * (RFC 4279, RFC 5487) with a peer that speaks no TLS 1.3. Two ends that speak TLS 1.3 run
+	 * it whatever either states here (RFC 8446 section 4.1.3). 0 runs TLS 1.3 alone. */
+	int tls12;
+#endif
 };
 #endif
 
@@ -256,8 +262,10 @@ int wz_tls_dtls_payload_max(const struct wz_tls_session *s);
 #define WZ_TLS_BY_CHAIN 1
 /** One pre-shared key both ends prove, `psk`, and no certificate: over a stream TLS 1.3's
  * external key (RFC 8446 section 2.2) with the ephemeral exchange beside it, its one mode
- * (`psk_dhe_ke`), on the suite TLS_AES_128_GCM_SHA256; over datagrams DTLS 1.2 and the suite
- * TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), as the library carries no DTLS 1.3. The key and the identity a
+ * (`psk_dhe_ke`), on the suite TLS_AES_128_GCM_SHA256, or, where the key asks for it (`tls12`)
+ * and the peer speaks no TLS 1.3, TLS 1.2 and the suite of a datagram session; over datagrams
+ * DTLS 1.2 and the suite TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487), as the library
+ * carries no DTLS 1.3. The key and the identity a
  * client sends for it and a server requires are copied by the open; a key or an identity of no
  * bytes is WZ_TLS_E_NO_TRUST, a key longer than the library holds
  * MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A peer that proves another key, or names another identity,

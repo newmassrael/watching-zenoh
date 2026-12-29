@@ -496,7 +496,7 @@ impl RowLinks {
     #[cfg(feature = "entity-link-rules")]
     pub const fn ruled(links: LinkRestriction, rule: LinkRule, table: u64) -> Self {
         let row = Self::of(links);
-        let mut how = row.how | rule.bits();
+        let mut how = row.how | (rule.bits() & LinkRule::OF_ROW);
         if rule.path_and_peers() {
             if row.how & RESTRICTED == 0 {
                 how |= PEERS_OPEN;
@@ -519,7 +519,7 @@ impl RowLinks {
     /// The rule the row reads its set by.
     #[cfg(feature = "entity-link-rules")]
     pub const fn rule(self) -> LinkRule {
-        LinkRule(self.how & LinkRule::KNOWN)
+        LinkRule(self.how & LinkRule::OF_ROW)
     }
 
     /// The restriction the row keeps.
@@ -694,9 +694,14 @@ impl EntityLinks {
     }
 
     /// This statement read on `set` in place of its own, its rule kept: the set a table gives an
-    /// entity that stated none, read as the entity stated.
+    /// entity that stated none, read as the entity stated. An entity that stated every link
+    /// (`LinkRule::EVERY_LINK`) takes no set.
     #[cfg(feature = "link-sets")]
     pub const fn with_set(self, set: LinkRestriction) -> Self {
+        #[cfg(feature = "entity-link-rules")]
+        if self.rule.every_link() {
+            return self;
+        }
         Self {
             set,
             #[cfg(feature = "entity-link-rules")]
@@ -763,6 +768,8 @@ pub enum LinkRuleError {
     RegisteredOnlyAlone,
     /// [`LinkRule::HEAR_ALL`] for an entity that hears no sample.
     HearAllNotSubscriber,
+    /// [`LinkRule::EVERY_LINK`] with another rule, which would read a set where there is none.
+    EveryLinkNotAlone,
 }
 
 #[cfg(feature = "entity-link-rules")]
@@ -775,8 +782,14 @@ impl LinkRule {
     pub const REGISTERED_ONLY: u8 = 1 << 1;
     /// A subscriber hears every link; its declaration alone goes to its set.
     pub const HEAR_ALL: u8 = 1 << 2;
+    /// The entity is on every link, whatever set a table names for it
+    /// ([`EntityLinks::with_set`]): stated alone, of an entity that states no set.
+    pub const EVERY_LINK: u8 = 1 << 3;
 
-    const KNOWN: u8 = Self::PATH_AND_PEERS | Self::REGISTERED_ONLY | Self::HEAR_ALL;
+    /// The bits a row keeps, which its other marks lie past: [`Self::EVERY_LINK`] is read at the
+    /// declaration, whose row is every link's.
+    const OF_ROW: u8 = Self::PATH_AND_PEERS | Self::REGISTERED_ONLY | Self::HEAR_ALL;
+    const KNOWN: u8 = Self::OF_ROW | Self::EVERY_LINK;
 
     /// The rule of `bits`, for an entity that hears samples where `subscriber`, or why not.
     pub const fn of_bits(bits: u8, subscriber: bool) -> Result<Self, LinkRuleError> {
@@ -788,6 +801,9 @@ impl LinkRule {
         }
         if bits & Self::HEAR_ALL != 0 && !subscriber {
             return Err(LinkRuleError::HearAllNotSubscriber);
+        }
+        if bits & Self::EVERY_LINK != 0 && bits != Self::EVERY_LINK {
+            return Err(LinkRuleError::EveryLinkNotAlone);
         }
         Ok(Self(bits))
     }
@@ -810,6 +826,12 @@ impl LinkRule {
     /// Whether the row hears every link ([`Self::HEAR_ALL`]).
     pub const fn hears_all(self) -> bool {
         self.0 & Self::HEAR_ALL != 0
+    }
+
+    /// Whether the entity is on every link, whatever set a table names for it
+    /// ([`Self::EVERY_LINK`]).
+    pub const fn every_link(self) -> bool {
+        self.0 & Self::EVERY_LINK != 0
     }
 }
 
@@ -1298,9 +1320,20 @@ mod tests {
     #[test]
     fn a_rule_of_bits_no_entity_can_read_is_refused() {
         assert_eq!(
-            LinkRule::of_bits(1 << 3, true),
-            Err(LinkRuleError::Unknown(1 << 3))
+            LinkRule::of_bits(1 << 4, true),
+            Err(LinkRuleError::Unknown(1 << 4))
         );
+        assert_eq!(
+            LinkRule::of_bits(LinkRule::EVERY_LINK, false).map(LinkRule::every_link),
+            Ok(true),
+            "every entity may state every link"
+        );
+        for other in [LinkRule::PATH_AND_PEERS, LinkRule::HEAR_ALL] {
+            assert_eq!(
+                LinkRule::of_bits(LinkRule::EVERY_LINK | other, true),
+                Err(LinkRuleError::EveryLinkNotAlone)
+            );
+        }
         assert_eq!(
             LinkRule::of_bits(LinkRule::REGISTERED_ONLY, true),
             Err(LinkRuleError::RegisteredOnlyAlone)
@@ -1312,6 +1345,27 @@ mod tests {
         assert_eq!(LinkRule::of_bits(0, false), Ok(LinkRule::EITHER));
         let both = LinkRule::PATH_AND_PEERS | LinkRule::REGISTERED_ONLY;
         assert_eq!(LinkRule::of_bits(both, false).map(LinkRule::bits), Ok(both));
+    }
+
+    /// An entity that states every link takes no set a table names for it, and its row is the row of
+    /// no statement, which a face of no slot is on; the CONTROL is the entity that states nothing,
+    /// which takes the table's set. Turned red by an `EntityLinks::with_set` that reads no rule, or a
+    /// row that keeps the bit, which its other marks lie on (`RowLinks::ruled`).
+    #[cfg(feature = "entity-link-rules")]
+    #[test]
+    fn an_entity_of_every_link_takes_no_set_of_a_table() {
+        let named = LinkRestriction::only([1]).unwrap();
+        let every = EntityLinks::ruled(LinkRestriction::Any, rule(LinkRule::EVERY_LINK));
+        assert!(every.states_rule() && !every.is_restricted());
+        assert_eq!(every.with_set(named), every);
+        let row = RowLinks::ruled(every.set(), every.rule(), TABLE);
+        assert_eq!(row, RowLinks::ANY);
+        assert!(row.admits(FaceLink::UNNAMED) && row.hears(FaceLink::UNNAMED));
+        assert_eq!(
+            EntityLinks::ANY.with_set(named),
+            EntityLinks::of(named),
+            "CONTROL: an entity that states nothing"
+        );
     }
 
     #[test]

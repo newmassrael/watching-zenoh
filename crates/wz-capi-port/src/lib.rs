@@ -159,6 +159,9 @@ pub use wz_session_core::after_answer::{
     ENDED, HELD, LEFT, LINK, PUTS,
 };
 pub use wz_session_core::callbacks::EngineDeliveries;
+// What came of an endpoint of a session is the core's, whose looks at the links' lives tell it.
+#[cfg(feature = "call-cause")]
+pub use wz_session_core::endpoint_tries::EndpointFacts;
 // Why a declaration was refused is the core's, whose tables refuse it.
 pub use wz_session_core::declare_refusal::{DeclareRefusal, Refusal, StatementNotHonoured};
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
