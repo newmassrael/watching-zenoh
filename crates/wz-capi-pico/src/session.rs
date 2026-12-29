@@ -7557,12 +7557,12 @@ unsafe fn place_in<'a>(
     #[cfg(feature = "open-declared")] start_later: bool,
     places: wz_capi_coop::open_ahead::ReadPlaces<'a, OpenRoom>,
 ) -> Result<AssembledOpen<'a>, ZResult> {
-    let wz_capi_coop::open_ahead::ReadPlaces {
+    let ahead = places.ahead;
+    let wz_capi_coop::open_ahead::LentPlaces {
         limits: limits_at,
         config,
         room,
-        ahead,
-    } = places;
+    } = places.lent();
     // SAFETY: the room is places, none of which promises a value.
     let room = room.assume_init_mut();
     let limits: &mut SessionLimits = limits_at.write(opening_limits());
