@@ -83,7 +83,7 @@ fn a_link_past_max_faces_is_told_at_each_doubling_with_its_peer() {
 
 /// A node that dials a full listener, and again while its open's retry lasts, tells each try by its
 /// endpoint and by how the handshake ended: closed by the peer where the listener says why, and its
-/// link lost where it ends the link alone. The CONTROL is the listener's own line of the first.
+/// link lost where it ends the link alone; the last, which the open's end may cut, by that. The CONTROL is the listener's own line of the first.
 /// Turned red by a try told of nowhere (`FaceUp::keep`), or by one word for every end of a handshake
 /// (`Refusal::cause`).
 #[test]
@@ -113,8 +113,14 @@ fn a_dial_a_full_listener_refuses_is_told_at_each_try_by_how_it_ended() {
             let mut told = warnings::take_of_links();
             told.retain(|line| line.starts_with("dial "));
             assert!(told.len() > 1, "{value:?}: each try is told: {told:?}");
+            // The open's own end cuts the try under way then, which no word had ended.
+            let (last, ended) = told.split_last().expect("told of a try");
             assert!(
-                told.iter().all(|line| *line == format!("dial 0: {how}")),
+                ended.iter().all(|line| *line == format!("dial 0: {how}")),
+                "{value:?}: {told:?}"
+            );
+            assert!(
+                [how, "handshake_unanswered"].contains(&last.trim_start_matches("dial 0: ")),
                 "{value:?}: {told:?}"
             );
             assert!(
