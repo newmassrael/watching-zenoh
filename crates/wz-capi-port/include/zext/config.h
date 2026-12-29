@@ -131,7 +131,9 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * not be dropped is given up once a peer took nothing for
  * block/wait_before_close, in place of a window the build states under
  * tx-no-progress-deadline and beside one the session states, the shorter
- * ending it; a link that states send_ms (zext/links.h) waits that instead.
+ * ending it; a link that states send_ms (zext/links.h) waits that instead. That
+ * header says how long a reply made outside its query's callback waits, and how
+ * long a wait a peer that reads slowly needs.
  * drop/wait_before_drop and drop/max_wait_before_drop_fragments are how long
  * one that may be dropped waits, for all of its peers together, and how much
  * longer its fragments may have it wait. A peer waited for in vain loses that

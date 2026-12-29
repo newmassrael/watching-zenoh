@@ -437,12 +437,17 @@ zext_config_set_peer_slots(z_loaned_config_t *config,
  * keeps some for a link with no room and refuses the next at once, so a program
  * with more to answer keeps the query with z_query_clone and answers from a
  * thread of its own. A reply such a thread makes to a query a link brought waits
- * for as long as the peer goes on acknowledging what it is sent, however long
- * that takes. It is refused between one and two of its waits after the last byte
+ * for as long as the peer's host tells of more it took within each wait. It is
+ * refused between one and two of its waits after the last byte
  * the peer acknowledged: its wait is send_ms as above, or, where the link states
  * none, 5 seconds whatever the lease, so 5 to 10 seconds after that byte; under
  * the tx-no-progress-deadline policy it is the policy's window where that is
- * shorter. Until such a peer acknowledges more, each later reply to it waits as
+ * shorter. A host whose receive buffer filled tells of room again only once
+ * about all of it was read, so a peer that reads slowly without a stop is silent
+ * for as long as that takes: of 128 KiB, 5 seconds at 26,000 bytes a second. For
+ * a peer that reads more slowly, and for a put, a get or a declaration, whose
+ * wait is the session's (wait_before_close, zext/config.h), state a wait longer
+ * than the peer's receive buffer divided by the rate it reads at. Until such a peer acknowledges more, each later reply to it waits as
  * a blocking put does. Since revision
  * @abi-revision(refused-reply-told), whoever asked a query one of whose replies
  * was refused for want of room, in the callback or once its wait was spent, is

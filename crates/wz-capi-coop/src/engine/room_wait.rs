@@ -218,6 +218,9 @@ pub(super) struct SendWait {
     /// ([`Self::past_the_store`]).
     #[cfg(wz_replies_wait)]
     past_store: bool,
+    /// Whether the message is an answer made outside every callback ([`Self::of_a_late_answer`]).
+    #[cfg(wz_replies_wait)]
+    late_answer: bool,
     /// Whether the message is an answer ([`Self::of_an_answer`]).
     #[cfg(all(wz_behind_waiters, wz_replies_wait))]
     answer: bool,
@@ -396,6 +399,8 @@ impl SendWait {
             whole: core::cell::Cell::new(false),
             #[cfg(wz_replies_wait)]
             past_store: false,
+            #[cfg(wz_replies_wait)]
+            late_answer: false,
             #[cfg(all(wz_behind_waiters, wz_replies_wait))]
             answer: false,
         }
@@ -439,6 +444,17 @@ impl SendWait {
     #[cfg(all(wz_plans, wz_behind_waiters, wz_replies_wait))]
     pub(super) fn of_an_answer(self, answer: bool) -> Self {
         Self { answer, ..self }
+    }
+
+    /// The wait of an answer the program makes outside every callback, where `late`: its peer may rest
+    /// for a wait of its own ([`LATE_ANSWER_US`]) where the link states none, whatever the session's
+    /// `wait_before_close` is.
+    #[cfg(wz_replies_wait)]
+    pub(super) fn of_a_late_answer(self, late: bool) -> Self {
+        Self {
+            late_answer: late,
+            ..self
+        }
     }
 
     /// The wait of a reply past what the session holds for its link, which its maker makes having
@@ -921,6 +937,12 @@ impl GroupsSent {
         folded(self.took, self.outcome)
     }
 }
+
+/// How long the peer of an answer made outside every callback may rest where its link states no wait:
+/// what `zext/links.h` says. A host whose receive buffer filled tells of room again only once about all
+/// of it was read, which one that reads slowly takes longer for than a put may hold its caller.
+#[cfg(wz_replies_wait)]
+pub(super) const LATE_ANSWER_US: u64 = 5_000_000;
 
 /// How many times in the bound of a peer's rest a wait reads what the peer took: the rest is found
 /// begun no later than a part of so many after it did, and each reading is a call of the system.
@@ -1623,7 +1645,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_peer_progress)]
         if wait.waits_for_progress() && !faces.0.is_every() {
             let queue = &config.tx_queue;
-            let bounds = (queue.wait_before_close_us, queue.no_progress_us);
+            let close_us = queue.wait_before_close_us;
+            #[cfg(wz_replies_wait)]
+            let close_us = if wait.late_answer {
+                LATE_ANSWER_US
+            } else {
+                close_us
+            };
+            let bounds = (close_us, queue.no_progress_us);
             // What a peer acknowledged is read under its link's send place, which is taken before the
             // session's lock.
             drop(core);
@@ -1634,6 +1663,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             while let Some(at) = waited.next_from(from) {
                 from = at.saturating_add(1);
                 let limit_us = self.rest_bound_us(at, bounds);
+                next_us = next_us.min(limit_us / RESTS_READ);
                 let left_us = self
                     .progress_left_us(at, limit_us, now_us, (asks, begins))
                     .unwrap_or(limit_us);
@@ -1646,7 +1676,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     waited.set(at, false);
                 }
                 least_us = least_us.min(left_us);
-                next_us = next_us.min(limit_us / RESTS_READ);
             }
             if asks {
                 spending.asks_at_us = now_us.saturating_add(next_us.max(1));
