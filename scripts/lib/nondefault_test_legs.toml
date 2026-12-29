@@ -3786,7 +3786,7 @@
 
 # What the program runs after an answer (`replay-cache`) to the session's own get
 # (`local-queryable`) runs inside that get, once the Final ended it.
-"wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c" = "wz-capi-coop|hook|tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get|"
+"wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c" = "wz-capi-coop|hook|tests::local_query::|"
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c local-queryable" = ""
 "wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c replay-cache" = ""
 
