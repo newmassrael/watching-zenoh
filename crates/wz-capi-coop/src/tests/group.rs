@@ -770,15 +770,16 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
         config
     };
     let required = wz_session_core::policy::SessionPolicy::defaults();
-    let mut opens = vec![(true, required)];
     #[cfg(feature = "listen-in-background")]
-    {
+    let opens = {
         let mut behind = required;
         behind
             .select_listen_in_background(wz_session_core::policy::ListenInBackground::On)
             .expect("a build carrying listen-in-background admits it");
-        opens.push((false, behind));
-    }
+        [(true, required), (false, behind)]
+    };
+    #[cfg(not(feature = "listen-in-background"))]
+    let opens = [(true, required)];
     // [`GROUP`] under another endpoint, by a key every rule reads, written the same again, and
     // another group on its port.
     let beside = GROUP.replacen("udp/239.7.7.7:", "udp/239.7.7.8:", 1);
