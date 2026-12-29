@@ -1305,6 +1305,58 @@ mod tests {
         }
     }
 
+    /// The rest of a message whose silence was told as its failure is not told as a message: no
+    /// piece says that one before it is missing where they are joined as they come. The message after
+    /// it is received whole.
+    #[test]
+    fn the_rest_of_a_message_told_failed_is_not_told_received() {
+        let parts = concat!(
+            r#"{"name":"parts","transfer":{"layouts":{"part":{"record":["#,
+            r#"{"name":"id","bytes":2},{"name":"last","bytes":1}]}},"#,
+            r#""channels":{"parts":{"layout":"part","classes":{"piece":{"roles":{"#,
+            r#""id":"id","last":"last"}}}}},"pieces":{"order":"arrival"}}}"#,
+            "\0"
+        );
+        let options = options(2);
+        let mut storage = vec![0; PLACE_BYTES];
+        // SAFETY: the endpoint is the test's own over storage that outlives it, dropped below, and
+        // the rest are live locals.
+        unsafe {
+            let mut receiver =
+                made(&mut storage, &shape(0, 1), parts.as_ptr().cast(), &options).expect("made");
+            let this = zext_transfer_endpoint_loan(&receiver);
+            let hand = |last: u8, chunk: &[u8], now_ms| {
+                let bytes = [&[0, 7, last], chunk].concat();
+                let (at, len) = (bytes.as_ptr(), bytes.len());
+                let code =
+                    zext_transfer_endpoint_receive(this, 0, at, len, core::ptr::null(), now_ms);
+                assert_eq!(code, Z_OK);
+            };
+            let mut event = zext_transfer_endpoint_event_t::default();
+            let late_ms = u64::from(options.lease_ms) + 1;
+            hand(0, b"drive, ", 0);
+            assert_eq!(zext_transfer_endpoint_poll(this, late_ms), Z_OK);
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
+            assert_eq!(event.failure, ZEXT_TRANSFER_FAILURE_LEASE);
+            hand(1, b"ready", late_ms);
+            // Told once more, as what was passed over may have been another message.
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_FAILED));
+            assert_eq!(
+                (event.failure, event.bytes),
+                (ZEXT_TRANSFER_FAILURE_LEASE, 0)
+            );
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_ne!(told, Z_OK, "{:?}", event.kind);
+            hand(1, b"stop", late_ms);
+            let told = zext_transfer_endpoint_next_event(this, &mut event);
+            assert_eq!((told, event.kind), (Z_OK, ZEXT_TRANSFER_EVENT_RECEIVED));
+            assert_eq!(bytes_arg(event.whole, event.whole_len), b"stop");
+            dropped(&mut receiver);
+        }
+    }
+
     /// Two endpoints on a link of the test's: the low end, known by 1, sends; the high end, known
     /// by 2, receives. Every sample one end puts is handed to the other where it is put to it.
     struct Link {
